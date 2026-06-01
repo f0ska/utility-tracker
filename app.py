@@ -9,6 +9,15 @@ from paths import APP_ID, icon_source_path, linux_icon_dir, project_path
 setup_logging()
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
 
+
+def money_value(value):
+    return value if value is not None else 0.0
+
+
+def format_money(value):
+    return f"{money_value(value):.2f} грн"
+
+
 import gi
 
 gi.require_version('Gtk', '4.0')
@@ -102,6 +111,17 @@ class UtilityTrackerApp(Gtk.Application):
             return f"{UKR_MONTHS[dt.month]} {dt.year}"
         except Exception:
             return period
+
+    @staticmethod
+    def _previous_month_period():
+        """Returns the period users usually submit readings for: previous month."""
+        now = datetime.now()
+        year = now.year
+        month = now.month - 1
+        if month == 0:
+            month = 12
+            year -= 1
+        return f"{year:04d}-{month:02d}"
 
     def build_ui(self):
         # Main layout: Sidebar + Content Stack
@@ -399,7 +419,7 @@ class UtilityTrackerApp(Gtk.Application):
         
         # Build cards for each service
         self.append_service_card(grid, 0, 0, now_period, "Електрика", "electricity", reading,
-                                 f"Показники: День {reading['elec_day_reading']} | Ніч {reading['elec_night_reading']}",
+                                 f"Показники: Ніч {reading['elec_night_reading']} | День {reading['elec_day_reading']}",
                                  reading['elec_calculated'], reading['elec_billed'], reading['elec_paid_status'],
                                  accounts.get('electricity', ''))
                                  
@@ -492,11 +512,11 @@ class UtilityTrackerApp(Gtk.Application):
         # Paid
         db_prefix = SERVICE_PREFIX_MAP.get(service_key, service_key)
         paid_field = f"{db_prefix}_paid"
-        paid_val = reading.get(paid_field, 0.0)
+        paid_val = money_value(reading.get(paid_field))
         paid_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         lbl_p_title = Gtk.Label(label="Сплачено фактично:")
         lbl_p_title.add_css_class("value-label")
-        lbl_p_val = Gtk.Label(label=f" {paid_val:.2f} грн")
+        lbl_p_val = Gtk.Label(label=f" {format_money(paid_val)}")
         lbl_p_val.add_css_class("bold-value")
         paid_box.append(lbl_p_title)
         paid_box.append(lbl_p_val)
@@ -640,7 +660,7 @@ class UtilityTrackerApp(Gtk.Application):
                 lbl = Gtk.Label()
                 lbl.set_halign(Gtk.Align.START)
                 if status == 1:
-                    lbl.set_markup(f"<span size='small' foreground='#15803d'><b>{name}:</b> {paid:.2f} грн</span>")
+                    lbl.set_markup(f"<span size='small' foreground='#15803d'><b>{name}:</b> {format_money(paid)}</span>")
                 elif status == 2:
                     lbl.set_markup(f"<span size='small' foreground='#3b82f6'><b>{name}:</b> Аванс</span>")
                 else:
@@ -693,8 +713,8 @@ class UtilityTrackerApp(Gtk.Application):
         self.tariff_entries = {}
         
         tariff_labels = {
-            'electricity_day': 'Електрика День (грн/кВт):',
             'electricity_night': 'Електрика Ніч (грн/кВт):',
+            'electricity_day': 'Електрика День (грн/кВт):',
             'gas': 'Газ Споживання (грн/м³):',
             'gas_distribution': 'Газ Розподіл Тариф (грн):',
             'gas_distribution_volume': 'Газ Розподіл Річний Обсяг (м³):',
@@ -839,7 +859,7 @@ class UtilityTrackerApp(Gtk.Application):
             p_entry.set_text(period)
             p_entry.set_sensitive(False) # Cannot edit period of existing
         else:
-            p_entry.set_text(datetime.now().strftime("%Y-%m"))
+            p_entry.set_text(self._previous_month_period())
         p_box.append(p_lbl)
         p_box.append(p_entry)
         box.append(p_box)
@@ -869,8 +889,8 @@ class UtilityTrackerApp(Gtk.Application):
             box.append(r_box)
             entries[key] = ent
             
-        add_row("Електрика День (кВт):", "elec_day_reading")
         add_row("Електрика Ніч (кВт):", "elec_night_reading")
+        add_row("Електрика День (кВт):", "elec_day_reading")
         add_row("Газ Показник (м³):", "gas_reading")
         add_row("Газ Розподіл Обсяг (м³):", "gas_dist_volume")
         add_row("Вода Показник (м³):", "water_reading")
@@ -1467,14 +1487,16 @@ class UtilityTrackerApp(Gtk.Application):
         
         e_vol_str = "-"
         if e_curr_d is not None and e_curr_n is not None and e_prev_d is not None and e_prev_n is not None:
-            e_vol_str = f"День: {e_curr_d - e_prev_d:.0f} кВт\nНіч: {e_curr_n - e_prev_n:.0f} кВт"
-        e_tariff_str = f"День: {record.get('elec_day_tariff', 0.0):.2f}\nНіч: {record.get('elec_night_tariff', 0.0):.2f}"
+            e_diff_n = e_curr_n - e_prev_n
+            e_diff_d = e_curr_d - e_prev_d
+            e_vol_str = f"Ніч: {e_diff_n:.0f} кВт\nДень: {e_diff_d:.0f} кВт\nВсього: {e_diff_n + e_diff_d:.0f} кВт год"
+        e_tariff_str = f"Ніч: {record.get('elec_night_tariff', 0.0):.2f}\nДень: {record.get('elec_day_tariff', 0.0):.2f}"
         
         rows_data.append((
             "Електрика", e_vol_str, e_tariff_str,
             f"{record.get('elec_calculated', 0.0):.2f} грн",
             f"{record.get('elec_billed'):.2f} грн" if record.get('elec_billed') is not None else "-",
-            f"{record.get('elec_paid', 0.0):.2f} грн" if record.get('elec_paid_status', 0) == 1 else "-",
+            format_money(record.get('elec_paid')) if record.get('elec_paid_status', 0) == 1 else "-",
             get_status_text(record.get('elec_paid_status', 0))
         ))
         
@@ -1486,7 +1508,7 @@ class UtilityTrackerApp(Gtk.Application):
             "Газ (Споживання)", g_vol_str, f"{record.get('gas_tariff', 0.0):.4f}",
             f"{record.get('gas_calculated', 0.0):.2f} грн",
             f"{record.get('gas_billed'):.2f} грн" if record.get('gas_billed') is not None else "-",
-            f"{record.get('gas_paid', 0.0):.2f} грн" if record.get('gas_paid_status', 0) == 1 else "-",
+            format_money(record.get('gas_paid')) if record.get('gas_paid_status', 0) == 1 else "-",
             get_status_text(record.get('gas_paid_status', 0))
         ))
         
@@ -1495,7 +1517,7 @@ class UtilityTrackerApp(Gtk.Application):
             "Газ (Розподіл)", f"{record.get('gas_dist_volume', 0.0):.2f} м³", f"{record.get('gas_dist_tariff', 0.0):.4f}",
             f"{record.get('gas_dist_calculated', 0.0):.2f} грн",
             f"{record.get('gas_dist_billed'):.2f} грн" if record.get('gas_dist_billed') is not None else "-",
-            f"{record.get('gas_dist_paid', 0.0):.2f} грн" if record.get('gas_dist_paid_status', 0) == 1 else "-",
+            format_money(record.get('gas_dist_paid')) if record.get('gas_dist_paid_status', 0) == 1 else "-",
             get_status_text(record.get('gas_dist_paid_status', 0))
         ))
         
@@ -1508,7 +1530,7 @@ class UtilityTrackerApp(Gtk.Application):
             "Водоканал", w_vol_str, w_tariff_str,
             f"{record.get('water_calculated', 0.0):.2f} грн",
             f"{record.get('water_billed'):.2f} грн" if record.get('water_billed') is not None else "-",
-            f"{record.get('water_paid', 0.0):.2f} грн" if record.get('water_paid_status', 0) == 1 else "-",
+            format_money(record.get('water_paid')) if record.get('water_paid_status', 0) == 1 else "-",
             get_status_text(record.get('water_paid_status', 0))
         ))
         
@@ -1517,7 +1539,7 @@ class UtilityTrackerApp(Gtk.Application):
             "Вивіз сміття", "Фіксований тариф", f"{record.get('garbage_tariff', 0.0):.2f}",
             f"{record.get('garbage_calculated', 0.0):.2f} грн",
             f"{record.get('garbage_billed'):.2f} грн" if record.get('garbage_billed') is not None else "-",
-            f"{record.get('garbage_paid', 0.0):.2f} грн" if record.get('garbage_paid_status', 0) == 1 else "-",
+            format_money(record.get('garbage_paid')) if record.get('garbage_paid_status', 0) == 1 else "-",
             get_status_text(record.get('garbage_paid_status', 0))
         ))
         
@@ -1567,7 +1589,7 @@ class UtilityTrackerApp(Gtk.Application):
         tab_elec.set_margin_top(15)
         tab_elec.set_margin_bottom(10)
         
-        lbl_e_title = Gtk.Label(label="Деталі розрахунку за електроенергію (День/Ніч)")
+        lbl_e_title = Gtk.Label(label="Деталі розрахунку за електроенергію (Ніч/День)")
         lbl_e_title.add_css_class("details-tab-title")
         lbl_e_title.set_halign(Gtk.Align.START)
         tab_elec.append(lbl_e_title)
@@ -1580,30 +1602,34 @@ class UtilityTrackerApp(Gtk.Application):
         
         # Populate Elec Table
         grid_elec.attach(make_cell("Параметр", is_header=True), 0, 0, 1, 1)
-        grid_elec.attach(make_cell("День", is_header=True), 1, 0, 1, 1)
-        grid_elec.attach(make_cell("Ніч", is_header=True), 2, 0, 1, 1)
+        grid_elec.attach(make_cell("Ніч", is_header=True), 1, 0, 1, 1)
+        grid_elec.attach(make_cell("День", is_header=True), 2, 0, 1, 1)
         
         grid_elec.attach(make_cell("Поточний показник"), 0, 1, 1, 1)
-        grid_elec.attach(make_cell(f"{e_curr_d or 0:.0f} кВт"), 1, 1, 1, 1)
-        grid_elec.attach(make_cell(f"{e_curr_n or 0:.0f} кВт"), 2, 1, 1, 1)
+        grid_elec.attach(make_cell(f"{e_curr_n or 0:.0f} кВт"), 1, 1, 1, 1)
+        grid_elec.attach(make_cell(f"{e_curr_d or 0:.0f} кВт"), 2, 1, 1, 1)
         
         grid_elec.attach(make_cell("Попередній показник"), 0, 2, 1, 1)
-        grid_elec.attach(make_cell(f"{e_prev_d or 0:.0f} кВт"), 1, 2, 1, 1)
-        grid_elec.attach(make_cell(f"{e_prev_n or 0:.0f} кВт"), 2, 2, 1, 1)
+        grid_elec.attach(make_cell(f"{e_prev_n or 0:.0f} кВт"), 1, 2, 1, 1)
+        grid_elec.attach(make_cell(f"{e_prev_d or 0:.0f} кВт"), 2, 2, 1, 1)
         
         e_diff_d = (e_curr_d - e_prev_d) if (e_curr_d is not None and e_prev_d is not None) else 0.0
         e_diff_n = (e_curr_n - e_prev_n) if (e_curr_n is not None and e_prev_n is not None) else 0.0
+        e_diff_total = e_diff_n + e_diff_d
         grid_elec.attach(make_cell("Споживання (Різниця)"), 0, 3, 1, 1)
-        grid_elec.attach(make_cell(f"{e_diff_d:.0f} кВт", is_bold=True), 1, 3, 1, 1)
-        grid_elec.attach(make_cell(f"{e_diff_n:.0f} кВт", is_bold=True), 2, 3, 1, 1)
+        grid_elec.attach(make_cell(f"{e_diff_n:.0f} кВт", is_bold=True), 1, 3, 1, 1)
+        grid_elec.attach(make_cell(f"{e_diff_d:.0f} кВт", is_bold=True), 2, 3, 1, 1)
+
+        grid_elec.attach(make_cell("Всього спожито", is_bold=True), 0, 4, 1, 1)
+        grid_elec.attach(make_cell(f"{e_diff_total:.0f} кВт год", is_bold=True), 1, 4, 2, 1)
         
-        grid_elec.attach(make_cell("Тариф"), 0, 4, 1, 1)
-        grid_elec.attach(make_cell(f"{record.get('elec_day_tariff', 0.0):.2f} грн/кВт"), 1, 4, 1, 1)
-        grid_elec.attach(make_cell(f"{record.get('elec_night_tariff', 0.0):.2f} грн/кВт"), 2, 4, 1, 1)
+        grid_elec.attach(make_cell("Тариф"), 0, 5, 1, 1)
+        grid_elec.attach(make_cell(f"{record.get('elec_night_tariff', 0.0):.2f} грн/кВт"), 1, 5, 1, 1)
+        grid_elec.attach(make_cell(f"{record.get('elec_day_tariff', 0.0):.2f} грн/кВт"), 2, 5, 1, 1)
         
-        grid_elec.attach(make_cell("Сума за фазою"), 0, 5, 1, 1)
-        grid_elec.attach(make_cell(f"{e_diff_d * record.get('elec_day_tariff', 0.0):.2f} грн"), 1, 5, 1, 1)
-        grid_elec.attach(make_cell(f"{e_diff_n * record.get('elec_night_tariff', 0.0):.2f} грн"), 2, 5, 1, 1)
+        grid_elec.attach(make_cell("Сума за фазою"), 0, 6, 1, 1)
+        grid_elec.attach(make_cell(f"{e_diff_n * record.get('elec_night_tariff', 0.0):.2f} грн"), 1, 6, 1, 1)
+        grid_elec.attach(make_cell(f"{e_diff_d * record.get('elec_day_tariff', 0.0):.2f} грн"), 2, 6, 1, 1)
         
         # Display mathematical formula card below grid
         formula_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -1614,7 +1640,7 @@ class UtilityTrackerApp(Gtk.Application):
         lbl_f_title.set_halign(Gtk.Align.START)
         formula_box.append(lbl_f_title)
         
-        formula_text = f"({e_diff_d:.0f} * {record.get('elec_day_tariff', 0.0):.2f}) + ({e_diff_n:.0f} * {record.get('elec_night_tariff', 0.0):.2f}) = {record.get('elec_calculated', 0.0):.2f} грн"
+        formula_text = f"({e_diff_n:.0f} * {record.get('elec_night_tariff', 0.0):.2f}) + ({e_diff_d:.0f} * {record.get('elec_day_tariff', 0.0):.2f}) = {record.get('elec_calculated', 0.0):.2f} грн"
         lbl_f_val = Gtk.Label(label=formula_text)
         lbl_f_val.add_css_class("details-formula")
         lbl_f_val.set_halign(Gtk.Align.START)
@@ -2070,8 +2096,8 @@ class UtilityTrackerApp(Gtk.Application):
             ws_elec.append([])
             
             e_headers = [
-                "Період", "Поточний День", "Поточний Ніч", "Попередній День", "Попередній Ніч",
-                "Спожито День (кВт)", "Спожито Ніч (кВт)", "Тариф День", "Тариф Ніч",
+                "Період", "Поточний Ніч", "Поточний День", "Попередній Ніч", "Попередній День",
+                "Спожито Ніч (кВт)", "Спожито День (кВт)", "Тариф Ніч", "Тариф День",
                 "Розраховано", "Нараховано", "Сплачено", "Статус", "Дата оплати"
             ]
             ws_elec.append(e_headers)
@@ -2097,8 +2123,8 @@ class UtilityTrackerApp(Gtk.Application):
                 diff_n = (curr_n - prev_n) if (curr_n is not None and prev_n is not None) else 0.0
                 
                 row_data = [
-                    period, curr_d, curr_n, prev_d, prev_n, diff_d, diff_n,
-                    r.get('elec_day_tariff', 0.0), r.get('elec_night_tariff', 0.0),
+                    period, curr_n, curr_d, prev_n, prev_d, diff_n, diff_d,
+                    r.get('elec_night_tariff', 0.0), r.get('elec_day_tariff', 0.0),
                     r.get('elec_calculated', 0.0), r.get('elec_billed'),
                     r.get('elec_paid', 0.0) if r.get('elec_paid_status', 0) == 1 else 0.0,
                     get_status_text(r.get('elec_paid_status', 0)),
@@ -2430,10 +2456,10 @@ class UtilityTrackerApp(Gtk.Application):
 
         # 1. Electricity Card
         card_e, grid_e = create_card("Електрика")
-        ent_e_day = add_field(grid_e, 0, "День Показник (кВт):", record.get('elec_day_reading'))
-        ent_e_night = add_field(grid_e, 1, "Ніч Показник (кВт):", record.get('elec_night_reading'))
-        ent_e_day_t = add_field(grid_e, 2, "День Тариф (грн):", record.get('elec_day_tariff'))
-        ent_e_night_t = add_field(grid_e, 3, "Ніч Тариф (грн):", record.get('elec_night_tariff'))
+        ent_e_night = add_field(grid_e, 0, "Ніч Показник (кВт):", record.get('elec_night_reading'))
+        ent_e_day = add_field(grid_e, 1, "День Показник (кВт):", record.get('elec_day_reading'))
+        ent_e_night_t = add_field(grid_e, 2, "Ніч Тариф (грн):", record.get('elec_night_tariff'))
+        ent_e_day_t = add_field(grid_e, 3, "День Тариф (грн):", record.get('elec_day_tariff'))
         ent_e_billed = add_field(grid_e, 4, "Нараховано (грн):", record.get('elec_billed'))
         ent_e_paid = add_field(grid_e, 5, "Сплачено (грн):", record.get('elec_paid'))
         combo_e_status = add_status_combo(grid_e, 6, record.get('elec_paid_status', 0))

@@ -163,7 +163,11 @@ class UtilityService:
         for k, v in existing.items():
             if k not in reading_data:
                 reading_data[k] = v
-                
+
+        for prefix in ("elec", "gas", "gas_dist", "water", "garbage"):
+            reading_data[f"{prefix}_paid"] = reading_data.get(f"{prefix}_paid") or 0.0
+            reading_data[f"{prefix}_paid_status"] = reading_data.get(f"{prefix}_paid_status") or 0
+
         # Perform calculations
         calculated_data = UtilityCalculator.calculate_all(period, reading_data)
         
@@ -263,7 +267,7 @@ class UtilityService:
         """
         Generates reminders:
         1. Meter readings missing for the previous month (starting from 1st of current month).
-        2. Payment deadline (before 20th of the month) if unpaid readings exist.
+        2. Payment deadline (starting from 15th of the month) if unpaid readings exist.
         """
         now = datetime.now()
         day_of_month = now.day
@@ -303,8 +307,7 @@ class UtilityService:
         # 2. Check for unpaid bills (deadline 20th)
         unpaid = db.get_unpaid_readings()
         if unpaid:
-            # If date is between 1 and 20
-            if day_of_month <= 20:
+            if day_of_month >= 15:
                 reminders.append({
                     'type': 'payment_due',
                     'title': 'Наближається термін оплати (до 20 числа)!',
@@ -326,11 +329,11 @@ class UtilityService:
         
         # Elec
         if curr.get('elec_day_reading') is not None and curr.get('elec_night_reading') is not None:
-            lines.append(f"⚡ Електрика: День {curr['elec_day_reading']} | Ніч {curr['elec_night_reading']}")
+            lines.append(f"⚡ Електрика: Ніч {curr['elec_night_reading']} | День {curr['elec_day_reading']}")
             if prev and prev.get('elec_day_reading') is not None:
                 diff_d = curr['elec_day_reading'] - prev['elec_day_reading']
                 diff_n = curr['elec_night_reading'] - prev['elec_night_reading']
-                lines.append(f"   (спожито: день {diff_d:.1f} кВт, ніч {diff_n:.1f} кВт)")
+                lines.append(f"   (спожито: ніч {diff_n:.1f} кВт, день {diff_d:.1f} кВт)")
                 
         # Gas
         if curr.get('gas_reading') is not None:

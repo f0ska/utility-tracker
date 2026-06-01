@@ -27,6 +27,8 @@ READINGS_COLUMNS = frozenset({
     'garbage_paid', 'garbage_paid_status', 'garbage_paid_date',
 })
 
+PAYMENT_PREFIXES = ("elec", "gas", "gas_dist", "water", "garbage")
+
 
 @contextmanager
 def get_connection():
@@ -159,6 +161,10 @@ def init_db():
                 default_services
             )
 
+        for prefix in PAYMENT_PREFIXES:
+            cursor.execute(f"UPDATE readings SET {prefix}_paid = 0.0 WHERE {prefix}_paid IS NULL")
+            cursor.execute(f"UPDATE readings SET {prefix}_paid_status = 0 WHERE {prefix}_paid_status IS NULL")
+
         conn.commit()
 
 
@@ -245,6 +251,14 @@ def save_reading(reading_data):
     """
     if not reading_data.get('period'):
         raise ValueError("reading_data must include a non-empty period")
+
+    for prefix in PAYMENT_PREFIXES:
+        paid_field = f"{prefix}_paid"
+        status_field = f"{prefix}_paid_status"
+        if reading_data.get(paid_field) is None:
+            reading_data[paid_field] = 0.0
+        if reading_data.get(status_field) is None:
+            reading_data[status_field] = 0
 
     with get_connection() as conn:
         cursor = conn.cursor()

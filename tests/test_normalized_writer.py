@@ -116,6 +116,24 @@ class NormalizedWriterTests(unittest.TestCase):
             [(row["effective_from"], row["value"]) for row in transitions],
         )
 
+    def test_readings_only_update_does_not_write_tariff_or_financial_columns(self):
+        db.save_reading({
+            "period": "2026-06", "gas_reading": 100,
+            "gas_tariff": 7.95, "gas_calculated": 10,
+            "gas_billed": 11, "gas_paid": 11, "gas_paid_status": 1,
+        })
+
+        db.save_reading({
+            "period": "2026-06", "gas_reading": 101,
+            "gas_calculated": 7.95,
+        }, snapshot_lines=True)
+
+        record = db.get_reading("2026-06")
+        self.assertEqual(7.95, record["gas_tariff"])
+        self.assertEqual(11.0, record["gas_billed"])
+        self.assertEqual(11.0, record["gas_paid"])
+        self.assertEqual(1, record["gas_paid_status"])
+
     def test_legacy_period_writes_and_deletes_preserve_custom_tariffs(self):
         catalog = SQLiteUtilityCatalog()
         heating = UtilityDefinition(

@@ -2275,6 +2275,15 @@ class UtilityTrackerApp(Gtk.Application):
         lbl_w_desc.set_halign(Gtk.Align.START)
         lbl_w_desc.set_wrap(True)
         banner.append(lbl_w_desc)
+        lbl_tariff_note = Gtk.Label(
+            label=(
+                "Тарифи та фінансові поля тут доступні лише для перегляду. "
+                "Тарифи змінюються на сторінці «Тарифи», оплати — у платіжці."
+            )
+        )
+        lbl_tariff_note.set_halign(Gtk.Align.START)
+        lbl_tariff_note.set_wrap(True)
+        banner.append(lbl_tariff_note)
         self.edit_hist_box.append(banner)
         
         # Grid of Cards
@@ -2336,8 +2345,8 @@ class UtilityTrackerApp(Gtk.Application):
         card_e, grid_e = create_card("Електрика")
         ent_e_night = add_field(grid_e, 0, "Ніч Показник (кВт):", record.get('elec_night_reading'))
         ent_e_day = add_field(grid_e, 1, "День Показник (кВт):", record.get('elec_day_reading'))
-        ent_e_night_t = add_field(grid_e, 2, "Ніч Тариф (грн):", record.get('elec_night_tariff'))
-        ent_e_day_t = add_field(grid_e, 3, "День Тариф (грн):", record.get('elec_day_tariff'))
+        ent_e_night_t = add_field(grid_e, 2, "Ніч Тариф (грн):", record.get('elec_night_tariff'), False)
+        ent_e_day_t = add_field(grid_e, 3, "День Тариф (грн):", record.get('elec_day_tariff'), False)
         ent_e_billed = add_field(grid_e, 4, "Нараховано (грн):", e_charge.billed if e_charge else None, False)
         ent_e_paid = add_field(grid_e, 5, "Сплачено (грн):", e_charge.paid if e_charge else 0, False)
         combo_e_status = add_status_combo(grid_e, 6, int(e_charge.payment_status) if e_charge else 0)
@@ -2346,7 +2355,7 @@ class UtilityTrackerApp(Gtk.Application):
         # 2. Gas Consumption Card
         card_g, grid_g = create_card("Газ (Споживання)")
         ent_g = add_field(grid_g, 0, "Показник лічильника (м³):", record.get('gas_reading'))
-        ent_g_t = add_field(grid_g, 1, "Тариф (грн):", record.get('gas_tariff'))
+        ent_g_t = add_field(grid_g, 1, "Тариф (грн):", record.get('gas_tariff'), False)
         ent_g_billed = add_field(grid_g, 2, "Нараховано (грн):", g_charge.billed if g_charge else None, False)
         ent_g_paid = add_field(grid_g, 3, "Сплачено (грн):", g_charge.paid if g_charge else 0, False)
         combo_g_status = add_status_combo(grid_g, 4, int(g_charge.payment_status) if g_charge else 0)
@@ -2355,7 +2364,7 @@ class UtilityTrackerApp(Gtk.Application):
         # 3. Gas Distribution Card
         card_gd, grid_gd = create_card("Газ (Розподіл)")
         ent_gd_v = add_field(grid_gd, 0, "Обсяг розподілу (м³):", record.get('gas_dist_volume'))
-        ent_gd_t = add_field(grid_gd, 1, "Тариф розподілу (грн):", record.get('gas_dist_tariff'))
+        ent_gd_t = add_field(grid_gd, 1, "Тариф розподілу (грн):", record.get('gas_dist_tariff'), False)
         ent_gd_billed = add_field(grid_gd, 2, "Нараховано (грн):", gd_charge.billed if gd_charge else None, False)
         ent_gd_paid = add_field(grid_gd, 3, "Сплачено (грн):", gd_charge.paid if gd_charge else 0, False)
         combo_gd_status = add_status_combo(grid_gd, 4, int(gd_charge.payment_status) if gd_charge else 0)
@@ -2364,9 +2373,9 @@ class UtilityTrackerApp(Gtk.Application):
         # 4. Water Card
         card_w, grid_w = create_card("Водоканал")
         ent_w = add_field(grid_w, 0, "Показник лічильника (м³):", record.get('water_reading'))
-        ent_w_t_s = add_field(grid_w, 1, "Тариф постачання (грн):", record.get('water_supply_tariff'))
-        ent_w_t_d = add_field(grid_w, 2, "Тариф водовідведення (грн):", record.get('water_drainage_tariff'))
-        ent_w_t_sub = add_field(grid_w, 3, "Абонентська плата (грн):", record.get('water_sub_tariff'))
+        ent_w_t_s = add_field(grid_w, 1, "Тариф постачання (грн):", record.get('water_supply_tariff'), False)
+        ent_w_t_d = add_field(grid_w, 2, "Тариф водовідведення (грн):", record.get('water_drainage_tariff'), False)
+        ent_w_t_sub = add_field(grid_w, 3, "Абонентська плата (грн):", record.get('water_sub_tariff'), False)
         ent_w_billed = add_field(grid_w, 4, "Нараховано (грн):", w_charge.billed if w_charge else None, False)
         ent_w_paid = add_field(grid_w, 5, "Сплачено (грн):", w_charge.paid if w_charge else 0, False)
         combo_w_status = add_status_combo(grid_w, 6, int(w_charge.payment_status) if w_charge else 0)
@@ -2374,7 +2383,7 @@ class UtilityTrackerApp(Gtk.Application):
         
         # 5. Garbage Card
         card_m, grid_m = create_card("Вивіз сміття")
-        ent_m_t = add_field(grid_m, 0, "Фіксований тариф (грн):", record.get('garbage_tariff'))
+        ent_m_t = add_field(grid_m, 0, "Фіксований тариф (грн):", record.get('garbage_tariff'), False)
         ent_m_billed = add_field(grid_m, 1, "Нараховано (грн):", m_charge.billed if m_charge else None, False)
         ent_m_paid = add_field(grid_m, 2, "Сплачено (грн):", m_charge.paid if m_charge else 0, False)
         combo_m_status = add_status_combo(grid_m, 3, int(m_charge.payment_status) if m_charge else 0)
@@ -2407,91 +2416,44 @@ class UtilityTrackerApp(Gtk.Application):
             try:
                 e_day = get_val(ent_e_day, "Електрика День Показник")
                 e_night = get_val(ent_e_night, "Електрика Ніч Показник")
-                e_day_t = get_val(ent_e_day_t, "Електрика День Тариф")
-                e_night_t = get_val(ent_e_night_t, "Електрика Ніч Тариф")
-                e_billed = get_val(ent_e_billed, "Електрика Нараховано")
-                e_paid = get_val(ent_e_paid, "Електрика Сплачено")
-                e_status = combo_e_status.get_selected()
-                
                 gas_val = get_val(ent_g, "Газ Показник")
-                gas_t = get_val(ent_g_t, "Газ Тариф")
-                gas_billed = get_val(ent_g_billed, "Газ Нараховано")
-                gas_paid = get_val(ent_g_paid, "Газ Сплачено")
-                gas_status = combo_g_status.get_selected()
-                
                 gd_vol = get_val(ent_gd_v, "Газ Розподіл Обсяг")
-                gd_t = get_val(ent_gd_t, "Газ Розподіл Тариф")
-                gd_billed = get_val(ent_gd_billed, "Газ Розподіл Нараховано")
-                gd_paid = get_val(ent_gd_paid, "Газ Розподіл Сплачено")
-                gd_status = combo_gd_status.get_selected()
-                
                 water_val = get_val(ent_w, "Вода Показник")
-                w_t_s = get_val(ent_w_t_s, "Вода Тариф постачання")
-                w_t_d = get_val(ent_w_t_d, "Вода Тариф водовідведення")
-                w_t_sub = get_val(ent_w_t_sub, "Вода Абонплата")
-                w_billed = get_val(ent_w_billed, "Вода Нараховано")
-                w_paid = get_val(ent_w_paid, "Вода Сплачено")
-                w_status = combo_w_status.get_selected()
-                
-                garbage_t = get_val(ent_m_t, "Сміття Тариф")
-                garbage_billed = get_val(ent_m_billed, "Сміття Нараховано")
-                garbage_paid = get_val(ent_m_paid, "Сміття Сплачено")
-                garbage_status = combo_m_status.get_selected()
-                
-                reading_data = {
-                    'period': period,
-                    
+                reading_data = db.get_reading(period)
+                if not reading_data:
+                    raise ValueError(f"Період {period} більше не існує")
+                reading_data.update({
                     'elec_day_reading': e_day,
                     'elec_night_reading': e_night,
-                    'elec_day_tariff': e_day_t,
-                    'elec_night_tariff': e_night_t,
-                    'elec_billed': e_billed,
-                    'elec_paid': e_paid,
-                    'elec_paid_status': e_status,
-                    'elec_paid_date': record.get('elec_paid_date') if e_status == record.get('elec_paid_status') else (datetime.now().strftime("%Y-%m-%d") if e_status == 1 else None),
-                    
                     'gas_reading': gas_val,
-                    'gas_tariff': gas_t,
-                    'gas_billed': gas_billed,
-                    'gas_paid': gas_paid,
-                    'gas_paid_status': gas_status,
-                    'gas_paid_date': record.get('gas_paid_date') if gas_status == record.get('gas_paid_status') else (datetime.now().strftime("%Y-%m-%d") if gas_status == 1 else None),
-                    
                     'gas_dist_volume': gd_vol,
-                    'gas_dist_tariff': gd_t,
-                    'gas_dist_billed': gd_billed,
-                    'gas_dist_paid': gd_paid,
-                    'gas_dist_paid_status': gd_status,
-                    'gas_dist_paid_date': record.get('gas_dist_paid_date') if gd_status == record.get('gas_dist_paid_status') else (datetime.now().strftime("%Y-%m-%d") if gd_status == 1 else None),
-                    
                     'water_reading': water_val,
-                    'water_supply_tariff': w_t_s,
-                    'water_drainage_tariff': w_t_d,
-                    'water_sub_tariff': w_t_sub,
-                    'water_billed': w_billed,
-                    'water_paid': w_paid,
-                    'water_paid_status': w_status,
-                    'water_paid_date': record.get('water_paid_date') if w_status == record.get('water_paid_status') else (datetime.now().strftime("%Y-%m-%d") if w_status == 1 else None),
-                    
-                    'garbage_tariff': garbage_t,
-                    'garbage_billed': garbage_billed,
-                    'garbage_paid': garbage_paid,
-                    'garbage_paid_status': garbage_status,
-                    'garbage_paid_date': record.get('garbage_paid_date') if garbage_status == record.get('garbage_paid_status') else (datetime.now().strftime("%Y-%m-%d") if garbage_status == 1 else None)
-                }
+                })
                 
                 # Perform recalculations
                 previous = db.get_previous_reading(period)
                 reading_data = UtilityCalculator.calculate_all(reading_data, previous)
-                
+
+                archive_update_fields = (
+                    "period",
+                    "elec_day_reading", "elec_night_reading", "elec_calculated",
+                    "gas_reading", "gas_calculated",
+                    "gas_dist_volume", "gas_dist_calculated",
+                    "water_reading", "water_calculated",
+                    "garbage_calculated",
+                )
+                readings_update = {
+                    field: reading_data.get(field) for field in archive_update_fields
+                }
+
                 # Save and refresh
-                db.save_reading(reading_data, snapshot_lines=True)
+                db.save_reading(readings_update, snapshot_lines=True)
                 self.refresh_dashboard()
                 self.refresh_history()
                 
                 self.show_info_dialog("Успішно", f"Зміни для періоду {period} збережено та перераховано!")
                 self.switch_tab("history")
-            except ValueError as e:
+            except (ValueError, ArithmeticError, TypeError) as e:
                 self.show_error_dialog("Помилка вводу", str(e))
                 
         btn_save.connect("clicked", do_save)

@@ -293,9 +293,9 @@ def _save_reading(conn, reading_data, snapshot_lines=False):
     for prefix in PAYMENT_PREFIXES:
         paid_field = f"{prefix}_paid"
         status_field = f"{prefix}_paid_status"
-        if reading_data.get(paid_field) is None:
+        if paid_field in reading_data and reading_data[paid_field] is None:
             reading_data[paid_field] = 0.0
-        if reading_data.get(status_field) is None:
+        if status_field in reading_data and reading_data[status_field] is None:
             reading_data[status_field] = 0
 
     cursor = conn.cursor()

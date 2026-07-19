@@ -50,7 +50,6 @@ def init_db():
     """Initializes the database schema and seeds initial tariffs if empty."""
     with get_connection() as conn:
         cursor = conn.cursor()
-
         # Create readings table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS readings (
@@ -174,6 +173,21 @@ def init_db():
         migrate_normalized_schema(conn)
 
 
+def _reject_dependent_reading_change(conn, reading_data, existing_record):
+    meter_fields = (
+        "elec_day_reading", "elec_night_reading", "gas_reading", "water_reading",
+    )
+    changed = any(
+        field in reading_data
+        and reading_data[field] != (existing_record[field] if existing_record else None)
+        for field in meter_fields
+    )
+    if changed and conn.execute(
+        "SELECT 1 FROM readings WHERE period > ? LIMIT 1",
+        (reading_data["period"],),
+    ).fetchone():
+        raise ValueError("Cannot change meter readings with later history")
+
 # Tariffs CRUD
 def get_all_tariffs():
     """Fetches all current tariffs as a dictionary."""
@@ -247,15 +261,33 @@ def get_previous_reading(period):
     return dict(row) if row else None
 
 
-def save_reading(reading_data):
-    """Saves (inserts or updates) a reading record.
+def save_reading(reading_data, snapshot_lines=False):
+    """Save one legacy record and its normalized projection atomically."""
+    with get_connection() as conn:
+        _save_reading(conn, reading_data, snapshot_lines=snapshot_lines)
+        conn.commit()
 
-    Only columns present in READINGS_COLUMNS are written to the database.
-    Unknown keys in reading_data are silently ignored, preventing SQL errors
-    from unexpected dict contents. Existing rows are updated by period without
-    replacing the row, so the original id and created_at are preserved.
-    """
-    if not reading_data.get('period'):
+
+def save_readings_with_tariff(service_name, value, records):
+    """Atomically update one tariff and all recalculated legacy periods."""
+    with get_connection() as conn:
+        try:
+            conn.execute(
+                """UPDATE tariffs
+                   SET value = ?, updated_at = CURRENT_TIMESTAMP
+                   WHERE service_name = ?""",
+                (value, service_name),
+            )
+            for record in records:
+                _save_reading(conn, record, snapshot_lines=True)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def _save_reading(conn, reading_data, snapshot_lines=False):
+    if not reading_data.get("period"):
         raise ValueError("reading_data must include a non-empty period")
 
     for prefix in PAYMENT_PREFIXES:
@@ -266,45 +298,46 @@ def save_reading(reading_data):
         if reading_data.get(status_field) is None:
             reading_data[status_field] = 0
 
-    with get_connection() as conn:
-        cursor = conn.cursor()
+    cursor = conn.cursor()
+    existing_record = cursor.execute(
+        "SELECT * FROM readings WHERE period = ?", (reading_data["period"],)
+    ).fetchone()
+    if snapshot_lines:
+        _reject_dependent_reading_change(conn, reading_data, existing_record)
 
-        # Filter to only whitelisted, known columns (excluding auto-managed ones)
-        writable_columns = READINGS_COLUMNS - {'id', 'created_at'}
-        fields = [f for f in reading_data.keys() if f in writable_columns]
+    writable_columns = READINGS_COLUMNS - {"id", "created_at"}
+    fields = [field for field in reading_data if field in writable_columns]
+    if "period" not in fields:
+        fields.insert(0, "period")
 
-        if 'period' not in fields:
-            fields.insert(0, 'period')
-
-        placeholders = ", ".join(["?"] * len(fields))
-        update_fields = [f for f in fields if f != 'period']
-
-        if update_fields:
-            assignments = ", ".join(f"{field} = excluded.{field}" for field in update_fields)
-            query = f"""
+    placeholders = ", ".join("?" for _field in fields)
+    update_fields = [field for field in fields if field != "period"]
+    if update_fields:
+        assignments = ", ".join(
+            f"{field} = excluded.{field}" for field in update_fields
+        )
+        query = f"""
             INSERT INTO readings ({", ".join(fields)})
             VALUES ({placeholders})
             ON CONFLICT(period) DO UPDATE SET {assignments}
-            """
-        else:
-            query = f"""
+        """
+    else:
+        query = f"""
             INSERT OR IGNORE INTO readings ({", ".join(fields)})
             VALUES ({placeholders})
-            """
+        """
 
-        cursor.execute(query, [reading_data[f] for f in fields])
-        complete_record = cursor.execute(
-            "SELECT * FROM readings WHERE period = ?", (reading_data["period"],)
-        ).fetchone()
-        sync_legacy_period(conn, complete_record)
-        conn.commit()
+    cursor.execute(query, [reading_data[field] for field in fields])
+    complete_record = cursor.execute(
+        "SELECT * FROM readings WHERE period = ?", (reading_data["period"],)
+    ).fetchone()
+    sync_legacy_period(conn, complete_record, snapshot_lines=snapshot_lines)
 
 
 def delete_reading(period):
-    """Deletes a reading record by period."""
+    """Delete one legacy period and its normalized projection atomically."""
     with get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM readings WHERE period = ?", (period,))
+        conn.execute("DELETE FROM readings WHERE period = ?", (period,))
         delete_normalized_period(conn, period)
         conn.commit()
 

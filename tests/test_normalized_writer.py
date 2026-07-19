@@ -7,6 +7,8 @@ from pathlib import Path
 import db
 from adapters.legacy_periods import legacy_period_utilities
 from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
+from adapters.sqlite_repository import SQLiteUtilityRepository
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
 from core.catalog import (
     ChargeKind,
@@ -14,7 +16,9 @@ from core.catalog import (
     TariffRateDefinition,
     UtilityDefinition,
 )
+from core.period_workflow import UtilityPeriodInput
 from core.services import BillingMode
+from models import UtilityService
 
 
 class NormalizedWriterTests(unittest.TestCase):
@@ -128,6 +132,149 @@ class NormalizedWriterTests(unittest.TestCase):
 
         db.delete_reading("2026-07")
         self.assertEqual(heating, catalog.get("heating"))
+
+    def test_authoritative_legacy_workflow_creates_reconciled_snapshots(self):
+        service = UtilityService(SQLiteUtilityRepository())
+        service.register_readings("2026-05", 100, 50, 20, 30, 70)
+        service.register_readings("2026-06", 110, 55, 23, 34, 70)
+
+        reader = NormalizedPeriodReader()
+        period = reader.get_period_details("2026-06")
+        by_key = {utility.service_key: utility for utility in period.utilities}
+
+        for service_key in ("electricity", "gas", "gas_dist", "water"):
+            utility = by_key[service_key]
+            self.assertEqual(
+                utility.calculated,
+                sum((line.amount for line in utility.lines), Decimal("0")),
+            )
+        self.assertEqual(
+            ["night", "day"],
+            [line.component_key for line in by_key["electricity"].lines],
+        )
+        self.assertEqual(
+            ["supply", "drainage", "subscription"],
+            [line.component_key for line in by_key["water"].lines],
+        )
+
+    def test_payment_only_legacy_resave_preserves_snapshots(self):
+        service = UtilityService(SQLiteUtilityRepository())
+        service.register_readings("2026-05", 100, 50, 20, 30, 70)
+        service.register_readings("2026-06", 110, 55, 23, 34, 70)
+        before = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "electricity"
+        ).lines
+
+        record = db.get_reading("2026-06")
+        record["elec_paid"] = record["elec_calculated"]
+        record["elec_paid_status"] = 1
+        record["elec_paid_date"] = "2026-06-10"
+        db.save_reading(record)
+
+        after = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "electricity"
+        ).lines
+        self.assertEqual(before, after)
+
+    def test_charge_line_failure_rolls_back_authoritative_legacy_save(self):
+        with db.get_connection() as conn:
+            conn.execute("""
+                CREATE TRIGGER reject_charge_line BEFORE INSERT ON charge_lines
+                BEGIN SELECT RAISE(ABORT, 'charge line write failed'); END
+            """)
+            conn.commit()
+
+        service = UtilityService(SQLiteUtilityRepository())
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "charge line write failed"):
+            service.register_readings("2026-06", 110, 55, 23, 34, 70)
+
+        self.assertIsNone(db.get_reading("2026-06"))
+        self.assertIsNone(NormalizedPeriodReader().get_period_details("2026-06"))
+
+    def test_tariff_recalculation_replaces_legacy_snapshot_rates(self):
+        service = UtilityService(SQLiteUtilityRepository())
+        service.register_readings("2026-05", 100, 50, 20, 30, 70)
+        service.register_readings("2026-06", 110, 55, 23, 34, 70)
+
+        service.update_single_tariff_and_recalculate(
+            "electricity_day", 5.0, recalculate_unpaid=True
+        )
+
+        details = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "electricity"
+        )
+        by_key = {line.component_key: line for line in details.lines}
+        self.assertEqual(Decimal("5.0"), by_key["day"].rate)
+        self.assertEqual(Decimal("50.00"), by_key["day"].amount)
+        self.assertEqual(details.calculated, sum(
+            (line.amount for line in details.lines), Decimal("0")
+        ))
+
+    def test_tariff_and_multi_period_recalculation_roll_back_together(self):
+        service = UtilityService(SQLiteUtilityRepository())
+        service.register_readings("2026-05", 100, 50, 20, 30, 70)
+        service.register_readings("2026-06", 110, 55, 23, 34, 70)
+        reader = NormalizedPeriodReader()
+        before_may = reader.get_utility_details("2026-05", "electricity")
+        before_june = reader.get_utility_details("2026-06", "electricity")
+        with db.get_connection() as conn:
+            conn.execute("""
+                CREATE TRIGGER reject_second_period_line
+                BEFORE INSERT ON charge_lines
+                WHEN NEW.period = '2026-06'
+                BEGIN SELECT RAISE(ABORT, 'second period failed'); END
+            """)
+            conn.commit()
+
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "second period failed"):
+            service.update_single_tariff_and_recalculate(
+                "electricity_day", 5.0, recalculate_unpaid=True
+            )
+
+        self.assertEqual(4.32, db.get_all_tariffs()["electricity_day"])
+        self.assertEqual(
+            before_may,
+            reader.get_utility_details("2026-05", "electricity"),
+        )
+        self.assertEqual(
+            before_june,
+            reader.get_utility_details("2026-06", "electricity"),
+        )
+
+    def test_authoritative_legacy_save_preserves_custom_charge_lines(self):
+        catalog = SQLiteUtilityCatalog()
+        catalog.save(UtilityDefinition(
+            key="hoa", title="ОСББ", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Місячна плата", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-01", Decimal("500")),),
+            ),),
+        ))
+        SQLiteNormalizedPeriodWorkflow().save(
+            "2026-06", (UtilityPeriodInput("hoa"),)
+        )
+        before = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "hoa"
+        ).lines
+
+        UtilityService(SQLiteUtilityRepository()).register_readings(
+            "2026-06", 110, 55, 23, 34, 70
+        )
+
+        after = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "hoa"
+        ).lines
+        self.assertEqual(before, after)
+
+    def test_authoritative_legacy_edit_rejects_stale_later_calculation(self):
+        service = UtilityService(SQLiteUtilityRepository())
+        service.register_readings("2026-05", 100, 50, 20, 30, 70)
+        service.register_readings("2026-06", 110, 55, 23, 34, 70)
+
+        with self.assertRaisesRegex(ValueError, "later history"):
+            service.register_readings("2026-05", 101, 50, 20, 30, 70)
+
+        self.assertEqual(100.0, db.get_reading("2026-05")["elec_day_reading"])
 
 
 if __name__ == "__main__":

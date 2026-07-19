@@ -213,15 +213,15 @@ class UtilityService:
         if service_name not in tariff_mappings:
             return
 
-        self.repository.update_tariff(service_name, value)
-
         if not recalculate_unpaid:
+            self.repository.update_tariff(service_name, value)
             return
 
         tariff_field, status_field = tariff_mappings[service_name]
         
         # 2. Get all unpaid readings
         unpaid = self.repository.get_unpaid_periods()
+        recalculated = []
         for record in unpaid:
             # Check if this specific utility is unpaid (status = 0)
             if record.get(status_field) == 0:
@@ -229,7 +229,8 @@ class UtilityService:
                 # Recalculate
                 previous = self.repository.get_previous_period(record['period'])
                 recalc_record = UtilityCalculator.calculate_all(record, previous)
-                self.repository.save_period(recalc_record)
+                recalculated.append(recalc_record)
+        self.repository.save_tariff_and_periods(service_name, value, recalculated)
 
     def mark_as_paid(self, period, service, choice, custom_amount=None):
         """

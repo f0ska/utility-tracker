@@ -2451,7 +2451,7 @@ class UtilityTrackerApp(Gtk.Application):
                 reading_data = UtilityCalculator.calculate_all(reading_data, previous)
                 
                 # Save and refresh
-                db.save_reading(reading_data)
+                db.save_reading(reading_data, snapshot_lines=True)
                 self.refresh_dashboard()
                 self.refresh_history()
                 

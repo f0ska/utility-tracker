@@ -1,4 +1,13 @@
 from datetime import datetime
+from decimal import Decimal
+
+from core.billing import (
+    BillingPlan,
+    FixedCharge,
+    MeteredCharge,
+    UsageCharge,
+    calculate_bill,
+)
 
 from db_migrations import (
     CHANNELS,
@@ -10,7 +19,7 @@ from db_migrations import (
 )
 
 
-def sync_legacy_period(conn, record):
+def sync_legacy_period(conn, record, snapshot_lines=False):
     """Atomically derive normalized rows from one complete legacy period."""
     if not _schema_available(conn):
         return
@@ -68,6 +77,8 @@ def sync_legacy_period(conn, record):
         ))
 
     rebuild_tariff_history(conn)
+    if snapshot_lines:
+        rebuild_legacy_charge_lines(conn, record)
 
 
 def delete_normalized_period(conn, period):
@@ -114,6 +125,110 @@ def rebuild_tariff_history(conn):
                     "INSERT INTO tariff_rates(component_id, effective_from, value) VALUES (?, ?, ?)",
                     (component_id, datetime.now().strftime("%Y-%m"), decimal_text(current[0])),
                 )
+
+
+def rebuild_legacy_charge_lines(conn, record):
+    """Snapshot authoritative legacy calculations inside their write transaction."""
+    period = record["period"]
+    previous = conn.execute(
+        "SELECT * FROM readings WHERE period < ? ORDER BY period DESC LIMIT 1",
+        (period,),
+    ).fetchone()
+    calculations = _legacy_calculations(record, previous)
+    components = {
+        (row["service_key"], row["key"]): row
+        for row in conn.execute("""
+            SELECT service_key, key, title, charge_kind, unit
+            FROM tariff_components
+        """)
+    }
+    legacy_services = tuple(CHARGE_PREFIXES)
+    placeholders = ", ".join("?" for _service in legacy_services)
+    conn.execute(
+        f"DELETE FROM charge_lines WHERE period = ? "
+        f"AND service_key IN ({placeholders})",
+        (period, *legacy_services),
+    )
+
+    for service_key, calculation in calculations.items():
+        expected = record[f"{CHARGE_PREFIXES[service_key]}_calculated"]
+        if expected is None or Decimal(str(expected)) != calculation.total:
+            raise RuntimeError(
+                f"Legacy charge lines do not reconcile: {period}/{service_key}"
+            )
+        for index, line in enumerate(calculation.lines):
+            component = components[(service_key, line.name)]
+            conn.execute("""
+                INSERT INTO charge_lines
+                    (period, service_key, line_index, component_key, title,
+                     charge_kind, unit, quantity, rate, amount)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                period, service_key, index, component["key"], component["title"],
+                component["charge_kind"], component["unit"],
+                decimal_text(line.consumption), decimal_text(line.rate),
+                decimal_text(line.amount),
+            ))
+
+
+def _legacy_calculations(record, previous):
+    previous = previous or {}
+    calculations = {}
+
+    day = record["elec_day_reading"]
+    night = record["elec_night_reading"]
+    if day is not None and night is not None:
+        calculations["electricity"] = calculate_bill(BillingPlan.from_lines(
+            metered=(
+                MeteredCharge(
+                    "night", night,
+                    previous["elec_night_reading"] if previous and previous["elec_night_reading"] is not None else night,
+                    record["elec_night_tariff"],
+                ),
+                MeteredCharge(
+                    "day", day,
+                    previous["elec_day_reading"] if previous and previous["elec_day_reading"] is not None else day,
+                    record["elec_day_tariff"],
+                ),
+            ),
+        ))
+
+    gas = record["gas_reading"]
+    previous_gas = previous["gas_reading"] if previous else None
+    if gas is not None and previous_gas is not None:
+        calculations["gas"] = calculate_bill(BillingPlan.from_lines(
+            metered=(MeteredCharge(
+                "usage", gas, previous_gas, record["gas_tariff"]
+            ),),
+        ))
+
+    volume = record["gas_dist_volume"]
+    if volume is not None and record["gas_dist_tariff"] is not None:
+        calculations["gas_dist"] = calculate_bill(BillingPlan.from_lines(
+            usage=(UsageCharge(
+                "distribution", volume, record["gas_dist_tariff"]
+            ),),
+        ))
+
+    water = record["water_reading"]
+    previous_water = previous["water_reading"] if previous else None
+    if water is not None and previous_water is not None:
+        calculations["water"] = calculate_bill(BillingPlan.from_lines(
+            metered=(
+                MeteredCharge(
+                    "supply", water, previous_water,
+                    record["water_supply_tariff"],
+                ),
+                MeteredCharge(
+                    "drainage", water, previous_water,
+                    record["water_drainage_tariff"],
+                ),
+            ),
+            fixed=(FixedCharge(
+                "subscription", record["water_sub_tariff"]
+            ),),
+        ))
+    return calculations
 
 
 def _ids(conn, table):

@@ -61,6 +61,7 @@ class BillingPlan:
 class ChargeResult:
     name: str
     amount: Decimal
+    rate: Decimal
     consumption: Decimal | None = None
 
 
@@ -91,18 +92,18 @@ def calculate_bill(plan: BillingPlan) -> BillCalculation:
         amount = (consumption * _decimal(charge.rate)).quantize(
             MONEY_QUANTUM, rounding=ROUND_HALF_UP
         )
-        results.append(ChargeResult(charge.name, amount, consumption))
+        results.append(ChargeResult(charge.name, amount, _decimal(charge.rate), consumption))
 
     for charge in plan.usage:
         quantity = _decimal(charge.quantity)
         amount = (quantity * _decimal(charge.rate)).quantize(
             MONEY_QUANTUM, rounding=ROUND_HALF_UP
         )
-        results.append(ChargeResult(charge.name, amount, quantity))
+        results.append(ChargeResult(charge.name, amount, _decimal(charge.rate), quantity))
 
     for charge in plan.fixed:
         amount = _decimal(charge.amount).quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP)
-        results.append(ChargeResult(charge.name, amount))
+        results.append(ChargeResult(charge.name, amount, _decimal(charge.amount)))
 
     total = sum((line.amount for line in results), Decimal("0"))
     return BillCalculation(

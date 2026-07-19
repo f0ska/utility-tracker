@@ -35,6 +35,17 @@ class UtilityPeriodInput:
 
 
 @dataclass(frozen=True)
+class ChargeLineSnapshot:
+    component_key: str
+    title: str
+    kind: ChargeKind
+    unit: str
+    quantity: Decimal | None
+    rate: Decimal
+    amount: Decimal
+
+
+@dataclass(frozen=True)
 class PaymentUpdate:
     service_key: str
     amount: Decimal

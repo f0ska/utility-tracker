@@ -1,8 +1,10 @@
 from decimal import Decimal
 
 import db
-from adapters.sqlite_catalog import load_utility_definition
+from adapters.sqlite_catalog import LEGACY_SERVICE_KEYS, load_utility_definition
+from core.catalog import ChargeKind
 from core.period_workflow import (
+    ChargeLineSnapshot,
     PeriodCalculationError,
     NamedValue,
     PaymentUpdate,
@@ -66,6 +68,11 @@ class SQLiteNormalizedPeriodWorkflow:
 
     def _save_utility(self, conn, period, period_input):
         _validate_update_values(period_input)
+        if period_input.service_key in LEGACY_SERVICE_KEYS:
+            raise PeriodCalculationError(
+                f"Legacy-owned utility cannot use normalized writes yet: "
+                f"{period_input.service_key}"
+            )
         definition = load_utility_definition(conn, period_input.service_key)
         if not definition or not definition.active:
             raise PeriodCalculationError(
@@ -115,7 +122,48 @@ class SQLiteNormalizedPeriodWorkflow:
             decimal_text(calculation.total) if calculation else None,
             decimal_text(billed), int(period_input.billed is not None),
         ))
+        self._write_charge_lines(conn, period, definition, calculation)
         return calculation
+
+    @staticmethod
+    def _write_charge_lines(conn, period, definition, calculation):
+        conn.execute(
+            "DELETE FROM charge_lines WHERE period = ? AND service_key = ?",
+            (period, definition.key),
+        )
+        if calculation is None:
+            return
+        components = {component.key: component for component in definition.components}
+        for index, line in enumerate(calculation.lines):
+            component = components[line.name]
+            conn.execute("""
+                INSERT INTO charge_lines
+                    (period, service_key, line_index, component_key, title,
+                     charge_kind, unit, quantity, rate, amount)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                period, definition.key, index, component.key, component.title,
+                component.kind.value, component.unit,
+                decimal_text(line.consumption), decimal_text(line.rate),
+                decimal_text(line.amount),
+            ))
+
+    def get_charge_lines(self, period, service_key):
+        validate_period(period)
+        with self.connection_factory() as conn:
+            return tuple(
+                ChargeLineSnapshot(
+                    component_key=row["component_key"], title=row["title"],
+                    kind=ChargeKind(row["charge_kind"]),
+                    unit=row["unit"],
+                    quantity=Decimal(row["quantity"]) if row["quantity"] is not None else None,
+                    rate=Decimal(row["rate"]), amount=Decimal(row["amount"]),
+                )
+                for row in conn.execute("""
+                    SELECT * FROM charge_lines
+                    WHERE period = ? AND service_key = ? ORDER BY line_index
+                """, (period, service_key))
+            )
 
     @staticmethod
     def _current_readings(conn, period, ids):

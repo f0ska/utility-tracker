@@ -76,7 +76,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             migrate_normalized_schema(conn)
             migrate_normalized_schema(conn)
             self.assertEqual(1, conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations WHERE version = 4"
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 5"
             ).fetchone()[0])
             self.assertEqual(10, conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0])
 
@@ -88,7 +88,7 @@ class NormalizedMigrationTests(unittest.TestCase):
 
         with db.get_connection() as conn:
             self.assertIsNone(conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 4"
+                "SELECT 1 FROM schema_migrations WHERE version = 5"
             ).fetchone())
 
     def test_fresh_database_seeds_current_tariffs(self):
@@ -142,7 +142,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM charge_quantities"
             ).fetchone()[0])
             self.assertIsNotNone(conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 4"
+                "SELECT 1 FROM schema_migrations WHERE version = 5"
             ).fetchone())
             self.assertEqual("G-1", conn.execute(
                 "SELECT account_number FROM utility_services WHERE key = 'gas_dist'"
@@ -188,7 +188,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 "SELECT catalog_mode FROM utility_services WHERE key = 'heating'"
             ).fetchone()[0])
             self.assertIsNotNone(conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 4"
+                "SELECT 1 FROM schema_migrations WHERE version = 5"
             ).fetchone())
 
     def test_version_three_database_receives_explicit_catalog_modes(self):
@@ -215,7 +215,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 INSERT INTO charges(period, service_key, calculated, billed, paid, status)
                 VALUES ('2026-05', 'custom_heating', NULL, '500', '0', 0)
             """)
-            conn.execute("DELETE FROM schema_migrations WHERE version = 4")
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 4")
             conn.execute("ALTER TABLE utility_services DROP COLUMN catalog_mode")
             conn.commit()
 
@@ -235,7 +235,31 @@ class NormalizedMigrationTests(unittest.TestCase):
                 WHERE period = '2026-05' AND service_key = 'custom_heating'
             """).fetchone()[0])
             self.assertIsNotNone(conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 4"
+                "SELECT 1 FROM schema_migrations WHERE version = 5"
+            ).fetchone())
+
+    def test_version_four_database_receives_charge_line_snapshots_table(self):
+        self._prepare_legacy_history()
+        with db.get_connection() as conn:
+            conn.execute("DROP TABLE charge_lines")
+            conn.execute("DELETE FROM schema_migrations WHERE version = 5")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            self.assertIsNotNone(conn.execute("""
+                SELECT 1 FROM sqlite_master
+                WHERE type = 'table' AND name = 'charge_lines'
+            """).fetchone())
+            self.assertEqual(10, conn.execute(
+                "SELECT COUNT(*) FROM charges"
+            ).fetchone()[0])
+            self.assertEqual(0, conn.execute(
+                "SELECT COUNT(*) FROM charge_lines"
+            ).fetchone()[0])
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 5"
             ).fetchone())
 
 

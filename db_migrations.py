@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 4
+NORMALIZED_SCHEMA_VERSION = 5
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -188,6 +188,21 @@ def _create_schema(conn):
         );
         CREATE INDEX IF NOT EXISTS idx_charges_service_period
             ON charges(service_key, period DESC);
+        CREATE TABLE IF NOT EXISTS charge_lines (
+            period TEXT NOT NULL,
+            service_key TEXT NOT NULL,
+            line_index INTEGER NOT NULL,
+            component_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            charge_kind TEXT NOT NULL CHECK (charge_kind IN ('metered', 'fixed', 'quantity')),
+            unit TEXT NOT NULL DEFAULT '',
+            quantity TEXT,
+            rate TEXT NOT NULL,
+            amount TEXT NOT NULL,
+            PRIMARY KEY(period, service_key, line_index),
+            FOREIGN KEY(period, service_key)
+                REFERENCES charges(period, service_key) ON DELETE CASCADE
+        );
     """)
 
 

@@ -36,6 +36,7 @@ class SQLiteUtilityCatalog:
         )
         with self.connection_factory() as conn:
             try:
+                _assert_historical_definition_compatible(conn, definition)
                 conn.execute("""
                     INSERT INTO utility_services
                         (key, title, billing_mode, catalog_mode, account_number, account_key,
@@ -132,7 +133,7 @@ class SQLiteUtilityCatalog:
 
     def get(self, key):
         with self.connection_factory() as conn:
-            return self._get(conn, key)
+            return load_utility_definition(conn, key)
 
     def list(self):
         with self.connection_factory() as conn:
@@ -141,60 +142,62 @@ class SQLiteUtilityCatalog:
                     "SELECT key FROM utility_services ORDER BY sort_order"
                 )
             ]
-            return tuple(self._get(conn, key) for key in keys)
+            return tuple(load_utility_definition(conn, key) for key in keys)
 
-    def _get(self, conn, key):
-        service = conn.execute(
-            "SELECT * FROM utility_services WHERE key = ?", (key,)
-        ).fetchone()
-        if not service:
-            return None
-        account = conn.execute(
-            "SELECT account_number FROM accounts WHERE service_name = ?",
-            (service["account_key"],),
-        ).fetchone()
-        channels = conn.execute("""
-            SELECT * FROM meter_channels
-            WHERE service_key = ? AND active = 1 ORDER BY sort_order
-        """, (key,)).fetchall()
-        components = conn.execute("""
-            SELECT tc.*, mc.key AS channel_key
-            FROM tariff_components tc
-            LEFT JOIN meter_channels mc ON mc.id = tc.channel_id
-            WHERE tc.service_key = ? AND tc.active = 1
-            ORDER BY tc.sort_order
-        """, (key,)).fetchall()
-        mode = BillingMode(service["catalog_mode"])
-        return UtilityDefinition(
-            key=service["key"], title=service["title"], billing_mode=mode,
-            account_number=account[0] if account else "",
-            account_key=service["account_key"],
-            reading_caption=service["reading_caption"],
-            empty_description=service["empty_description"],
-            sort_order=service["sort_order"], active=bool(service["active"]),
-            channels=tuple(
-                MeterChannelDefinition(
-                    row["key"], row["title"], row["unit"], bool(row["show_unit"])
-                ) for row in channels
-            ),
-            components=tuple(
-                TariffComponentDefinition(
-                    key=row["key"], title=row["title"],
-                    kind=ChargeKind(row["charge_kind"]), unit=row["unit"],
-                    channel_key=row["channel_key"],
-                    rates=tuple(
-                        TariffRateDefinition(
-                            rate["effective_from"],
-                            Decimal(rate["value"]) if rate["value"] is not None else None,
-                        )
-                        for rate in conn.execute("""
-                            SELECT effective_from, value FROM tariff_rates
-                            WHERE component_id = ? ORDER BY effective_from
-                        """, (row["id"],))
-                    ),
-                ) for row in components
-            ),
-        )
+
+def load_utility_definition(conn, key):
+    """Load one catalog definition inside the caller's SQLite transaction."""
+    service = conn.execute(
+        "SELECT * FROM utility_services WHERE key = ?", (key,)
+    ).fetchone()
+    if not service:
+        return None
+    account = conn.execute(
+        "SELECT account_number FROM accounts WHERE service_name = ?",
+        (service["account_key"],),
+    ).fetchone()
+    channels = conn.execute("""
+        SELECT * FROM meter_channels
+        WHERE service_key = ? AND active = 1 ORDER BY sort_order
+    """, (key,)).fetchall()
+    components = conn.execute("""
+        SELECT tc.*, mc.key AS channel_key
+        FROM tariff_components tc
+        LEFT JOIN meter_channels mc ON mc.id = tc.channel_id
+        WHERE tc.service_key = ? AND tc.active = 1
+        ORDER BY tc.sort_order
+    """, (key,)).fetchall()
+    mode = BillingMode(service["catalog_mode"])
+    return UtilityDefinition(
+        key=service["key"], title=service["title"], billing_mode=mode,
+        account_number=account[0] if account else "",
+        account_key=service["account_key"],
+        reading_caption=service["reading_caption"],
+        empty_description=service["empty_description"],
+        sort_order=service["sort_order"], active=bool(service["active"]),
+        channels=tuple(
+            MeterChannelDefinition(
+                row["key"], row["title"], row["unit"], bool(row["show_unit"])
+            ) for row in channels
+        ),
+        components=tuple(
+            TariffComponentDefinition(
+                key=row["key"], title=row["title"],
+                kind=ChargeKind(row["charge_kind"]), unit=row["unit"],
+                channel_key=row["channel_key"],
+                rates=tuple(
+                    TariffRateDefinition(
+                        rate["effective_from"],
+                        Decimal(rate["value"]) if rate["value"] is not None else None,
+                    )
+                    for rate in conn.execute("""
+                        SELECT effective_from, value FROM tariff_rates
+                        WHERE component_id = ? ORDER BY effective_from
+                    """, (row["id"],))
+                ),
+            ) for row in components
+        ),
+    )
 
 
 def _validate(definition):
@@ -212,6 +215,10 @@ def _validate(definition):
     for component in definition.components:
         if component.channel_key and component.channel_key not in channel_keys:
             raise ValueError(f"Unknown meter channel: {component.channel_key}")
+        if component.kind is ChargeKind.METERED and not component.channel_key:
+            raise ValueError(f"Metered component requires a channel: {component.key}")
+        if component.kind is not ChargeKind.METERED and component.channel_key:
+            raise ValueError(f"Only metered components may reference a channel: {component.key}")
         periods = [rate.effective_from for rate in component.rates]
         if len(periods) != len(set(periods)):
             raise ValueError("Tariff effective periods must be unique")
@@ -237,6 +244,48 @@ def _assert_channel_compatible(conn, service_key, channel):
     requested = (channel.title, channel.unit, channel.show_unit)
     if referenced and observed != requested:
         raise ValueError(f"Cannot change historically referenced channel: {channel.key}")
+
+
+def _assert_historical_definition_compatible(conn, definition):
+    existing = load_utility_definition(conn, definition.key)
+    if not existing:
+        return
+    has_charges = conn.execute(
+        "SELECT 1 FROM charges WHERE service_key = ? LIMIT 1", (definition.key,)
+    ).fetchone()
+    if has_charges and (
+        existing.billing_mode != definition.billing_mode
+        or existing.channels != definition.channels
+        or existing.components != definition.components
+    ):
+        raise ValueError(
+            f"Cannot change billing definition with historical charges: {definition.key}"
+        )
+
+    requested_channels = {channel.key for channel in definition.channels}
+    for row in conn.execute("""
+        SELECT id, key FROM meter_channels
+        WHERE service_key = ? AND active = 1
+    """, (definition.key,)):
+        if row["key"] not in requested_channels and conn.execute(
+            "SELECT 1 FROM meter_readings WHERE channel_id = ? LIMIT 1", (row["id"],)
+        ).fetchone():
+            raise ValueError(f"Cannot remove historically referenced channel: {row['key']}")
+
+    requested_components = {component.key for component in definition.components}
+    for row in conn.execute("""
+        SELECT id, key FROM tariff_components
+        WHERE service_key = ? AND active = 1
+    """, (definition.key,)):
+        if row["key"] in requested_components:
+            continue
+        referenced = conn.execute("""
+            SELECT 1 FROM tariff_rates WHERE component_id = ?
+            UNION ALL
+            SELECT 1 FROM charge_quantities WHERE component_id = ? LIMIT 1
+        """, (row["id"], row["id"])).fetchone()
+        if referenced:
+            raise ValueError(f"Cannot remove historically referenced component: {row['key']}")
 
 
 def _assert_component_compatible(conn, service_key, component, channel_id):

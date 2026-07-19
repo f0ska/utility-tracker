@@ -1,0 +1,115 @@
+import unittest
+from decimal import Decimal
+
+from core.catalog import (
+    ChargeKind,
+    MeterChannelDefinition,
+    TariffComponentDefinition,
+    TariffRateDefinition,
+    UtilityDefinition,
+)
+from core.period_workflow import (
+    AmountUpdate,
+    NamedValue,
+    PeriodCalculationError,
+    UtilityPeriodInput,
+    calculate_utility_period,
+)
+from core.services import BillingMode
+
+
+class PeriodWorkflowCalculationTests(unittest.TestCase):
+    def test_calculates_arbitrary_zones_and_fixed_charge(self):
+        definition = UtilityDefinition(
+            key="electricity", title="Electricity",
+            billing_mode=BillingMode.METERED,
+            channels=(
+                MeterChannelDefinition("day", "Day", "kWh"),
+                MeterChannelDefinition("night", "Night", "kWh"),
+                MeterChannelDefinition("peak", "Peak", "kWh"),
+            ),
+            components=(
+                self._component("day", "day", "4.32"),
+                self._component("night", "night", "2.16"),
+                self._component("peak", "peak", "6.00"),
+                TariffComponentDefinition(
+                    "subscription", "Subscription", ChargeKind.FIXED,
+                    rates=(TariffRateDefinition("2026-01", Decimal("10")),),
+                ),
+            ),
+        )
+        period_input = UtilityPeriodInput(
+            "electricity",
+            readings=(
+                NamedValue("day", Decimal("250")),
+                NamedValue("night", Decimal("120")),
+                NamedValue("peak", Decimal("310")),
+            ),
+        )
+        previous = (
+            NamedValue("day", Decimal("200")),
+            NamedValue("night", Decimal("100")),
+            NamedValue("peak", Decimal("300")),
+        )
+
+        result = calculate_utility_period("2026-07", definition, period_input, previous)
+
+        self.assertEqual(Decimal("329.20"), result.total)
+        self.assertEqual(["day", "night", "peak", "subscription"], [line.name for line in result.lines])
+
+    def test_uses_latest_effective_rate_and_respects_null_gap(self):
+        component = TariffComponentDefinition(
+            "monthly", "Monthly", ChargeKind.FIXED,
+            rates=(
+                TariffRateDefinition("2026-01", Decimal("100")),
+                TariffRateDefinition("2026-06", None),
+                TariffRateDefinition("2026-08", Decimal("120")),
+            ),
+        )
+        definition = UtilityDefinition(
+            key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
+            components=(component,),
+        )
+
+        may = calculate_utility_period("2026-05", definition, UtilityPeriodInput("hoa"))
+        self.assertEqual(Decimal("100.00"), may.total)
+        with self.assertRaisesRegex(PeriodCalculationError, "unavailable"):
+            calculate_utility_period("2026-07", definition, UtilityPeriodInput("hoa"))
+
+    def test_quantity_component_requires_explicit_value(self):
+        definition = UtilityDefinition(
+            key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "area", "Area", ChargeKind.QUANTITY,
+                rates=(TariffRateDefinition("2026-01", Decimal("12.50")),),
+            ),),
+        )
+        with self.assertRaisesRegex(PeriodCalculationError, "Quantity is required"):
+            calculate_utility_period("2026-07", definition, UtilityPeriodInput("hoa"))
+
+        result = calculate_utility_period(
+            "2026-07", definition,
+            UtilityPeriodInput("hoa", quantities=(NamedValue("area", Decimal("48.5")),)),
+        )
+        self.assertEqual(Decimal("606.25"), result.total)
+
+    def test_billed_only_utility_has_no_program_calculation(self):
+        definition = UtilityDefinition(
+            key="heating", title="Heating", billing_mode=BillingMode.BILLED_ONLY,
+        )
+        result = calculate_utility_period(
+            "2026-07", definition,
+            UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
+        )
+        self.assertIsNone(result)
+
+    @staticmethod
+    def _component(key, channel_key, rate):
+        return TariffComponentDefinition(
+            key, key.title(), ChargeKind.METERED, channel_key=channel_key,
+            rates=(TariffRateDefinition("2026-01", Decimal(rate)),),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

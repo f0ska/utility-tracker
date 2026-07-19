@@ -1,0 +1,247 @@
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+import db
+from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
+from adapters.sqlite_catalog import SQLiteUtilityCatalog
+from core.catalog import (
+    ChargeKind,
+    MeterChannelDefinition,
+    TariffComponentDefinition,
+    TariffRateDefinition,
+    UtilityDefinition,
+)
+from core.period_workflow import (
+    AmountUpdate,
+    NamedValue,
+    PaymentUpdate,
+    PeriodCalculationError,
+    UtilityPeriodInput,
+)
+from core.services import BillingMode, PaymentStatus
+
+
+class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self._original_db_path = db.DB_PATH
+        self._temp_dir = tempfile.TemporaryDirectory()
+        db.DB_PATH = Path(self._temp_dir.name) / "workflow.sqlite3"
+        db.init_db()
+        self.catalog = SQLiteUtilityCatalog()
+        self.workflow = SQLiteNormalizedPeriodWorkflow()
+
+    def tearDown(self):
+        db.DB_PATH = self._original_db_path
+        self._temp_dir.cleanup()
+
+    def test_saves_hot_water_calculation_and_preserves_payment_on_partial_edit(self):
+        self.catalog.save(UtilityDefinition(
+            key="hot_water", title="Гаряча вода", billing_mode=BillingMode.METERED,
+            account_number="HW-1", reading_caption="Показник:", sort_order=5,
+            channels=(MeterChannelDefinition("main", "Вода", "м³", True),),
+            components=(
+                TariffComponentDefinition(
+                    "supply", "Постачання", ChargeKind.METERED,
+                    channel_key="main",
+                    rates=(TariffRateDefinition("2026-01", Decimal("25")),),
+                ),
+                TariffComponentDefinition(
+                    "subscription", "Абонплата", ChargeKind.FIXED,
+                    rates=(TariffRateDefinition("2026-01", Decimal("30")),),
+                ),
+            ),
+        ))
+        self.workflow.save("2026-06", (
+            UtilityPeriodInput("hot_water", readings=(NamedValue("main", Decimal("100")),)),
+        ))
+        result = self.workflow.save("2026-07", (
+            UtilityPeriodInput(
+                "hot_water", readings=(NamedValue("main", Decimal("104")),),
+                billed=AmountUpdate(Decimal("131.50")),
+            ),
+        ))[0]
+        self.assertEqual(Decimal("130.00"), result.total)
+        with db.get_connection() as conn:
+            conn.execute("""
+                UPDATE charges SET paid = '131.50', status = 1, paid_date = '2026-07-10'
+                WHERE period = '2026-07' AND service_key = 'hot_water'
+            """)
+            conn.commit()
+
+        edited = self.workflow.save("2026-07", (
+            UtilityPeriodInput("hot_water", readings=(NamedValue("main", Decimal("105")),)),
+        ))[0]
+
+        self.assertEqual(Decimal("155.00"), edited.total)
+        projected = NormalizedPeriodReader().get_utilities("2026-07")[-1]
+        self.assertEqual(Decimal("131.50"), projected.billed)
+        self.assertEqual(Decimal("131.50"), projected.paid)
+        self.assertEqual(PaymentStatus.PAID, projected.payment_status)
+
+    def test_previous_reading_is_resolved_independently_per_channel(self):
+        self.catalog.save(self._zoned_definition())
+        self.workflow.save("2026-05", (UtilityPeriodInput(
+            "zoned", readings=(NamedValue("day", Decimal("10")),),
+        ),))
+        self.workflow.save("2026-06", (UtilityPeriodInput(
+            "zoned", readings=(NamedValue("night", Decimal("20")),),
+        ),))
+
+        result = self.workflow.save("2026-07", (UtilityPeriodInput(
+            "zoned", readings=(
+                NamedValue("day", Decimal("12")),
+                NamedValue("night", Decimal("23")),
+            ),
+        ),))[0]
+
+        self.assertEqual(Decimal("5.00"), result.total)
+
+    def test_batch_rolls_back_when_one_utility_has_no_tariff(self):
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+        ))
+        self.catalog.save(UtilityDefinition(
+            key="hoa", title="ОСББ", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Плата", ChargeKind.FIXED,
+            ),),
+        ))
+
+        with self.assertRaisesRegex(PeriodCalculationError, "No tariff"):
+            self.workflow.save("2026-07", (
+                UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
+                UtilityPeriodInput("hoa"),
+            ))
+
+        self.assertEqual((), NormalizedPeriodReader().get_utilities("2026-07"))
+
+    def test_records_multiple_payments_atomically(self):
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+            sort_order=5,
+        ))
+        self.catalog.save(UtilityDefinition(
+            key="garbage_extra", title="Сміття", billing_mode=BillingMode.BILLED_ONLY,
+            sort_order=6,
+        ))
+        self.workflow.save("2026-07", (
+            UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900.55"))),
+            UtilityPeriodInput("garbage_extra", billed=AmountUpdate(Decimal("120.10"))),
+        ))
+
+        self.workflow.record_payments("2026-07", (
+            PaymentUpdate("heating", Decimal("900.55"), PaymentStatus.PAID, "2026-07-10"),
+            PaymentUpdate("garbage_extra", Decimal("120.10"), PaymentStatus.PAID, "2026-07-10"),
+        ))
+
+        projected = {
+            item.key: item for item in NormalizedPeriodReader().get_utilities("2026-07")
+        }
+        self.assertEqual(Decimal("900.55"), projected["heating"].paid)
+        self.assertEqual(Decimal("120.10"), projected["garbage_extra"].paid)
+        self.assertEqual(PaymentStatus.PAID, projected["heating"].payment_status)
+
+    def test_payment_batch_rolls_back_if_any_charge_is_unknown(self):
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+        ))
+        self.workflow.save("2026-07", (
+            UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
+        ))
+
+        with self.assertRaisesRegex(PeriodCalculationError, "Unknown utility charge"):
+            self.workflow.record_payments("2026-07", (
+                PaymentUpdate("heating", Decimal("900"), PaymentStatus.PAID, "2026-07-10"),
+                PaymentUpdate("missing", Decimal("1"), PaymentStatus.PAID, "2026-07-10"),
+            ))
+
+        heating = NormalizedPeriodReader().get_utilities("2026-07")[-1]
+        self.assertEqual(Decimal("0"), heating.paid)
+        self.assertEqual(PaymentStatus.UNPAID, heating.payment_status)
+
+    def test_rejects_historical_reading_edit_and_rolls_back_batch(self):
+        self.catalog.save(self._zoned_definition())
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+        ))
+        self.workflow.save("2026-06", (
+            UtilityPeriodInput("zoned", readings=(NamedValue("day", Decimal("10")),)),
+            UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("800"))),
+        ))
+        self.workflow.save("2026-07", (
+            UtilityPeriodInput("zoned", readings=(NamedValue("day", Decimal("12")),)),
+        ))
+
+        with self.assertRaisesRegex(PeriodCalculationError, "later history"):
+            self.workflow.save("2026-06", (
+                UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
+                UtilityPeriodInput("zoned", readings=(NamedValue("day", Decimal("11")),)),
+            ))
+
+        heating = {
+            item.key: item for item in NormalizedPeriodReader().get_utilities("2026-06")
+        }["heating"]
+        self.assertEqual(Decimal("800"), heating.billed)
+
+    def test_prepaid_payment_uses_zero_amount_without_date(self):
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+        ))
+        self.workflow.save("2026-07", (
+            UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
+        ))
+
+        self.workflow.record_payments("2026-07", (
+            PaymentUpdate("heating", Decimal("0"), PaymentStatus.PREPAID),
+        ))
+
+        heating = NormalizedPeriodReader().get_utilities("2026-07")[-1]
+        self.assertEqual(PaymentStatus.PREPAID, heating.payment_status)
+        self.assertEqual(Decimal("0"), heating.paid)
+
+    def test_retired_utility_remains_in_history_but_rejects_new_periods(self):
+        heating = UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+        )
+        self.catalog.save(heating)
+        self.workflow.save("2026-07", (
+            UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
+        ))
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+            active=False,
+        ))
+
+        historical = NormalizedPeriodReader().get_utilities("2026-07")
+        self.assertEqual(["heating"], [item.key for item in historical])
+        with self.assertRaisesRegex(PeriodCalculationError, "Unknown active utility"):
+            self.workflow.save("2026-08", (
+                UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("950"))),
+            ))
+
+    @staticmethod
+    def _zoned_definition():
+        return UtilityDefinition(
+            key="zoned", title="Зони", billing_mode=BillingMode.METERED,
+            channels=(
+                MeterChannelDefinition("day", "Day", "kWh"),
+                MeterChannelDefinition("night", "Night", "kWh"),
+            ),
+            components=(
+                TariffComponentDefinition(
+                    "day", "Day", ChargeKind.METERED, channel_key="day",
+                    rates=(TariffRateDefinition("2026-01", Decimal("1")),),
+                ),
+                TariffComponentDefinition(
+                    "night", "Night", ChargeKind.METERED, channel_key="night",
+                    rates=(TariffRateDefinition("2026-01", Decimal("1")),),
+                ),
+            ),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

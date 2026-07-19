@@ -16,7 +16,6 @@ class NormalizedPeriodReader:
                 SELECT s.*, c.calculated, c.billed, c.paid, c.status
                 FROM utility_services s
                 JOIN charges c ON c.service_key = s.key AND c.period = ?
-                WHERE s.active = 1
                 ORDER BY s.sort_order
             """, (period,)).fetchall()
             accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))

@@ -206,6 +206,61 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
 
         self.assertEqual(original, self.catalog.get("metered"))
 
+    def test_historically_referenced_channel_cannot_be_omitted(self):
+        original = UtilityDefinition(
+            key="metered", title="Metered", billing_mode=BillingMode.METERED,
+            channels=(MeterChannelDefinition("main", "Main", "m3"),),
+        )
+        self.catalog.save(original)
+        with db.get_connection() as conn:
+            channel_id = conn.execute("""
+                SELECT id FROM meter_channels
+                WHERE service_key = 'metered' AND key = 'main'
+            """).fetchone()[0]
+            conn.execute("INSERT OR IGNORE INTO periods(period) VALUES ('2026-07')")
+            conn.execute(
+                "INSERT INTO meter_readings(period, channel_id, value) VALUES ('2026-07', ?, '10')",
+                (channel_id,),
+            )
+            conn.commit()
+
+        without_channel = UtilityDefinition(
+            key="metered", title="Metered", billing_mode=BillingMode.METERED,
+        )
+        with self.assertRaisesRegex(ValueError, "Cannot remove historically referenced channel"):
+            self.catalog.save(without_channel)
+
+        self.assertEqual(original, self.catalog.get("metered"))
+
+    def test_billing_definition_is_frozen_after_first_charge(self):
+        original = UtilityDefinition(
+            key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Monthly", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-01", Decimal("100")),),
+            ),),
+        )
+        self.catalog.save(original)
+        with db.get_connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO periods(period) VALUES ('2026-07')")
+            conn.execute("""
+                INSERT INTO charges(period, service_key, calculated, paid, status)
+                VALUES ('2026-07', 'hoa', '100', '0', 0)
+            """)
+            conn.commit()
+
+        changed = UtilityDefinition(
+            key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Monthly", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-01", Decimal("120")),),
+            ),),
+        )
+        with self.assertRaisesRegex(ValueError, "historical charges"):
+            self.catalog.save(changed)
+
+        self.assertEqual(original, self.catalog.get("hoa"))
+
 
 if __name__ == "__main__":
     unittest.main()

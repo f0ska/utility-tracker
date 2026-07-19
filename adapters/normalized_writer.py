@@ -62,11 +62,7 @@ def sync_legacy_period(conn, record, snapshot_lines=False):
             INSERT INTO charges(period, service_key, calculated, billed, paid, status, paid_date)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(period, service_key) DO UPDATE SET
-                calculated = excluded.calculated,
-                billed = excluded.billed,
-                paid = excluded.paid,
-                status = excluded.status,
-                paid_date = excluded.paid_date
+                calculated = excluded.calculated
         """, (
             period, service_key,
             decimal_text(record[f"{prefix}_calculated"]),

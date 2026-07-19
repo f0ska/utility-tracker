@@ -2,6 +2,7 @@ import sys
 import os
 import logging
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 
 from app_logging import APP_LOGGER_NAME, get_log_path, get_log_status, mark_logs_seen, setup_logging
 from paths import APP_ID, icon_source_path, linux_icon_dir, project_path
@@ -23,6 +24,14 @@ def parse_decimal(value):
     return float(value.strip().replace(",", "."))
 
 
+def parse_decimal_amount(value):
+    """Parse an exact decimal amount entered with either a comma or a dot."""
+    try:
+        return Decimal(value.strip().replace(",", "."))
+    except InvalidOperation as error:
+        raise ValueError("Invalid decimal amount") from error
+
+
 import gi
 
 gi.require_version('Gtk', '4.0')
@@ -31,8 +40,13 @@ from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 import db
 from adapters.sqlite_repository import SQLiteUtilityRepository
 from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from adapters.excel_export import build_periods_workbook
-from core.period_workflow import CalculationDetailsStatus
+from core.period_workflow import (
+    BilledUpdate,
+    CalculationDetailsStatus,
+    PaymentUpdate,
+)
 from core.reminders import ReminderKind
 from core.services import PaymentStatus
 from models import UtilityService, UtilityCalculator
@@ -52,6 +66,7 @@ class UtilityTrackerApp(Gtk.Application):
         db.init_db()
         self.utility_service = UtilityService(SQLiteUtilityRepository())
         self.period_reader = NormalizedPeriodReader()
+        self.period_workflow = SQLiteNormalizedPeriodWorkflow()
         self.install_system_icon()
         self.active_tab = "dashboard"
         self.details_period = None
@@ -1032,9 +1047,10 @@ class UtilityTrackerApp(Gtk.Application):
         
         entry = Gtk.Entry()
         # Prepopulate existing
-        record = db.get_reading(period)
-        prefix = SERVICE_PREFIX_MAP.get(service)
-        existing_val = record.get(f"{prefix}_billed") if record else None
+        details = self.period_reader.get_utility_details(period, service)
+        if not details:
+            return
+        existing_val = details.billed
         if existing_val is not None:
             entry.set_text(str(existing_val))
         box.append(entry)
@@ -1056,9 +1072,10 @@ class UtilityTrackerApp(Gtk.Application):
         
         def do_save(btn):
             try:
-                val = parse_decimal(entry.get_text())
-                record[f"{prefix}_billed"] = val
-                db.save_reading(record)
+                val = parse_decimal_amount(entry.get_text())
+                self.period_workflow.record_billed(
+                    period, (BilledUpdate(service, val),)
+                )
                 self.refresh_dashboard()
                 dialog.destroy()
             except ValueError:
@@ -1070,14 +1087,12 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def on_pay_clicked(self, period, service):
-        record = db.get_reading(period)
-        if not record:
+        details = self.period_reader.get_utility_details(period, service)
+        if not details:
             return
-            
-        prefix = SERVICE_PREFIX_MAP.get(service)
-        
-        calc_val = record.get(f"{prefix}_calculated") or 0.0
-        billed_val = record.get(f"{prefix}_billed")
+
+        calc_val = details.calculated or Decimal("0")
+        billed_val = details.billed
         
         dialog = ModalWindow(title="Сплатити", transient_for=self.win, modal=True)
         dialog.set_default_size(400, -1)
@@ -1145,12 +1160,25 @@ class UtilityTrackerApp(Gtk.Application):
             elif rad_custom.get_active():
                 choice = 'custom'
                 try:
-                    custom_val = parse_decimal(custom_entry.get_text())
+                    custom_val = parse_decimal_amount(custom_entry.get_text())
                 except ValueError:
                     self.show_error_dialog("Помилка", "Будь ласка, введіть числове значення суми!")
                     return
                     
-            self.utility_service.mark_as_paid(period, service, choice, custom_val)
+            if choice == 'billed':
+                paid_amount = billed_val if billed_val is not None else calc_val
+            elif choice == 'custom':
+                paid_amount = custom_val
+            else:
+                paid_amount = calc_val
+            try:
+                self.period_workflow.record_payments(period, (PaymentUpdate(
+                    service, paid_amount, PaymentStatus.PAID,
+                    datetime.now().strftime("%Y-%m-%d"),
+                ),))
+            except ValueError as error:
+                self.show_error_dialog("Помилка", str(error))
+                return
             self.refresh_dashboard()
             dialog.destroy()
             
@@ -1160,21 +1188,16 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def on_skip_clicked(self, period, service):
-        self.utility_service.mark_as_prepaid_or_skip(period, service)
+        self.period_workflow.record_payments(period, (PaymentUpdate(
+            service, Decimal("0"), PaymentStatus.PREPAID,
+        ),))
         self.show_info_dialog("Успішно", "Позначено як Аванс / Пропущено. Ця послуга більше не вважатиметься боргом за цей місяць.")
         self.refresh_dashboard()
 
     def on_reset_payment_clicked(self, period, service):
-        record = db.get_reading(period)
-        if not record:
-            return
-            
-        prefix = SERVICE_PREFIX_MAP.get(service)
-        
-        record[f"{prefix}_paid"] = 0.0
-        record[f"{prefix}_paid_status"] = 0 # Unpaid
-        record[f"{prefix}_paid_date"] = None
-        db.save_reading(record)
+        self.period_workflow.record_payments(period, (PaymentUpdate(
+            service, Decimal("0"), PaymentStatus.UNPAID,
+        ),))
         self.refresh_dashboard()
 
     def show_report_modal(self, period):
@@ -2213,6 +2236,11 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_error_dialog("Помилка", f"Не знайдено даних для періоду {period}!")
             self.switch_tab("history")
             return
+        normalized_details = self.period_reader.get_period_details(period)
+        normalized_by_key = {
+            utility.service_key: utility
+            for utility in normalized_details.utilities
+        } if normalized_details else {}
             
         # Format month name nicely using shared helper
         period_name = self._format_period_name(period)
@@ -2273,7 +2301,7 @@ class UtilityTrackerApp(Gtk.Application):
             card.append(card_grid)
             return card, card_grid
             
-        def add_field(card_grid, row_idx, label_text, val):
+        def add_field(card_grid, row_idx, label_text, val, editable=True):
             lbl = Gtk.Label(label=label_text)
             lbl.set_halign(Gtk.Align.START)
             lbl.add_css_class("value-label")
@@ -2282,6 +2310,7 @@ class UtilityTrackerApp(Gtk.Application):
             entry = Gtk.Entry()
             entry.set_text(str(val) if val is not None else "")
             entry.set_hexpand(True)
+            entry.set_sensitive(editable)
             card_grid.attach(entry, 1, row_idx, 1, 1)
             return entry
 
@@ -2293,8 +2322,15 @@ class UtilityTrackerApp(Gtk.Application):
             
             combo = create_string_dropdown(["Не сплачено", "Сплачено", "Аванс / Пропуск"], val)
             combo.set_hexpand(True)
+            combo.set_sensitive(False)
             card_grid.attach(combo, 1, row_idx, 1, 1)
             return combo
+
+        e_charge = normalized_by_key.get("electricity")
+        g_charge = normalized_by_key.get("gas")
+        gd_charge = normalized_by_key.get("gas_dist")
+        w_charge = normalized_by_key.get("water")
+        m_charge = normalized_by_key.get("garbage")
 
         # 1. Electricity Card
         card_e, grid_e = create_card("Електрика")
@@ -2302,27 +2338,27 @@ class UtilityTrackerApp(Gtk.Application):
         ent_e_day = add_field(grid_e, 1, "День Показник (кВт):", record.get('elec_day_reading'))
         ent_e_night_t = add_field(grid_e, 2, "Ніч Тариф (грн):", record.get('elec_night_tariff'))
         ent_e_day_t = add_field(grid_e, 3, "День Тариф (грн):", record.get('elec_day_tariff'))
-        ent_e_billed = add_field(grid_e, 4, "Нараховано (грн):", record.get('elec_billed'))
-        ent_e_paid = add_field(grid_e, 5, "Сплачено (грн):", record.get('elec_paid'))
-        combo_e_status = add_status_combo(grid_e, 6, record.get('elec_paid_status', 0))
+        ent_e_billed = add_field(grid_e, 4, "Нараховано (грн):", e_charge.billed if e_charge else None, False)
+        ent_e_paid = add_field(grid_e, 5, "Сплачено (грн):", e_charge.paid if e_charge else 0, False)
+        combo_e_status = add_status_combo(grid_e, 6, int(e_charge.payment_status) if e_charge else 0)
         grid.attach(card_e, 0, 0, 1, 1)
         
         # 2. Gas Consumption Card
         card_g, grid_g = create_card("Газ (Споживання)")
         ent_g = add_field(grid_g, 0, "Показник лічильника (м³):", record.get('gas_reading'))
         ent_g_t = add_field(grid_g, 1, "Тариф (грн):", record.get('gas_tariff'))
-        ent_g_billed = add_field(grid_g, 2, "Нараховано (грн):", record.get('gas_billed'))
-        ent_g_paid = add_field(grid_g, 3, "Сплачено (грн):", record.get('gas_paid'))
-        combo_g_status = add_status_combo(grid_g, 4, record.get('gas_paid_status', 0))
+        ent_g_billed = add_field(grid_g, 2, "Нараховано (грн):", g_charge.billed if g_charge else None, False)
+        ent_g_paid = add_field(grid_g, 3, "Сплачено (грн):", g_charge.paid if g_charge else 0, False)
+        combo_g_status = add_status_combo(grid_g, 4, int(g_charge.payment_status) if g_charge else 0)
         grid.attach(card_g, 1, 0, 1, 1)
         
         # 3. Gas Distribution Card
         card_gd, grid_gd = create_card("Газ (Розподіл)")
         ent_gd_v = add_field(grid_gd, 0, "Обсяг розподілу (м³):", record.get('gas_dist_volume'))
         ent_gd_t = add_field(grid_gd, 1, "Тариф розподілу (грн):", record.get('gas_dist_tariff'))
-        ent_gd_billed = add_field(grid_gd, 2, "Нараховано (грн):", record.get('gas_dist_billed'))
-        ent_gd_paid = add_field(grid_gd, 3, "Сплачено (грн):", record.get('gas_dist_paid'))
-        combo_gd_status = add_status_combo(grid_gd, 4, record.get('gas_dist_paid_status', 0))
+        ent_gd_billed = add_field(grid_gd, 2, "Нараховано (грн):", gd_charge.billed if gd_charge else None, False)
+        ent_gd_paid = add_field(grid_gd, 3, "Сплачено (грн):", gd_charge.paid if gd_charge else 0, False)
+        combo_gd_status = add_status_combo(grid_gd, 4, int(gd_charge.payment_status) if gd_charge else 0)
         grid.attach(card_gd, 0, 1, 1, 1)
         
         # 4. Water Card
@@ -2331,17 +2367,17 @@ class UtilityTrackerApp(Gtk.Application):
         ent_w_t_s = add_field(grid_w, 1, "Тариф постачання (грн):", record.get('water_supply_tariff'))
         ent_w_t_d = add_field(grid_w, 2, "Тариф водовідведення (грн):", record.get('water_drainage_tariff'))
         ent_w_t_sub = add_field(grid_w, 3, "Абонентська плата (грн):", record.get('water_sub_tariff'))
-        ent_w_billed = add_field(grid_w, 4, "Нараховано (грн):", record.get('water_billed'))
-        ent_w_paid = add_field(grid_w, 5, "Сплачено (грн):", record.get('water_paid'))
-        combo_w_status = add_status_combo(grid_w, 6, record.get('water_paid_status', 0))
+        ent_w_billed = add_field(grid_w, 4, "Нараховано (грн):", w_charge.billed if w_charge else None, False)
+        ent_w_paid = add_field(grid_w, 5, "Сплачено (грн):", w_charge.paid if w_charge else 0, False)
+        combo_w_status = add_status_combo(grid_w, 6, int(w_charge.payment_status) if w_charge else 0)
         grid.attach(card_w, 1, 1, 1, 1)
         
         # 5. Garbage Card
         card_m, grid_m = create_card("Вивіз сміття")
         ent_m_t = add_field(grid_m, 0, "Фіксований тариф (грн):", record.get('garbage_tariff'))
-        ent_m_billed = add_field(grid_m, 1, "Нараховано (грн):", record.get('garbage_billed'))
-        ent_m_paid = add_field(grid_m, 2, "Сплачено (грн):", record.get('garbage_paid'))
-        combo_m_status = add_status_combo(grid_m, 3, record.get('garbage_paid_status', 0))
+        ent_m_billed = add_field(grid_m, 1, "Нараховано (грн):", m_charge.billed if m_charge else None, False)
+        ent_m_paid = add_field(grid_m, 2, "Сплачено (грн):", m_charge.paid if m_charge else 0, False)
+        combo_m_status = add_status_combo(grid_m, 3, int(m_charge.payment_status) if m_charge else 0)
         grid.attach(card_m, 0, 2, 1, 1)
         
         # Bottom Save Box

@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from paths import database_path
-from db_migrations import migrate_normalized_schema
+from db_migrations import CHARGE_PREFIXES, migrate_normalized_schema
 from adapters.normalized_writer import delete_normalized_period, sync_legacy_period
 
 DB_PATH = database_path()
@@ -343,19 +343,32 @@ def delete_reading(period):
 
 
 def get_unpaid_readings():
-    """Returns a list of periods that are not fully paid."""
+    """Return legacy calculation records selected by normalized payment state."""
     with get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT * FROM readings
-            WHERE elec_paid_status = 0
-               OR gas_paid_status = 0
-               OR gas_dist_paid_status = 0
-               OR water_paid_status = 0
-               OR garbage_paid_status = 0
-            ORDER BY period DESC
-        """)
-        rows = [dict(r) for r in cursor.fetchall()]
+        rows = [dict(row) for row in conn.execute("""
+            SELECT r.* FROM readings r
+            WHERE EXISTS (
+                SELECT 1 FROM charges c
+                WHERE c.period = r.period AND c.status = 0
+                  AND c.service_key IN (
+                      'electricity', 'gas', 'gas_dist', 'water', 'garbage'
+                  )
+            )
+            ORDER BY r.period DESC
+        """)]
+        for record in rows:
+            charges = conn.execute("""
+                SELECT service_key, billed, paid, status, paid_date
+                FROM charges WHERE period = ?
+            """, (record["period"],))
+            for charge in charges:
+                prefix = CHARGE_PREFIXES.get(charge["service_key"])
+                if prefix is None:
+                    continue
+                record[f"{prefix}_billed"] = charge["billed"]
+                record[f"{prefix}_paid"] = charge["paid"]
+                record[f"{prefix}_paid_status"] = charge["status"]
+                record[f"{prefix}_paid_date"] = charge["paid_date"]
     return rows
 
 

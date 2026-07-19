@@ -40,20 +40,6 @@ class UtilityServiceTests(unittest.TestCase):
         self.assertEqual(178.75, persisted["water_calculated"])
         self.assertEqual(0, persisted["water_paid_status"])
 
-    def test_record_payment_updates_only_requested_utility(self):
-        self.service.register_readings(
-            "2026-06", elec_day=250, elec_night=120,
-            gas=105.5, water=105.5, gas_dist_volume=70.66,
-        )
-
-        changed = self.service.mark_as_paid("2026-06", "water", "calculated")
-
-        persisted = self.repository.get_period("2026-06")
-        self.assertTrue(changed)
-        self.assertEqual(1, persisted["water_paid_status"])
-        self.assertEqual(178.75, persisted["water_paid"])
-        self.assertEqual(0, persisted["elec_paid_status"])
-
     def test_tariff_recalculation_uses_repository_seam(self):
         self.service.register_readings(
             "2026-06", elec_day=250, elec_night=120,

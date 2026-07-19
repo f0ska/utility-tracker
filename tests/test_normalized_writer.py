@@ -16,8 +16,8 @@ from core.catalog import (
     TariffRateDefinition,
     UtilityDefinition,
 )
-from core.period_workflow import UtilityPeriodInput
-from core.services import BillingMode
+from core.period_workflow import BilledUpdate, PaymentUpdate, UtilityPeriodInput
+from core.services import BillingMode, PaymentStatus
 from models import UtilityService
 
 
@@ -32,7 +32,7 @@ class NormalizedWriterTests(unittest.TestCase):
         db.DB_PATH = self._original_db_path
         self._temp_dir.cleanup()
 
-    def test_new_and_updated_periods_keep_read_parity(self):
+    def test_legacy_resave_cannot_overwrite_normalized_charge_state(self):
         db.save_reading({
             "period": "2026-06",
             "elec_night_reading": 120,
@@ -52,10 +52,11 @@ class NormalizedWriterTests(unittest.TestCase):
         record["water_paid_status"] = 1
         db.save_reading(record)
 
-        legacy = legacy_period_utilities(db.get_reading("2026-06"), db.get_all_accounts())
-        normalized = NormalizedPeriodReader().get_utilities("2026-06")
+        water = NormalizedPeriodReader().get_utility_details("2026-06", "water")
 
-        self.assertEqual(legacy, normalized)
+        self.assertEqual(Decimal("180.0"), water.billed)
+        self.assertEqual(Decimal("0"), water.paid)
+        self.assertEqual(2, water.payment_status)
 
     def test_delete_removes_legacy_and_normalized_period_atomically(self):
         db.save_reading({"period": "2026-06", "garbage_billed": 120})
@@ -173,8 +174,10 @@ class NormalizedWriterTests(unittest.TestCase):
 
         after = NormalizedPeriodReader().get_utility_details(
             "2026-06", "electricity"
-        ).lines
-        self.assertEqual(before, after)
+        )
+        self.assertEqual(before, after.lines)
+        self.assertEqual(Decimal("0"), after.paid)
+        self.assertEqual(0, after.payment_status)
 
     def test_charge_line_failure_rolls_back_authoritative_legacy_save(self):
         with db.get_connection() as conn:
@@ -195,6 +198,14 @@ class NormalizedWriterTests(unittest.TestCase):
         service = UtilityService(SQLiteUtilityRepository())
         service.register_readings("2026-05", 100, 50, 20, 30, 70)
         service.register_readings("2026-06", 110, 55, 23, 34, 70)
+        SQLiteNormalizedPeriodWorkflow().update_charges(
+            "2026-06",
+            billed_updates=(BilledUpdate("gas", Decimal("25.25")),),
+            payments=(PaymentUpdate(
+                "gas", Decimal("25.25"), PaymentStatus.PAID,
+                "2026-07-15",
+            ),),
+        )
 
         service.update_single_tariff_and_recalculate(
             "electricity_day", 5.0, recalculate_unpaid=True
@@ -209,6 +220,33 @@ class NormalizedWriterTests(unittest.TestCase):
         self.assertEqual(details.calculated, sum(
             (line.amount for line in details.lines), Decimal("0")
         ))
+        gas = NormalizedPeriodReader().get_utility_details("2026-06", "gas")
+        self.assertEqual(Decimal("25.25"), gas.billed)
+        self.assertEqual(Decimal("25.25"), gas.paid)
+        self.assertEqual(PaymentStatus.PAID, gas.payment_status)
+
+    def test_tariff_recalculation_skips_normalized_paid_utility(self):
+        service = UtilityService(SQLiteUtilityRepository())
+        service.register_readings("2026-05", 100, 50, 20, 30, 70)
+        service.register_readings("2026-06", 110, 55, 23, 34, 70)
+        workflow = SQLiteNormalizedPeriodWorkflow()
+        workflow.record_payments("2026-06", (PaymentUpdate(
+            "electricity", Decimal("64.80"), PaymentStatus.PAID, "2026-07-15"
+        ),))
+        before = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "electricity"
+        )
+
+        service.update_single_tariff_and_recalculate(
+            "electricity_day", 5.0, recalculate_unpaid=True
+        )
+
+        after = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "electricity"
+        )
+        self.assertEqual(before.calculated, after.calculated)
+        self.assertEqual(before.lines, after.lines)
+        self.assertEqual(PaymentStatus.PAID, after.payment_status)
 
     def test_tariff_and_multi_period_recalculation_roll_back_together(self):
         service = UtilityService(SQLiteUtilityRepository())

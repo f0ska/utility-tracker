@@ -1,4 +1,3 @@
-from constants import SERVICE_PREFIX_MAP, STATUS_LABELS
 from core.repository import UtilityRepository
 from core.billing import BillingPlan, FixedCharge, MeteredCharge, calculate_bill
 from datetime import datetime
@@ -231,55 +230,6 @@ class UtilityService:
                 recalc_record = UtilityCalculator.calculate_all(record, previous)
                 recalculated.append(recalc_record)
         self.repository.save_tariff_and_periods(service_name, value, recalculated)
-
-    def mark_as_paid(self, period, service, choice, custom_amount=None):
-        """
-        Marks a specific service in a period as paid.
-        Choices: 'calculated', 'billed', 'custom'
-        """
-        record = self.repository.get_period(period)
-        if not record:
-            return False
-            
-        prefix = SERVICE_PREFIX_MAP.get(service)
-        
-        if not prefix:
-            return False
-            
-        calc_val = record.get(f"{prefix}_calculated") or 0.0
-        billed_val = record.get(f"{prefix}_billed")
-        
-        if choice == 'calculated':
-            paid_val = calc_val
-        elif choice == 'billed':
-            paid_val = billed_val if billed_val is not None else calc_val
-        else: # custom
-            paid_val = float(custom_amount) if custom_amount is not None else 0.0
-            
-        record[f"{prefix}_paid"] = paid_val
-        record[f"{prefix}_paid_status"] = 1 # Paid
-        record[f"{prefix}_paid_date"] = datetime.now().strftime("%Y-%m-%d")
-        
-        self.repository.save_period(record)
-        return True
-
-    def mark_as_prepaid_or_skip(self, period, service):
-        """Marks a service in a period as Prepaid/Skipped (status 2)."""
-        record = self.repository.get_period(period)
-        if not record:
-            return False
-            
-        prefix = SERVICE_PREFIX_MAP.get(service)
-        
-        if not prefix:
-            return False
-            
-        record[f"{prefix}_paid"] = 0.0
-        record[f"{prefix}_paid_status"] = 2 # Prepaid/Skip
-        record[f"{prefix}_paid_date"] = datetime.now().strftime("%Y-%m-%d")
-        
-        self.repository.save_period(record)
-        return True
 
     def get_reminders(self):
         """

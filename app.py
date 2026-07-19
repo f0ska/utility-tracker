@@ -31,6 +31,7 @@ from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 import db
 from adapters.sqlite_repository import SQLiteUtilityRepository
 from adapters.normalized_periods import NormalizedPeriodReader
+from core.period_workflow import CalculationDetailsStatus
 from models import UtilityService, UtilityCalculator
 from constants import UKR_MONTHS, SERVICE_PREFIX_MAP, STATUS_LABELS
 from ui.dialogs import ModalWindow
@@ -1431,442 +1432,245 @@ class UtilityTrackerApp(Gtk.Application):
         scroll.set_child(self.details_box)
         
         self.stack.add_named(scroll, "details")
-
     def show_details_view(self, period, origin="dashboard"):
         self.details_period = period
         self.details_origin = origin
-        
-        # Switch tab directly and deactivate sidebar buttons
         self.active_tab = "details"
         self.stack.set_visible_child_name("details")
-        
-        self.btn_dash.remove_css_class("sidebar-button-active")
-        self.btn_hist.remove_css_class("sidebar-button-active")
-        self.btn_tariffs.remove_css_class("sidebar-button-active")
-        self.btn_accs.remove_css_class("sidebar-button-active")
-        
-        # Clear previous elements from container
+
+        for button in (self.btn_dash, self.btn_hist, self.btn_tariffs, self.btn_accs):
+            button.remove_css_class("sidebar-button-active")
         self._clear_container(self.details_box)
-            
-        record = db.get_reading(period)
-        if not record:
-            self.show_error_dialog("Помилка", f"Не знайдено даних для періоду {period}!")
+
+        details = self.period_reader.get_period_details(period)
+        if details is None:
+            self.show_error_dialog(
+                "Помилка", f"Не знайдено даних для періоду {period}!"
+            )
             self.switch_tab(origin)
             return
-            
-        prev_record = db.get_previous_reading(period) or {}
-        
-        # Header navigation row
+
         header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=15)
         header_box.add_css_class("details-header-box")
-        
         btn_back = Gtk.Button(label="← Назад")
         btn_back.add_css_class("btn-secondary")
-        btn_back.connect("clicked", lambda x: self.switch_tab(self.details_origin))
+        btn_back.connect("clicked", lambda _button: self.switch_tab(self.details_origin))
         header_box.append(btn_back)
-        
-        # Format month name nicely using shared helper
-        title_text = f"Деталі розрахунків: {self._format_period_name(period)}"
-            
-        lbl_title = Gtk.Label(label=title_text)
+
+        lbl_title = Gtk.Label(
+            label=f"Деталі рахунків: {self._format_period_name(period)}"
+        )
         lbl_title.add_css_class("dashboard-section-title")
         lbl_title.set_hexpand(True)
         lbl_title.set_halign(Gtk.Align.START)
         header_box.append(lbl_title)
-        
         self.details_box.append(header_box)
-        
+
         notebook = Gtk.Notebook()
+        notebook.set_scrollable(True)
         self.details_box.append(notebook)
-        
-        def make_cell(text, is_header=False, is_bold=False, halign=Gtk.Align.START):
-            lbl = Gtk.Label(label=str(text))
-            lbl.set_halign(halign)
-            lbl.set_hexpand(True)
+
+        def make_cell(text, is_header=False, is_bold=False):
+            label = Gtk.Label(label=str(text))
+            label.set_halign(Gtk.Align.START)
+            label.set_xalign(0)
+            label.set_valign(Gtk.Align.CENTER)
+            label.set_hexpand(True)
+            label.set_wrap(True)
+            label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
             if is_header:
-                lbl.add_css_class("details-grid-header")
+                label.add_css_class("details-grid-header")
             elif is_bold:
-                lbl.add_css_class("details-grid-cell-bold")
+                label.add_css_class("details-grid-cell-bold")
             else:
-                lbl.add_css_class("details-grid-cell")
-            return lbl
+                label.add_css_class("details-grid-cell")
+            return label
 
-        def get_status_text(status):
-            return STATUS_LABELS.get(status, STATUS_LABELS[0])
+        def money_text(value):
+            return "—" if value is None else f"{value:.2f} грн"
 
-        # ----------------------------------------------------
-        # TAB 1: Зведена таблиця (Master Summary Table)
-        # ----------------------------------------------------
-        tab_summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        tab_summary.set_margin_start(10)
-        tab_summary.set_margin_end(10)
-        tab_summary.set_margin_top(15)
-        tab_summary.set_margin_bottom(10)
-        
-        lbl_sum_title = Gtk.Label(label="Зведена таблиця розрахунків")
-        lbl_sum_title.add_css_class("details-tab-title")
-        lbl_sum_title.set_halign(Gtk.Align.START)
-        tab_summary.append(lbl_sum_title)
-        
-        grid_sum = Gtk.Grid()
-        grid_sum.add_css_class("details-grid")
-        grid_sum.set_row_spacing(2)
-        grid_sum.set_column_spacing(2)
-        tab_summary.append(grid_sum)
-        
-        headers = ["Послуга", "Показники / Обсяг", "Тариф(и)", "Розраховано", "Нараховано", "Сплачено", "Статус"]
-        for col_idx, h_text in enumerate(headers):
-            grid_sum.attach(make_cell(h_text, is_header=True), col_idx, 0, 1, 1)
-            
-        rows_data = []
-        # Electricity Row
-        e_curr_d = record.get('elec_day_reading')
-        e_prev_d = prev_record.get('elec_day_reading', e_curr_d)
-        e_curr_n = record.get('elec_night_reading')
-        e_prev_n = prev_record.get('elec_night_reading', e_curr_n)
-        
-        e_vol_str = "-"
-        if e_curr_d is not None and e_curr_n is not None and e_prev_d is not None and e_prev_n is not None:
-            e_diff_n = e_curr_n - e_prev_n
-            e_diff_d = e_curr_d - e_prev_d
-            e_vol_str = f"Ніч: {e_diff_n:.0f} кВт\nДень: {e_diff_d:.0f} кВт\nВсього: {e_diff_n + e_diff_d:.0f} кВт год"
-        e_tariff_str = f"Ніч: {record.get('elec_night_tariff', 0.0):.2f}\nДень: {record.get('elec_day_tariff', 0.0):.2f}"
-        
-        rows_data.append((
-            "Електрика", e_vol_str, e_tariff_str,
-            f"{record.get('elec_calculated', 0.0):.2f} грн",
-            f"{record.get('elec_billed'):.2f} грн" if record.get('elec_billed') is not None else "-",
-            format_money(record.get('elec_paid')) if record.get('elec_paid_status', 0) == 1 else "-",
-            get_status_text(record.get('elec_paid_status', 0))
-        ))
-        
-        # Gas consumption
-        g_curr = record.get('gas_reading')
-        g_prev = prev_record.get('gas_reading', g_curr)
-        g_vol_str = f"{g_curr - g_prev:.2f} м³" if g_curr is not None and g_prev is not None else "-"
-        rows_data.append((
-            "Газ (Споживання)", g_vol_str, f"{record.get('gas_tariff', 0.0):.4f}",
-            f"{record.get('gas_calculated', 0.0):.2f} грн",
-            f"{record.get('gas_billed'):.2f} грн" if record.get('gas_billed') is not None else "-",
-            format_money(record.get('gas_paid')) if record.get('gas_paid_status', 0) == 1 else "-",
-            get_status_text(record.get('gas_paid_status', 0))
-        ))
-        
-        # Gas distribution
-        rows_data.append((
-            "Газ (Розподіл)", f"{record.get('gas_dist_volume', 0.0):.2f} м³", f"{record.get('gas_dist_tariff', 0.0):.4f}",
-            f"{record.get('gas_dist_calculated', 0.0):.2f} грн",
-            f"{record.get('gas_dist_billed'):.2f} грн" if record.get('gas_dist_billed') is not None else "-",
-            format_money(record.get('gas_dist_paid')) if record.get('gas_dist_paid_status', 0) == 1 else "-",
-            get_status_text(record.get('gas_dist_paid_status', 0))
-        ))
-        
-        # Water Row
-        w_curr = record.get('water_reading')
-        w_prev = prev_record.get('water_reading', w_curr)
-        w_vol_str = f"{w_curr - w_prev:.2f} м³" if w_curr is not None and w_prev is not None else "-"
-        w_tariff_str = f"Пост: {record.get('water_supply_tariff', 0.0):.2f}\nВідв: {record.get('water_drainage_tariff', 0.0):.2f}\nАбон: {record.get('water_sub_tariff', 0.0):.2f}"
-        rows_data.append((
-            "Водоканал", w_vol_str, w_tariff_str,
-            f"{record.get('water_calculated', 0.0):.2f} грн",
-            f"{record.get('water_billed'):.2f} грн" if record.get('water_billed') is not None else "-",
-            format_money(record.get('water_paid')) if record.get('water_paid_status', 0) == 1 else "-",
-            get_status_text(record.get('water_paid_status', 0))
-        ))
-        
-        # Garbage Row
-        rows_data.append((
-            "Вивіз сміття", "Фіксований тариф", f"{record.get('garbage_tariff', 0.0):.2f}",
-            f"{record.get('garbage_calculated', 0.0):.2f} грн",
-            f"{record.get('garbage_billed'):.2f} грн" if record.get('garbage_billed') is not None else "-",
-            format_money(record.get('garbage_paid')) if record.get('garbage_paid_status', 0) == 1 else "-",
-            get_status_text(record.get('garbage_paid_status', 0))
-        ))
-        
-        # Populate Grid Rows
-        for row_idx, row_values in enumerate(rows_data, start=1):
-            for col_idx, val in enumerate(row_values):
-                grid_sum.attach(make_cell(val), col_idx, row_idx, 1, 1)
-                
-        # Total sums row
-        tot_calc = (record.get('elec_calculated', 0.0) or 0.0) + \
-                   (record.get('gas_calculated', 0.0) or 0.0) + \
-                   (record.get('gas_dist_calculated', 0.0) or 0.0) + \
-                   (record.get('water_calculated', 0.0) or 0.0) + \
-                   (record.get('garbage_calculated', 0.0) or 0.0)
-                   
-        tot_billed = 0.0
-        has_billed = False
-        for f in ['elec_billed', 'gas_billed', 'gas_dist_billed', 'water_billed', 'garbage_billed']:
-            if record.get(f) is not None:
-                tot_billed += record.get(f)
-                has_billed = True
-                
-        tot_paid = 0.0
-        for f_paid, f_status in [('elec_paid', 'elec_paid_status'), ('gas_paid', 'gas_paid_status'),
-                                 ('gas_dist_paid', 'gas_dist_paid_status'), ('water_paid', 'water_paid_status'),
-                                 ('garbage_paid', 'garbage_paid_status')]:
-            if record.get(f_status, 0) == 1:
-                tot_paid += (record.get(f_paid, 0.0) or 0.0)
-                
-        last_row_idx = len(rows_data) + 1
-        grid_sum.attach(make_cell("РАЗОМ", is_bold=True), 0, last_row_idx, 1, 1)
-        grid_sum.attach(make_cell(""), 1, last_row_idx, 1, 1)
-        grid_sum.attach(make_cell(""), 2, last_row_idx, 1, 1)
-        grid_sum.attach(make_cell(f"{tot_calc:.2f} грн", is_bold=True), 3, last_row_idx, 1, 1)
-        grid_sum.attach(make_cell(f"{tot_billed:.2f} грн" if has_billed else "-", is_bold=True), 4, last_row_idx, 1, 1)
-        grid_sum.attach(make_cell(f"{tot_paid:.2f} грн", is_bold=True), 5, last_row_idx, 1, 1)
-        grid_sum.attach(make_cell(""), 6, last_row_idx, 1, 1)
-        
-        notebook.append_page(tab_summary, Gtk.Label(label="Зведена"))
+        def decimal_text(value):
+            if value is None:
+                return "—"
+            return format(value.normalize(), "f")
 
-        # ----------------------------------------------------
-        # TAB 2: Електрика (Electricity Details)
-        # ----------------------------------------------------
-        tab_elec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        tab_elec.set_margin_start(10)
-        tab_elec.set_margin_end(10)
-        tab_elec.set_margin_top(15)
-        tab_elec.set_margin_bottom(10)
-        
-        lbl_e_title = Gtk.Label(label="Деталі розрахунку за електроенергію (Ніч/День)")
-        lbl_e_title.add_css_class("details-tab-title")
-        lbl_e_title.set_halign(Gtk.Align.START)
-        tab_elec.append(lbl_e_title)
-        
-        grid_elec = Gtk.Grid()
-        grid_elec.add_css_class("details-grid")
-        grid_elec.set_row_spacing(2)
-        grid_elec.set_column_spacing(2)
-        tab_elec.append(grid_elec)
-        
-        # Populate Elec Table
-        grid_elec.attach(make_cell("Параметр", is_header=True), 0, 0, 1, 1)
-        grid_elec.attach(make_cell("Ніч", is_header=True), 1, 0, 1, 1)
-        grid_elec.attach(make_cell("День", is_header=True), 2, 0, 1, 1)
-        
-        grid_elec.attach(make_cell("Поточний показник"), 0, 1, 1, 1)
-        grid_elec.attach(make_cell(f"{e_curr_n or 0:.0f} кВт"), 1, 1, 1, 1)
-        grid_elec.attach(make_cell(f"{e_curr_d or 0:.0f} кВт"), 2, 1, 1, 1)
-        
-        grid_elec.attach(make_cell("Попередній показник"), 0, 2, 1, 1)
-        grid_elec.attach(make_cell(f"{e_prev_n or 0:.0f} кВт"), 1, 2, 1, 1)
-        grid_elec.attach(make_cell(f"{e_prev_d or 0:.0f} кВт"), 2, 2, 1, 1)
-        
-        e_diff_d = (e_curr_d - e_prev_d) if (e_curr_d is not None and e_prev_d is not None) else 0.0
-        e_diff_n = (e_curr_n - e_prev_n) if (e_curr_n is not None and e_prev_n is not None) else 0.0
-        e_diff_total = e_diff_n + e_diff_d
-        grid_elec.attach(make_cell("Споживання (Різниця)"), 0, 3, 1, 1)
-        grid_elec.attach(make_cell(f"{e_diff_n:.0f} кВт", is_bold=True), 1, 3, 1, 1)
-        grid_elec.attach(make_cell(f"{e_diff_d:.0f} кВт", is_bold=True), 2, 3, 1, 1)
+        def readings_text(utility):
+            if not utility.readings:
+                return "—"
+            return "\n".join(
+                f"{reading.title}: {decimal_text(reading.value)} {reading.unit}".rstrip()
+                for reading in utility.readings
+            )
 
-        grid_elec.attach(make_cell("Всього спожито", is_bold=True), 0, 4, 1, 1)
-        grid_elec.attach(make_cell(f"{e_diff_total:.0f} кВт год", is_bold=True), 1, 4, 2, 1)
-        
-        grid_elec.attach(make_cell("Тариф"), 0, 5, 1, 1)
-        grid_elec.attach(make_cell(f"{record.get('elec_night_tariff', 0.0):.2f} грн/кВт"), 1, 5, 1, 1)
-        grid_elec.attach(make_cell(f"{record.get('elec_day_tariff', 0.0):.2f} грн/кВт"), 2, 5, 1, 1)
-        
-        grid_elec.attach(make_cell("Сума за фазою"), 0, 6, 1, 1)
-        grid_elec.attach(make_cell(f"{e_diff_n * record.get('elec_night_tariff', 0.0):.2f} грн"), 1, 6, 1, 1)
-        grid_elec.attach(make_cell(f"{e_diff_d * record.get('elec_day_tariff', 0.0):.2f} грн"), 2, 6, 1, 1)
-        
-        # Display mathematical formula card below grid
-        formula_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        formula_box.set_margin_top(10)
-        
-        lbl_f_title = Gtk.Label(label="Математична формула розрахунку:")
-        lbl_f_title.add_css_class("value-label")
-        lbl_f_title.set_halign(Gtk.Align.START)
-        formula_box.append(lbl_f_title)
-        
-        formula_text = f"({e_diff_n:.0f} * {record.get('elec_night_tariff', 0.0):.2f}) + ({e_diff_d:.0f} * {record.get('elec_day_tariff', 0.0):.2f}) = {record.get('elec_calculated', 0.0):.2f} грн"
-        lbl_f_val = Gtk.Label(label=formula_text)
-        lbl_f_val.add_css_class("details-formula")
-        lbl_f_val.set_halign(Gtk.Align.START)
-        formula_box.append(lbl_f_val)
-        
-        tab_elec.append(formula_box)
-        notebook.append_page(tab_elec, Gtk.Label(label="Електрика"))
+        def rates_text(utility):
+            if utility.calculation_details is CalculationDetailsStatus.NOT_APPLICABLE:
+                return "За рахунком"
+            if utility.calculation_details is CalculationDetailsStatus.UNAVAILABLE_LEGACY:
+                return "Історична деталізація недоступна"
+            return "\n".join(
+                f"{line.title}: {decimal_text(line.rate)}"
+                + (f" грн/{line.unit}" if line.unit else " грн")
+                for line in utility.lines
+            )
 
-        # ----------------------------------------------------
-        # TAB 3: Газ (Gas and Distribution details)
-        # ----------------------------------------------------
-        tab_gas = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        tab_gas.set_margin_start(10)
-        tab_gas.set_margin_end(10)
-        tab_gas.set_margin_top(15)
-        tab_gas.set_margin_bottom(10)
-        
-        lbl_g_title = Gtk.Label(label="Деталі розрахунку за Газ (Споживання та Розподіл)")
-        lbl_g_title.add_css_class("details-tab-title")
-        lbl_g_title.set_halign(Gtk.Align.START)
-        tab_gas.append(lbl_g_title)
-        
-        grid_gas = Gtk.Grid()
-        grid_gas.add_css_class("details-grid")
-        grid_gas.set_row_spacing(2)
-        grid_gas.set_column_spacing(2)
-        tab_gas.append(grid_gas)
-        
-        grid_gas.attach(make_cell("Показник / Параметр", is_header=True), 0, 0, 1, 1)
-        grid_gas.attach(make_cell("Споживання газу", is_header=True), 1, 0, 1, 1)
-        grid_gas.attach(make_cell("Розподіл газу (Транспортування)", is_header=True), 2, 0, 1, 1)
-        
-        grid_gas.attach(make_cell("Поточний показник / Обсяг"), 0, 1, 1, 1)
-        grid_gas.attach(make_cell(f"{g_curr or 0:.2f} м³" if g_curr is not None else "-"), 1, 1, 1, 1)
-        grid_gas.attach(make_cell(f"{record.get('gas_dist_volume', 0.0):.2f} м³"), 2, 1, 1, 1)
-        
-        grid_gas.attach(make_cell("Попередній показник"), 0, 2, 1, 1)
-        grid_gas.attach(make_cell(f"{g_prev or 0:.2f} м³" if g_prev is not None else "-"), 1, 2, 1, 1)
-        grid_gas.attach(make_cell("-"), 2, 2, 1, 1)
-        
-        g_diff = (g_curr - g_prev) if (g_curr is not None and g_prev is not None) else 0.0
-        grid_gas.attach(make_cell("Розрахунковий обсяг"), 0, 3, 1, 1)
-        grid_gas.attach(make_cell(f"{g_diff:.2f} м³", is_bold=True), 1, 3, 1, 1)
-        grid_gas.attach(make_cell(f"{record.get('gas_dist_volume', 0.0):.2f} м³", is_bold=True), 2, 3, 1, 1)
-        
-        grid_gas.attach(make_cell("Тариф"), 0, 4, 1, 1)
-        grid_gas.attach(make_cell(f"{record.get('gas_tariff', 0.0):.4f} грн/м³"), 1, 4, 1, 1)
-        grid_gas.attach(make_cell(f"{record.get('gas_dist_tariff', 0.0):.4f} грн/м³"), 2, 4, 1, 1)
-        
-        grid_gas.attach(make_cell("Розрахована сума"), 0, 5, 1, 1)
-        grid_gas.attach(make_cell(f"{record.get('gas_calculated', 0.0):.2f} грн", is_bold=True), 1, 5, 1, 1)
-        grid_gas.attach(make_cell(f"{record.get('gas_dist_calculated', 0.0):.2f} грн", is_bold=True), 2, 5, 1, 1)
-        
-        # Mathematical Formulas Gas
-        formula_box_g = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        formula_box_g.set_margin_top(10)
-        
-        lbl_fg_title = Gtk.Label(label="Математичні формули розрахунку:")
-        lbl_fg_title.add_css_class("value-label")
-        lbl_fg_title.set_halign(Gtk.Align.START)
-        formula_box_g.append(lbl_fg_title)
-        
-        formula_gas_consumption = f"Споживання: {g_diff:.2f} м³ * {record.get('gas_tariff', 0.0):.4f} = {record.get('gas_calculated', 0.0):.2f} грн"
-        lbl_fg_c = Gtk.Label(label=formula_gas_consumption)
-        lbl_fg_c.add_css_class("details-formula")
-        lbl_fg_c.set_halign(Gtk.Align.START)
-        formula_box_g.append(lbl_fg_c)
-        
-        formula_gas_dist = f"Розподіл: {record.get('gas_dist_volume', 0.0):.2f} м³ * {record.get('gas_dist_tariff', 0.0):.4f} = {record.get('gas_dist_calculated', 0.0):.2f} грн"
-        lbl_fg_d = Gtk.Label(label=formula_gas_dist)
-        lbl_fg_d.add_css_class("details-formula")
-        lbl_fg_d.set_halign(Gtk.Align.START)
-        lbl_fg_d.set_margin_top(4)
-        formula_box_g.append(lbl_fg_d)
-        
-        tab_gas.append(formula_box_g)
-        notebook.append_page(tab_gas, Gtk.Label(label="Газ"))
+        summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        summary.set_margin_start(10)
+        summary.set_margin_end(10)
+        summary.set_margin_top(15)
+        summary.set_margin_bottom(10)
 
-        # ----------------------------------------------------
-        # TAB 4: Водоканал (Water Details)
-        # ----------------------------------------------------
-        tab_water = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        tab_water.set_margin_start(10)
-        tab_water.set_margin_end(10)
-        tab_water.set_margin_top(15)
-        tab_water.set_margin_bottom(10)
-        
-        lbl_w_title = Gtk.Label(label="Деталі розрахунку за Водопостачання та Водовідведення")
-        lbl_w_title.add_css_class("details-tab-title")
-        lbl_w_title.set_halign(Gtk.Align.START)
-        tab_water.append(lbl_w_title)
-        
-        grid_water = Gtk.Grid()
-        grid_water.add_css_class("details-grid")
-        grid_water.set_row_spacing(2)
-        grid_water.set_column_spacing(2)
-        tab_water.append(grid_water)
-        
-        w_diff = (w_curr - w_prev) if (w_curr is not None and w_prev is not None) else 0.0
-        
-        grid_water.attach(make_cell("Параметр розрахунку", is_header=True), 0, 0, 1, 1)
-        grid_water.attach(make_cell("Значення / Показник", is_header=True), 1, 0, 1, 1)
-        grid_water.attach(make_cell("Формула розрахунку складової", is_header=True), 2, 0, 1, 1)
-        
-        grid_water.attach(make_cell("Поточний показник"), 0, 1, 1, 1)
-        grid_water.attach(make_cell(f"{w_curr or 0:.2f} м³" if w_curr is not None else "-"), 1, 1, 1, 1)
-        grid_water.attach(make_cell("-"), 2, 1, 1, 1)
-        
-        grid_water.attach(make_cell("Попередній показник"), 0, 2, 1, 1)
-        grid_water.attach(make_cell(f"{w_prev or 0:.2f} м³" if w_prev is not None else "-"), 1, 2, 1, 1)
-        grid_water.attach(make_cell("-"), 2, 2, 1, 1)
-        
-        grid_water.attach(make_cell("Спожита вода (Обсяг)"), 0, 3, 1, 1)
-        grid_water.attach(make_cell(f"{w_diff:.2f} м³", is_bold=True), 1, 3, 1, 1)
-        grid_water.attach(make_cell("-"), 2, 3, 1, 1)
-        
-        w_supply_cost = w_diff * record.get('water_supply_tariff', 0.0)
-        grid_water.attach(make_cell("Водопостачання"), 0, 4, 1, 1)
-        grid_water.attach(make_cell(f"{record.get('water_supply_tariff', 0.0):.2f} грн/м³"), 1, 4, 1, 1)
-        grid_water.attach(make_cell(f"{w_diff:.2f} * {record.get('water_supply_tariff', 0.0):.2f} = {w_supply_cost:.2f} грн"), 2, 4, 1, 1)
-        
-        w_drainage_cost = w_diff * record.get('water_drainage_tariff', 0.0)
-        grid_water.attach(make_cell("Водовідведення"), 0, 5, 1, 1)
-        grid_water.attach(make_cell(f"{record.get('water_drainage_tariff', 0.0):.2f} грн/м³"), 1, 5, 1, 1)
-        grid_water.attach(make_cell(f"{w_diff:.2f} * {record.get('water_drainage_tariff', 0.0):.2f} = {w_drainage_cost:.2f} грн"), 2, 5, 1, 1)
-        
-        grid_water.attach(make_cell("Абонентська плата"), 0, 6, 1, 1)
-        grid_water.attach(make_cell(f"{record.get('water_sub_tariff', 0.0):.2f} грн"), 1, 6, 1, 1)
-        grid_water.attach(make_cell("Фіксована абонплата"), 2, 6, 1, 1)
-        
-        grid_water.attach(make_cell("Загальна розрахована сума", is_bold=True), 0, 7, 1, 1)
-        grid_water.attach(make_cell(f"{record.get('water_calculated', 0.0):.2f} грн", is_bold=True), 1, 7, 1, 1)
-        grid_water.attach(make_cell("Сума трьох складових"), 2, 7, 1, 1)
-        
-        # Display mathematical formula water
-        formula_box_w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        formula_box_w.set_margin_top(10)
-        
-        lbl_fw_title = Gtk.Label(label="Математична формула розрахунку:")
-        lbl_fw_title.add_css_class("value-label")
-        lbl_fw_title.set_halign(Gtk.Align.START)
-        formula_box_w.append(lbl_fw_title)
-        
-        formula_water_text = f"({w_diff:.2f} м³ * {record.get('water_supply_tariff', 0.0):.2f}) + ({w_diff:.2f} м³ * {record.get('water_drainage_tariff', 0.0):.2f}) + {record.get('water_sub_tariff', 0.0):.2f} = {record.get('water_calculated', 0.0):.2f} грн"
-        lbl_fw_val = Gtk.Label(label=formula_water_text)
-        lbl_fw_val.add_css_class("details-formula")
-        lbl_fw_val.set_halign(Gtk.Align.START)
-        formula_box_w.append(lbl_fw_val)
-        
-        tab_water.append(formula_box_w)
-        notebook.append_page(tab_water, Gtk.Label(label="Водоканал"))
+        summary_title = Gtk.Label(label="Зведена таблиця рахунків")
+        summary_title.add_css_class("details-tab-title")
+        summary_title.set_halign(Gtk.Align.START)
+        summary.append(summary_title)
 
-        # ----------------------------------------------------
-        # TAB 5: Вивіз сміття (Garbage)
-        # ----------------------------------------------------
-        tab_garbage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        tab_garbage.set_margin_start(10)
-        tab_garbage.set_margin_end(10)
-        tab_garbage.set_margin_top(15)
-        tab_garbage.set_margin_bottom(10)
-        
-        lbl_m_title = Gtk.Label(label="Деталі розрахунку за вивіз сміття")
-        lbl_m_title.add_css_class("details-tab-title")
-        lbl_m_title.set_halign(Gtk.Align.START)
-        tab_garbage.append(lbl_m_title)
-        
-        grid_garbage = Gtk.Grid()
-        grid_garbage.add_css_class("details-grid")
-        grid_garbage.set_row_spacing(2)
-        grid_garbage.set_column_spacing(2)
-        tab_garbage.append(grid_garbage)
-        
-        grid_garbage.attach(make_cell("Параметр розрахунку", is_header=True), 0, 0, 1, 1)
-        grid_garbage.attach(make_cell("Значення / Показник", is_header=True), 1, 0, 1, 1)
-        
-        grid_garbage.attach(make_cell("Тип оплати"), 0, 1, 1, 1)
-        grid_garbage.attach(make_cell("Фіксований тариф (без лічильника)"), 1, 1, 1, 1)
-        
-        grid_garbage.attach(make_cell("Діючий тариф за місяць"), 0, 2, 1, 1)
-        grid_garbage.attach(make_cell(f"{record.get('garbage_tariff', 0.0):.2f} грн"), 1, 2, 1, 1)
-        
-        grid_garbage.attach(make_cell("Загальна розрахована сума", is_bold=True), 0, 3, 1, 1)
-        grid_garbage.attach(make_cell(f"{record.get('garbage_calculated', 0.0):.2f} грн", is_bold=True), 1, 3, 1, 1)
-        
-        notebook.append_page(tab_garbage, Gtk.Label(label="Сміття"))
+        summary_grid = Gtk.Grid()
+        summary_grid.add_css_class("details-grid")
+        summary_grid.set_row_spacing(2)
+        summary_grid.set_column_spacing(2)
+        summary.append(summary_grid)
 
+        headers = (
+            "Послуга", "Показники", "Тарифні позиції",
+            "Розраховано", "Нараховано", "Сплачено", "Статус",
+        )
+        for column, title in enumerate(headers):
+            summary_grid.attach(make_cell(title, is_header=True), column, 0, 1, 1)
+
+        for row, utility in enumerate(details.utilities, start=1):
+            values = (
+                utility.title,
+                readings_text(utility),
+                rates_text(utility),
+                money_text(utility.calculated),
+                money_text(utility.billed),
+                money_text(utility.paid),
+                STATUS_LABELS.get(int(utility.payment_status), STATUS_LABELS[0]),
+            )
+            for column, value in enumerate(values):
+                summary_grid.attach(make_cell(value), column, row, 1, 1)
+
+        total_row = len(details.utilities) + 1
+        total_values = (
+            "РАЗОМ", "", "",
+            money_text(details.calculated_total),
+            money_text(details.billed_total),
+            money_text(details.paid_total),
+            "",
+        )
+        for column, value in enumerate(total_values):
+            summary_grid.attach(make_cell(value, is_bold=True), column, total_row, 1, 1)
+
+        notebook.append_page(summary, Gtk.Label(label="Зведена"))
+
+        for utility in details.utilities:
+            tab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            tab.set_margin_start(10)
+            tab.set_margin_end(10)
+            tab.set_margin_top(15)
+            tab.set_margin_bottom(10)
+
+            title = Gtk.Label(label=utility.title)
+            title.add_css_class("details-tab-title")
+            title.set_halign(Gtk.Align.START)
+            tab.append(title)
+
+            if utility.account_number:
+                account = Gtk.Label(
+                    label=f"Особовий рахунок: {utility.account_number}"
+                )
+                account.add_css_class("value-label")
+                account.set_halign(Gtk.Align.START)
+                tab.append(account)
+
+            if utility.readings:
+                reading_grid = Gtk.Grid()
+                reading_grid.add_css_class("details-grid")
+                reading_grid.set_row_spacing(2)
+                reading_grid.set_column_spacing(2)
+                tab.append(reading_grid)
+                for column, heading in enumerate(
+                    ("Показник", "Поточний", "Попередній", "Різниця")
+                ):
+                    reading_grid.attach(
+                        make_cell(heading, is_header=True), column, 0, 1, 1
+                    )
+                for row, reading in enumerate(utility.readings, start=1):
+                    unit = f" {reading.unit}" if reading.unit else ""
+                    reading_grid.attach(make_cell(reading.title), 0, row, 1, 1)
+                    reading_grid.attach(
+                        make_cell(f"{decimal_text(reading.value)}{unit}"),
+                        1, row, 1, 1,
+                    )
+                    previous = (
+                        "—" if reading.previous is None
+                        else f"{decimal_text(reading.previous)}{unit}"
+                    )
+                    reading_grid.attach(make_cell(previous), 2, row, 1, 1)
+                    difference = (
+                        "—" if reading.previous is None
+                        else f"{decimal_text(reading.value - reading.previous)}{unit}"
+                    )
+                    reading_grid.attach(make_cell(difference), 3, row, 1, 1)
+
+            if utility.calculation_details is CalculationDetailsStatus.SNAPSHOT:
+                line_grid = Gtk.Grid()
+                line_grid.add_css_class("details-grid")
+                line_grid.set_row_spacing(2)
+                line_grid.set_column_spacing(2)
+                tab.append(line_grid)
+                for column, heading in enumerate(
+                    ("Складова", "Кількість / споживання", "Тариф", "Сума")
+                ):
+                    line_grid.attach(
+                        make_cell(heading, is_header=True), column, 0, 1, 1
+                    )
+                for row, line in enumerate(utility.lines, start=1):
+                    quantity = decimal_text(line.quantity)
+                    if line.quantity is not None and line.unit:
+                        quantity += f" {line.unit}"
+                    rate = f"{decimal_text(line.rate)} грн"
+                    if line.unit:
+                        rate += f"/{line.unit}"
+                    for column, value in enumerate(
+                        (line.title, quantity, rate, money_text(line.amount))
+                    ):
+                        line_grid.attach(make_cell(value), column, row, 1, 1)
+            else:
+                message = (
+                    "Сума вводиться з рахунку; програмний розрахунок не виконується."
+                    if utility.calculation_details
+                    is CalculationDetailsStatus.NOT_APPLICABLE
+                    else "Історична деталізація цього розрахунку не зберігалася."
+                )
+                info = Gtk.Label(label=message)
+                info.set_halign(Gtk.Align.START)
+                info.set_wrap(True)
+                info.add_css_class("value-label")
+                tab.append(info)
+
+            totals_grid = Gtk.Grid()
+            totals_grid.add_css_class("details-grid")
+            totals_grid.set_row_spacing(2)
+            totals_grid.set_column_spacing(2)
+            tab.append(totals_grid)
+            totals = (
+                ("Розраховано", money_text(utility.calculated)),
+                ("Нараховано", money_text(utility.billed)),
+                ("Сплачено", money_text(utility.paid)),
+                (
+                    "Статус",
+                    STATUS_LABELS.get(
+                        int(utility.payment_status), STATUS_LABELS[0]
+                    ),
+                ),
+                ("Дата оплати", utility.paid_date or "—"),
+            )
+            for row, (label, value) in enumerate(totals):
+                totals_grid.attach(make_cell(label, is_bold=True), 0, row, 1, 1)
+                totals_grid.attach(make_cell(value), 1, row, 1, 1)
+
+            notebook.append_page(tab, Gtk.Label(label=utility.title))
     def on_export_clicked(self, btn):
         all_readings = db.get_all_readings()
         if not all_readings:

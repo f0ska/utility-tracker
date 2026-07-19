@@ -30,7 +30,7 @@ from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 
 import db
 from adapters.sqlite_repository import SQLiteUtilityRepository
-from adapters.legacy_periods import legacy_period_utilities
+from adapters.normalized_periods import NormalizedPeriodReader
 from models import UtilityService, UtilityCalculator
 from constants import UKR_MONTHS, SERVICE_PREFIX_MAP, STATUS_LABELS
 from ui.dialogs import ModalWindow
@@ -46,6 +46,7 @@ class UtilityTrackerApp(Gtk.Application):
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
         db.init_db()
         self.utility_service = UtilityService(SQLiteUtilityRepository())
+        self.period_reader = NormalizedPeriodReader()
         self.install_system_icon()
         self.active_tab = "dashboard"
         self.details_period = None
@@ -435,10 +436,7 @@ class UtilityTrackerApp(Gtk.Application):
         grid.set_column_homogeneous(True)
         self.dash_box.append(grid)
         
-        # Load account numbers
-        accounts = db.get_all_accounts()
-        
-        for index, utility in enumerate(legacy_period_utilities(reading, accounts)):
+        for index, utility in enumerate(self.period_reader.get_utilities(now_period)):
             self.append_service_card(
                 grid, index % 2, index // 2, now_period, utility
             )

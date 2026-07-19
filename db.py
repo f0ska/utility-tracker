@@ -4,6 +4,7 @@ from datetime import datetime
 
 from paths import database_path
 from db_migrations import migrate_normalized_schema
+from adapters.normalized_writer import delete_normalized_period, sync_legacy_period
 
 DB_PATH = database_path()
 
@@ -292,6 +293,10 @@ def save_reading(reading_data):
             """
 
         cursor.execute(query, [reading_data[f] for f in fields])
+        complete_record = cursor.execute(
+            "SELECT * FROM readings WHERE period = ?", (reading_data["period"],)
+        ).fetchone()
+        sync_legacy_period(conn, complete_record)
         conn.commit()
 
 
@@ -300,6 +305,7 @@ def delete_reading(period):
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("DELETE FROM readings WHERE period = ?", (period,))
+        delete_normalized_period(conn, period)
         conn.commit()
 
 

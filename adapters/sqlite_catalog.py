@@ -250,6 +250,11 @@ def _assert_historical_definition_compatible(conn, definition):
     existing = load_utility_definition(conn, definition.key)
     if not existing:
         return
+    if existing.active and not definition.active and conn.execute("""
+        SELECT 1 FROM charges
+        WHERE service_key = ? AND status = 0 LIMIT 1
+    """, (definition.key,)).fetchone():
+        raise ValueError("Cannot retire a utility with unpaid charges")
     has_charges = conn.execute(
         "SELECT 1 FROM charges WHERE service_key = ? LIMIT 1", (definition.key,)
     ).fetchone()

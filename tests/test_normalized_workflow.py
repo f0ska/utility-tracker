@@ -288,6 +288,14 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         self.workflow.save("2026-07", (
             UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
         ))
+        with self.assertRaisesRegex(ValueError, "unpaid charges"):
+            self.catalog.save(UtilityDefinition(
+                key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+                active=False,
+            ))
+        self.workflow.record_payments("2026-07", (PaymentUpdate(
+            "heating", Decimal("0"), PaymentStatus.PREPAID,
+        ),))
         self.catalog.save(UtilityDefinition(
             key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
             active=False,

@@ -1,0 +1,108 @@
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+import db
+from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
+from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
+from adapters.sqlite_catalog import SQLiteUtilityCatalog
+from core.catalog import (
+    ChargeKind,
+    TariffComponentDefinition,
+    TariffRateDefinition,
+    UtilityDefinition,
+)
+from core.period_workflow import (
+    BilledUpdate,
+    PaymentUpdate,
+    PeriodCalculationError,
+    UtilityPeriodInput,
+)
+from core.services import BillingMode, PaymentStatus
+from core.tariff_workflow import RateUpdate
+
+
+class NormalizedTariffWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.original_path = db.DB_PATH
+        self.temp_dir = tempfile.TemporaryDirectory()
+        db.DB_PATH = Path(self.temp_dir.name) / "tariffs.sqlite3"
+        db.init_db()
+        self.catalog = SQLiteUtilityCatalog()
+        self.periods = SQLiteNormalizedPeriodWorkflow()
+        self.tariffs = SQLiteNormalizedTariffWorkflow()
+        self.catalog.save(UtilityDefinition(
+            key="hoa", title="ОСББ", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Абонплата", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-01", Decimal("100")),),
+            ),),
+        ))
+
+    def tearDown(self):
+        db.DB_PATH = self.original_path
+        self.temp_dir.cleanup()
+
+    def test_recalculates_only_unpaid_and_preserves_charge_state(self):
+        self.periods.save("2026-06", (UtilityPeriodInput("hoa"),))
+        self.periods.save("2026-07", (UtilityPeriodInput("hoa"),))
+        self.periods.update_charges(
+            "2026-06",
+            billed_updates=(BilledUpdate("hoa", Decimal("105")),),
+        )
+        self.periods.record_payments("2026-07", (PaymentUpdate(
+            "hoa", Decimal("100"), PaymentStatus.PAID, "2026-07-15"
+        ),))
+
+        self.tariffs.apply((RateUpdate(
+            "hoa", "monthly", "2026-01", Decimal("120")
+        ),), recalculate_unpaid=True)
+
+        reader = NormalizedPeriodReader()
+        june = reader.get_utility_details("2026-06", "hoa")
+        july = reader.get_utility_details("2026-07", "hoa")
+        self.assertEqual(Decimal("120.00"), june.calculated)
+        self.assertEqual(Decimal("105"), june.billed)
+        self.assertEqual(PaymentStatus.UNPAID, june.payment_status)
+        self.assertEqual(Decimal("100.00"), july.calculated)
+        self.assertEqual(Decimal("100"), july.paid)
+        self.assertEqual(PaymentStatus.PAID, july.payment_status)
+
+    def test_invalid_batch_rolls_back_rate_and_recalculation(self):
+        self.periods.save("2026-06", (UtilityPeriodInput("hoa"),))
+
+        with self.assertRaises(PeriodCalculationError):
+            self.tariffs.apply((
+                RateUpdate("hoa", "monthly", "2026-01", Decimal("120")),
+                RateUpdate("hoa", "missing", "2026-01", Decimal("5")),
+            ), recalculate_unpaid=True)
+
+        details = NormalizedPeriodReader().get_utility_details("2026-06", "hoa")
+        definition = self.catalog.get("hoa")
+        self.assertEqual(Decimal("100.00"), details.calculated)
+        self.assertEqual(Decimal("100"), definition.components[0].rates[0].value)
+
+    def test_rejects_legacy_owned_tariff(self):
+        with self.assertRaisesRegex(PeriodCalculationError, "Legacy-owned"):
+            self.tariffs.apply((RateUpdate(
+                "electricity", "day", "2026-07", Decimal("5")
+            ),))
+
+    def test_null_gap_is_stored_without_recalc_but_rolls_back_failed_recalc(self):
+        self.periods.save("2026-06", (UtilityPeriodInput("hoa"),))
+        gap = RateUpdate("hoa", "monthly", "2026-01", None)
+
+        with self.assertRaisesRegex(PeriodCalculationError, "unavailable"):
+            self.tariffs.apply((gap,), recalculate_unpaid=True)
+        self.assertEqual(
+            Decimal("100"), self.catalog.get("hoa").components[0].rates[0].value
+        )
+
+        self.tariffs.apply((gap,), recalculate_unpaid=False)
+        self.assertIsNone(self.catalog.get("hoa").components[0].rates[0].value)
+
+
+if __name__ == "__main__":
+    unittest.main()

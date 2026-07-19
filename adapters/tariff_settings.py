@@ -19,7 +19,8 @@ class SQLiteTariffSettingsReader:
             components = conn.execute("""
                 SELECT s.key AS service_key, s.title AS service_title,
                        tc.key AS component_key, tc.title AS component_title,
-                       tc.charge_kind, tc.unit,
+                       tc.charge_kind,
+                       COALESCE(NULLIF(tc.unit, ''), mc.unit, '') AS unit,
                        (SELECT tr.value FROM tariff_rates tr
                         WHERE tr.component_id = tc.id AND tr.effective_from <= ?
                         ORDER BY tr.effective_from DESC LIMIT 1) AS rate,
@@ -27,6 +28,7 @@ class SQLiteTariffSettingsReader:
                 FROM utility_services s
                 JOIN tariff_components tc
                   ON tc.service_key = s.key AND tc.active = 1
+                LEFT JOIN meter_channels mc ON mc.id = tc.channel_id
                 LEFT JOIN quantity_defaults qd ON qd.component_id = tc.id
                 WHERE s.active = 1
                 ORDER BY s.sort_order, tc.sort_order
@@ -47,7 +49,7 @@ class SQLiteTariffSettingsReader:
                     service_key=row["service_key"],
                     component_key=row["component_key"],
                     title=f"{row['service_title']} — {row['component_title']}",
-                    unit=row["unit"], value=value,
+                    unit=_rate_unit(row["charge_kind"], row["unit"]), value=value,
                     legacy_key=legacy_key,
                 ))
                 if row["charge_kind"] == "quantity":
@@ -75,3 +77,9 @@ class SQLiteTariffSettingsReader:
 
 def _decimal(value):
     return Decimal(value) if value is not None else None
+
+
+def _rate_unit(charge_kind, quantity_unit):
+    if charge_kind != "fixed" and quantity_unit:
+        return f"грн/{quantity_unit}"
+    return "грн"

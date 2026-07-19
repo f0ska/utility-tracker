@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from enum import Enum
 
 from core.billing import (
     BillCalculation,
@@ -46,6 +47,53 @@ class ChargeLineSnapshot:
 
 
 @dataclass(frozen=True)
+class MeterReadingSnapshot:
+    channel_key: str
+    title: str
+    unit: str
+    value: Decimal
+    previous: Decimal | None = None
+
+
+class CalculationDetailsStatus(Enum):
+    SNAPSHOT = "snapshot"
+    NOT_APPLICABLE = "not_applicable"
+    UNAVAILABLE_LEGACY = "unavailable_legacy"
+
+
+@dataclass(frozen=True)
+class UtilityBillDetails:
+    """One historical bill.
+
+    Charge lines are immutable billing snapshots. Utility title and account
+    number are current display metadata, matching the rest of the application.
+    """
+
+    period: str
+    service_key: str
+    title: str
+    account_number: str
+    billing_mode: BillingMode
+    readings: tuple[MeterReadingSnapshot, ...]
+    lines: tuple[ChargeLineSnapshot, ...]
+    calculation_details: CalculationDetailsStatus
+    calculated: Decimal | None
+    billed: Decimal | None
+    paid: Decimal
+    payment_status: PaymentStatus
+    paid_date: str | None
+
+
+@dataclass(frozen=True)
+class PeriodBillDetails:
+    period: str
+    utilities: tuple[UtilityBillDetails, ...]
+    calculated_total: Decimal
+    billed_total: Decimal | None
+    paid_total: Decimal
+
+
+@dataclass(frozen=True)
 class PaymentUpdate:
     service_key: str
     amount: Decimal
@@ -87,6 +135,10 @@ def calculate_utility_period(
         raise PeriodCalculationError("Utility definition and input keys do not match")
     if definition.billing_mode is BillingMode.BILLED_ONLY:
         return None
+    if not definition.components:
+        raise PeriodCalculationError(
+            f"Calculated utility has no billing components: {definition.key}"
+        )
 
     readings = _values(period_input.readings, "reading")
     previous = _values(previous_readings, "previous reading")

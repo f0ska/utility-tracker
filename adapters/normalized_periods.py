@@ -1,6 +1,15 @@
 from decimal import Decimal
 
 import db
+from core.catalog import ChargeKind
+from core.period_workflow import (
+    CalculationDetailsStatus,
+    ChargeLineSnapshot,
+    MeterReadingSnapshot,
+    PeriodBillDetails,
+    UtilityBillDetails,
+    validate_period,
+)
 from core.services import BillingMode, PaymentStatus, PeriodUtility
 
 
@@ -12,6 +21,7 @@ class NormalizedPeriodReader:
 
     def get_utilities(self, period):
         with self.connection_factory() as conn:
+            conn.execute("BEGIN")
             services = conn.execute("""
                 SELECT s.*, c.calculated, c.billed, c.paid, c.status
                 FROM utility_services s
@@ -20,6 +30,104 @@ class NormalizedPeriodReader:
             """, (period,)).fetchall()
             accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
             return tuple(self._project(conn, period, row, accounts) for row in services)
+
+    def get_utility_details(self, period, service_key):
+        validate_period(period)
+        with self.connection_factory() as conn:
+            conn.execute("BEGIN")
+            service = conn.execute("""
+                SELECT s.*, c.calculated, c.billed, c.paid, c.status, c.paid_date
+                FROM utility_services s
+                JOIN charges c ON c.service_key = s.key AND c.period = ?
+                WHERE s.key = ?
+            """, (period, service_key)).fetchone()
+            if not service:
+                return None
+            accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
+            return self._details(conn, period, service, accounts)
+
+    def get_period_details(self, period):
+        validate_period(period)
+        with self.connection_factory() as conn:
+            conn.execute("BEGIN")
+            services = conn.execute("""
+                SELECT s.*, c.calculated, c.billed, c.paid, c.status, c.paid_date
+                FROM utility_services s
+                JOIN charges c ON c.service_key = s.key AND c.period = ?
+                ORDER BY s.sort_order
+            """, (period,)).fetchall()
+            if not services:
+                return None
+            accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
+            utilities = tuple(
+                self._details(conn, period, service, accounts) for service in services
+            )
+            billed_values = [
+                utility.billed for utility in utilities if utility.billed is not None
+            ]
+            return PeriodBillDetails(
+                period=period,
+                utilities=utilities,
+                calculated_total=sum(
+                    (utility.calculated or Decimal("0") for utility in utilities),
+                    Decimal("0"),
+                ),
+                billed_total=sum(billed_values, Decimal("0")) if billed_values else None,
+                paid_total=sum(
+                    (utility.paid for utility in utilities), Decimal("0")
+                ),
+            )
+
+    def _details(self, conn, period, service, accounts):
+        service_key = service["key"]
+        readings = tuple(
+            MeterReadingSnapshot(
+                channel_key=row["key"], title=row["title"], unit=row["unit"],
+                value=Decimal(row["value"]),
+                previous=_money(row["previous_value"]),
+            )
+            for row in conn.execute("""
+                SELECT mc.key, mc.title, mc.unit, mr.value,
+                       (SELECT previous.value FROM meter_readings previous
+                        WHERE previous.channel_id = mr.channel_id
+                          AND previous.period < mr.period
+                        ORDER BY previous.period DESC LIMIT 1) AS previous_value
+                FROM meter_readings mr
+                JOIN meter_channels mc ON mc.id = mr.channel_id
+                WHERE mr.period = ? AND mc.service_key = ?
+                ORDER BY mc.sort_order
+            """, (period, service_key))
+        )
+        lines = tuple(
+            ChargeLineSnapshot(
+                component_key=row["component_key"], title=row["title"],
+                kind=ChargeKind(row["charge_kind"]), unit=row["unit"],
+                quantity=_money(row["quantity"]), rate=Decimal(row["rate"]),
+                amount=Decimal(row["amount"]),
+            )
+            for row in conn.execute("""
+                SELECT * FROM charge_lines
+                WHERE period = ? AND service_key = ? ORDER BY line_index
+            """, (period, service_key))
+        )
+        mode = BillingMode(service["catalog_mode"])
+        if mode is BillingMode.BILLED_ONLY:
+            details_status = CalculationDetailsStatus.NOT_APPLICABLE
+        elif lines:
+            details_status = CalculationDetailsStatus.SNAPSHOT
+        else:
+            details_status = CalculationDetailsStatus.UNAVAILABLE_LEGACY
+        return UtilityBillDetails(
+            period=period, service_key=service_key, title=service["title"],
+            account_number=accounts.get(service["account_key"], ""),
+            billing_mode=mode, readings=readings, lines=lines,
+            calculation_details=details_status,
+            calculated=_money(service["calculated"]),
+            billed=_money(service["billed"]),
+            paid=_money(service["paid"]) or Decimal("0"),
+            payment_status=PaymentStatus(service["status"]),
+            paid_date=service["paid_date"],
+        )
 
     def _project(self, conn, period, service, accounts):
         readings = conn.execute("""

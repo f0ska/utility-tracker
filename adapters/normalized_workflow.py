@@ -2,9 +2,7 @@ from decimal import Decimal
 
 import db
 from adapters.sqlite_catalog import LEGACY_SERVICE_KEYS, load_utility_definition
-from core.catalog import ChargeKind
 from core.period_workflow import (
-    ChargeLineSnapshot,
     PeriodCalculationError,
     NamedValue,
     PaymentUpdate,
@@ -147,23 +145,6 @@ class SQLiteNormalizedPeriodWorkflow:
                 decimal_text(line.consumption), decimal_text(line.rate),
                 decimal_text(line.amount),
             ))
-
-    def get_charge_lines(self, period, service_key):
-        validate_period(period)
-        with self.connection_factory() as conn:
-            return tuple(
-                ChargeLineSnapshot(
-                    component_key=row["component_key"], title=row["title"],
-                    kind=ChargeKind(row["charge_kind"]),
-                    unit=row["unit"],
-                    quantity=Decimal(row["quantity"]) if row["quantity"] is not None else None,
-                    rate=Decimal(row["rate"]), amount=Decimal(row["amount"]),
-                )
-                for row in conn.execute("""
-                    SELECT * FROM charge_lines
-                    WHERE period = ? AND service_key = ? ORDER BY line_index
-                """, (period, service_key))
-            )
 
     @staticmethod
     def _current_readings(conn, period, ids):

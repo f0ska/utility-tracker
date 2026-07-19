@@ -6,6 +6,7 @@ from unittest.mock import patch
 import db
 from adapters.legacy_periods import legacy_period_utilities
 from adapters.normalized_periods import NormalizedPeriodReader
+from core.period_workflow import CalculationDetailsStatus
 
 
 class NormalizedPeriodReaderTests(unittest.TestCase):
@@ -73,6 +74,49 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
 
     def test_unknown_period_returns_no_utilities(self):
         self.assertEqual((), NormalizedPeriodReader().get_utilities("2099-01"))
+        self.assertIsNone(
+            NormalizedPeriodReader().get_utility_details("2099-01", "electricity")
+        )
+
+    def test_legacy_charge_details_report_snapshot_as_unavailable(self):
+        details = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "electricity"
+        )
+
+        self.assertEqual("2026-06", details.period)
+        self.assertEqual("electricity", details.service_key)
+        self.assertEqual("Електрика", details.title)
+        self.assertEqual("E-1", details.account_number)
+        self.assertEqual(["night", "day"], [item.channel_key for item in details.readings])
+        self.assertEqual(["120.0", "250.0"], [str(item.value) for item in details.readings])
+        self.assertEqual((), details.lines)
+        self.assertEqual(
+            CalculationDetailsStatus.UNAVAILABLE_LEGACY,
+            details.calculation_details,
+        )
+        self.assertEqual("259.2", str(details.calculated))
+        self.assertEqual("260.1", str(details.billed))
+        self.assertEqual("259.2", str(details.paid))
+
+    def test_period_details_collect_utilities_and_totals(self):
+        details = NormalizedPeriodReader().get_period_details("2026-06")
+
+        self.assertEqual("2026-06", details.period)
+        self.assertEqual(
+            ["electricity", "gas", "gas_dist", "water", "garbage"],
+            [utility.service_key for utility in details.utilities],
+        )
+        self.assertEqual("730.36", str(details.calculated_total))
+        self.assertEqual("691.1", str(details.billed_total))
+        self.assertEqual("379.2", str(details.paid_total))
+        self.assertEqual((), details.utilities[0].lines)
+        self.assertEqual(
+            CalculationDetailsStatus.UNAVAILABLE_LEGACY,
+            details.utilities[0].calculation_details,
+        )
+
+    def test_unknown_period_has_no_period_details(self):
+        self.assertIsNone(NormalizedPeriodReader().get_period_details("2099-01"))
 
     def test_sparse_readings_and_later_account_edits_keep_parity(self):
         db.update_account("gas", "G-NEW")

@@ -103,6 +103,17 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
         )
         self.assertIsNone(result)
 
+    def test_calculated_utility_requires_at_least_one_component(self):
+        definition = UtilityDefinition(
+            key="draft_meter", title="Draft meter",
+            billing_mode=BillingMode.METERED,
+        )
+
+        with self.assertRaisesRegex(PeriodCalculationError, "no billing components"):
+            calculate_utility_period(
+                "2026-07", definition, UtilityPeriodInput("draft_meter")
+            )
+
     @staticmethod
     def _component(key, channel_key, rate):
         return TariffComponentDefinition(

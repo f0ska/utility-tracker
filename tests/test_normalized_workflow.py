@@ -16,6 +16,7 @@ from core.catalog import (
 )
 from core.period_workflow import (
     AmountUpdate,
+    CalculationDetailsStatus,
     NamedValue,
     PaymentUpdate,
     PeriodCalculationError,
@@ -64,7 +65,11 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             ),
         ))[0]
         self.assertEqual(Decimal("130.00"), result.total)
-        lines = self.workflow.get_charge_lines("2026-07", "hot_water")
+        details = NormalizedPeriodReader().get_utility_details("2026-07", "hot_water")
+        lines = details.lines
+        self.assertEqual(CalculationDetailsStatus.SNAPSHOT, details.calculation_details)
+        self.assertEqual(Decimal("104"), details.readings[0].value)
+        self.assertEqual(Decimal("100"), details.readings[0].previous)
         self.assertEqual(["supply", "subscription"], [line.component_key for line in lines])
         self.assertEqual(Decimal("4"), lines[0].quantity)
         self.assertEqual(Decimal("25"), lines[0].rate)
@@ -88,7 +93,9 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         self.assertEqual(Decimal("131.50"), projected.billed)
         self.assertEqual(Decimal("131.50"), projected.paid)
         self.assertEqual(PaymentStatus.PAID, projected.payment_status)
-        edited_lines = self.workflow.get_charge_lines("2026-07", "hot_water")
+        edited_lines = NormalizedPeriodReader().get_utility_details(
+            "2026-07", "hot_water"
+        ).lines
         self.assertEqual(Decimal("5"), edited_lines[0].quantity)
         self.assertEqual(Decimal("125.00"), edited_lines[0].amount)
 
@@ -137,7 +144,12 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
         ))
 
-        self.assertEqual((), self.workflow.get_charge_lines("2026-07", "heating"))
+        details = NormalizedPeriodReader().get_utility_details("2026-07", "heating")
+        self.assertEqual((), details.lines)
+        self.assertEqual(
+            CalculationDetailsStatus.NOT_APPLICABLE,
+            details.calculation_details,
+        )
 
     def test_records_multiple_payments_atomically(self):
         self.catalog.save(UtilityDefinition(

@@ -68,67 +68,70 @@ class UtilityCalculator:
         return float(result.total)
 
     @classmethod
-    def calculate_all(cls, period, current_data):
+    def calculate_all(cls, current_data, previous_data=None):
         """
-        Computes the calculated fields for a given period using current tariffs or existing tariffs.
-        Merges with previous readings to calculate consumption.
+        Compute all calculated fields from current and previous period data.
+
+        The calculation is independent of persistence and returns a new dict,
+        leaving both inputs unchanged.
         """
-        prev = db.get_previous_reading(period)
+        result = current_data.copy()
+        prev = previous_data or {}
         
         # Electricity
-        if current_data.get('elec_day_reading') is not None and current_data.get('elec_night_reading') is not None:
-            prev_day = prev.get('elec_day_reading') if prev else None
-            prev_night = prev.get('elec_night_reading') if prev else None
-            current_data['elec_calculated'] = cls.calculate_electricity(
-                current_data['elec_day_reading'],
-                current_data['elec_night_reading'],
+        if result.get('elec_day_reading') is not None and result.get('elec_night_reading') is not None:
+            prev_day = prev.get('elec_day_reading')
+            prev_night = prev.get('elec_night_reading')
+            result['elec_calculated'] = cls.calculate_electricity(
+                result['elec_day_reading'],
+                result['elec_night_reading'],
                 prev_day,
                 prev_night,
-                current_data['elec_day_tariff'],
-                current_data['elec_night_tariff']
+                result['elec_day_tariff'],
+                result['elec_night_tariff']
             )
         else:
-            current_data['elec_calculated'] = 0.0
+            result['elec_calculated'] = 0.0
 
         # Gas
-        if current_data.get('gas_reading') is not None:
-            prev_gas = prev.get('gas_reading') if prev else None
-            current_data['gas_calculated'] = cls.calculate_gas(
-                current_data['gas_reading'],
+        if result.get('gas_reading') is not None:
+            prev_gas = prev.get('gas_reading')
+            result['gas_calculated'] = cls.calculate_gas(
+                result['gas_reading'],
                 prev_gas,
-                current_data['gas_tariff']
+                result['gas_tariff']
             )
         else:
-            current_data['gas_calculated'] = 0.0
+            result['gas_calculated'] = 0.0
             
         # Gas Dist
-        if current_data.get('gas_dist_volume') is not None:
-            current_data['gas_dist_calculated'] = cls.calculate_gas_distribution(
-                current_data['gas_dist_volume'],
-                current_data['gas_dist_tariff']
+        if result.get('gas_dist_volume') is not None:
+            result['gas_dist_calculated'] = cls.calculate_gas_distribution(
+                result['gas_dist_volume'],
+                result['gas_dist_tariff']
             )
         else:
-            current_data['gas_dist_calculated'] = 0.0
+            result['gas_dist_calculated'] = 0.0
 
         # Water
-        if current_data.get('water_reading') is not None:
-            prev_water = prev.get('water_reading') if prev else None
-            current_data['water_calculated'] = cls.calculate_water(
-                current_data['water_reading'],
+        if result.get('water_reading') is not None:
+            prev_water = prev.get('water_reading')
+            result['water_calculated'] = cls.calculate_water(
+                result['water_reading'],
                 prev_water,
-                current_data['water_supply_tariff'],
-                current_data['water_drainage_tariff'],
-                current_data['water_sub_tariff']
+                result['water_supply_tariff'],
+                result['water_drainage_tariff'],
+                result['water_sub_tariff']
             )
         else:
-            current_data['water_calculated'] = 0.0
+            result['water_calculated'] = 0.0
 
         # Garbage
-        current_data['garbage_calculated'] = cls.calculate_garbage(
-            current_data['garbage_tariff']
+        result['garbage_calculated'] = cls.calculate_garbage(
+            result['garbage_tariff']
         )
         
-        return current_data
+        return result
 
 
 class UtilityService:
@@ -184,7 +187,8 @@ class UtilityService:
             reading_data[f"{prefix}_paid_status"] = reading_data.get(f"{prefix}_paid_status") or 0
 
         # Perform calculations
-        calculated_data = UtilityCalculator.calculate_all(period, reading_data)
+        previous = db.get_previous_reading(period)
+        calculated_data = UtilityCalculator.calculate_all(reading_data, previous)
         
         # Save to DB
         db.save_reading(calculated_data)
@@ -223,7 +227,8 @@ class UtilityService:
             if record.get(status_field) == 0:
                 record[tariff_field] = value
                 # Recalculate
-                recalc_record = UtilityCalculator.calculate_all(record['period'], record)
+                previous = db.get_previous_reading(record['period'])
+                recalc_record = UtilityCalculator.calculate_all(record, previous)
                 db.save_reading(recalc_record)
 
     @staticmethod

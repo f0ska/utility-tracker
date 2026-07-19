@@ -2666,7 +2666,8 @@ class UtilityTrackerApp(Gtk.Application):
                 }
                 
                 # Perform recalculations
-                reading_data = UtilityCalculator.calculate_all(period, reading_data)
+                previous = db.get_previous_reading(period)
+                reading_data = UtilityCalculator.calculate_all(reading_data, previous)
                 
                 # Save and refresh
                 db.save_reading(reading_data)

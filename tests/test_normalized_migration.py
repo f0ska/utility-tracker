@@ -76,7 +76,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             migrate_normalized_schema(conn)
             migrate_normalized_schema(conn)
             self.assertEqual(1, conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations WHERE version = 1"
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 2"
             ).fetchone()[0])
             self.assertEqual(10, conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0])
 
@@ -88,7 +88,7 @@ class NormalizedMigrationTests(unittest.TestCase):
 
         with db.get_connection() as conn:
             self.assertIsNone(conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 1"
+                "SELECT 1 FROM schema_migrations WHERE version = 2"
             ).fetchone())
 
     def test_fresh_database_seeds_current_tariffs(self):
@@ -125,6 +125,28 @@ class NormalizedMigrationTests(unittest.TestCase):
             [("2026-05", "4.32"), ("2026-06", None), ("2026-07", "4.32")],
             [(row["effective_from"], row["value"]) for row in transitions],
         )
+
+    def test_version_one_database_is_upgraded_with_charge_quantities(self):
+        self._prepare_legacy_history()
+        db.update_account("gas", "G-1")
+        with db.get_connection() as conn:
+            conn.execute("DROP TABLE charge_quantities")
+            conn.execute("DELETE FROM schema_migrations WHERE version = 2")
+            conn.execute("UPDATE utility_services SET account_number = '' WHERE key = 'gas_dist'")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            self.assertEqual(2, conn.execute(
+                "SELECT COUNT(*) FROM charge_quantities"
+            ).fetchone()[0])
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 2"
+            ).fetchone())
+            self.assertEqual("G-1", conn.execute(
+                "SELECT account_number FROM utility_services WHERE key = 'gas_dist'"
+            ).fetchone()[0])
 
 
 if __name__ == "__main__":

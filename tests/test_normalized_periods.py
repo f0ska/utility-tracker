@@ -1,0 +1,92 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import db
+from adapters.legacy_periods import legacy_period_utilities
+from adapters.normalized_periods import NormalizedPeriodReader
+
+
+class NormalizedPeriodReaderTests(unittest.TestCase):
+    def setUp(self):
+        self._original_db_path = db.DB_PATH
+        self._temp_dir = tempfile.TemporaryDirectory()
+        db.DB_PATH = Path(self._temp_dir.name) / "projection.sqlite3"
+        with patch("db.migrate_normalized_schema"):
+            db.init_db()
+
+        db.update_account("electricity", "E-1")
+        db.update_account("gas", "G-1")
+        db.update_account("water", "W-1")
+        db.update_account("garbage", "M-1")
+        db.save_reading({
+            "period": "2026-06",
+            "elec_night_reading": 120,
+            "elec_day_reading": 250,
+            "elec_night_tariff": 2.16,
+            "elec_day_tariff": 4.32,
+            "elec_calculated": 259.20,
+            "elec_billed": 260.10,
+            "elec_paid": 259.20,
+            "elec_paid_status": 1,
+            "gas_reading": 105.5,
+            "gas_tariff": 7.95689,
+            "gas_calculated": 43.76,
+            "gas_billed": None,
+            "gas_paid": 0,
+            "gas_paid_status": 0,
+            "gas_dist_volume": 70.66,
+            "gas_dist_tariff": 1.848,
+            "gas_dist_calculated": 130.58,
+            "gas_dist_billed": 131,
+            "gas_dist_paid": 0,
+            "gas_dist_paid_status": 2,
+            "water_reading": 105.5,
+            "water_supply_tariff": 14.17,
+            "water_drainage_tariff": 13.22,
+            "water_sub_tariff": 28.10,
+            "water_calculated": 178.75,
+            "water_billed": 180,
+            "water_paid": 0,
+            "water_paid_status": 0,
+            "garbage_tariff": 118.07,
+            "garbage_calculated": 118.07,
+            "garbage_billed": 120,
+            "garbage_paid": 120,
+            "garbage_paid_status": 1,
+        })
+        db.init_db()
+
+    def tearDown(self):
+        db.DB_PATH = self._original_db_path
+        self._temp_dir.cleanup()
+
+    def test_normalized_projection_matches_legacy_projection(self):
+        legacy = legacy_period_utilities(
+            db.get_reading("2026-06"), db.get_all_accounts()
+        )
+
+        normalized = NormalizedPeriodReader().get_utilities("2026-06")
+
+        self.assertEqual(legacy, normalized)
+
+    def test_unknown_period_returns_no_utilities(self):
+        self.assertEqual((), NormalizedPeriodReader().get_utilities("2099-01"))
+
+    def test_sparse_readings_and_later_account_edits_keep_parity(self):
+        db.update_account("gas", "G-NEW")
+        with db.get_connection() as conn:
+            conn.execute("DELETE FROM meter_readings WHERE period = '2026-06'")
+            conn.execute("DELETE FROM charge_quantities WHERE period = '2026-06'")
+            conn.execute("UPDATE readings SET elec_night_reading = NULL, elec_day_reading = NULL, gas_reading = NULL, gas_dist_volume = NULL, water_reading = NULL WHERE period = '2026-06'")
+            conn.commit()
+
+        legacy = legacy_period_utilities(db.get_reading("2026-06"), db.get_all_accounts())
+        normalized = NormalizedPeriodReader().get_utilities("2026-06")
+
+        self.assertEqual(legacy, normalized)
+
+
+if __name__ == "__main__":
+    unittest.main()

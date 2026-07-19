@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 1
+NORMALIZED_SCHEMA_VERSION = 2
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -50,6 +50,10 @@ CURRENT_TARIFF_KEYS = {
     ("garbage", "monthly"): "garbage",
 }
 
+QUANTITY_FIELDS = {
+    ("gas_dist", "distribution"): "gas_dist_volume",
+}
+
 
 def decimal_text(value):
     if value is None:
@@ -78,9 +82,9 @@ def migrate_normalized_schema(conn):
         _seed_catalog(conn)
         _backfill_history(conn)
         _verify_backfill(conn)
-        conn.execute(
-            "INSERT INTO schema_migrations(version) VALUES (?)",
-            (NORMALIZED_SCHEMA_VERSION,),
+        conn.executemany(
+            "INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)",
+            [(version,) for version in range(1, NORMALIZED_SCHEMA_VERSION + 1)],
         )
         conn.commit()
     except Exception:
@@ -137,6 +141,12 @@ def _create_schema(conn):
             value TEXT,
             PRIMARY KEY(component_id, effective_from)
         );
+        CREATE TABLE IF NOT EXISTS charge_quantities (
+            period TEXT NOT NULL REFERENCES periods(period) ON DELETE CASCADE,
+            component_id INTEGER NOT NULL REFERENCES tariff_components(id) ON DELETE RESTRICT,
+            value TEXT NOT NULL,
+            PRIMARY KEY(period, component_id)
+        );
         CREATE TABLE IF NOT EXISTS charges (
             period TEXT NOT NULL REFERENCES periods(period) ON DELETE CASCADE,
             service_key TEXT NOT NULL REFERENCES utility_services(key) ON UPDATE CASCADE ON DELETE RESTRICT,
@@ -158,8 +168,17 @@ def _seed_catalog(conn):
         """INSERT OR IGNORE INTO utility_services
            (key, title, billing_mode, account_number, sort_order)
            VALUES (?, ?, ?, ?, ?)""",
-        [(key, title, mode, accounts.get(key, ""), order) for key, title, mode, order in SERVICES],
+        [
+            (key, title, mode, accounts.get(key, "") or (accounts.get("gas", "") if key == "gas_dist" else ""), order)
+            for key, title, mode, order in SERVICES
+        ],
     )
+    if accounts.get("gas"):
+        conn.execute(
+            """UPDATE utility_services SET account_number = ?
+               WHERE key = 'gas_dist' AND account_number = ''""",
+            (accounts["gas"],),
+        )
     for service, key, title, unit, _legacy_field, order in CHANNELS:
         conn.execute(
             """INSERT OR IGNORE INTO meter_channels
@@ -215,6 +234,12 @@ def _backfill_history(conn):
                     (component_id, period, value),
                 )
                 last_rates[component_id] = value
+        for component_key, field in QUANTITY_FIELDS.items():
+            if row[field] is not None:
+                conn.execute(
+                    "INSERT OR IGNORE INTO charge_quantities(period, component_id, value) VALUES (?, ?, ?)",
+                    (period, component_ids[component_key], decimal_text(row[field])),
+                )
         for service_key, prefix in CHARGE_PREFIXES.items():
             conn.execute(
                 """INSERT OR IGNORE INTO charges
@@ -258,6 +283,10 @@ def _verify_backfill(conn):
         (row["service_key"], row["key"]): row["id"]
         for row in conn.execute("SELECT id, service_key, key FROM meter_channels")
     }
+    component_ids = {
+        (row["service_key"], row["key"]): row["id"]
+        for row in conn.execute("SELECT id, service_key, key FROM tariff_components")
+    }
     for row in legacy_rows:
         period = row["period"]
         for service, key, _title, _unit, field, _order in CHANNELS:
@@ -288,10 +317,15 @@ def _verify_backfill(conn):
             if observed != expected:
                 raise RuntimeError(f"Normalized charge mismatch: {period}/{service_key}")
 
-    component_ids = {
-        (row["service_key"], row["key"]): row["id"]
-        for row in conn.execute("SELECT id, service_key, key FROM tariff_components")
-    }
+        for component_key, field in QUANTITY_FIELDS.items():
+            actual = conn.execute(
+                "SELECT value FROM charge_quantities WHERE period = ? AND component_id = ?",
+                (period, component_ids[component_key]),
+            ).fetchone()
+            expected = decimal_text(row[field])
+            if (actual["value"] if actual else None) != expected:
+                raise RuntimeError(f"Normalized quantity mismatch: {period}/{component_key}")
+
     for service, key, _title, _kind, _channel, field, _order in COMPONENTS:
         expected_rates = []
         missing = object()

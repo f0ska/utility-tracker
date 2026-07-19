@@ -44,7 +44,7 @@ CURRENT_SERVICE_MAPPINGS = (
         readings=(LegacyReadingMapping("water_reading"),), reading_caption="Показник:",
     ),
     LegacyServiceMapping(
-        "garbage", "Вивіз сміття", "garbage", "garbage", BillingMode.FIXED,
+        "garbage", "Вивіз сміття", "garbage", "garbage", BillingMode.BILLED_ONLY,
         reading_caption="Фіксований тариф",
     ),
 )
@@ -59,10 +59,13 @@ def _reading_description(record, mapping):
         return mapping.reading_caption
     values = []
     for reading in mapping.readings:
+        value = record.get(reading.field)
+        if value is None:
+            continue
         label = f"{reading.label} " if reading.label else ""
         unit = f" {reading.unit}" if reading.unit else ""
-        values.append(f"{label}{record.get(reading.field)}{unit}")
-    return f"{mapping.reading_caption} {' | '.join(values)}"
+        values.append(f"{label}{value}{unit}")
+    return f"{mapping.reading_caption} {' | '.join(values)}" if values else mapping.reading_caption
 
 
 def legacy_period_utilities(record, accounts, mappings=CURRENT_SERVICE_MAPPINGS):

@@ -242,7 +242,7 @@ class NormalizedMigrationTests(unittest.TestCase):
         self._prepare_legacy_history()
         with db.get_connection() as conn:
             conn.execute("DROP TABLE charge_lines")
-            conn.execute("DELETE FROM schema_migrations WHERE version = 5")
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 5")
             conn.commit()
 
         db.init_db()
@@ -260,6 +260,27 @@ class NormalizedMigrationTests(unittest.TestCase):
             ).fetchone()[0])
             self.assertIsNotNone(conn.execute(
                 "SELECT 1 FROM schema_migrations WHERE version = 5"
+            ).fetchone())
+
+    def test_version_five_database_receives_quantity_defaults(self):
+        self._prepare_legacy_history()
+        with db.get_connection() as conn:
+            conn.execute("DROP TABLE quantity_defaults")
+            conn.execute("DELETE FROM schema_migrations WHERE version = 6")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            default = conn.execute("""
+                SELECT qd.value
+                FROM quantity_defaults qd
+                JOIN tariff_components tc ON tc.id = qd.component_id
+                WHERE tc.service_key = 'gas_dist' AND tc.key = 'distribution'
+            """).fetchone()
+            self.assertEqual("70.66", default["value"])
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 6"
             ).fetchone())
 
 

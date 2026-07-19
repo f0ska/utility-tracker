@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 5
+NORMALIZED_SCHEMA_VERSION = 6
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -176,6 +176,11 @@ def _create_schema(conn):
             value TEXT NOT NULL,
             PRIMARY KEY(period, component_id)
         );
+        CREATE TABLE IF NOT EXISTS quantity_defaults (
+            component_id INTEGER PRIMARY KEY
+                REFERENCES tariff_components(id) ON DELETE RESTRICT,
+            value TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS charges (
             period TEXT NOT NULL REFERENCES periods(period) ON DELETE CASCADE,
             service_key TEXT NOT NULL REFERENCES utility_services(key) ON UPDATE CASCADE ON DELETE RESTRICT,
@@ -299,6 +304,19 @@ def _seed_catalog(conn):
             "UPDATE tariff_components SET unit = ? WHERE service_key = ? AND key = ?",
             (COMPONENT_UNITS.get((service, key), ""), service, key),
         )
+    legacy_defaults = dict(conn.execute(
+        "SELECT service_name, value FROM tariffs"
+    ))
+    gas_distribution_volume = legacy_defaults.get("gas_distribution_volume")
+    if gas_distribution_volume is not None:
+        component = conn.execute("""
+            SELECT id FROM tariff_components
+            WHERE service_key = 'gas_dist' AND key = 'distribution'
+        """).fetchone()
+        conn.execute("""
+            INSERT OR IGNORE INTO quantity_defaults(component_id, value)
+            VALUES (?, ?)
+        """, (component["id"], decimal_text(gas_distribution_volume)))
 
 
 def _backfill_history(conn):

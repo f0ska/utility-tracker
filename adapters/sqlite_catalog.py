@@ -287,8 +287,10 @@ def _assert_historical_definition_compatible(conn, definition):
         referenced = conn.execute("""
             SELECT 1 FROM tariff_rates WHERE component_id = ?
             UNION ALL
-            SELECT 1 FROM charge_quantities WHERE component_id = ? LIMIT 1
-        """, (row["id"], row["id"])).fetchone()
+            SELECT 1 FROM charge_quantities WHERE component_id = ?
+            UNION ALL
+            SELECT 1 FROM quantity_defaults WHERE component_id = ? LIMIT 1
+        """, (row["id"], row["id"], row["id"])).fetchone()
         if referenced:
             raise ValueError(f"Cannot remove historically referenced component: {row['key']}")
 
@@ -302,8 +304,10 @@ def _assert_component_compatible(conn, service_key, component, channel_id):
     referenced = conn.execute("""
         SELECT 1 FROM tariff_rates WHERE component_id = ?
         UNION ALL
-        SELECT 1 FROM charge_quantities WHERE component_id = ? LIMIT 1
-    """, (existing["id"], existing["id"])).fetchone()
+        SELECT 1 FROM charge_quantities WHERE component_id = ?
+        UNION ALL
+        SELECT 1 FROM quantity_defaults WHERE component_id = ? LIMIT 1
+    """, (existing["id"], existing["id"], existing["id"])).fetchone()
     observed = (
         existing["title"], existing["charge_kind"], existing["unit"],
         existing["channel_id"],

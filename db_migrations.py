@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 2
+NORMALIZED_SCHEMA_VERSION = 3
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -54,6 +54,20 @@ QUANTITY_FIELDS = {
     ("gas_dist", "distribution"): "gas_dist_volume",
 }
 
+SERVICE_METADATA = {
+    "electricity": ("electricity", "Показники:", "Показники:"),
+    "gas": ("gas", "Показник:", "Показник:"),
+    "gas_dist": ("gas", "Обсяг:", "Обсяг:"),
+    "water": ("water", "Показник:", "Показник:"),
+    "garbage": ("garbage", "", "Фіксований тариф"),
+}
+
+CHANNEL_SHOW_UNIT = {}
+
+COMPONENT_UNITS = {
+    ("gas_dist", "distribution"): "м³",
+}
+
 
 def decimal_text(value):
     if value is None:
@@ -79,6 +93,7 @@ def migrate_normalized_schema(conn):
 
     try:
         _create_schema(conn)
+        _upgrade_schema(conn)
         _seed_catalog(conn)
         _backfill_history(conn)
         _verify_backfill(conn)
@@ -100,6 +115,9 @@ def _create_schema(conn):
             title TEXT NOT NULL,
             billing_mode TEXT NOT NULL CHECK (billing_mode IN ('calculated', 'billed_only')),
             account_number TEXT NOT NULL DEFAULT '',
+            account_key TEXT NOT NULL DEFAULT '',
+            reading_caption TEXT NOT NULL DEFAULT '',
+            empty_description TEXT NOT NULL DEFAULT '',
             sort_order INTEGER NOT NULL,
             active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
         );
@@ -112,6 +130,7 @@ def _create_schema(conn):
             key TEXT NOT NULL,
             title TEXT NOT NULL,
             unit TEXT NOT NULL,
+            show_unit INTEGER NOT NULL DEFAULT 0 CHECK (show_unit IN (0, 1)),
             sort_order INTEGER NOT NULL,
             active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
             UNIQUE(service_key, key)
@@ -130,6 +149,7 @@ def _create_schema(conn):
             key TEXT NOT NULL,
             title TEXT NOT NULL,
             charge_kind TEXT NOT NULL CHECK (charge_kind IN ('metered', 'fixed', 'quantity')),
+            unit TEXT NOT NULL DEFAULT '',
             channel_id INTEGER REFERENCES meter_channels(id) ON DELETE RESTRICT,
             sort_order INTEGER NOT NULL,
             active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
@@ -162,6 +182,20 @@ def _create_schema(conn):
     """)
 
 
+def _upgrade_schema(conn):
+    _add_column_if_missing(conn, "utility_services", "account_key", "TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(conn, "utility_services", "reading_caption", "TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(conn, "utility_services", "empty_description", "TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(conn, "meter_channels", "show_unit", "INTEGER NOT NULL DEFAULT 0 CHECK (show_unit IN (0, 1))")
+    _add_column_if_missing(conn, "tariff_components", "unit", "TEXT NOT NULL DEFAULT ''")
+
+
+def _add_column_if_missing(conn, table, column, declaration):
+    columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
 def _seed_catalog(conn):
     accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
     conn.executemany(
@@ -179,11 +213,25 @@ def _seed_catalog(conn):
                WHERE key = 'gas_dist' AND account_number = ''""",
             (accounts["gas"],),
         )
+    conn.execute(
+        "UPDATE utility_services SET account_key = key WHERE account_key = ''"
+    )
+    for key, (account_key, caption, empty_description) in SERVICE_METADATA.items():
+        conn.execute(
+            """UPDATE utility_services
+               SET account_key = ?, reading_caption = ?, empty_description = ?
+               WHERE key = ?""",
+            (account_key, caption, empty_description, key),
+        )
     for service, key, title, unit, _legacy_field, order in CHANNELS:
         conn.execute(
             """INSERT OR IGNORE INTO meter_channels
                (service_key, key, title, unit, sort_order) VALUES (?, ?, ?, ?, ?)""",
             (service, key, title, unit, order),
+        )
+        conn.execute(
+            "UPDATE meter_channels SET show_unit = ? WHERE service_key = ? AND key = ?",
+            (int(CHANNEL_SHOW_UNIT.get((service, key), False)), service, key),
         )
     for service, key, title, kind, channel_key, _legacy_field, order in COMPONENTS:
         channel_id = None
@@ -197,6 +245,10 @@ def _seed_catalog(conn):
                (service_key, key, title, charge_kind, channel_id, sort_order)
                VALUES (?, ?, ?, ?, ?, ?)""",
             (service, key, title, kind, channel_id, order),
+        )
+        conn.execute(
+            "UPDATE tariff_components SET unit = ? WHERE service_key = ? AND key = ?",
+            (COMPONENT_UNITS.get((service, key), ""), service, key),
         )
 
 

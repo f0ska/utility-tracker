@@ -4,15 +4,6 @@ import db
 from core.services import BillingMode, PaymentStatus, PeriodUtility
 
 
-CAPTIONS = {
-    "electricity": "Показники:",
-    "gas": "Показник:",
-    "gas_dist": "Обсяг:",
-    "water": "Показник:",
-    "garbage": "Фіксований тариф",
-}
-
-
 class NormalizedPeriodReader:
     """Read typed period projections from the normalized SQLite schema."""
 
@@ -33,17 +24,17 @@ class NormalizedPeriodReader:
 
     def _project(self, conn, period, service, accounts):
         readings = conn.execute("""
-            SELECT mc.key, mc.title, mc.unit, mr.value
+            SELECT mc.key, mc.title, mc.unit, mc.show_unit, mr.value
             FROM meter_channels mc
             LEFT JOIN meter_readings mr ON mr.channel_id = mc.id AND mr.period = ?
             WHERE mc.service_key = ? AND mc.active = 1
             ORDER BY mc.sort_order
         """, (period, service["key"])).fetchall()
         quantities = conn.execute("""
-            SELECT tc.key, tc.title, cq.value
+            SELECT tc.key, tc.title, tc.unit, cq.value
             FROM tariff_components tc
             LEFT JOIN charge_quantities cq ON cq.component_id = tc.id AND cq.period = ?
-            WHERE tc.service_key = ? AND tc.charge_kind = 'quantity'
+            WHERE tc.service_key = ? AND tc.charge_kind = 'quantity' AND tc.active = 1
             ORDER BY tc.sort_order
         """, (period, service["key"])).fetchall()
 
@@ -52,16 +43,16 @@ class NormalizedPeriodReader:
             if reading["value"] is None:
                 continue
             label = f"{reading['title']} " if len(readings) > 1 else ""
-            unit = f" {reading['unit']}" if service["key"] == "gas_dist" else ""
+            unit = f" {reading['unit']}" if reading["show_unit"] else ""
             values.append(f"{label}{reading['value']}{unit}")
         for quantity in quantities:
             if quantity["value"] is None:
                 continue
-            unit = " м³" if service["key"] == "gas_dist" else ""
+            unit = f" {quantity['unit']}" if quantity["unit"] else ""
             values.append(f"{quantity['value']}{unit}")
 
-        caption = CAPTIONS.get(service["key"], "")
-        description = f"{caption} {' | '.join(values)}" if values else caption
+        caption = service["reading_caption"]
+        description = " ".join(part for part in (caption, " | ".join(values)) if part) if values else service["empty_description"]
         mode = BillingMode.BILLED_ONLY if service["billing_mode"] == "billed_only" else (
             BillingMode.METERED if readings or quantities else BillingMode.FIXED
         )
@@ -69,9 +60,7 @@ class NormalizedPeriodReader:
             key=service["key"],
             title=service["title"],
             description=description,
-            account_number=accounts.get(
-                "gas" if service["key"] == "gas_dist" else service["key"], ""
-            ),
+            account_number=accounts.get(service["account_key"], ""),
             calculated=_money(service["calculated"]),
             billed=_money(service["billed"]),
             paid=_money(service["paid"]) or Decimal("0"),

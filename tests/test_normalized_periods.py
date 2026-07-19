@@ -87,6 +87,44 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
 
         self.assertEqual(legacy, normalized)
 
+    def test_billed_only_catalog_entry_projects_without_reader_changes(self):
+        db.update_account("heating", "H-1")
+        with db.get_connection() as conn:
+            conn.execute("""
+                INSERT INTO utility_services
+                    (key, title, billing_mode, account_key, reading_caption,
+                     empty_description, sort_order, active)
+                VALUES ('heating', 'Теплопостачання', 'billed_only', 'heating',
+                        '', 'Сума з платіжки', 5, 1)
+            """)
+            conn.execute("""
+                INSERT INTO charges(period, service_key, calculated, billed, paid, status)
+                VALUES ('2026-06', 'heating', NULL, '945.30', '0', 0)
+            """)
+            conn.commit()
+
+        heating = NormalizedPeriodReader().get_utilities("2026-06")[-1]
+
+        self.assertEqual("heating", heating.key)
+        self.assertEqual("Теплопостачання", heating.title)
+        self.assertEqual("Сума з платіжки", heating.description)
+        self.assertEqual("H-1", heating.account_number)
+        self.assertEqual("945.30", str(heating.billed))
+
+    def test_inactive_quantity_component_is_not_projected(self):
+        with db.get_connection() as conn:
+            conn.execute("""
+                UPDATE tariff_components SET active = 0
+                WHERE service_key = 'gas_dist' AND key = 'distribution'
+            """)
+            conn.commit()
+
+        gas_dist = {
+            item.key: item for item in NormalizedPeriodReader().get_utilities("2026-06")
+        }["gas_dist"]
+
+        self.assertEqual("Обсяг:", gas_dist.description)
+
 
 if __name__ == "__main__":
     unittest.main()

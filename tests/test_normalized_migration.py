@@ -76,7 +76,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             migrate_normalized_schema(conn)
             migrate_normalized_schema(conn)
             self.assertEqual(1, conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations WHERE version = 2"
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 3"
             ).fetchone()[0])
             self.assertEqual(10, conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0])
 
@@ -88,7 +88,7 @@ class NormalizedMigrationTests(unittest.TestCase):
 
         with db.get_connection() as conn:
             self.assertIsNone(conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 2"
+                "SELECT 1 FROM schema_migrations WHERE version = 3"
             ).fetchone())
 
     def test_fresh_database_seeds_current_tariffs(self):
@@ -131,7 +131,7 @@ class NormalizedMigrationTests(unittest.TestCase):
         db.update_account("gas", "G-1")
         with db.get_connection() as conn:
             conn.execute("DROP TABLE charge_quantities")
-            conn.execute("DELETE FROM schema_migrations WHERE version = 2")
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 2")
             conn.execute("UPDATE utility_services SET account_number = '' WHERE key = 'gas_dist'")
             conn.commit()
 
@@ -142,11 +142,50 @@ class NormalizedMigrationTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM charge_quantities"
             ).fetchone()[0])
             self.assertIsNotNone(conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 2"
+                "SELECT 1 FROM schema_migrations WHERE version = 3"
             ).fetchone())
             self.assertEqual("G-1", conn.execute(
                 "SELECT account_number FROM utility_services WHERE key = 'gas_dist'"
             ).fetchone()[0])
+
+    def test_version_two_database_receives_projection_metadata(self):
+        self._prepare_legacy_history()
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO accounts(service_name, account_number) VALUES ('heating', 'H-OLD')"
+            )
+            conn.execute("""
+                INSERT INTO utility_services
+                    (key, title, billing_mode, account_number, sort_order, active)
+                VALUES ('heating', 'Теплопостачання', 'billed_only', 'H-OLD', 5, 1)
+            """)
+            conn.execute("DELETE FROM schema_migrations WHERE version = 3")
+            conn.execute("ALTER TABLE utility_services DROP COLUMN account_key")
+            conn.execute("ALTER TABLE utility_services DROP COLUMN reading_caption")
+            conn.execute("ALTER TABLE utility_services DROP COLUMN empty_description")
+            conn.execute("ALTER TABLE meter_channels DROP COLUMN show_unit")
+            conn.execute("ALTER TABLE tariff_components DROP COLUMN unit")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            gas_dist = conn.execute("""
+                SELECT account_key, reading_caption, empty_description
+                FROM utility_services WHERE key = 'gas_dist'
+            """).fetchone()
+            quantity = conn.execute("""
+                SELECT unit FROM tariff_components
+                WHERE service_key = 'gas_dist' AND key = 'distribution'
+            """).fetchone()
+            self.assertEqual(("gas", "Обсяг:", "Обсяг:"), tuple(gas_dist))
+            self.assertEqual("м³", quantity["unit"])
+            self.assertEqual("heating", conn.execute(
+                "SELECT account_key FROM utility_services WHERE key = 'heating'"
+            ).fetchone()[0])
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 3"
+            ).fetchone())
 
 
 if __name__ == "__main__":

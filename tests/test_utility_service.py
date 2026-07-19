@@ -39,6 +39,25 @@ class UtilityServiceTests(unittest.TestCase):
         self.assertEqual(178.75, persisted["water_calculated"])
         self.assertEqual(0, persisted["water_paid_status"])
 
+    def test_rejects_incomplete_two_zone_electricity_readings(self):
+        with self.assertRaisesRegex(ValueError, "показники всіх зон"):
+            self.service.register_readings(
+                "2026-06", elec_day=None, elec_night=120,
+                gas=105.5, water=105.5, gas_dist_volume=70.66,
+            )
+
+        self.assertIsNone(self.repository.get_period("2026-06"))
+
+    def test_all_electricity_zones_may_be_left_empty(self):
+        self.service.register_readings(
+            "2026-06", elec_day=None, elec_night=None,
+            gas=105.5, water=105.5, gas_dist_volume=70.66,
+        )
+
+        persisted = self.repository.get_period("2026-06")
+        self.assertIsNone(persisted["elec_day_reading"])
+        self.assertIsNone(persisted["elec_night_reading"])
+
     def test_missing_distribution_quantity_does_not_read_legacy_tariff_default(self):
         self.service.register_readings(
             "2026-06", elec_day=250, elec_night=120,

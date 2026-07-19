@@ -102,12 +102,25 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
 
     def test_previous_reading_is_resolved_independently_per_channel(self):
         self.catalog.save(self._zoned_definition())
-        self.workflow.save("2026-05", (UtilityPeriodInput(
-            "zoned", readings=(NamedValue("day", Decimal("10")),),
-        ),))
-        self.workflow.save("2026-06", (UtilityPeriodInput(
-            "zoned", readings=(NamedValue("night", Decimal("20")),),
-        ),))
+        # A migration may contain sparse historical rows even though new input
+        # is now required to provide all configured channels.
+        with db.get_connection() as conn:
+            channel_ids = dict(conn.execute(
+                "SELECT key, id FROM meter_channels WHERE service_key = 'zoned'"
+            ))
+            conn.executemany(
+                "INSERT INTO periods(period) VALUES (?)",
+                (("2026-05",), ("2026-06",)),
+            )
+            conn.executemany(
+                "INSERT INTO meter_readings(period, channel_id, value) "
+                "VALUES (?, ?, ?)",
+                (
+                    ("2026-05", channel_ids["day"], "10"),
+                    ("2026-06", channel_ids["night"], "20"),
+                ),
+            )
+            conn.commit()
 
         result = self.workflow.save("2026-07", (UtilityPeriodInput(
             "zoned", readings=(
@@ -246,11 +259,17 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
         ))
         self.workflow.save("2026-06", (
-            UtilityPeriodInput("zoned", readings=(NamedValue("day", Decimal("10")),)),
+            UtilityPeriodInput("zoned", readings=(
+                NamedValue("day", Decimal("10")),
+                NamedValue("night", Decimal("20")),
+            )),
             UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("800"))),
         ))
         self.workflow.save("2026-07", (
-            UtilityPeriodInput("zoned", readings=(NamedValue("day", Decimal("12")),)),
+            UtilityPeriodInput("zoned", readings=(
+                NamedValue("day", Decimal("12")),
+                NamedValue("night", Decimal("23")),
+            )),
         ))
 
         with self.assertRaisesRegex(PeriodCalculationError, "later history"):

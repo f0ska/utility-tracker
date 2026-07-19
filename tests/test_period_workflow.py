@@ -57,6 +57,30 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
         self.assertEqual(Decimal("329.20"), result.total)
         self.assertEqual(["day", "night", "peak", "subscription"], [line.name for line in result.lines])
 
+    def test_rejects_partially_filled_meter_channels(self):
+        definition = UtilityDefinition(
+            key="electricity", title="Electricity",
+            billing_mode=BillingMode.METERED,
+            channels=(
+                MeterChannelDefinition("night", "Night", "kWh"),
+                MeterChannelDefinition("day", "Day", "kWh"),
+            ),
+            components=(
+                self._component("night", "night", "2.16"),
+                self._component("day", "day", "4.32"),
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            PeriodCalculationError, "Заповніть показники всіх зон"
+        ):
+            calculate_utility_period(
+                "2026-07", definition,
+                UtilityPeriodInput("electricity", readings=(
+                    NamedValue("night", Decimal("120")),
+                )),
+            )
+
     def test_uses_latest_effective_rate_and_respects_null_gap(self):
         component = TariffComponentDefinition(
             "monthly", "Monthly", ChargeKind.FIXED,

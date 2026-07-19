@@ -48,7 +48,10 @@ from adapters.excel_export import build_periods_workbook
 from core.period_workflow import (
     BilledUpdate,
     CalculationDetailsStatus,
+    IncompleteMeterReadingsError,
+    NamedValue,
     PaymentUpdate,
+    validate_complete_meter_readings,
 )
 from core.reminders import ReminderKind
 from core.defaults import QuantityDefaultUpdate
@@ -1028,6 +1031,8 @@ class UtilityTrackerApp(Gtk.Application):
                 self.refresh_dashboard()
                 self.refresh_history()
                 dialog.destroy()
+            except IncompleteMeterReadingsError as error:
+                self.show_error_dialog("Неповні показники", str(error))
             except ValueError:
                 self.show_error_dialog("Помилка", "Будь ласка, введіть числові значення показників!")
                 
@@ -2455,6 +2460,13 @@ class UtilityTrackerApp(Gtk.Application):
                 gas_val = get_val(ent_g, "Газ Показник")
                 gd_vol = get_val(ent_gd_v, "Газ Розподіл Обсяг")
                 water_val = get_val(ent_w, "Вода Показник")
+                validate_complete_meter_readings(
+                    {"night": "Ніч", "day": "День"},
+                    (
+                        NamedValue("night", e_night),
+                        NamedValue("day", e_day),
+                    ),
+                )
                 reading_data = db.get_reading(period)
                 if not reading_data:
                     raise ValueError(f"Період {period} більше не існує")

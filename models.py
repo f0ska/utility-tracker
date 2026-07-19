@@ -1,5 +1,6 @@
 from core.repository import UtilityRepository
 from core.billing import BillingPlan, FixedCharge, MeteredCharge, calculate_bill
+from core.period_workflow import NamedValue, validate_complete_meter_readings
 from datetime import datetime
 import math
 
@@ -145,6 +146,11 @@ class UtilityService:
         Creates or updates a reading entry for a period. Automatically fetches current tariffs 
         and calculates programmatic costs.
         """
+        validate_complete_meter_readings({"night": "Ніч", "day": "День"}, (
+            NamedValue("night", elec_night),
+            NamedValue("day", elec_day),
+        ))
+
         # Fetch current tariffs
         tariffs = self.repository.get_tariffs()
         

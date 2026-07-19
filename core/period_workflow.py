@@ -138,6 +138,27 @@ class PeriodCalculationError(ValueError):
     pass
 
 
+class IncompleteMeterReadingsError(PeriodCalculationError):
+    pass
+
+
+def validate_complete_meter_readings(channel_keys, readings):
+    """Require all configured channels when any channel has a reading."""
+    if isinstance(channel_keys, dict):
+        channel_labels = channel_keys
+    else:
+        channel_labels = {key: key for key in channel_keys}
+    channel_keys = tuple(channel_labels)
+    values = {item.key: item.value for item in readings}
+    present = {key for key in channel_keys if values.get(key) is not None}
+    if present and len(present) != len(channel_keys):
+        missing = [channel_labels[key] for key in channel_keys if key not in present]
+        raise IncompleteMeterReadingsError(
+            "Заповніть показники всіх зон лічильника. "
+            f"Відсутні: {', '.join(missing)}"
+        )
+
+
 def calculate_utility_period(
     period: str,
     definition: UtilityDefinition,
@@ -169,6 +190,10 @@ def calculate_utility_period(
         raise PeriodCalculationError(
             f"Unknown previous meter channels: {', '.join(sorted(unknown_previous))}"
         )
+    validate_complete_meter_readings(
+        {channel.key: channel.title for channel in definition.channels},
+        period_input.readings,
+    )
     quantity_keys = {
         component.key for component in definition.components
         if component.kind is ChargeKind.QUANTITY

@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -7,6 +8,7 @@ import db
 from adapters.legacy_periods import legacy_period_utilities
 from adapters.normalized_periods import NormalizedPeriodReader
 from core.period_workflow import CalculationDetailsStatus
+from core.reminders import ReminderKind
 
 
 class NormalizedPeriodReaderTests(unittest.TestCase):
@@ -148,6 +150,73 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
             conn.commit()
 
         self.assertEqual(("2026-06",), NormalizedPeriodReader().list_periods())
+
+    def test_reminders_use_active_meter_channels_and_normalized_debts(self):
+        with db.get_connection() as conn:
+            conn.execute("""
+                DELETE FROM meter_readings
+                WHERE period = '2026-06' AND channel_id = (
+                    SELECT id FROM meter_channels
+                    WHERE service_key = 'gas' AND key = 'main'
+                )
+            """)
+            conn.commit()
+
+        reminders = NormalizedPeriodReader().get_reminders(
+            datetime(2026, 7, 16)
+        )
+
+        self.assertEqual(
+            [ReminderKind.READINGS_MISSING, ReminderKind.PAYMENT_DUE],
+            [reminder.kind for reminder in reminders],
+        )
+        self.assertIn("Газ", reminders[0].message)
+        self.assertNotIn("Електрика", reminders[0].message)
+
+    def test_payment_reminder_ignores_current_and_future_unpaid_charges(self):
+        with db.get_connection() as conn:
+            conn.execute("UPDATE charges SET status = 1 WHERE period = '2026-06'")
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-07')")
+            conn.execute("""
+                INSERT INTO charges(period, service_key, calculated, billed, paid, status)
+                VALUES ('2026-07', 'garbage', '118.07', NULL, '0', 0)
+            """)
+            conn.commit()
+
+        reminders = NormalizedPeriodReader().get_reminders(
+            datetime(2026, 7, 20)
+        )
+
+        self.assertNotIn(
+            ReminderKind.PAYMENT_DUE,
+            [reminder.kind for reminder in reminders],
+        )
+
+    def test_payment_reminder_starts_on_fifteenth(self):
+        reader = NormalizedPeriodReader()
+
+        before_deadline = reader.get_reminders(datetime(2026, 7, 14))
+        on_deadline = reader.get_reminders(datetime(2026, 7, 15))
+
+        self.assertNotIn(
+            ReminderKind.PAYMENT_DUE,
+            [reminder.kind for reminder in before_deadline],
+        )
+        self.assertIn(
+            ReminderKind.PAYMENT_DUE,
+            [reminder.kind for reminder in on_deadline],
+        )
+
+    def test_january_reading_reminder_uses_previous_december(self):
+        reminders = NormalizedPeriodReader().get_reminders(
+            datetime(2026, 1, 15)
+        )
+
+        readings_reminder = next(
+            reminder for reminder in reminders
+            if reminder.kind is ReminderKind.READINGS_MISSING
+        )
+        self.assertIn("2025-12", readings_reminder.message)
 
     def test_sparse_readings_and_later_account_edits_keep_parity(self):
         db.update_account("gas", "G-NEW")

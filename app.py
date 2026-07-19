@@ -32,6 +32,7 @@ import db
 from adapters.sqlite_repository import SQLiteUtilityRepository
 from adapters.normalized_periods import NormalizedPeriodReader
 from core.period_workflow import CalculationDetailsStatus
+from core.reminders import ReminderKind
 from core.services import PaymentStatus
 from models import UtilityService, UtilityCalculator
 from constants import UKR_MONTHS, SERVICE_PREFIX_MAP, STATUS_LABELS
@@ -366,18 +367,18 @@ class UtilityTrackerApp(Gtk.Application):
         )
         
         # 1. Reminders
-        reminders = self.utility_service.get_reminders()
+        reminders = self.period_reader.get_reminders()
         for r in reminders:
-            banner_class = "reminder-banner" if r['type'] == 'readings_missing' else "reminder-banner-info"
+            banner_class = "reminder-banner" if r.kind is ReminderKind.READINGS_MISSING else "reminder-banner-info"
             banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             banner.add_css_class(banner_class)
             
-            title = Gtk.Label(label=r['title'])
+            title = Gtk.Label(label=r.title)
             title.set_halign(Gtk.Align.START)
             title.add_css_class("banner-title")
             banner.append(title)
             
-            msg = Gtk.Label(label=r['message'])
+            msg = Gtk.Label(label=r.message)
             msg.set_halign(Gtk.Align.START)
             banner.append(msg)
             

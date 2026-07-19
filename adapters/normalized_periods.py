@@ -1,4 +1,5 @@
 from decimal import Decimal
+from datetime import datetime
 
 import db
 from core.catalog import ChargeKind
@@ -11,6 +12,7 @@ from core.period_workflow import (
     validate_period,
 )
 from core.services import BillingMode, PaymentStatus, PeriodUtility
+from core.reminders import Reminder, ReminderKind
 
 
 class NormalizedPeriodReader:
@@ -76,6 +78,52 @@ class NormalizedPeriodReader:
                 JOIN charges c ON c.period = p.period
                 ORDER BY p.period DESC
             """))
+
+    def get_reminders(self, now=None):
+        """Build reminder projections from active meters and normalized charges."""
+        now = now or datetime.now()
+        previous_year = now.year if now.month > 1 else now.year - 1
+        previous_month = now.month - 1 if now.month > 1 else 12
+        previous_period = f"{previous_year:04d}-{previous_month:02d}"
+        current_period = f"{now.year:04d}-{now.month:02d}"
+
+        with self.connection_factory() as conn:
+            conn.execute("BEGIN")
+            missing_titles = [row["title"] for row in conn.execute("""
+                SELECT s.title
+                FROM utility_services s
+                JOIN meter_channels mc
+                  ON mc.service_key = s.key AND mc.active = 1
+                LEFT JOIN meter_readings mr
+                  ON mr.channel_id = mc.id AND mr.period = ?
+                WHERE s.active = 1
+                GROUP BY s.key, s.title, s.sort_order
+                HAVING COUNT(mr.channel_id) < COUNT(mc.id)
+                ORDER BY s.sort_order
+            """, (previous_period,))]
+            has_unpaid = conn.execute("""
+                SELECT 1 FROM charges
+                WHERE period < ? AND status = ?
+                LIMIT 1
+            """, (current_period, int(PaymentStatus.UNPAID))).fetchone() is not None
+
+        reminders = []
+        if missing_titles:
+            reminders.append(Reminder(
+                kind=ReminderKind.READINGS_MISSING,
+                title="Необхідно подати показники!",
+                message=(
+                    f"Не введено показники за попередній період "
+                    f"({previous_period}) для: {', '.join(missing_titles)}."
+                ),
+            ))
+        if now.day >= 15 and has_unpaid:
+            reminders.append(Reminder(
+                kind=ReminderKind.PAYMENT_DUE,
+                title="Наближається термін оплати (до 20 числа)!",
+                message="У вас є неоплачені комунальні послуги за попередні періоди.",
+            ))
+        return tuple(reminders)
 
     def _period_details(self, conn, period, accounts):
         services = conn.execute("""

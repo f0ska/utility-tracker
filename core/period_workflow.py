@@ -82,6 +82,7 @@ class UtilityBillDetails:
     paid: Decimal
     payment_status: PaymentStatus
     paid_date: str | None
+    active_channel_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

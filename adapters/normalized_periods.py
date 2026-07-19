@@ -167,6 +167,13 @@ class NormalizedPeriodReader:
 
     def _details(self, conn, period, service, accounts):
         service_key = service["key"]
+        active_channel_keys = tuple(
+            row["key"] for row in conn.execute("""
+                SELECT key FROM meter_channels
+                WHERE service_key = ? AND active = 1
+                ORDER BY sort_order
+            """, (service_key,))
+        )
         readings = tuple(
             MeterReadingSnapshot(
                 channel_key=row["key"], title=row["title"], unit=row["unit"],
@@ -214,6 +221,7 @@ class NormalizedPeriodReader:
             paid=_money(service["paid"]) or Decimal("0"),
             payment_status=PaymentStatus(service["status"]),
             paid_date=service["paid_date"],
+            active_channel_keys=active_channel_keys,
         )
 
     def _project(self, conn, period, service, accounts):

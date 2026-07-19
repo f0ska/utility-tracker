@@ -20,20 +20,33 @@ def build_quick_report(details):
 
     electricity = by_key.get("electricity")
     if electricity:
-        readings = {item.channel_key: item for item in electricity.readings}
-        night = readings.get("night")
-        day = readings.get("day")
-        if night and day:
+        zone_labels = {
+            1: "Реквізити + показник:",
+            2: "Реквізити + показники (Ніч/День):",
+            3: "Реквізити + показники (Ніч/День/Пік):",
+        }
+        configured_channels = getattr(electricity, "active_channel_keys", ())
+        zone_count = len(configured_channels or electricity.readings)
+        has_complete_readings = len(electricity.readings) == zone_count
+        if zone_count in zone_labels and has_complete_readings:
             text = " ".join(part for part in (
                 electricity.account_number,
-                _whole(night.value),
-                _whole(day.value),
+                *(_whole(reading.value) for reading in electricity.readings),
             ) if part)
             cards.append(QuickReportCard(electricity.title, (
-                QuickReportItem(
-                    "Реквізити + показники (Ніч/День):", text
-                ),
+                QuickReportItem(zone_labels[zone_count], text),
             )))
+        elif electricity.readings:
+            items = []
+            if electricity.account_number:
+                items.append(QuickReportItem(
+                    "Особовий рахунок:", electricity.account_number
+                ))
+            items.extend(
+                QuickReportItem(f"{reading.title}:", _whole(reading.value))
+                for reading in electricity.readings
+            )
+            cards.append(QuickReportCard(electricity.title, tuple(items)))
 
     for service_key, card_title, account_label, reading_label in (
         ("gas", "Газ", "Особовий рахунок розподілу:",

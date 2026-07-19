@@ -6,11 +6,12 @@ from presentation.quick_report import build_quick_report
 
 
 class Utility:
-    def __init__(self, key, title, account="", readings=()):
+    def __init__(self, key, title, account="", readings=(), channel_keys=()):
         self.service_key = key
         self.title = title
         self.account_number = account
         self.readings = readings
+        self.active_channel_keys = channel_keys
 
 
 class Details:
@@ -23,6 +24,31 @@ def reading(key, title, value):
 
 
 class QuickReportTests(unittest.TestCase):
+    def test_electricity_uses_known_one_two_and_three_zone_templates(self):
+        cases = (
+            ((reading("main", "Показник", "500"),), "E-1 500"),
+            ((
+                reading("night", "Ніч", "100"),
+                reading("day", "День", "250"),
+            ), "E-1 100 250"),
+            ((
+                reading("night", "Ніч", "100"),
+                reading("day", "День", "250"),
+                reading("peak", "Пік", "75"),
+            ), "E-1 100 250 75"),
+        )
+        for readings, expected in cases:
+            with self.subTest(zones=len(readings)):
+                details = Details((
+                    Utility("electricity", "Електрика", "E-1", readings),
+                ))
+
+                card = build_quick_report(details)[0]
+
+                self.assertEqual((expected,), tuple(
+                    item.text for item in card.items
+                ))
+
     def test_preserves_provider_specific_builtin_copy_actions(self):
         details = Details((
             Utility("electricity", "Електрика", "E-123", (
@@ -50,6 +76,19 @@ class QuickReportTests(unittest.TestCase):
         ))
         self.assertEqual(("Електрика", "Газ", "Водоканал"), tuple(
             card.title for card in cards
+        ))
+
+    def test_incomplete_two_zone_data_does_not_use_one_zone_template(self):
+        details = Details((Utility(
+            "electricity", "Електрика", "E-1",
+            (reading("day", "День", "250"),),
+            ("night", "day"),
+        ),))
+
+        card = build_quick_report(details)[0]
+
+        self.assertEqual(("E-1", "250"), tuple(
+            item.text for item in card.items
         ))
 
     def test_custom_service_uses_separate_atomic_copy_actions(self):

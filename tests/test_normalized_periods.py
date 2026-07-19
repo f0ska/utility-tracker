@@ -90,6 +90,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         self.assertEqual("Електрика", details.title)
         self.assertEqual("E-1", details.account_number)
         self.assertEqual(["night", "day"], [item.channel_key for item in details.readings])
+        self.assertEqual(("night", "day"), details.active_channel_keys)
         self.assertEqual(["120.0", "250.0"], [str(item.value) for item in details.readings])
         self.assertEqual((), details.lines)
         self.assertEqual(

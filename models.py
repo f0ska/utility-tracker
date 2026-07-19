@@ -1,5 +1,5 @@
-import db
 from constants import SERVICE_PREFIX_MAP, STATUS_LABELS
+from core.repository import UtilityRepository
 from core.billing import BillingPlan, FixedCharge, MeteredCharge, calculate_bill
 from datetime import datetime
 
@@ -136,18 +136,20 @@ class UtilityCalculator:
 
 class UtilityService:
     """Service layer handling transactional operations and business features."""
-    
-    @staticmethod
-    def register_readings(period, elec_day, elec_night, gas, water, gas_dist_volume=None):
+
+    def __init__(self, repository: UtilityRepository):
+        self.repository = repository
+
+    def register_readings(self, period, elec_day, elec_night, gas, water, gas_dist_volume=None):
         """
         Creates or updates a reading entry for a period. Automatically fetches current tariffs 
         and calculates programmatic costs.
         """
         # Fetch current tariffs
-        tariffs = db.get_all_tariffs()
+        tariffs = self.repository.get_tariffs()
         
         # Check if record already exists to preserve existing fields
-        existing = db.get_reading(period) or {}
+        existing = self.repository.get_period(period) or {}
         
         # Set up dictionary for saving
         reading_data = {
@@ -187,23 +189,16 @@ class UtilityService:
             reading_data[f"{prefix}_paid_status"] = reading_data.get(f"{prefix}_paid_status") or 0
 
         # Perform calculations
-        previous = db.get_previous_reading(period)
+        previous = self.repository.get_previous_period(period)
         calculated_data = UtilityCalculator.calculate_all(reading_data, previous)
         
         # Save to DB
-        db.save_reading(calculated_data)
+        self.repository.save_period(calculated_data)
         return calculated_data
 
-    @staticmethod
-    def update_single_tariff_and_recalculate(service_name, value, recalculate_unpaid=True):
+    def update_single_tariff_and_recalculate(self, service_name, value, recalculate_unpaid=True):
         """Updates a tariff and optionally recalculates all unpaid periods."""
-        # 1. Update active tariff
-        db.update_tariff(service_name, value)
-        
-        if not recalculate_unpaid:
-            return
-        
-        # Map service_name to corresponding fields in readings table
+        # Map service_name to corresponding fields in legacy period records.
         tariff_mappings = {
             'electricity_day': ('elec_day_tariff', 'elec_paid_status'),
             'electricity_night': ('elec_night_tariff', 'elec_paid_status'),
@@ -217,27 +212,31 @@ class UtilityService:
         
         if service_name not in tariff_mappings:
             return
-            
+
+        self.repository.update_tariff(service_name, value)
+
+        if not recalculate_unpaid:
+            return
+
         tariff_field, status_field = tariff_mappings[service_name]
         
         # 2. Get all unpaid readings
-        unpaid = db.get_unpaid_readings()
+        unpaid = self.repository.get_unpaid_periods()
         for record in unpaid:
             # Check if this specific utility is unpaid (status = 0)
             if record.get(status_field) == 0:
                 record[tariff_field] = value
                 # Recalculate
-                previous = db.get_previous_reading(record['period'])
+                previous = self.repository.get_previous_period(record['period'])
                 recalc_record = UtilityCalculator.calculate_all(record, previous)
-                db.save_reading(recalc_record)
+                self.repository.save_period(recalc_record)
 
-    @staticmethod
-    def mark_as_paid(period, service, choice, custom_amount=None):
+    def mark_as_paid(self, period, service, choice, custom_amount=None):
         """
         Marks a specific service in a period as paid.
         Choices: 'calculated', 'billed', 'custom'
         """
-        record = db.get_reading(period)
+        record = self.repository.get_period(period)
         if not record:
             return False
             
@@ -260,13 +259,12 @@ class UtilityService:
         record[f"{prefix}_paid_status"] = 1 # Paid
         record[f"{prefix}_paid_date"] = datetime.now().strftime("%Y-%m-%d")
         
-        db.save_reading(record)
+        self.repository.save_period(record)
         return True
 
-    @staticmethod
-    def mark_as_prepaid_or_skip(period, service):
+    def mark_as_prepaid_or_skip(self, period, service):
         """Marks a service in a period as Prepaid/Skipped (status 2)."""
-        record = db.get_reading(period)
+        record = self.repository.get_period(period)
         if not record:
             return False
             
@@ -279,11 +277,10 @@ class UtilityService:
         record[f"{prefix}_paid_status"] = 2 # Prepaid/Skip
         record[f"{prefix}_paid_date"] = datetime.now().strftime("%Y-%m-%d")
         
-        db.save_reading(record)
+        self.repository.save_period(record)
         return True
 
-    @staticmethod
-    def get_reminders():
+    def get_reminders(self):
         """
         Generates reminders:
         1. Meter readings missing for the previous month (starting from 1st of current month).
@@ -304,7 +301,7 @@ class UtilityService:
         reminders = []
         
         # 1. Check if readings exist for the previous month
-        prev_reading = db.get_reading(prev_period)
+        prev_reading = self.repository.get_period(prev_period)
         
         missing_services = []
         if not prev_reading:
@@ -325,7 +322,7 @@ class UtilityService:
             })
         
         # 2. Check for unpaid bills (deadline 20th)
-        unpaid = db.get_unpaid_readings()
+        unpaid = self.repository.get_unpaid_periods()
         if unpaid:
             if day_of_month >= 15:
                 reminders.append({
@@ -336,14 +333,13 @@ class UtilityService:
                 
         return reminders
 
-    @staticmethod
-    def generate_messenger_text(period):
+    def generate_messenger_text(self, period):
         """Generates a text report of readings for quick copying to messengers."""
-        curr = db.get_reading(period)
+        curr = self.repository.get_period(period)
         if not curr:
             return "Немає даних за цей період."
             
-        prev = db.get_previous_reading(period)
+        prev = self.repository.get_previous_period(period)
         
         lines = [f"📊 Показники за {period}:"]
         

@@ -29,6 +29,7 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 
 import db
+from adapters.sqlite_repository import SQLiteUtilityRepository
 from models import UtilityService, UtilityCalculator
 from constants import UKR_MONTHS, SERVICE_PREFIX_MAP, STATUS_LABELS
 from ui.dialogs import ModalWindow
@@ -43,6 +44,7 @@ class UtilityTrackerApp(Gtk.Application):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
         db.init_db()
+        self.utility_service = UtilityService(SQLiteUtilityRepository())
         self.install_system_icon()
         self.active_tab = "dashboard"
         self.details_period = None
@@ -357,7 +359,7 @@ class UtilityTrackerApp(Gtk.Application):
                 now_period = reading['period']
         
         # 1. Reminders
-        reminders = UtilityService.get_reminders()
+        reminders = self.utility_service.get_reminders()
         for r in reminders:
             banner_class = "reminder-banner" if r['type'] == 'readings_missing' else "reminder-banner-info"
             banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -832,7 +834,7 @@ class UtilityTrackerApp(Gtk.Application):
         else:
             # Just save
             for key, val in changed:
-                UtilityService.update_single_tariff_and_recalculate(key, val, recalculate_unpaid=False)
+                self.utility_service.update_single_tariff_and_recalculate(key, val, recalculate_unpaid=False)
             self.show_info_dialog("Успішно", "Тарифи збережено!")
             self.refresh_tariffs()
 
@@ -874,14 +876,14 @@ class UtilityTrackerApp(Gtk.Application):
         
         def do_yes(btn):
             for key, val in changed_tariffs:
-                UtilityService.update_single_tariff_and_recalculate(key, val, recalculate_unpaid=True)
+                self.utility_service.update_single_tariff_and_recalculate(key, val, recalculate_unpaid=True)
             self.show_info_dialog("Успішно", "Тарифи збережено та неоплачені рахунки перераховано!")
             dialog.destroy()
             self.refresh_tariffs()
             
         def do_no(btn):
             for key, val in changed_tariffs:
-                UtilityService.update_single_tariff_and_recalculate(key, val, recalculate_unpaid=False)
+                self.utility_service.update_single_tariff_and_recalculate(key, val, recalculate_unpaid=False)
             self.show_info_dialog("Успішно", "Тарифи збережено без перерахунку.")
             dialog.destroy()
             self.refresh_tariffs()
@@ -986,7 +988,7 @@ class UtilityTrackerApp(Gtk.Application):
                 g_dist = parse_decimal(entries["gas_dist_volume"].get_text()) if entries["gas_dist_volume"].get_text() else None
                 w_read = parse_decimal(entries["water_reading"].get_text()) if entries["water_reading"].get_text() else None
                 
-                UtilityService.register_readings(p_text, e_day, e_night, g_read, w_read, g_dist)
+                self.utility_service.register_readings(p_text, e_day, e_night, g_read, w_read, g_dist)
                 
                 self.refresh_dashboard()
                 self.refresh_history()
@@ -1177,7 +1179,7 @@ class UtilityTrackerApp(Gtk.Application):
                     self.show_error_dialog("Помилка", "Будь ласка, введіть числове значення суми!")
                     return
                     
-            UtilityService.mark_as_paid(period, service, choice, custom_val)
+            self.utility_service.mark_as_paid(period, service, choice, custom_val)
             self.refresh_dashboard()
             dialog.destroy()
             
@@ -1187,7 +1189,7 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def on_skip_clicked(self, period, service):
-        UtilityService.mark_as_prepaid_or_skip(period, service)
+        self.utility_service.mark_as_prepaid_or_skip(period, service)
         self.show_info_dialog("Успішно", "Позначено як Аванс / Пропущено. Ця послуга більше не вважатиметься боргом за цей місяць.")
         self.refresh_dashboard()
 

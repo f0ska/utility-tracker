@@ -67,6 +67,16 @@ class NormalizedPeriodReader:
                 if (details := self._period_details(conn, period, accounts)) is not None
             )
 
+    def list_periods(self):
+        """Return periods with charges, newest first."""
+        with self.connection_factory() as conn:
+            return tuple(row["period"] for row in conn.execute("""
+                SELECT DISTINCT p.period
+                FROM periods p
+                JOIN charges c ON c.period = p.period
+                ORDER BY p.period DESC
+            """))
+
     def _period_details(self, conn, period, accounts):
         services = conn.execute("""
             SELECT s.*, c.calculated, c.billed, c.paid, c.status, c.paid_date

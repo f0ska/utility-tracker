@@ -142,6 +142,13 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         ])
         self.assertEqual("945.30", str(history[0].paid_total))
 
+    def test_period_list_ignores_empty_period_rows(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-07')")
+            conn.commit()
+
+        self.assertEqual(("2026-06",), NormalizedPeriodReader().list_periods())
+
     def test_sparse_readings_and_later_account_edits_keep_parity(self):
         db.update_account("gas", "G-NEW")
         with db.get_connection() as conn:

@@ -36,6 +36,7 @@ from core.services import PaymentStatus
 from models import UtilityService, UtilityCalculator
 from constants import UKR_MONTHS, SERVICE_PREFIX_MAP, STATUS_LABELS
 from ui.dialogs import ModalWindow
+from ui.formatting import format_decimal
 from ui.styles import CSS_STYLE
 from ui.widgets import create_string_dropdown
 import openpyxl
@@ -353,14 +354,16 @@ class UtilityTrackerApp(Gtk.Application):
             
         # Get period (current month)
         now_period = datetime.now().strftime("%Y-%m")
-        reading = db.get_reading(now_period)
+        available_periods = self.period_reader.list_periods()
+        has_period = now_period in available_periods
         
         # If no reading for current, fallback to latest available month to display something
-        if not reading:
-            all_readings = db.get_all_readings()
-            if all_readings:
-                reading = all_readings[0]
-                now_period = reading['period']
+        if not has_period and available_periods:
+            now_period = available_periods[0]
+            has_period = True
+        period_details = (
+            self.period_reader.get_period_details(now_period) if has_period else None
+        )
         
         # 1. Reminders
         reminders = self.utility_service.get_reminders()
@@ -403,13 +406,16 @@ class UtilityTrackerApp(Gtk.Application):
         title_box.append(lbl_period)
         
         # Add share/report button
-        if reading:
+        if period_details and any(
+            utility.readings for utility in period_details.utilities
+        ):
             btn_share = Gtk.Button(label="Швидкий звіт")
             btn_share.add_css_class("btn-secondary")
             btn_share.set_valign(Gtk.Align.CENTER)
             btn_share.connect("clicked", lambda x, p=now_period: self.show_report_modal(p))
             title_box.append(btn_share)
-            
+
+        if period_details:
             btn_details = Gtk.Button(label="Детально")
             btn_details.add_css_class("btn-secondary")
             btn_details.set_valign(Gtk.Align.CENTER)
@@ -424,7 +430,7 @@ class UtilityTrackerApp(Gtk.Application):
         title_spacer.set_size_request(-1, 8)
         self.dash_box.append(title_spacer)
         
-        if not reading:
+        if not has_period:
             no_data = Gtk.Label(label="Немає даних за цей період. Скористайтеся кнопкою «+ Показники» в бічній панелі ліворуч!")
             no_data.set_margin_top(40)
             self.dash_box.append(no_data)
@@ -1181,11 +1187,9 @@ class UtilityTrackerApp(Gtk.Application):
         self.refresh_dashboard()
 
     def show_report_modal(self, period):
-        reading = db.get_reading(period)
-        if not reading:
+        details = self.period_reader.get_period_details(period)
+        if not details:
             return
-            
-        accounts = db.get_all_accounts()
         
         dialog = ModalWindow(title="Звіт для месенджерів", transient_for=self.win, modal=True)
         dialog.set_default_size(550, 690)
@@ -1262,36 +1266,23 @@ class UtilityTrackerApp(Gtk.Application):
             
             card_box.append(item_box)
 
-        # 1. Electricity Card (single copy row)
-        elec_acc = accounts.get('electricity', '')
-        e_night = reading.get('elec_night_reading')
-        e_day = reading.get('elec_day_reading')
-        if e_night is not None and e_day is not None:
-            elec_card = create_service_card("Електрика")
-            elec_text = f"{elec_acc} {e_night:.0f} {e_day:.0f}".strip()
-            add_copy_item(elec_card, "Реквізити + Показники (Ніч/День):", elec_text, elec_text)
-
-        # 2. Gas Card (combined copy rows)
-        gas_acc = accounts.get('gas', '')
-        gas_read = reading.get('gas_reading')
-        if gas_acc or gas_read is not None:
-            gas_card = create_service_card("Газ")
-            if gas_acc:
-                add_copy_item(gas_card, "Особовий рахунок розподілу:", gas_acc, gas_acc)
-            if gas_read is not None:
-                gas_read_str = f"{gas_read:.0f}"
-                add_copy_item(gas_card, "Показник лічильника споживання:", gas_read_str, gas_read_str)
-
-        # 3. Water Card (combined copy rows)
-        water_acc = accounts.get('water', '')
-        water_read = reading.get('water_reading')
-        if water_acc or water_read is not None:
-            water_card = create_service_card("Водоканал")
-            if water_acc:
-                add_copy_item(water_card, "Особовий рахунок:", water_acc, water_acc)
-            if water_read is not None:
-                water_read_str = f"{water_read:.0f}"
-                add_copy_item(water_card, "Показник лічильника:", water_read_str, water_read_str)
+        for utility in details.utilities:
+            if not utility.readings:
+                continue
+            card = create_service_card(utility.title)
+            reading_values = " ".join(
+                format_decimal(item.value) for item in utility.readings
+            )
+            copy_text = " ".join(
+                part for part in (utility.account_number, reading_values) if part
+            )
+            reading_names = "/".join(item.title for item in utility.readings)
+            add_copy_item(
+                card,
+                f"Реквізити + показники ({reading_names}):",
+                copy_text,
+                copy_text,
+            )
 
         dialog.present()
 

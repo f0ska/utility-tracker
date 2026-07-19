@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from paths import database_path
+from db_migrations import migrate_normalized_schema
 
 DB_PATH = database_path()
 
@@ -37,6 +38,7 @@ def get_connection():
     """
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
     finally:
@@ -166,6 +168,9 @@ def init_db():
             cursor.execute(f"UPDATE readings SET {prefix}_paid_status = 0 WHERE {prefix}_paid_status IS NULL")
 
         conn.commit()
+
+        # Additive normalized schema; legacy tables remain the active write path.
+        migrate_normalized_schema(conn)
 
 
 # Tariffs CRUD

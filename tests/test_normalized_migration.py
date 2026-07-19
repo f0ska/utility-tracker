@@ -1,0 +1,131 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import db
+from db_migrations import migrate_normalized_schema
+
+
+class NormalizedMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self._original_db_path = db.DB_PATH
+        self._temp_dir = tempfile.TemporaryDirectory()
+        db.DB_PATH = Path(self._temp_dir.name) / "migration.sqlite3"
+        # Create the exact legacy schema without running the new migration.
+        with patch("db.migrate_normalized_schema"):
+            db.init_db()
+
+    def tearDown(self):
+        db.DB_PATH = self._original_db_path
+        self._temp_dir.cleanup()
+
+    def _prepare_legacy_history(self):
+        base = {
+            "elec_day_reading": 100,
+            "elec_night_reading": 50,
+            "elec_day_tariff": 4.32,
+            "elec_night_tariff": 2.16,
+            "gas_reading": None,
+            "gas_tariff": 7.95689,
+            "gas_dist_volume": 70.66,
+            "gas_dist_tariff": 1.848,
+            "water_reading": 20,
+            "water_supply_tariff": 14.17,
+            "water_drainage_tariff": 13.22,
+            "water_sub_tariff": 28.10,
+            "garbage_tariff": 118.07,
+            "water_paid_status": 2,
+            "water_paid": 0,
+        }
+        db.save_reading(dict(base, period="2026-05", water_billed=None))
+        db.save_reading(dict(base, period="2026-06", elec_day_reading=120))
+
+        # Open the populated legacy database with the new application version.
+        db.init_db()
+
+    def test_backfill_preserves_history_nulls_statuses_and_decimal_text(self):
+        self._prepare_legacy_history()
+
+        with db.get_connection() as conn:
+            self.assertEqual(2, conn.execute("SELECT COUNT(*) FROM periods").fetchone()[0])
+            self.assertEqual(10, conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0])
+            self.assertEqual(6, conn.execute("SELECT COUNT(*) FROM meter_readings").fetchone()[0])
+
+            water = conn.execute(
+                "SELECT billed, status FROM charges WHERE period = '2026-05' AND service_key = 'water'"
+            ).fetchone()
+            self.assertIsNone(water["billed"])
+            self.assertEqual(2, water["status"])
+
+            day_rate = conn.execute("""
+                SELECT tr.value FROM tariff_rates tr
+                JOIN tariff_components tc ON tc.id = tr.component_id
+                WHERE tc.service_key = 'electricity' AND tc.key = 'day'
+            """).fetchall()
+            self.assertEqual(["4.32"], [row["value"] for row in day_rate])
+            garbage_mode = conn.execute(
+                "SELECT billing_mode FROM utility_services WHERE key = 'garbage'"
+            ).fetchone()[0]
+            self.assertEqual("billed_only", garbage_mode)
+
+    def test_migration_is_idempotent(self):
+        self._prepare_legacy_history()
+
+        with db.get_connection() as conn:
+            migrate_normalized_schema(conn)
+            migrate_normalized_schema(conn)
+            self.assertEqual(1, conn.execute(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 1"
+            ).fetchone()[0])
+            self.assertEqual(10, conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0])
+
+    def test_invalid_legacy_period_rolls_back_without_version_marker(self):
+        db.save_reading({"period": "2026-99"})
+
+        with self.assertRaisesRegex(RuntimeError, "invalid legacy periods"):
+            db.init_db()
+
+        with db.get_connection() as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 1"
+            ).fetchone())
+
+    def test_fresh_database_seeds_current_tariffs(self):
+        db.init_db()
+
+        with db.get_connection() as conn:
+            self.assertEqual(8, conn.execute("SELECT COUNT(*) FROM tariff_rates").fetchone()[0])
+
+    def test_tariff_history_preserves_value_gaps(self):
+        common = {
+            "elec_night_tariff": 2.16,
+            "gas_tariff": 7.95689,
+            "gas_dist_tariff": 1.848,
+            "water_supply_tariff": 14.17,
+            "water_drainage_tariff": 13.22,
+            "water_sub_tariff": 28.10,
+            "garbage_tariff": 118.07,
+        }
+        db.save_reading(dict(common, period="2026-05", elec_day_tariff=4.32))
+        db.save_reading(dict(common, period="2026-06", elec_day_tariff=None))
+        db.save_reading(dict(common, period="2026-07", elec_day_tariff=4.32))
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            transitions = conn.execute("""
+                SELECT tr.effective_from, tr.value
+                FROM tariff_rates tr
+                JOIN tariff_components tc ON tc.id = tr.component_id
+                WHERE tc.service_key = 'electricity' AND tc.key = 'day'
+                ORDER BY tr.effective_from
+            """).fetchall()
+        self.assertEqual(
+            [("2026-05", "4.32"), ("2026-06", None), ("2026-07", "4.32")],
+            [(row["effective_from"], row["value"]) for row in transitions],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

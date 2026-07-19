@@ -1,0 +1,323 @@
+from decimal import Decimal
+from datetime import datetime
+import re
+
+
+NORMALIZED_SCHEMA_VERSION = 1
+
+SERVICES = (
+    ("electricity", "Електрика", "calculated", 0),
+    ("gas", "Газ (Споживання)", "calculated", 1),
+    ("gas_dist", "Газ (Розподіл)", "calculated", 2),
+    ("water", "Водоканал", "calculated", 3),
+    ("garbage", "Вивіз сміття", "billed_only", 4),
+)
+
+CHANNELS = (
+    ("electricity", "night", "Ніч", "кВт·год", "elec_night_reading", 0),
+    ("electricity", "day", "День", "кВт·год", "elec_day_reading", 1),
+    ("gas", "main", "Газ", "м³", "gas_reading", 0),
+    ("water", "main", "Вода", "м³", "water_reading", 0),
+)
+
+COMPONENTS = (
+    ("electricity", "night", "Ніч", "metered", "night", "elec_night_tariff", 0),
+    ("electricity", "day", "День", "metered", "day", "elec_day_tariff", 1),
+    ("gas", "usage", "Споживання", "metered", "main", "gas_tariff", 0),
+    ("gas_dist", "distribution", "Розподіл", "quantity", None, "gas_dist_tariff", 0),
+    ("water", "supply", "Водопостачання", "metered", "main", "water_supply_tariff", 0),
+    ("water", "drainage", "Водовідведення", "metered", "main", "water_drainage_tariff", 1),
+    ("water", "subscription", "Абонплата", "fixed", None, "water_sub_tariff", 2),
+    ("garbage", "monthly", "Місячна плата", "fixed", None, "garbage_tariff", 0),
+)
+
+CHARGE_PREFIXES = {
+    "electricity": "elec",
+    "gas": "gas",
+    "gas_dist": "gas_dist",
+    "water": "water",
+    "garbage": "garbage",
+}
+
+CURRENT_TARIFF_KEYS = {
+    ("electricity", "night"): "electricity_night",
+    ("electricity", "day"): "electricity_day",
+    ("gas", "usage"): "gas",
+    ("gas_dist", "distribution"): "gas_distribution",
+    ("water", "supply"): "water_supply",
+    ("water", "drainage"): "water_drainage",
+    ("water", "subscription"): "water_subscription",
+    ("garbage", "monthly"): "garbage",
+}
+
+
+def decimal_text(value):
+    if value is None:
+        return None
+    return format(Decimal(str(value)), "f")
+
+
+def migrate_normalized_schema(conn):
+    if conn.in_transaction:
+        raise RuntimeError("Normalized migration requires a connection without pending changes")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    if conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE version = ?",
+        (NORMALIZED_SCHEMA_VERSION,),
+    ).fetchone():
+        return
+
+    try:
+        _create_schema(conn)
+        _seed_catalog(conn)
+        _backfill_history(conn)
+        _verify_backfill(conn)
+        conn.execute(
+            "INSERT INTO schema_migrations(version) VALUES (?)",
+            (NORMALIZED_SCHEMA_VERSION,),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _create_schema(conn):
+    conn.executescript("""
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS utility_services (
+            key TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            billing_mode TEXT NOT NULL CHECK (billing_mode IN ('calculated', 'billed_only')),
+            account_number TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+        );
+        CREATE TABLE IF NOT EXISTS periods (
+            period TEXT PRIMARY KEY CHECK (length(period) = 7 AND substr(period, 5, 1) = '-')
+        );
+        CREATE TABLE IF NOT EXISTS meter_channels (
+            id INTEGER PRIMARY KEY,
+            service_key TEXT NOT NULL REFERENCES utility_services(key) ON UPDATE CASCADE ON DELETE RESTRICT,
+            key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            unit TEXT NOT NULL,
+            sort_order INTEGER NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+            UNIQUE(service_key, key)
+        );
+        CREATE TABLE IF NOT EXISTS meter_readings (
+            period TEXT NOT NULL REFERENCES periods(period) ON DELETE CASCADE,
+            channel_id INTEGER NOT NULL REFERENCES meter_channels(id) ON DELETE RESTRICT,
+            value TEXT NOT NULL,
+            PRIMARY KEY(period, channel_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_meter_readings_channel_period
+            ON meter_readings(channel_id, period DESC);
+        CREATE TABLE IF NOT EXISTS tariff_components (
+            id INTEGER PRIMARY KEY,
+            service_key TEXT NOT NULL REFERENCES utility_services(key) ON UPDATE CASCADE ON DELETE RESTRICT,
+            key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            charge_kind TEXT NOT NULL CHECK (charge_kind IN ('metered', 'fixed', 'quantity')),
+            channel_id INTEGER REFERENCES meter_channels(id) ON DELETE RESTRICT,
+            sort_order INTEGER NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+            UNIQUE(service_key, key)
+        );
+        CREATE TABLE IF NOT EXISTS tariff_rates (
+            component_id INTEGER NOT NULL REFERENCES tariff_components(id) ON DELETE RESTRICT,
+            effective_from TEXT NOT NULL,
+            value TEXT,
+            PRIMARY KEY(component_id, effective_from)
+        );
+        CREATE TABLE IF NOT EXISTS charges (
+            period TEXT NOT NULL REFERENCES periods(period) ON DELETE CASCADE,
+            service_key TEXT NOT NULL REFERENCES utility_services(key) ON UPDATE CASCADE ON DELETE RESTRICT,
+            calculated TEXT,
+            billed TEXT,
+            paid TEXT,
+            status INTEGER NOT NULL CHECK (status IN (0, 1, 2)),
+            paid_date TEXT,
+            PRIMARY KEY(period, service_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_charges_service_period
+            ON charges(service_key, period DESC);
+    """)
+
+
+def _seed_catalog(conn):
+    accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
+    conn.executemany(
+        """INSERT OR IGNORE INTO utility_services
+           (key, title, billing_mode, account_number, sort_order)
+           VALUES (?, ?, ?, ?, ?)""",
+        [(key, title, mode, accounts.get(key, ""), order) for key, title, mode, order in SERVICES],
+    )
+    for service, key, title, unit, _legacy_field, order in CHANNELS:
+        conn.execute(
+            """INSERT OR IGNORE INTO meter_channels
+               (service_key, key, title, unit, sort_order) VALUES (?, ?, ?, ?, ?)""",
+            (service, key, title, unit, order),
+        )
+    for service, key, title, kind, channel_key, _legacy_field, order in COMPONENTS:
+        channel_id = None
+        if channel_key:
+            channel_id = conn.execute(
+                "SELECT id FROM meter_channels WHERE service_key = ? AND key = ?",
+                (service, channel_key),
+            ).fetchone()[0]
+        conn.execute(
+            """INSERT OR IGNORE INTO tariff_components
+               (service_key, key, title, charge_kind, channel_id, sort_order)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (service, key, title, kind, channel_id, order),
+        )
+
+
+def _backfill_history(conn):
+    legacy_rows = conn.execute("SELECT * FROM readings ORDER BY period").fetchall()
+    invalid_periods = [row["period"] for row in legacy_rows if not _valid_period(row["period"])]
+    if invalid_periods:
+        raise RuntimeError(f"Cannot migrate invalid legacy periods: {', '.join(invalid_periods)}")
+    channel_ids = {
+        (row["service_key"], row["key"]): row["id"]
+        for row in conn.execute("SELECT id, service_key, key FROM meter_channels")
+    }
+    component_ids = {
+        (row["service_key"], row["key"]): row["id"]
+        for row in conn.execute("SELECT id, service_key, key FROM tariff_components")
+    }
+    missing = object()
+    last_rates = {}
+
+    for row in legacy_rows:
+        period = row["period"]
+        conn.execute("INSERT OR IGNORE INTO periods(period) VALUES (?)", (period,))
+        for service, key, _title, _unit, field, _order in CHANNELS:
+            if row[field] is not None:
+                conn.execute(
+                    "INSERT OR IGNORE INTO meter_readings(period, channel_id, value) VALUES (?, ?, ?)",
+                    (period, channel_ids[(service, key)], decimal_text(row[field])),
+                )
+        for service, key, _title, _kind, _channel, field, _order in COMPONENTS:
+            value = decimal_text(row[field])
+            component_id = component_ids[(service, key)]
+            if last_rates.get(component_id, missing) != value:
+                conn.execute(
+                    "INSERT OR IGNORE INTO tariff_rates(component_id, effective_from, value) VALUES (?, ?, ?)",
+                    (component_id, period, value),
+                )
+                last_rates[component_id] = value
+        for service_key, prefix in CHARGE_PREFIXES.items():
+            conn.execute(
+                """INSERT OR IGNORE INTO charges
+                   (period, service_key, calculated, billed, paid, status, paid_date)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    period, service_key,
+                    decimal_text(row[f"{prefix}_calculated"]),
+                    decimal_text(row[f"{prefix}_billed"]),
+                    decimal_text(row[f"{prefix}_paid"]),
+                    row[f"{prefix}_paid_status"] or 0,
+                    row[f"{prefix}_paid_date"],
+                ),
+            )
+
+    current_period = datetime.now().strftime("%Y-%m")
+    current_tariffs = dict(conn.execute("SELECT service_name, value FROM tariffs"))
+    for component_key, tariff_key in CURRENT_TARIFF_KEYS.items():
+        component_id = component_ids[component_key]
+        has_history = conn.execute(
+            "SELECT 1 FROM tariff_rates WHERE component_id = ? LIMIT 1", (component_id,)
+        ).fetchone()
+        if not has_history and tariff_key in current_tariffs:
+            conn.execute(
+                "INSERT INTO tariff_rates(component_id, effective_from, value) VALUES (?, ?, ?)",
+                (component_id, current_period, decimal_text(current_tariffs[tariff_key])),
+            )
+
+
+def _verify_backfill(conn):
+    legacy_rows = conn.execute("SELECT * FROM readings ORDER BY period").fetchall()
+    legacy_count = len(legacy_rows)
+    period_count = conn.execute("SELECT COUNT(*) FROM periods").fetchone()[0]
+    charge_count = conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0]
+    if period_count != legacy_count:
+        raise RuntimeError("Normalized period backfill count mismatch")
+    if charge_count != legacy_count * len(CHARGE_PREFIXES):
+        raise RuntimeError("Normalized charge backfill count mismatch")
+
+    channel_ids = {
+        (row["service_key"], row["key"]): row["id"]
+        for row in conn.execute("SELECT id, service_key, key FROM meter_channels")
+    }
+    for row in legacy_rows:
+        period = row["period"]
+        for service, key, _title, _unit, field, _order in CHANNELS:
+            actual = conn.execute(
+                "SELECT value FROM meter_readings WHERE period = ? AND channel_id = ?",
+                (period, channel_ids[(service, key)]),
+            ).fetchone()
+            expected = decimal_text(row[field])
+            if (actual["value"] if actual else None) != expected:
+                raise RuntimeError(f"Normalized meter reading mismatch: {period}/{service}/{key}")
+
+        for service_key, prefix in CHARGE_PREFIXES.items():
+            actual = conn.execute(
+                "SELECT * FROM charges WHERE period = ? AND service_key = ?",
+                (period, service_key),
+            ).fetchone()
+            expected = (
+                decimal_text(row[f"{prefix}_calculated"]),
+                decimal_text(row[f"{prefix}_billed"]),
+                decimal_text(row[f"{prefix}_paid"]),
+                row[f"{prefix}_paid_status"] or 0,
+                row[f"{prefix}_paid_date"],
+            )
+            observed = (
+                actual["calculated"], actual["billed"], actual["paid"],
+                actual["status"], actual["paid_date"],
+            )
+            if observed != expected:
+                raise RuntimeError(f"Normalized charge mismatch: {period}/{service_key}")
+
+    component_ids = {
+        (row["service_key"], row["key"]): row["id"]
+        for row in conn.execute("SELECT id, service_key, key FROM tariff_components")
+    }
+    for service, key, _title, _kind, _channel, field, _order in COMPONENTS:
+        expected_rates = []
+        missing = object()
+        previous_value = missing
+        for row in legacy_rows:
+            value = decimal_text(row[field])
+            if value != previous_value:
+                expected_rates.append((row["period"], value))
+                previous_value = value
+        if not expected_rates:
+            tariff_key = CURRENT_TARIFF_KEYS[(service, key)]
+            current_value = conn.execute(
+                "SELECT value FROM tariffs WHERE service_name = ?", (tariff_key,)
+            ).fetchone()
+            if current_value:
+                expected_rates.append((datetime.now().strftime("%Y-%m"), decimal_text(current_value[0])))
+        actual_rates = [
+            (row["effective_from"], row["value"])
+            for row in conn.execute(
+                "SELECT effective_from, value FROM tariff_rates WHERE component_id = ? ORDER BY effective_from",
+                (component_ids[(service, key)],),
+            )
+        ]
+        if actual_rates != expected_rates:
+            raise RuntimeError(f"Normalized tariff history mismatch: {service}/{key}")
+
+
+def _valid_period(period):
+    return bool(re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period or ""))

@@ -69,6 +69,9 @@ def build_quick_report(details):
     for utility in details.utilities:
         if utility.service_key in handled:
             continue
+        active_channels = getattr(utility, "active_channel_keys", ())
+        if not active_channels and not utility.readings:
+            continue
         items = []
         if utility.account_number:
             items.append(QuickReportItem("Особовий рахунок:", utility.account_number))

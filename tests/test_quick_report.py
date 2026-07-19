@@ -104,6 +104,13 @@ class QuickReportTests(unittest.TestCase):
             tuple(item.text for item in card.items),
         )
 
+    def test_service_without_meter_is_excluded_even_with_account(self):
+        details = Details((Utility(
+            "garbage", "Вивіз сміття", "GB-1", (), ()
+        ),))
+
+        self.assertEqual((), build_quick_report(details))
+
 
 if __name__ == "__main__":
     unittest.main()

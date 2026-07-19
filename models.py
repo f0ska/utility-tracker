@@ -1,5 +1,6 @@
 import db
 from constants import SERVICE_PREFIX_MAP, STATUS_LABELS
+from core.billing import BillingPlan, FixedCharge, MeteredCharge, calculate_bill
 from datetime import datetime
 
 class UtilityCalculator:
@@ -14,10 +15,11 @@ class UtilityCalculator:
         prev_d = prev_day if prev_day is not None else current_day
         prev_n = prev_night if prev_night is not None else current_night
         
-        consumed_day = max(0.0, current_day - prev_d)
-        consumed_night = max(0.0, current_night - prev_n)
-        
-        return round((consumed_day * tariff_day) + (consumed_night * tariff_night), 2)
+        result = calculate_bill(BillingPlan.from_lines(metered=[
+            MeteredCharge("day", current_day, prev_d, tariff_day),
+            MeteredCharge("night", current_night, prev_n, tariff_night),
+        ]))
+        return float(result.total)
     
     @staticmethod
     def calculate_gas(current_reading, prev_reading, tariff):
@@ -25,15 +27,20 @@ class UtilityCalculator:
         if current_reading is None or prev_reading is None:
             return 0.0
         
-        consumed = max(0.0, current_reading - prev_reading)
-        return round(consumed * tariff, 2)
+        result = calculate_bill(BillingPlan.from_lines(metered=[
+            MeteredCharge("gas", current_reading, prev_reading, tariff),
+        ]))
+        return float(result.total)
     
     @staticmethod
     def calculate_gas_distribution(volume, tariff):
         """Calculates gas distribution (transportation) cost."""
         if volume is None or tariff is None:
             return 0.0
-        return round(volume * tariff, 2)
+        result = calculate_bill(BillingPlan.from_lines(metered=[
+            MeteredCharge("gas_distribution", volume, 0, tariff),
+        ]))
+        return float(result.total)
     
     @staticmethod
     def calculate_water(current_reading, prev_reading, tariff_supply, tariff_drainage, tariff_subscription):
@@ -41,16 +48,24 @@ class UtilityCalculator:
         if current_reading is None or prev_reading is None:
             return 0.0
         
-        consumed = max(0.0, current_reading - prev_reading)
-        cost = (consumed * tariff_supply) + (consumed * tariff_drainage) + tariff_subscription
-        return round(cost, 2)
+        result = calculate_bill(BillingPlan.from_lines(
+            metered=[
+                MeteredCharge("water_supply", current_reading, prev_reading, tariff_supply),
+                MeteredCharge("water_drainage", current_reading, prev_reading, tariff_drainage),
+            ],
+            fixed=[FixedCharge("water_subscription", tariff_subscription)],
+        ))
+        return float(result.total)
     
     @staticmethod
     def calculate_garbage(tariff):
         """Calculates garbage disposal cost (flat fee)."""
         if tariff is None:
             return 0.0
-        return round(tariff, 2)
+        result = calculate_bill(BillingPlan.from_lines(
+            fixed=[FixedCharge("garbage", tariff)],
+        ))
+        return float(result.total)
 
     @classmethod
     def calculate_all(cls, period, current_data):

@@ -49,6 +49,7 @@ class TariffSettingsReaderTests(unittest.TestCase):
         )]
         heating = by_identity[(TariffSettingKind.RATE, "heating", "monthly")]
         self.assertEqual("electricity_day", day.legacy_key)
+        self.assertEqual(Decimal("4.32"), day.value)
         self.assertEqual(TariffSettingOwner.LEGACY_RATE, day.owner)
         self.assertEqual("грн/кВт·год", day.unit)
         self.assertEqual(Decimal("70.66"), volume.value)

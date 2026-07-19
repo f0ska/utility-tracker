@@ -76,7 +76,7 @@ class SQLiteTariffSettingsReader:
 
 
 def _decimal(value):
-    return Decimal(value) if value is not None else None
+    return Decimal(str(value)) if value is not None else None
 
 
 def _rate_unit(charge_kind, quantity_unit):

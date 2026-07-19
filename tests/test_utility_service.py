@@ -9,7 +9,6 @@ TARIFFS = {
     "electricity_night": 2.16,
     "gas": 7.95689,
     "gas_distribution": 1.848,
-    "gas_distribution_volume": 70.66,
     "water_supply": 14.17,
     "water_drainage": 13.22,
     "water_subscription": 28.10,
@@ -39,6 +38,16 @@ class UtilityServiceTests(unittest.TestCase):
         self.assertEqual(259.20, result["elec_calculated"])
         self.assertEqual(178.75, persisted["water_calculated"])
         self.assertEqual(0, persisted["water_paid_status"])
+
+    def test_missing_distribution_quantity_does_not_read_legacy_tariff_default(self):
+        self.service.register_readings(
+            "2026-06", elec_day=250, elec_night=120,
+            gas=105.5, water=105.5, gas_dist_volume=None,
+        )
+
+        self.assertIsNone(
+            self.repository.get_period("2026-06")["gas_dist_volume"]
+        )
 
     def test_tariff_recalculation_uses_repository_seam(self):
         self.service.register_readings(

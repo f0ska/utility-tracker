@@ -165,7 +165,10 @@ class UtilityService:
             'gas_tariff': existing.get('gas_tariff') or tariffs.get('gas', 0.0),
             
             # Gas Dist
-            'gas_dist_volume': gas_dist_volume if gas_dist_volume is not None else (existing.get('gas_dist_volume') or tariffs.get('gas_distribution_volume', 70.66)),
+            'gas_dist_volume': (
+                gas_dist_volume if gas_dist_volume is not None
+                else existing.get('gas_dist_volume')
+            ),
             'gas_dist_tariff': existing.get('gas_dist_tariff') or tariffs.get('gas_distribution', 0.0),
             
             # Water

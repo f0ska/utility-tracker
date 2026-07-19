@@ -41,6 +41,7 @@ import db
 from adapters.sqlite_repository import SQLiteUtilityRepository
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
+from adapters.sqlite_defaults import SQLiteQuantityDefaults
 from adapters.excel_export import build_periods_workbook
 from core.period_workflow import (
     BilledUpdate,
@@ -48,6 +49,7 @@ from core.period_workflow import (
     PaymentUpdate,
 )
 from core.reminders import ReminderKind
+from core.defaults import QuantityDefaultUpdate
 from core.services import PaymentStatus
 from models import UtilityService, UtilityCalculator
 from constants import UKR_MONTHS, SERVICE_PREFIX_MAP, STATUS_LABELS
@@ -67,6 +69,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.utility_service = UtilityService(SQLiteUtilityRepository())
         self.period_reader = NormalizedPeriodReader()
         self.period_workflow = SQLiteNormalizedPeriodWorkflow()
+        self.quantity_defaults = SQLiteQuantityDefaults()
         self.install_system_icon()
         self.active_tab = "dashboard"
         self.details_period = None
@@ -754,6 +757,10 @@ class UtilityTrackerApp(Gtk.Application):
         self.tariffs_box.append(title)
         
         tariffs = db.get_all_tariffs()
+        quantity_defaults = self.quantity_defaults.list()
+        tariffs["gas_distribution_volume"] = quantity_defaults.get(
+            ("gas_dist", "distribution"), Decimal("70.66")
+        )
         
         # Grid of inputs
         grid = Gtk.Grid()
@@ -796,12 +803,19 @@ class UtilityTrackerApp(Gtk.Application):
 
     def on_save_tariffs_clicked(self, btn):
         tariffs = db.get_all_tariffs()
+        quantity_defaults = self.quantity_defaults.list()
+        tariffs["gas_distribution_volume"] = quantity_defaults.get(
+            ("gas_dist", "distribution"), Decimal("70.66")
+        )
         changed = []
         
         for key, entry in self.tariff_entries.items():
             try:
-                new_val = parse_decimal(entry.get_text())
-                if abs(new_val - tariffs.get(key, 0.0)) > 1e-6:
+                new_val = parse_decimal_amount(entry.get_text())
+                if not new_val.is_finite() or new_val < 0:
+                    raise ValueError("Tariff must be finite and non-negative")
+                current = Decimal(str(tariffs.get(key, 0)))
+                if new_val != current:
                     changed.append((key, new_val))
             except ValueError:
                 # Invalid float
@@ -813,14 +827,30 @@ class UtilityTrackerApp(Gtk.Application):
             return
             
         # Check if we have unpaid readings to offer recalculation
+        tariff_changes = [
+            item for item in changed if item[0] != "gas_distribution_volume"
+        ]
+        default_changes = [
+            item for item in changed if item[0] == "gas_distribution_volume"
+        ]
+        if tariff_changes and default_changes:
+            self.show_error_dialog(
+                "Збережіть окремо",
+                "Річний обсяг газорозподілу та тарифи потрібно зберегти "
+                "окремими змінами.",
+            )
+            return
         unpaid = db.get_unpaid_readings()
-        if unpaid:
+        if tariff_changes and unpaid:
             # Show recalculation prompt
             self.show_recalc_prompt_dialog(changed)
         else:
             # Just save
-            for key, val in changed:
-                self.utility_service.update_single_tariff_and_recalculate(key, val, recalculate_unpaid=False)
+            try:
+                self._save_tariff_changes(changed, recalculate_unpaid=False)
+            except Exception as error:
+                self.show_error_dialog("Помилка збереження", str(error))
+                return
             self.show_info_dialog("Успішно", "Тарифи збережено!")
             self.refresh_tariffs()
 
@@ -861,15 +891,21 @@ class UtilityTrackerApp(Gtk.Application):
         box.append(btn_box)
         
         def do_yes(btn):
-            for key, val in changed_tariffs:
-                self.utility_service.update_single_tariff_and_recalculate(key, val, recalculate_unpaid=True)
+            try:
+                self._save_tariff_changes(changed_tariffs, recalculate_unpaid=True)
+            except Exception as error:
+                self.show_error_dialog("Помилка збереження", str(error))
+                return
             self.show_info_dialog("Успішно", "Тарифи збережено та неоплачені рахунки перераховано!")
             dialog.destroy()
             self.refresh_tariffs()
             
         def do_no(btn):
-            for key, val in changed_tariffs:
-                self.utility_service.update_single_tariff_and_recalculate(key, val, recalculate_unpaid=False)
+            try:
+                self._save_tariff_changes(changed_tariffs, recalculate_unpaid=False)
+            except Exception as error:
+                self.show_error_dialog("Помилка збереження", str(error))
+                return
             self.show_info_dialog("Успішно", "Тарифи збережено без перерахунку.")
             dialog.destroy()
             self.refresh_tariffs()
@@ -879,6 +915,28 @@ class UtilityTrackerApp(Gtk.Application):
         btn_cancel.connect("clicked", lambda x: dialog.destroy())
         
         dialog.present()
+
+    def _save_tariff_changes(self, changed, recalculate_unpaid):
+        has_default = any(
+            key == "gas_distribution_volume" for key, _value in changed
+        )
+        has_tariff = any(
+            key != "gas_distribution_volume" for key, _value in changed
+        )
+        if has_default and has_tariff:
+            raise ValueError("Tariffs and quantity defaults require separate batches")
+        default_updates = []
+        for key, value in changed:
+            if key == "gas_distribution_volume":
+                default_updates.append(QuantityDefaultUpdate(
+                    "gas_dist", "distribution", value
+                ))
+            else:
+                self.utility_service.update_single_tariff_and_recalculate(
+                    key, float(value), recalculate_unpaid=recalculate_unpaid
+                )
+        if default_updates:
+            self.quantity_defaults.save(default_updates)
 
     # ==========================================
     # ACTION DIALOGS & HANDLERS
@@ -931,8 +989,9 @@ class UtilityTrackerApp(Gtk.Application):
             if curr_val is not None:
                 ent.set_text(str(curr_val))
             elif key == "gas_dist_volume":
-                tariffs = db.get_all_tariffs()
-                curr_val = tariffs.get("gas_distribution_volume", 70.66)
+                curr_val = self.quantity_defaults.list().get(
+                    ("gas_dist", "distribution"), Decimal("70.66")
+                )
                 ent.set_text(str(curr_val))
                 
             r_box.append(lbl)

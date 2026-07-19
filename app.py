@@ -30,6 +30,7 @@ from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 
 import db
 from adapters.sqlite_repository import SQLiteUtilityRepository
+from adapters.legacy_periods import legacy_period_utilities
 from models import UtilityService, UtilityCalculator
 from constants import UKR_MONTHS, SERVICE_PREFIX_MAP, STATUS_LABELS
 from ui.dialogs import ModalWindow
@@ -437,34 +438,15 @@ class UtilityTrackerApp(Gtk.Application):
         # Load account numbers
         accounts = db.get_all_accounts()
         
-        # Build cards for each service
-        self.append_service_card(grid, 0, 0, now_period, "Електрика", "electricity", reading,
-                                 f"Показники: Ніч {reading['elec_night_reading']} | День {reading['elec_day_reading']}",
-                                 reading['elec_calculated'], reading['elec_billed'], reading['elec_paid_status'],
-                                 accounts.get('electricity', ''))
-                                 
-        self.append_service_card(grid, 1, 0, now_period, "Газ (Споживання)", "gas", reading,
-                                 f"Показник: {reading['gas_reading']}",
-                                 reading['gas_calculated'], reading['gas_billed'], reading['gas_paid_status'],
-                                 accounts.get('gas', ''))
-                                 
-        self.append_service_card(grid, 0, 1, now_period, "Газ (Розподіл)", "gas_dist", reading,
-                                 f"Обсяг: {reading['gas_dist_volume']} м³",
-                                 reading['gas_dist_calculated'], reading['gas_dist_billed'], reading['gas_dist_paid_status'],
-                                 accounts.get('gas', ''))
-                                 
-        self.append_service_card(grid, 1, 1, now_period, "Водоканал", "water", reading,
-                                 f"Показник: {reading['water_reading']}",
-                                 reading['water_calculated'], reading['water_billed'], reading['water_paid_status'],
-                                 accounts.get('water', ''))
-                                 
-        self.append_service_card(grid, 0, 2, now_period, "Вивіз сміття", "garbage", reading,
-                                 "Фіксований тариф",
-                                 reading['garbage_calculated'], reading['garbage_billed'], reading['garbage_paid_status'],
-                                 accounts.get('garbage', ''))
+        for index, utility in enumerate(legacy_period_utilities(reading, accounts)):
+            self.append_service_card(
+                grid, index % 2, index // 2, now_period, utility
+            )
 
 
-    def append_service_card(self, grid, col, row, period, title, service_key, reading, readings_desc, calc_val, billed_val, status, account_num=""):
+    def append_service_card(self, grid, col, row, period, utility):
+        service_key = utility.key
+        status = utility.payment_status
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card.add_css_class("card")
         
@@ -473,7 +455,7 @@ class UtilityTrackerApp(Gtk.Application):
         h_box.add_css_class("card-header")
         h_box.set_valign(Gtk.Align.CENTER)
         
-        lbl_title = Gtk.Label(label=title)
+        lbl_title = Gtk.Label(label=utility.title)
         lbl_title.add_css_class("card-title")
         lbl_title.set_hexpand(True)
         lbl_title.set_halign(Gtk.Align.START)
@@ -497,13 +479,13 @@ class UtilityTrackerApp(Gtk.Application):
         card.append(h_box)
         
         # Content
-        lbl_desc = Gtk.Label(label=readings_desc)
+        lbl_desc = Gtk.Label(label=utility.description)
         lbl_desc.set_halign(Gtk.Align.START)
         card.append(lbl_desc)
         
         # Account Number
-        if account_num:
-            lbl_acc = Gtk.Label(label=f"Особовий рахунок: {account_num}")
+        if utility.account_number:
+            lbl_acc = Gtk.Label(label=f"Особовий рахунок: {utility.account_number}")
             lbl_acc.add_css_class("value-label")
             lbl_acc.set_halign(Gtk.Align.START)
             card.append(lbl_acc)
@@ -556,14 +538,9 @@ class UtilityTrackerApp(Gtk.Application):
             amount_box.append(copy_button)
             card.append(amount_box)
 
-        append_amount_row("Розраховано програмою:", calc_val)
-        append_amount_row("Нараховано компанією:", billed_val)
-
-        # Paid
-        db_prefix = SERVICE_PREFIX_MAP.get(service_key, service_key)
-        paid_field = f"{db_prefix}_paid"
-        paid_val = money_value(reading.get(paid_field))
-        append_amount_row("Сплачено фактично:", paid_val)
+        append_amount_row("Розраховано програмою:", utility.calculated)
+        append_amount_row("Нараховано компанією:", utility.billed)
+        append_amount_row("Сплачено фактично:", utility.paid)
         
         # Buttons Box
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)

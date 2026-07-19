@@ -283,11 +283,13 @@ class NormalizedWriterTests(unittest.TestCase):
             conn.commit()
 
         with self.assertRaisesRegex(sqlite3.IntegrityError, "second period failed"):
-            service.update_single_tariff_and_recalculate(
-                "electricity_day", 5.0, recalculate_unpaid=True
-            )
+            service.update_tariffs_and_recalculate({
+                "electricity_day": 5.0,
+                "electricity_night": 2.5,
+            }, recalculate_unpaid=True)
 
         self.assertEqual(4.32, db.get_all_tariffs()["electricity_day"])
+        self.assertEqual(2.16, db.get_all_tariffs()["electricity_night"])
         self.assertEqual(
             before_may,
             reader.get_utility_details("2026-05", "electricity"),

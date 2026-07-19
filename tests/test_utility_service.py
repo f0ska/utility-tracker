@@ -61,6 +61,33 @@ class UtilityServiceTests(unittest.TestCase):
         self.assertEqual(150.0, self.repository.get_tariffs()["garbage"])
         self.assertEqual(150.0, persisted["garbage_calculated"])
 
+    def test_multiple_tariffs_are_saved_as_one_repository_batch(self):
+        self.service.register_readings(
+            "2026-06", elec_day=250, elec_night=120,
+            gas=105.5, water=105.5, gas_dist_volume=70.66,
+        )
+
+        changed = self.service.update_tariffs_and_recalculate({
+            "electricity_day": 5.0,
+            "electricity_night": 2.5,
+        }, recalculate_unpaid=False)
+
+        self.assertTrue(changed)
+        tariffs = self.repository.get_tariffs()
+        self.assertEqual(5.0, tariffs["electricity_day"])
+        self.assertEqual(2.5, tariffs["electricity_night"])
+
+    def test_invalid_value_rejects_entire_tariff_batch(self):
+        before = self.repository.get_tariffs()
+
+        with self.assertRaisesRegex(ValueError, "finite and non-negative"):
+            self.service.update_tariffs_and_recalculate({
+                "electricity_day": 5.0,
+                "electricity_night": float("nan"),
+            }, recalculate_unpaid=False)
+
+        self.assertEqual(before, self.repository.get_tariffs())
+
     def test_unknown_tariff_is_rejected_before_reaching_repository(self):
         before = self.repository.get_tariffs()
 

@@ -8,8 +8,8 @@ class UtilityRepository(Protocol):
 
     def update_tariff(self, name: str, value: float) -> None: ...
 
-    def save_tariff_and_periods(
-        self, name: str, value: float, periods: list[dict]
+    def save_tariffs_and_periods(
+        self, tariffs: dict[str, float], periods: list[dict]
     ) -> None: ...
 
     def get_period(self, period: str) -> dict | None: ...

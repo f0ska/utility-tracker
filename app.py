@@ -926,15 +926,18 @@ class UtilityTrackerApp(Gtk.Application):
         if has_default and has_tariff:
             raise ValueError("Tariffs and quantity defaults require separate batches")
         default_updates = []
+        tariff_updates = {}
         for key, value in changed:
             if key == "gas_distribution_volume":
                 default_updates.append(QuantityDefaultUpdate(
                     "gas_dist", "distribution", value
                 ))
             else:
-                self.utility_service.update_single_tariff_and_recalculate(
-                    key, float(value), recalculate_unpaid=recalculate_unpaid
-                )
+                tariff_updates[key] = float(value)
+        if tariff_updates:
+            self.utility_service.update_tariffs_and_recalculate(
+                tariff_updates, recalculate_unpaid=recalculate_unpaid
+            )
         if default_updates:
             self.quantity_defaults.save(default_updates)
 

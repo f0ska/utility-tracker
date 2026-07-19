@@ -1,6 +1,7 @@
 from core.repository import UtilityRepository
 from core.billing import BillingPlan, FixedCharge, MeteredCharge, calculate_bill
 from datetime import datetime
+import math
 
 class UtilityCalculator:
     """Contains business logic for calculating utility costs based on readings and tariffs."""
@@ -199,7 +200,12 @@ class UtilityService:
         return calculated_data
 
     def update_single_tariff_and_recalculate(self, service_name, value, recalculate_unpaid=True):
-        """Updates a tariff and optionally recalculates all unpaid periods."""
+        return self.update_tariffs_and_recalculate(
+            {service_name: value}, recalculate_unpaid=recalculate_unpaid
+        )
+
+    def update_tariffs_and_recalculate(self, changes, recalculate_unpaid=True):
+        """Atomically update tariffs and optionally recalculate unpaid periods."""
         # Map service_name to corresponding fields in legacy period records.
         tariff_mappings = {
             'electricity_day': ('elec_day_tariff', 'elec_paid_status'),
@@ -212,27 +218,32 @@ class UtilityService:
             'garbage': ('garbage_tariff', 'garbage_paid_status')
         }
         
-        if service_name not in tariff_mappings:
-            return
+        if not changes or any(key not in tariff_mappings for key in changes):
+            return False
+        changes = {key: float(value) for key, value in changes.items()}
+        if any(not math.isfinite(value) or value < 0 for value in changes.values()):
+            raise ValueError("Tariffs must be finite and non-negative")
 
         if not recalculate_unpaid:
-            self.repository.update_tariff(service_name, value)
-            return
-
-        tariff_field, status_field = tariff_mappings[service_name]
+            self.repository.save_tariffs_and_periods(changes, [])
+            return True
         
         # 2. Get all unpaid readings
         unpaid = self.repository.get_unpaid_periods()
         recalculated = []
         for record in unpaid:
-            # Check if this specific utility is unpaid (status = 0)
-            if record.get(status_field) == 0:
-                record[tariff_field] = value
-                # Recalculate
+            changed_record = False
+            for service_name, value in changes.items():
+                tariff_field, status_field = tariff_mappings[service_name]
+                if record.get(status_field) == 0:
+                    record[tariff_field] = value
+                    changed_record = True
+            if changed_record:
                 previous = self.repository.get_previous_period(record['period'])
                 recalc_record = UtilityCalculator.calculate_all(record, previous)
                 recalculated.append(recalc_record)
-        self.repository.save_tariff_and_periods(service_name, value, recalculated)
+        self.repository.save_tariffs_and_periods(changes, recalculated)
+        return True
 
     def get_reminders(self):
         """

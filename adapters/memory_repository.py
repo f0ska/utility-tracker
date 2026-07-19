@@ -14,13 +14,13 @@ class InMemoryUtilityRepository:
     def update_tariff(self, name, value):
         self._tariffs[name] = value
 
-    def save_tariff_and_periods(self, name, value, periods):
+    def save_tariffs_and_periods(self, tariffs, periods):
         new_periods = deepcopy(self._periods)
         for period in periods:
             if not period.get("period"):
                 raise ValueError("period data must include a non-empty period")
             new_periods[period["period"]] = deepcopy(period)
-        self._tariffs[name] = value
+        self._tariffs.update(tariffs)
         self._periods = new_periods
 
     def get_period(self, period):

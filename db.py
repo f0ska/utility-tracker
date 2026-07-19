@@ -268,16 +268,19 @@ def save_reading(reading_data, snapshot_lines=False):
         conn.commit()
 
 
-def save_readings_with_tariff(service_name, value, records):
-    """Atomically update one tariff and all recalculated legacy periods."""
+def save_readings_with_tariffs(tariffs, records):
+    """Atomically update multiple tariffs and recalculated legacy periods."""
     with get_connection() as conn:
         try:
-            conn.execute(
-                """UPDATE tariffs
-                   SET value = ?, updated_at = CURRENT_TIMESTAMP
-                   WHERE service_name = ?""",
-                (value, service_name),
-            )
+            for service_name, value in tariffs.items():
+                cursor = conn.execute(
+                    """UPDATE tariffs
+                       SET value = ?, updated_at = CURRENT_TIMESTAMP
+                       WHERE service_name = ?""",
+                    (value, service_name),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError(f"Unknown tariff: {service_name}")
             for record in records:
                 _save_reading(conn, record, snapshot_lines=True)
             conn.commit()

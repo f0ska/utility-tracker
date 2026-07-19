@@ -10,8 +10,8 @@ class SQLiteUtilityRepository:
     def update_tariff(self, name, value):
         db.update_tariff(name, value)
 
-    def save_tariff_and_periods(self, name, value, periods):
-        db.save_readings_with_tariff(name, value, periods)
+    def save_tariffs_and_periods(self, tariffs, periods):
+        db.save_readings_with_tariffs(tariffs, periods)
 
     def get_period(self, period):
         return db.get_reading(period)

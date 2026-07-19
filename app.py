@@ -18,6 +18,11 @@ def format_money(value):
     return f"{money_value(value):.2f} грн"
 
 
+def parse_decimal(value):
+    """Parse a decimal entered with either a comma or a dot."""
+    return float(value.strip().replace(",", "."))
+
+
 import gi
 
 gi.require_version('Gtk', '4.0')
@@ -62,7 +67,7 @@ class UtilityTrackerApp(Gtk.Application):
     def do_activate(self):
         self.win = Gtk.ApplicationWindow(application=self)
         self.win.set_title("UtilityTracker")
-        self.win.set_default_size(950, 650)
+        self.win.set_default_size(1200, 800)
         
         # Configure Window Icon for Taskbar/Dock
         try:
@@ -337,6 +342,8 @@ class UtilityTrackerApp(Gtk.Application):
     def refresh_dashboard(self):
         # Clear container
         self._clear_container(self.dash_box)
+        self.dashboard_selected_amounts = {}
+        self.dashboard_selected_checks = {}
             
         # Get period (current month)
         now_period = datetime.now().strftime("%Y-%m")
@@ -366,6 +373,17 @@ class UtilityTrackerApp(Gtk.Application):
             banner.append(msg)
             
             self.dash_box.append(banner)
+
+        # Reconciliation total, shown only while at least one amount is selected.
+        self.dashboard_total_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.dashboard_total_box.add_css_class("selection-total")
+        self.dashboard_total_box.set_halign(Gtk.Align.FILL)
+        self.dashboard_total_label = Gtk.Label()
+        self.dashboard_total_label.set_halign(Gtk.Align.START)
+        self.dashboard_total_label.set_hexpand(True)
+        self.dashboard_total_box.append(self.dashboard_total_label)
+        self.dashboard_total_box.set_visible(False)
+        self.dash_box.append(self.dashboard_total_box)
             
         # 2. Main title for state
         title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -488,39 +506,62 @@ class UtilityTrackerApp(Gtk.Application):
             lbl_acc.set_halign(Gtk.Align.START)
             card.append(lbl_acc)
         
-        # Calculated
-        calc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        lbl_c_title = Gtk.Label(label="Розраховано програмою:")
-        lbl_c_title.add_css_class("value-label")
-        lbl_c_val = Gtk.Label(label=f" {calc_val:.2f} грн")
-        lbl_c_val.add_css_class("bold-value")
-        calc_box.append(lbl_c_title)
-        calc_box.append(lbl_c_val)
-        card.append(calc_box)
-        
-        # Billed
-        bill_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        lbl_b_title = Gtk.Label(label="Нараховано компанією:")
-        lbl_b_title.add_css_class("value-label")
-        bill_str = f" {billed_val:.2f} грн" if billed_val is not None else " -- грн"
-        lbl_b_val = Gtk.Label(label=bill_str)
-        lbl_b_val.add_css_class("bold-value")
-        bill_box.append(lbl_b_title)
-        bill_box.append(lbl_b_val)
-        card.append(bill_box)
-        
+        amount_checks = []
+
+        def append_amount_row(label, amount):
+            amount_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            amount_box.add_css_class("amount-row")
+            if amount is None:
+                amount_box.add_css_class("amount-row-unavailable")
+
+            check = Gtk.CheckButton()
+            check.set_tooltip_text("Додати суму до підсумку")
+            check.set_sensitive(amount is not None)
+            amount_checks.append(check)
+            amount_box.append(check)
+
+            title_label = Gtk.Label(label=label)
+            title_label.add_css_class("value-label")
+            amount_box.append(title_label)
+
+            value_text = f" {amount:.2f} грн" if amount is not None else " -- грн"
+            value_label = Gtk.Label(label=value_text)
+            value_label.add_css_class("bold-value")
+            value_label.set_hexpand(True)
+            value_label.set_halign(Gtk.Align.START)
+            amount_box.append(value_label)
+
+            copy_button = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
+            copy_button.add_css_class("copy-amount-button")
+            copy_button.set_tooltip_text("Копіювати суму")
+            copy_button.set_sensitive(amount is not None)
+            if amount is not None:
+                copy_button.connect("clicked", lambda _button, value=amount: self.copy_amount(value))
+                check.connect(
+                    "toggled",
+                    lambda button, value=amount: self.on_dashboard_amount_toggled(
+                        button, service_key, value, amount_checks
+                    ),
+                )
+                row_click = Gtk.GestureClick()
+                row_click.connect(
+                    "released",
+                    lambda _gesture, _presses, _x, _y: check.set_active(
+                        not check.get_active()
+                    ),
+                )
+                amount_box.add_controller(row_click)
+            amount_box.append(copy_button)
+            card.append(amount_box)
+
+        append_amount_row("Розраховано програмою:", calc_val)
+        append_amount_row("Нараховано компанією:", billed_val)
+
         # Paid
         db_prefix = SERVICE_PREFIX_MAP.get(service_key, service_key)
         paid_field = f"{db_prefix}_paid"
         paid_val = money_value(reading.get(paid_field))
-        paid_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        lbl_p_title = Gtk.Label(label="Сплачено фактично:")
-        lbl_p_title.add_css_class("value-label")
-        lbl_p_val = Gtk.Label(label=f" {format_money(paid_val)}")
-        lbl_p_val.add_css_class("bold-value")
-        paid_box.append(lbl_p_title)
-        paid_box.append(lbl_p_val)
-        card.append(paid_box)
+        append_amount_row("Сплачено фактично:", paid_val)
         
         # Buttons Box
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -552,6 +593,28 @@ class UtilityTrackerApp(Gtk.Application):
             btn_box.append(btn_edit_pay)
             
         grid.attach(card, col, row, 1, 1)
+
+    def copy_amount(self, amount):
+        clipboard = Gdk.Display.get_default().get_clipboard()
+        clipboard.set(f"{amount:.2f}")
+
+    def on_dashboard_amount_toggled(self, check, service_key, amount, card_checks):
+        if check.get_active():
+            for other_check in card_checks:
+                if other_check is not check and other_check.get_active():
+                    other_check.set_active(False)
+            self.dashboard_selected_checks[service_key] = check
+            self.dashboard_selected_amounts[service_key] = amount
+        elif self.dashboard_selected_checks.get(service_key) is check:
+            self.dashboard_selected_checks.pop(service_key, None)
+            self.dashboard_selected_amounts.pop(service_key, None)
+
+        total = sum(self.dashboard_selected_amounts.values())
+        count = len(self.dashboard_selected_amounts)
+        self.dashboard_total_label.set_markup(
+            f"<b>Обрано до оплати: {total:.2f} грн</b>  ({count})"
+        )
+        self.dashboard_total_box.set_visible(count > 0)
 
     # ==========================================
     # HISTORY VIEW
@@ -749,7 +812,7 @@ class UtilityTrackerApp(Gtk.Application):
         
         for key, entry in self.tariff_entries.items():
             try:
-                new_val = float(entry.get_text())
+                new_val = parse_decimal(entry.get_text())
                 if abs(new_val - tariffs.get(key, 0.0)) > 1e-6:
                     changed.append((key, new_val))
             except ValueError:
@@ -917,11 +980,11 @@ class UtilityTrackerApp(Gtk.Application):
                 return
                 
             try:
-                e_day = float(entries["elec_day_reading"].get_text()) if entries["elec_day_reading"].get_text() else None
-                e_night = float(entries["elec_night_reading"].get_text()) if entries["elec_night_reading"].get_text() else None
-                g_read = float(entries["gas_reading"].get_text()) if entries["gas_reading"].get_text() else None
-                g_dist = float(entries["gas_dist_volume"].get_text()) if entries["gas_dist_volume"].get_text() else None
-                w_read = float(entries["water_reading"].get_text()) if entries["water_reading"].get_text() else None
+                e_day = parse_decimal(entries["elec_day_reading"].get_text()) if entries["elec_day_reading"].get_text() else None
+                e_night = parse_decimal(entries["elec_night_reading"].get_text()) if entries["elec_night_reading"].get_text() else None
+                g_read = parse_decimal(entries["gas_reading"].get_text()) if entries["gas_reading"].get_text() else None
+                g_dist = parse_decimal(entries["gas_dist_volume"].get_text()) if entries["gas_dist_volume"].get_text() else None
+                w_read = parse_decimal(entries["water_reading"].get_text()) if entries["water_reading"].get_text() else None
                 
                 UtilityService.register_readings(p_text, e_day, e_night, g_read, w_read, g_dist)
                 
@@ -1020,7 +1083,7 @@ class UtilityTrackerApp(Gtk.Application):
         
         def do_save(btn):
             try:
-                val = float(entry.get_text())
+                val = parse_decimal(entry.get_text())
                 record[f"{prefix}_billed"] = val
                 db.save_reading(record)
                 self.refresh_dashboard()
@@ -1109,7 +1172,7 @@ class UtilityTrackerApp(Gtk.Application):
             elif rad_custom.get_active():
                 choice = 'custom'
                 try:
-                    custom_val = float(custom_entry.get_text())
+                    custom_val = parse_decimal(custom_entry.get_text())
                 except ValueError:
                     self.show_error_dialog("Помилка", "Будь ласка, введіть числове значення суми!")
                     return
@@ -2521,7 +2584,7 @@ class UtilityTrackerApp(Gtk.Application):
             if not txt:
                 return None
             try:
-                return float(txt)
+                return parse_decimal(txt)
             except ValueError:
                 raise ValueError(f"Поле '{name}' повинно бути числовим значенням!")
                 

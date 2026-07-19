@@ -125,6 +125,39 @@ headerbar {
     color: @theme_selected_bg_color;
 }
 
+.selection-total {
+    background-color: alpha(@theme_selected_bg_color, 0.10);
+    border: 1px solid alpha(@theme_selected_bg_color, 0.28);
+    color: @theme_selected_bg_color;
+    padding: 12px 16px;
+    border-radius: 12px;
+    margin-bottom: 10px;
+}
+
+button.copy-amount-button {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 2px;
+    border-radius: 8px;
+}
+
+.amount-row {
+    padding: 3px 4px;
+    border-radius: 8px;
+}
+
+.amount-row:hover {
+    background-color: rgba(128, 128, 128, 0.08);
+}
+
+.amount-row-unavailable {
+    opacity: 0.45;
+}
+
+.amount-row-unavailable:hover {
+    background-color: transparent;
+}
+
 .status-badge-unpaid {
     background-color: rgba(239, 68, 68, 0.12);
     color: #ef4444;

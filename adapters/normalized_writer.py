@@ -81,7 +81,15 @@ def rebuild_tariff_history(conn):
     """Rebuild applied legacy tariff transitions after any period edit."""
     component_ids = _ids(conn, "tariff_components")
     rows = conn.execute("SELECT * FROM readings ORDER BY period").fetchall()
-    conn.execute("DELETE FROM tariff_rates")
+    legacy_component_ids = [
+        component_ids[(service, key)]
+        for service, key, *_rest in COMPONENTS
+    ]
+    placeholders = ", ".join("?" for _item in legacy_component_ids)
+    conn.execute(
+        f"DELETE FROM tariff_rates WHERE component_id IN ({placeholders})",
+        legacy_component_ids,
+    )
     missing = object()
 
     for service, key, _title, _kind, _channel, field, _order in COMPONENTS:

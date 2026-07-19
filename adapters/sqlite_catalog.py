@@ -10,7 +10,10 @@ from core.catalog import (
     UtilityDefinition,
 )
 from core.services import BillingMode
-from db_migrations import decimal_text
+from db_migrations import SERVICES, decimal_text
+
+
+LEGACY_SERVICE_KEYS = frozenset(service[0] for service in SERVICES)
 
 
 class SQLiteUtilityCatalog:
@@ -21,6 +24,11 @@ class SQLiteUtilityCatalog:
 
     def save(self, definition):
         _validate(definition)
+        if definition.key in LEGACY_SERVICE_KEYS:
+            raise ValueError(
+                f"Legacy-owned utility cannot be edited through the catalog yet: "
+                f"{definition.key}"
+            )
         account_key = definition.account_key or definition.key
         database_mode = (
             "billed_only" if definition.billing_mode is BillingMode.BILLED_ONLY

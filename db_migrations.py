@@ -357,13 +357,14 @@ def _backfill_history(conn):
 
 def _verify_backfill(conn):
     legacy_rows = conn.execute("SELECT * FROM readings ORDER BY period").fetchall()
-    legacy_count = len(legacy_rows)
-    period_count = conn.execute("SELECT COUNT(*) FROM periods").fetchone()[0]
-    charge_count = conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0]
-    if period_count != legacy_count:
+    missing_periods = [
+        row["period"] for row in legacy_rows
+        if not conn.execute(
+            "SELECT 1 FROM periods WHERE period = ?", (row["period"],)
+        ).fetchone()
+    ]
+    if missing_periods:
         raise RuntimeError("Normalized period backfill count mismatch")
-    if charge_count != legacy_count * len(CHARGE_PREFIXES):
-        raise RuntimeError("Normalized charge backfill count mismatch")
 
     channel_ids = {
         (row["service_key"], row["key"]): row["id"]

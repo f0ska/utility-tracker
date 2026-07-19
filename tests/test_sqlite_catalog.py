@@ -124,6 +124,12 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
             [item.key for item in self.catalog.list()],
         )
 
+    def test_legacy_owned_services_are_read_only_during_transition(self):
+        electricity = self.catalog.get("electricity")
+
+        with self.assertRaisesRegex(ValueError, "Legacy-owned utility"):
+            self.catalog.save(electricity)
+
     def test_complete_save_replaces_tariff_history_including_gaps(self):
         component = TariffComponentDefinition(
             "monthly", "Місячна плата", ChargeKind.FIXED,

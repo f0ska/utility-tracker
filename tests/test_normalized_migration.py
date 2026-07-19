@@ -211,6 +211,10 @@ class NormalizedMigrationTests(unittest.TestCase):
                 VALUES ('custom_heating', 'Custom heating', 'billed_only',
                         'custom_heating', 11, 1)
             """)
+            conn.execute("""
+                INSERT INTO charges(period, service_key, calculated, billed, paid, status)
+                VALUES ('2026-05', 'custom_heating', NULL, '500', '0', 0)
+            """)
             conn.execute("DELETE FROM schema_migrations WHERE version = 4")
             conn.execute("ALTER TABLE utility_services DROP COLUMN catalog_mode")
             conn.commit()
@@ -226,6 +230,10 @@ class NormalizedMigrationTests(unittest.TestCase):
             self.assertEqual("billed_only", modes["garbage"])
             self.assertEqual("metered", modes["custom_meter"])
             self.assertEqual("billed_only", modes["custom_heating"])
+            self.assertEqual("500", conn.execute("""
+                SELECT billed FROM charges
+                WHERE period = '2026-05' AND service_key = 'custom_heating'
+            """).fetchone()[0])
             self.assertIsNotNone(conn.execute(
                 "SELECT 1 FROM schema_migrations WHERE version = 4"
             ).fetchone())

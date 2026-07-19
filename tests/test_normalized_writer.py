@@ -1,11 +1,20 @@
 import sqlite3
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 import db
 from adapters.legacy_periods import legacy_period_utilities
 from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.sqlite_catalog import SQLiteUtilityCatalog
+from core.catalog import (
+    ChargeKind,
+    TariffComponentDefinition,
+    TariffRateDefinition,
+    UtilityDefinition,
+)
+from core.services import BillingMode
 
 
 class NormalizedWriterTests(unittest.TestCase):
@@ -101,6 +110,24 @@ class NormalizedWriterTests(unittest.TestCase):
             [("2026-05", "6.0"), ("2026-06", "5.0")],
             [(row["effective_from"], row["value"]) for row in transitions],
         )
+
+    def test_legacy_period_writes_and_deletes_preserve_custom_tariffs(self):
+        catalog = SQLiteUtilityCatalog()
+        heating = UtilityDefinition(
+            key="heating", title="Теплопостачання",
+            billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Місячна плата", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-07", Decimal("500")),),
+            ),),
+        )
+        catalog.save(heating)
+
+        db.save_reading({"period": "2026-07", "garbage_billed": 120})
+        self.assertEqual(heating, catalog.get("heating"))
+
+        db.delete_reading("2026-07")
+        self.assertEqual(heating, catalog.get("heating"))
 
 
 if __name__ == "__main__":

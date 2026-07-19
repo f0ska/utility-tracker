@@ -65,6 +65,7 @@ from ui.dialogs import ModalWindow
 from ui.formatting import format_decimal
 from ui.styles import CSS_STYLE
 from ui.widgets import create_string_dropdown
+from presentation.quick_report import build_quick_report
 import openpyxl
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 
@@ -1328,23 +1329,10 @@ class UtilityTrackerApp(Gtk.Application):
             
             card_box.append(item_box)
 
-        for utility in details.utilities:
-            if not utility.readings:
-                continue
-            card = create_service_card(utility.title)
-            reading_values = " ".join(
-                format_decimal(item.value) for item in utility.readings
-            )
-            copy_text = " ".join(
-                part for part in (utility.account_number, reading_values) if part
-            )
-            reading_names = "/".join(item.title for item in utility.readings)
-            add_copy_item(
-                card,
-                f"Реквізити + показники ({reading_names}):",
-                copy_text,
-                copy_text,
-            )
+        for report_card in build_quick_report(details):
+            card = create_service_card(report_card.title)
+            for item in report_card.items:
+                add_copy_item(card, item.label, item.text, item.text)
 
         dialog.present()
 

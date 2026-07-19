@@ -1,0 +1,64 @@
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+import db
+from adapters.sqlite_catalog import SQLiteUtilityCatalog
+from adapters.tariff_settings import SQLiteTariffSettingsReader
+from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition, UtilityDefinition
+from core.services import BillingMode
+from core.tariff_settings import TariffSettingKind
+
+
+class TariffSettingsReaderTests(unittest.TestCase):
+    def setUp(self):
+        self.original_path = db.DB_PATH
+        self.temp_dir = tempfile.TemporaryDirectory()
+        db.DB_PATH = Path(self.temp_dir.name) / "settings.sqlite3"
+        db.init_db()
+
+    def tearDown(self):
+        db.DB_PATH = self.original_path
+        self.temp_dir.cleanup()
+
+    def test_projects_builtin_rates_default_and_custom_components(self):
+        SQLiteUtilityCatalog().save(UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.FIXED,
+            sort_order=5,
+            components=(TariffComponentDefinition(
+                "monthly", "Абонплата", ChargeKind.FIXED, unit="грн",
+                rates=(TariffRateDefinition("2026-01", Decimal("900")),),
+            ),),
+        ))
+
+        settings = SQLiteTariffSettingsReader().list("2026-07")
+        by_identity = {
+            (item.kind, item.service_key, item.component_key): item
+            for item in settings
+        }
+
+        day = by_identity[(TariffSettingKind.RATE, "electricity", "day")]
+        volume = by_identity[(
+            TariffSettingKind.QUANTITY_DEFAULT, "gas_dist", "distribution"
+        )]
+        heating = by_identity[(TariffSettingKind.RATE, "heating", "monthly")]
+        self.assertEqual("electricity_day", day.legacy_key)
+        self.assertEqual(Decimal("70.66"), volume.value)
+        self.assertEqual(Decimal("900"), heating.value)
+        self.assertIsNone(heating.legacy_key)
+
+    def test_builtin_projection_uses_current_legacy_owner(self):
+        db.update_tariff("electricity_day", 5.25)
+
+        settings = SQLiteTariffSettingsReader().list("2026-07")
+        day = next(
+            item for item in settings
+            if item.service_key == "electricity" and item.component_key == "day"
+        )
+
+        self.assertEqual(Decimal("5.25"), day.value)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 3
+NORMALIZED_SCHEMA_VERSION = 4
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -62,6 +62,14 @@ SERVICE_METADATA = {
     "garbage": ("garbage", "", "Фіксований тариф"),
 }
 
+SERVICE_CATALOG_MODES = {
+    "electricity": "metered",
+    "gas": "metered",
+    "gas_dist": "metered",
+    "water": "metered",
+    "garbage": "billed_only",
+}
+
 CHANNEL_SHOW_UNIT = {}
 
 COMPONENT_UNITS = {
@@ -114,6 +122,7 @@ def _create_schema(conn):
             key TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             billing_mode TEXT NOT NULL CHECK (billing_mode IN ('calculated', 'billed_only')),
+            catalog_mode TEXT NOT NULL DEFAULT 'fixed' CHECK (catalog_mode IN ('metered', 'fixed', 'billed_only')),
             account_number TEXT NOT NULL DEFAULT '',
             account_key TEXT NOT NULL DEFAULT '',
             reading_caption TEXT NOT NULL DEFAULT '',
@@ -183,6 +192,26 @@ def _create_schema(conn):
 
 
 def _upgrade_schema(conn):
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(utility_services)")}
+    if "catalog_mode" not in columns:
+        conn.execute("""ALTER TABLE utility_services ADD COLUMN catalog_mode
+                        TEXT NOT NULL DEFAULT 'fixed'
+                        CHECK (catalog_mode IN ('metered', 'fixed', 'billed_only'))""")
+        conn.execute("""
+            UPDATE utility_services
+            SET catalog_mode = CASE
+                WHEN billing_mode = 'billed_only' THEN 'billed_only'
+                WHEN EXISTS (
+                    SELECT 1 FROM meter_channels mc
+                    WHERE mc.service_key = utility_services.key AND mc.active = 1
+                ) OR EXISTS (
+                    SELECT 1 FROM tariff_components tc
+                    WHERE tc.service_key = utility_services.key
+                      AND tc.active = 1 AND tc.charge_kind != 'fixed'
+                ) THEN 'metered'
+                ELSE 'fixed'
+            END
+        """)
     _add_column_if_missing(conn, "utility_services", "account_key", "TEXT NOT NULL DEFAULT ''")
     _add_column_if_missing(conn, "utility_services", "reading_caption", "TEXT NOT NULL DEFAULT ''")
     _add_column_if_missing(conn, "utility_services", "empty_description", "TEXT NOT NULL DEFAULT ''")
@@ -222,6 +251,11 @@ def _seed_catalog(conn):
                SET account_key = ?, reading_caption = ?, empty_description = ?
                WHERE key = ?""",
             (account_key, caption, empty_description, key),
+        )
+    for key, catalog_mode in SERVICE_CATALOG_MODES.items():
+        conn.execute(
+            "UPDATE utility_services SET catalog_mode = ? WHERE key = ?",
+            (catalog_mode, key),
         )
     for service, key, title, unit, _legacy_field, order in CHANNELS:
         conn.execute(

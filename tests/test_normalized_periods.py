@@ -92,9 +92,9 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         with db.get_connection() as conn:
             conn.execute("""
                 INSERT INTO utility_services
-                    (key, title, billing_mode, account_key, reading_caption,
+                    (key, title, billing_mode, catalog_mode, account_key, reading_caption,
                      empty_description, sort_order, active)
-                VALUES ('heating', 'Теплопостачання', 'billed_only', 'heating',
+                VALUES ('heating', 'Теплопостачання', 'billed_only', 'billed_only', 'heating',
                         '', 'Сума з платіжки', 5, 1)
             """)
             conn.execute("""

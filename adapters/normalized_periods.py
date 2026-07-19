@@ -53,9 +53,7 @@ class NormalizedPeriodReader:
 
         caption = service["reading_caption"]
         description = " ".join(part for part in (caption, " | ".join(values)) if part) if values else service["empty_description"]
-        mode = BillingMode.BILLED_ONLY if service["billing_mode"] == "billed_only" else (
-            BillingMode.METERED if readings or quantities else BillingMode.FIXED
-        )
+        mode = BillingMode(service["catalog_mode"])
         return PeriodUtility(
             key=service["key"],
             title=service["title"],

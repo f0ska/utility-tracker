@@ -4,6 +4,7 @@ import db
 from adapters.sqlite_catalog import LEGACY_SERVICE_KEYS, load_utility_definition
 from core.period_workflow import (
     PeriodCalculationError,
+    BilledUpdate,
     NamedValue,
     PaymentUpdate,
     UtilityPeriodInput,
@@ -38,31 +39,49 @@ class SQLiteNormalizedPeriodWorkflow:
                 raise
 
     def record_payments(self, period, payments):
+        self.update_charges(period, payments=payments)
+
+    def record_billed(self, period, billed_updates):
+        self.update_charges(period, billed_updates=billed_updates)
+
+    def update_charges(self, period, billed_updates=(), payments=()):
+        """Atomically update company bills and payment state for existing charges."""
         validate_period(period)
+        billed_updates = tuple(billed_updates)
         payments = tuple(payments)
-        service_keys = [payment.service_key for payment in payments]
-        if len(service_keys) != len(set(service_keys)):
-            raise PeriodCalculationError("Payment utilities must be unique")
+        _validate_unique_services(billed_updates, "Billed utilities")
+        _validate_unique_services(payments, "Payment utilities")
         with self.connection_factory() as conn:
             try:
+                for update in billed_updates:
+                    update.validate()
+                    self._update_existing_charge(
+                        conn, period, update.service_key,
+                        "billed = ?", (decimal_text(update.amount),),
+                    )
                 for payment in payments:
                     payment.validate()
-                    cursor = conn.execute("""
-                        UPDATE charges
-                        SET paid = ?, status = ?, paid_date = ?
-                        WHERE period = ? AND service_key = ?
-                    """, (
+                    self._update_existing_charge(
+                        conn, period, payment.service_key,
+                        "paid = ?, status = ?, paid_date = ?", (
                         decimal_text(payment.amount), int(payment.status),
-                        payment.paid_date, period, payment.service_key,
+                        payment.paid_date,
                     ))
-                    if cursor.rowcount != 1:
-                        raise PeriodCalculationError(
-                            f"Unknown utility charge: {period}/{payment.service_key}"
-                        )
                 conn.commit()
             except Exception:
                 conn.rollback()
                 raise
+
+    @staticmethod
+    def _update_existing_charge(conn, period, service_key, assignments, values):
+        cursor = conn.execute(
+            f"UPDATE charges SET {assignments} WHERE period = ? AND service_key = ?",
+            (*values, period, service_key),
+        )
+        if cursor.rowcount != 1:
+            raise PeriodCalculationError(
+                f"Unknown utility charge: {period}/{service_key}"
+            )
 
     def _save_utility(self, conn, period, period_input):
         _validate_update_values(period_input)
@@ -195,6 +214,12 @@ class SQLiteNormalizedPeriodWorkflow:
 
 def _input_values(values):
     return {item.key: item.value for item in values}
+
+
+def _validate_unique_services(updates, label):
+    service_keys = [update.service_key for update in updates]
+    if len(service_keys) != len(set(service_keys)):
+        raise PeriodCalculationError(f"{label} must be unique")
 
 
 def _validate_update_values(period_input):

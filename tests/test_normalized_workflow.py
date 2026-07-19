@@ -15,6 +15,7 @@ from core.catalog import (
     UtilityDefinition,
 )
 from core.period_workflow import (
+    BilledUpdate,
     AmountUpdate,
     CalculationDetailsStatus,
     NamedValue,
@@ -192,6 +193,50 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             ))
 
         heating = NormalizedPeriodReader().get_utilities("2026-07")[-1]
+        self.assertEqual(Decimal("0"), heating.paid)
+
+    def test_billed_and_payment_updates_are_atomic(self):
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+        ))
+        self.workflow.save(
+            "2026-06",
+            (UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),),
+        )
+
+        self.workflow.update_charges(
+            "2026-06",
+            billed_updates=(BilledUpdate("heating", Decimal("910.25")),),
+            payments=(PaymentUpdate(
+                "heating", Decimal("910.25"), PaymentStatus.PAID, "2026-07-15"
+            ),),
+        )
+
+        heating = NormalizedPeriodReader().get_utility_details("2026-06", "heating")
+        self.assertEqual(Decimal("910.25"), heating.billed)
+        self.assertEqual(Decimal("910.25"), heating.paid)
+        self.assertEqual(PaymentStatus.PAID, heating.payment_status)
+
+    def test_charge_update_batch_rolls_back_on_unknown_utility(self):
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+        ))
+        self.workflow.save(
+            "2026-06",
+            (UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),),
+        )
+
+        with self.assertRaises(PeriodCalculationError):
+            self.workflow.update_charges(
+                "2026-06",
+                billed_updates=(BilledUpdate("heating", Decimal("910")),),
+                payments=(PaymentUpdate(
+                    "missing", Decimal("1"), PaymentStatus.PAID, "2026-07-15"
+                ),),
+            )
+
+        heating = NormalizedPeriodReader().get_utility_details("2026-06", "heating")
+        self.assertEqual(Decimal("900"), heating.billed)
         self.assertEqual(Decimal("0"), heating.paid)
         self.assertEqual(PaymentStatus.UNPAID, heating.payment_status)
 

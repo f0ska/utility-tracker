@@ -119,6 +119,20 @@ class PaymentUpdate:
                 raise PeriodCalculationError("Payment date must use YYYY-MM-DD") from error
 
 
+@dataclass(frozen=True)
+class BilledUpdate:
+    service_key: str
+    amount: Decimal | None
+
+    def validate(self):
+        if self.amount is not None and (
+            not self.amount.is_finite() or self.amount < 0
+        ):
+            raise PeriodCalculationError(
+                "Billed amount must be finite and non-negative"
+            )
+
+
 class PeriodCalculationError(ValueError):
     pass
 

@@ -50,33 +50,48 @@ class NormalizedPeriodReader:
         validate_period(period)
         with self.connection_factory() as conn:
             conn.execute("BEGIN")
-            services = conn.execute("""
-                SELECT s.*, c.calculated, c.billed, c.paid, c.status, c.paid_date
-                FROM utility_services s
-                JOIN charges c ON c.service_key = s.key AND c.period = ?
-                ORDER BY s.sort_order
-            """, (period,)).fetchall()
-            if not services:
-                return None
             accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
-            utilities = tuple(
-                self._details(conn, period, service, accounts) for service in services
+            return self._period_details(conn, period, accounts)
+
+    def list_period_details(self):
+        """Return all periods newest-first from the normalized model."""
+        with self.connection_factory() as conn:
+            conn.execute("BEGIN")
+            periods = [row["period"] for row in conn.execute(
+                "SELECT period FROM periods ORDER BY period DESC"
+            )]
+            accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
+            return tuple(
+                details
+                for period in periods
+                if (details := self._period_details(conn, period, accounts)) is not None
             )
-            billed_values = [
-                utility.billed for utility in utilities if utility.billed is not None
-            ]
-            return PeriodBillDetails(
-                period=period,
-                utilities=utilities,
-                calculated_total=sum(
-                    (utility.calculated or Decimal("0") for utility in utilities),
-                    Decimal("0"),
-                ),
-                billed_total=sum(billed_values, Decimal("0")) if billed_values else None,
-                paid_total=sum(
-                    (utility.paid for utility in utilities), Decimal("0")
-                ),
-            )
+
+    def _period_details(self, conn, period, accounts):
+        services = conn.execute("""
+            SELECT s.*, c.calculated, c.billed, c.paid, c.status, c.paid_date
+            FROM utility_services s
+            JOIN charges c ON c.service_key = s.key AND c.period = ?
+            ORDER BY s.sort_order
+        """, (period,)).fetchall()
+        if not services:
+            return None
+        utilities = tuple(
+            self._details(conn, period, service, accounts) for service in services
+        )
+        billed_values = [
+            utility.billed for utility in utilities if utility.billed is not None
+        ]
+        return PeriodBillDetails(
+            period=period,
+            utilities=utilities,
+            calculated_total=sum(
+                (utility.calculated or Decimal("0") for utility in utilities),
+                Decimal("0"),
+            ),
+            billed_total=sum(billed_values, Decimal("0")) if billed_values else None,
+            paid_total=sum((utility.paid for utility in utilities), Decimal("0")),
+        )
 
     def _details(self, conn, period, service, accounts):
         service_key = service["key"]

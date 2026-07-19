@@ -118,6 +118,30 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
     def test_unknown_period_has_no_period_details(self):
         self.assertIsNone(NormalizedPeriodReader().get_period_details("2099-01"))
 
+    def test_period_history_is_newest_first_and_includes_custom_utilities(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-07')")
+            conn.execute("""
+                INSERT INTO utility_services
+                    (key, title, billing_mode, catalog_mode, account_key,
+                     reading_caption, empty_description, sort_order, active)
+                VALUES ('heating', 'Теплопостачання', 'billed_only',
+                        'billed_only', 'heating', '', 'Сума з платіжки', 5, 1)
+            """)
+            conn.execute("""
+                INSERT INTO charges(period, service_key, calculated, billed, paid, status)
+                VALUES ('2026-07', 'heating', NULL, '945.30', '945.30', 1)
+            """)
+            conn.commit()
+
+        history = NormalizedPeriodReader().list_period_details()
+
+        self.assertEqual(["2026-07", "2026-06"], [item.period for item in history])
+        self.assertEqual(["heating"], [
+            utility.service_key for utility in history[0].utilities
+        ])
+        self.assertEqual("945.30", str(history[0].paid_total))
+
     def test_sparse_readings_and_later_account_edits_keep_parity(self):
         db.update_account("gas", "G-NEW")
         with db.get_connection() as conn:

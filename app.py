@@ -32,6 +32,7 @@ import db
 from adapters.sqlite_repository import SQLiteUtilityRepository
 from adapters.normalized_periods import NormalizedPeriodReader
 from core.period_workflow import CalculationDetailsStatus
+from core.services import PaymentStatus
 from models import UtilityService, UtilityCalculator
 from constants import UKR_MONTHS, SERVICE_PREFIX_MAP, STATUS_LABELS
 from ui.dialogs import ModalWindow
@@ -627,31 +628,30 @@ class UtilityTrackerApp(Gtk.Application):
         
         self.hist_box.append(header_box)
         
-        all_readings = db.get_all_readings()
-        if not all_readings:
+        periods = self.period_reader.list_period_details()
+        if not periods:
             no_data = Gtk.Label(label="Історія порожня.")
             self.hist_box.append(no_data)
             return
+
+        has_custom_history = any(
+            utility.service_key not in SERVICE_PREFIX_MAP
+            for details in periods
+            for utility in details.utilities
+        )
+        if has_custom_history:
+            btn_export.set_sensitive(False)
+            btn_export.set_tooltip_text(
+                "Експорт тимчасово недоступний: історія містить нові послуги"
+            )
             
-        for r in all_readings:
-            period = r['period']
+        for details in periods:
+            period = details.period
             
             # Localize period name (Ukrainian months)
             period_name = self._format_period_name(period)
                 
-            # Compute total calculated and paid amounts
-            tot_calc = (r.get('elec_calculated', 0.0) or 0.0) + \
-                       (r.get('gas_calculated', 0.0) or 0.0) + \
-                       (r.get('gas_dist_calculated', 0.0) or 0.0) + \
-                       (r.get('water_calculated', 0.0) or 0.0) + \
-                       (r.get('garbage_calculated', 0.0) or 0.0)
-                       
-            tot_paid = 0.0
-            for f_paid, f_status in [('elec_paid', 'elec_paid_status'), ('gas_paid', 'gas_paid_status'),
-                                     ('gas_dist_paid', 'gas_dist_paid_status'), ('water_paid', 'water_paid_status'),
-                                     ('garbage_paid', 'garbage_paid_status')]:
-                if r.get(f_status, 0) == 1:
-                    tot_paid += (r.get(f_paid, 0.0) or 0.0)
+            tot_paid = details.paid_total
 
             # Main card container (vertical box for structured rows)
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -682,10 +682,15 @@ class UtilityTrackerApp(Gtk.Application):
             btn_details.connect("clicked", lambda x, p=period: self.show_details_view(p, origin="history"))
             btn_box.append(btn_details)
             
-            btn_edit = Gtk.Button(label="Редагувати")
-            btn_edit.add_css_class("btn-secondary")
-            btn_edit.connect("clicked", lambda x, p=period: self.show_edit_history_view(p))
-            btn_box.append(btn_edit)
+            is_legacy_period = all(
+                utility.service_key in SERVICE_PREFIX_MAP
+                for utility in details.utilities
+            )
+            if is_legacy_period:
+                btn_edit = Gtk.Button(label="Редагувати")
+                btn_edit.add_css_class("btn-secondary")
+                btn_edit.connect("clicked", lambda x, p=period: self.show_edit_history_view(p))
+                btn_box.append(btn_edit)
             
             btn_del = Gtk.Button(label="Видалити")
             btn_del.add_css_class("btn-danger")
@@ -697,27 +702,20 @@ class UtilityTrackerApp(Gtk.Application):
             bottom_row.set_margin_top(4)
             card.append(bottom_row)
             
-            def add_service_summary(box, name, paid, status):
+            def add_service_summary(box, utility):
                 lbl = Gtk.Label()
                 lbl.set_halign(Gtk.Align.START)
-                if status == 1:
-                    lbl.set_markup(f"<span size='small' foreground='#15803d'><b>{name}:</b> {format_money(paid)}</span>")
-                elif status == 2:
-                    lbl.set_markup(f"<span size='small' foreground='#3b82f6'><b>{name}:</b> Аванс</span>")
+                title = GLib.markup_escape_text(utility.title)
+                if utility.payment_status is PaymentStatus.PAID:
+                    lbl.set_markup(f"<span size='small' foreground='#15803d'><b>{title}:</b> {format_money(utility.paid)}</span>")
+                elif utility.payment_status is PaymentStatus.PREPAID:
+                    lbl.set_markup(f"<span size='small' foreground='#3b82f6'><b>{title}:</b> Аванс</span>")
                 else:
-                    lbl.set_markup(f"<span size='small' foreground='#ef4444'><b>{name}:</b> Не сплачено</span>")
+                    lbl.set_markup(f"<span size='small' foreground='#ef4444'><b>{title}:</b> Не сплачено</span>")
                 box.append(lbl)
 
-            if r.get('elec_day_reading') is not None:
-                add_service_summary(bottom_row, "Електрика", r.get('elec_paid', 0.0), r.get('elec_paid_status', 0))
-            if r.get('gas_reading') is not None:
-                add_service_summary(bottom_row, "Газ", r.get('gas_paid', 0.0), r.get('gas_paid_status', 0))
-            if r.get('gas_dist_volume') is not None:
-                add_service_summary(bottom_row, "Розподіл", r.get('gas_dist_paid', 0.0), r.get('gas_dist_paid_status', 0))
-            if r.get('water_reading') is not None:
-                add_service_summary(bottom_row, "Вода", r.get('water_paid', 0.0), r.get('water_paid_status', 0))
-                
-            add_service_summary(bottom_row, "Сміття", r.get('garbage_paid', 0.0), r.get('garbage_paid_status', 0))
+            for utility in details.utilities:
+                add_service_summary(bottom_row, utility)
             
             self.hist_box.append(card)
 

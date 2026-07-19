@@ -151,6 +151,16 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
 
         self.assertEqual(("2026-06",), NormalizedPeriodReader().list_periods())
 
+    def test_period_history_can_be_limited_to_inclusive_range(self):
+        db.save_reading({"period": "2026-05", "garbage_billed": 100})
+        db.save_reading({"period": "2026-07", "garbage_billed": 120})
+
+        history = NormalizedPeriodReader().list_period_details(
+            "2026-06", "2026-07"
+        )
+
+        self.assertEqual(["2026-07", "2026-06"], [item.period for item in history])
+
     def test_reminders_use_active_meter_channels_and_normalized_debts(self):
         with db.get_connection() as conn:
             conn.execute("""

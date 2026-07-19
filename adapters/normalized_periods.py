@@ -55,13 +55,27 @@ class NormalizedPeriodReader:
             accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
             return self._period_details(conn, period, accounts)
 
-    def list_period_details(self):
+    def list_period_details(self, start_period=None, end_period=None):
         """Return all periods newest-first from the normalized model."""
+        if (start_period is None) != (end_period is None):
+            raise ValueError("Both period range bounds are required")
+        if start_period is not None:
+            validate_period(start_period)
+            validate_period(end_period)
+            if start_period > end_period:
+                raise ValueError("Start period cannot be later than end period")
         with self.connection_factory() as conn:
             conn.execute("BEGIN")
-            periods = [row["period"] for row in conn.execute(
-                "SELECT period FROM periods ORDER BY period DESC"
-            )]
+            if start_period is None:
+                period_rows = conn.execute(
+                    "SELECT period FROM periods ORDER BY period DESC"
+                )
+            else:
+                period_rows = conn.execute("""
+                    SELECT period FROM periods
+                    WHERE period BETWEEN ? AND ? ORDER BY period DESC
+                """, (start_period, end_period))
+            periods = [row["period"] for row in period_rows]
             accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
             return tuple(
                 details

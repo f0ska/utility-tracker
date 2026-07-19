@@ -1,0 +1,113 @@
+import unittest
+from decimal import Decimal
+from io import BytesIO
+
+import openpyxl
+
+from adapters.excel_export import build_periods_workbook
+from core.catalog import ChargeKind
+from core.period_workflow import (
+    CalculationDetailsStatus,
+    ChargeLineSnapshot,
+    MeterReadingSnapshot,
+    PeriodBillDetails,
+    UtilityBillDetails,
+)
+from core.services import BillingMode, PaymentStatus
+
+
+class ExcelExportTests(unittest.TestCase):
+    def test_exports_arbitrary_utility_readings_and_snapshot_lines(self):
+        utility = UtilityBillDetails(
+            period="2026-06", service_key="hot_water", title="Гаряча вода",
+            account_number="HW-1", billing_mode=BillingMode.METERED,
+            readings=(MeterReadingSnapshot(
+                channel_key="main", title="Лічильник", unit="м³",
+                value=Decimal("105.5"), previous=Decimal("100.25"),
+            ),),
+            lines=(ChargeLineSnapshot(
+                component_key="supply", title="Постачання",
+                kind=ChargeKind.METERED, unit="м³", quantity=Decimal("5.25"),
+                rate=Decimal("42.1234"), amount=Decimal("221.15"),
+            ),),
+            calculation_details=CalculationDetailsStatus.SNAPSHOT,
+            calculated=Decimal("221.15"), billed=Decimal("220"),
+            paid=Decimal("220"), payment_status=PaymentStatus.PAID,
+            paid_date="2026-07-15",
+        )
+        period = PeriodBillDetails(
+            period="2026-06", utilities=(utility,),
+            calculated_total=Decimal("221.15"), billed_total=Decimal("220"),
+            paid_total=Decimal("220"),
+        )
+
+        workbook = build_periods_workbook((period,), "2026-06", "2026-06")
+
+        self.assertEqual(
+            ["Періоди", "Платіжки", "Показники", "Рядки нарахувань", "Про експорт"],
+            workbook.sheetnames,
+        )
+        self.assertEqual("hot_water", workbook["Платіжки"]["B5"].value)
+        self.assertEqual(105.5, workbook["Показники"]["F5"].value)
+        self.assertEqual(5.25, workbook["Показники"]["H5"].value)
+        self.assertEqual(42.1234, workbook["Рядки нарахувань"]["I5"].value)
+        self.assertEqual(221.15, workbook["Рядки нарахувань"]["J5"].value)
+
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        reopened = openpyxl.load_workbook(output, data_only=False)
+        self.assertEqual(105.5, reopened["Показники"]["F5"].value)
+
+    def test_escapes_formula_like_text_after_whitespace_prefixes(self):
+        utility = UtilityBillDetails(
+            period="2026-06", service_key="custom",
+            title="\t=HYPERLINK(\"x\")", account_number="  +123",
+            billing_mode=BillingMode.BILLED_ONLY,
+            readings=(), lines=(),
+            calculation_details=CalculationDetailsStatus.NOT_APPLICABLE,
+            calculated=None, billed=Decimal("10"), paid=Decimal("0"),
+            payment_status=PaymentStatus.UNPAID, paid_date=None,
+        )
+        period = PeriodBillDetails(
+            "2026-06", (utility,), Decimal("0"), Decimal("10"), Decimal("0")
+        )
+
+        workbook = build_periods_workbook((period,), "2026-06", "2026-06")
+
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        reopened = openpyxl.load_workbook(output, data_only=False)
+        self.assertEqual("'\t=HYPERLINK(\"x\")", reopened["Платіжки"]["C5"].value)
+        self.assertEqual("'  +123", reopened["Платіжки"]["D5"].value)
+
+    def test_preserves_high_precision_decimal_as_exact_text(self):
+        utility = UtilityBillDetails(
+            period="2026-06", service_key="meter", title="Лічильник",
+            account_number="", billing_mode=BillingMode.METERED,
+            readings=(MeterReadingSnapshot(
+                channel_key="main", title="Показник", unit="",
+                value=Decimal("123456789012345.678900"), previous=None,
+            ),), lines=(),
+            calculation_details=CalculationDetailsStatus.UNAVAILABLE_LEGACY,
+            calculated=None, billed=None, paid=Decimal("0"),
+            payment_status=PaymentStatus.UNPAID, paid_date=None,
+        )
+        period = PeriodBillDetails(
+            "2026-06", (utility,), Decimal("0"), None, Decimal("0")
+        )
+
+        workbook = build_periods_workbook((period,), "2026-06", "2026-06")
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        reopened = openpyxl.load_workbook(output, data_only=False)
+
+        self.assertEqual(
+            "123456789012345.6789", reopened["Показники"]["F5"].value
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

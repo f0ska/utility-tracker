@@ -31,6 +31,7 @@ from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 import db
 from adapters.sqlite_repository import SQLiteUtilityRepository
 from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.excel_export import build_periods_workbook
 from core.period_workflow import CalculationDetailsStatus
 from core.reminders import ReminderKind
 from core.services import PaymentStatus
@@ -641,17 +642,6 @@ class UtilityTrackerApp(Gtk.Application):
             self.hist_box.append(no_data)
             return
 
-        has_custom_history = any(
-            utility.service_key not in SERVICE_PREFIX_MAP
-            for details in periods
-            for utility in details.utilities
-        )
-        if has_custom_history:
-            btn_export.set_sensitive(False)
-            btn_export.set_tooltip_text(
-                "Експорт тимчасово недоступний: історія містить нові послуги"
-            )
-            
         for details in periods:
             period = details.period
             
@@ -1662,12 +1652,12 @@ class UtilityTrackerApp(Gtk.Application):
 
             notebook.append_page(tab, Gtk.Label(label=utility.title))
     def on_export_clicked(self, btn):
-        all_readings = db.get_all_readings()
-        if not all_readings:
+        available_periods = self.period_reader.list_periods()
+        if not available_periods:
             self.show_error_dialog("Помилка", "Немає записів для експорту!")
             return
             
-        periods = sorted([r['period'] for r in all_readings])
+        periods = sorted(available_periods)
         
         dialog = ModalWindow(title="Налаштування експорту", transient_for=self.win, modal=True)
         dialog.set_default_size(350, -1)
@@ -1709,7 +1699,9 @@ class UtilityTrackerApp(Gtk.Application):
         combo_start.set_selected(default_start_idx)
         combo_end.set_selected(default_end_idx)
         
-        lbl_format = Gtk.Label(label="Формат файлу: Excel Spreadsheet (.xlsx)")
+        lbl_format = Gtk.Label(
+            label="Формат файлу: універсальний Excel v2 (.xlsx)"
+        )
         lbl_format.set_halign(Gtk.Align.START)
         lbl_format.add_css_class("value-label")
         box.append(lbl_format)
@@ -1782,6 +1774,22 @@ class UtilityTrackerApp(Gtk.Application):
 
 
     def export_to_excel(self, start_period, end_period, filepath):
+        try:
+            periods = self.period_reader.list_period_details(start_period, end_period)
+            if not periods:
+                self.show_error_dialog("Помилка", "Не знайдено даних у вибраному діапазоні!")
+                return
+            workbook = build_periods_workbook(periods, start_period, end_period)
+            workbook.save(filepath)
+            self.show_info_dialog(
+                "Успішно", f"Звіт успішно експортовано в файл:\n{filepath}"
+            )
+        except Exception as error:
+            self.show_error_dialog(
+                "Помилка експорту", f"Не вдалося виконати експорт:\n{error}"
+            )
+
+    def _export_to_excel_legacy(self, start_period, end_period, filepath):
         try:
             wb = openpyxl.Workbook()
             

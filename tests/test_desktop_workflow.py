@@ -776,12 +776,29 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
     def test_details_projects_summary_readings_lines_and_totals(self):
         period = self._save_complete_period()
+        billed = self.workflow.billed_form(period, "electricity")
+        self.workflow.submit_billed(billed.submission("100"))
+        payment = self.workflow.payment_form(period, "electricity")
+        self.workflow.submit_payment(payment.submission(
+            PaymentAmountChoice.CUSTOM, "40",
+        ))
 
         screen = self.workflow.details(period)
 
         self.assertEqual("Деталі рахунків: Червень 2026", screen.title)
         self.assertEqual("РАЗОМ", screen.summary.rows[-1].values[0])
         self.assertEqual("total", screen.summary.rows[-1].role)
+        self.assertEqual(
+            ("Рахунок", "Нараховано", "Внесено", "Переплата", "Баланс", "Статус"),
+            screen.settlements.headers,
+        )
+        electricity_settlement = next(
+            row for row in screen.settlements.rows
+            if row.values[0] == "Електрика"
+        )
+        self.assertEqual("40.00 грн", electricity_settlement.values[2])
+        self.assertEqual("-60.00 грн", electricity_settlement.values[4])
+        self.assertEqual("Частково сплачено", electricity_settlement.values[5])
         electricity = next(
             tab for tab in screen.utilities if tab.title == "Електрика"
         )
@@ -791,8 +808,8 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         )
         self.assertEqual("10 кВт·год", electricity.readings.rows[0].values[1])
         self.assertIsNotNone(electricity.calculation)
-        self.assertIn(("Статус", "Не сплачено"), electricity.totals)
-        self.assertIn(("Дата оплати", "—"), electricity.totals)
+        self.assertNotIn("Статус", dict(electricity.totals))
+        self.assertNotIn("Сплачено", dict(electricity.totals))
 
     def test_details_rejects_unknown_period(self):
         with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):

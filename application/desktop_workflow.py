@@ -314,6 +314,7 @@ class DetailsScreen:
     period: str
     title: str
     summary: DataTable
+    settlements: DataTable
     utilities: tuple[UtilityDetailsTab, ...]
     back_label: str
 
@@ -984,14 +985,30 @@ class DesktopWorkflow:
         utilities = tuple(
             _utility_details_tab(utility) for utility in details.utilities
         )
+        account_groups = {}
+        for utility in details.utilities:
+            account_key = utility.account_key or utility.service_key
+            account_groups.setdefault(account_key, []).append(utility)
+        settlement_rows = []
+        for account_key, account_utilities in account_groups.items():
+            settlement = next(
+                item for item in self._settlement_reader.get(account_key).periods
+                if item.period == period
+            )
+            settlement_rows.append(DataRow((
+                " + ".join(utility.title for utility in account_utilities),
+                _money_text(settlement.amount),
+                _money_text(settlement.recorded_payments),
+                _money_text(settlement.credit_applied),
+                _money_text(settlement.balance_as_of_period),
+                _settlement_status_text(settlement),
+            )))
         summary_rows = tuple(
             DataRow(_summary_row(utility)) for utility in details.utilities
         ) + (DataRow((
                 "РАЗОМ", "", "",
                 _money_text(details.calculated_total),
                 _money_text(details.billed_total),
-                _money_text(details.paid_total),
-                "",
             ), role="total"),)
         return DetailsScreen(
             period=period,
@@ -999,9 +1016,13 @@ class DesktopWorkflow:
             summary=DataTable(
                 (
                     "Послуга", "Показники", "Тарифні позиції",
-                    "Розраховано", "Нараховано", "Сплачено", "Статус",
+                    "Розраховано", "Нараховано",
                 ),
                 summary_rows,
+            ),
+            settlements=DataTable(
+                ("Рахунок", "Нараховано", "Внесено", "Переплата", "Баланс", "Статус"),
+                tuple(settlement_rows),
             ),
             utilities=utilities,
             back_label="← Назад",
@@ -1218,8 +1239,6 @@ def _summary_row(utility):
         _rates_text(utility),
         _money_text(utility.calculated),
         _money_text(utility.billed),
-        _money_text(utility.paid),
-        _payment_status_text(utility.payment_status),
     )
 
 
@@ -1257,11 +1276,23 @@ def _utility_details_tab(utility):
         totals=(
             ("Розраховано", _money_text(utility.calculated)),
             ("Нараховано", _money_text(utility.billed)),
-            ("Сплачено", _money_text(utility.paid)),
-            ("Статус", _payment_status_text(utility.payment_status)),
-            ("Дата оплати", utility.paid_date or "—"),
         ),
     )
+
+
+def _settlement_status_text(settlement):
+    if settlement.status is SettlementStatus.OUTSTANDING:
+        return (
+            "Частково сплачено"
+            if settlement.payments or settlement.credit_applied
+            else "Не сплачено"
+        )
+    return {
+        SettlementStatus.NO_OBLIGATION: "Немає нарахування",
+        SettlementStatus.SETTLED: "Сплачено",
+        SettlementStatus.COVERED_BY_CREDIT: "Покрито переплатою",
+        SettlementStatus.SKIPPED: "Пропущено",
+    }[settlement.status]
 
 
 def _reading_row(reading):
@@ -1312,14 +1343,6 @@ def _money_text(value):
 
 def _decimal_text(value):
     return "—" if value is None else format(value.normalize(), "f")
-
-
-def _payment_status_text(status):
-    return {
-        PaymentStatus.UNPAID: "Не сплачено",
-        PaymentStatus.PAID: "Сплачено",
-        PaymentStatus.PREPAID: "Аванс / Пропуск",
-    }[status]
 
 
 def _parse_decimal(raw, field_key):

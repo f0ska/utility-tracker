@@ -52,6 +52,14 @@ class SQLiteAccountSettlementReader:
         )
         charge_rows = conn.execute(f"""
                 SELECT c.period, c.calculated, c.billed, us.obligation_basis,
+                       EXISTS(
+                           SELECT 1
+                           FROM meter_readings previous
+                           JOIN meter_channels channel
+                             ON channel.id = previous.channel_id
+                           WHERE channel.service_key = c.service_key
+                             AND previous.period < c.period
+                       ) AS has_previous_reading,
                        CASE WHEN cs.period IS NULL THEN 0 ELSE 1 END AS skipped
                 FROM charges c
                 JOIN utility_services us ON us.key = c.service_key
@@ -78,6 +86,13 @@ class SQLiteAccountSettlementReader:
             period["all_skipped"] = period["all_skipped"] and skipped
             if not skipped:
                 preferred = row[row["obligation_basis"]]
+                if (
+                    row["obligation_basis"] == "calculated"
+                    and preferred is not None
+                    and Decimal(preferred) == 0
+                    and not row["has_previous_reading"]
+                ):
+                    preferred = None
                 fallback = (
                     row["billed"]
                     if row["obligation_basis"] == "calculated"

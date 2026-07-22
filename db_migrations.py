@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 12
+NORMALIZED_SCHEMA_VERSION = 13
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -71,10 +71,10 @@ SERVICE_CATALOG_MODES = {
 }
 
 SERVICE_OBLIGATION_BASES = {
-    "electricity": "billed",
+    "electricity": "calculated",
     "gas": "calculated",
     "gas_dist": "billed",
-    "water": "billed",
+    "water": "calculated",
     "garbage": "billed",
 }
 

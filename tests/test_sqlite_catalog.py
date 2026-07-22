@@ -65,6 +65,12 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
         self.catalog.save(hot_water)
 
         self.assertEqual(hot_water, self.catalog.get("hot_water"))
+        with db.get_connection() as conn:
+            basis = conn.execute("""
+                SELECT obligation_basis FROM utility_services
+                WHERE key = 'hot_water'
+            """).fetchone()[0]
+        self.assertEqual("calculated", basis)
 
     def test_reconfiguration_deactivates_removed_zone_without_deleting_it(self):
         def electricity(zone_count):

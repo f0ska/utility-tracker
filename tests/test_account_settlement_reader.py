@@ -150,6 +150,21 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
         self.assertEqual(SettlementStatus.SETTLED, result.periods[0].status)
         self.assertEqual(Decimal("0"), result.balance)
 
+    def test_first_meter_period_falls_back_to_billed_without_calculation(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
+            conn.execute("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES ('2026-06', 'electricity', '0.00', '100', '0', 0)
+            """)
+            conn.commit()
+
+        result = self.reader.get("electricity")
+
+        self.assertEqual(Decimal("100"), result.periods[0].amount)
+        self.assertEqual(SettlementStatus.OUTSTANDING, result.periods[0].status)
+
 
 if __name__ == "__main__":
     unittest.main()

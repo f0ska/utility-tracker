@@ -30,6 +30,7 @@ class SQLiteUtilityCatalog:
                 f"{definition.key}"
             )
         account_key = definition.account_key or definition.key
+        obligation_basis = "calculated" if definition.channels else "billed"
         database_mode = (
             "billed_only" if definition.billing_mode is BillingMode.BILLED_ONLY
             else "calculated"
@@ -39,13 +40,15 @@ class SQLiteUtilityCatalog:
                 _assert_historical_definition_compatible(conn, definition)
                 conn.execute("""
                     INSERT INTO utility_services
-                        (key, title, billing_mode, catalog_mode, account_number, account_key,
+                        (key, title, billing_mode, catalog_mode, obligation_basis,
+                         account_number, account_key,
                          reading_caption, empty_description, sort_order, active)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(key) DO UPDATE SET
                         title = excluded.title,
                         billing_mode = excluded.billing_mode,
                         catalog_mode = excluded.catalog_mode,
+                        obligation_basis = excluded.obligation_basis,
                         account_number = excluded.account_number,
                         account_key = excluded.account_key,
                         reading_caption = excluded.reading_caption,
@@ -54,7 +57,7 @@ class SQLiteUtilityCatalog:
                         active = excluded.active
                 """, (
                     definition.key, definition.title, database_mode,
-                    definition.billing_mode.value,
+                    definition.billing_mode.value, obligation_basis,
                     definition.account_number, account_key,
                     definition.reading_caption, definition.empty_description,
                     definition.sort_order, int(definition.active),

@@ -139,6 +139,8 @@ class NormalizedMigrationTests(unittest.TestCase):
                 "SELECT key, obligation_basis FROM utility_services"
             ))
             self.assertEqual("calculated", bases["gas"])
+            self.assertEqual("calculated", bases["electricity"])
+            self.assertEqual("calculated", bases["water"])
             self.assertEqual("billed", bases["gas_dist"])
 
     def test_version_six_current_month_seed_is_repaired_for_default_entry(self):

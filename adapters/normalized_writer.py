@@ -1,4 +1,3 @@
-from datetime import datetime
 from decimal import Decimal
 
 from core.billing import (
@@ -16,6 +15,7 @@ from db_migrations import (
     CURRENT_TARIFF_KEYS,
     QUANTITY_FIELDS,
     decimal_text,
+    default_entry_period,
 )
 
 
@@ -119,7 +119,7 @@ def rebuild_tariff_history(conn):
             if current:
                 conn.execute(
                     "INSERT INTO tariff_rates(component_id, effective_from, value) VALUES (?, ?, ?)",
-                    (component_id, datetime.now().strftime("%Y-%m"), decimal_text(current[0])),
+                    (component_id, default_entry_period(), decimal_text(current[0])),
                 )
 
 

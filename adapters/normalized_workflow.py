@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 import db
-from adapters.sqlite_catalog import LEGACY_SERVICE_KEYS, load_utility_definition
+from adapters.sqlite_catalog import load_utility_definition
 from core.period_workflow import (
     PeriodCalculationError,
     BilledUpdate,
@@ -23,20 +23,73 @@ class SQLiteNormalizedPeriodWorkflow:
     def save(self, period, utilities):
         validate_period(period)
         utilities = tuple(utilities)
-        service_keys = [item.service_key for item in utilities]
-        if len(service_keys) != len(set(service_keys)):
-            raise PeriodCalculationError("Utility inputs must be unique")
-
+        self._validate_unique_inputs(utilities)
         with self.connection_factory() as conn:
             try:
-                results = tuple(
-                    self._save_utility(conn, period, item) for item in utilities
-                )
+                results = self._save_inputs(conn, period, utilities)
                 conn.commit()
                 return results
             except Exception:
                 conn.rollback()
                 raise
+
+    def amend_period_inputs(self, period, utilities):
+        """Atomically patch inputs of an existing normalized period."""
+        validate_period(period)
+        utilities = tuple(utilities)
+        self._validate_unique_inputs(utilities)
+        with self.connection_factory() as conn:
+            try:
+                if not conn.execute(
+                    "SELECT 1 FROM periods WHERE period = ?", (period,)
+                ).fetchone():
+                    raise PeriodCalculationError(f"Unknown period: {period}")
+                results = self._save_inputs(conn, period, utilities)
+                conn.commit()
+                return results
+            except Exception:
+                conn.rollback()
+                raise
+
+    def delete_period(self, period):
+        """Delete the complete mixed/custom period in one transaction."""
+        validate_period(period)
+        with self.connection_factory() as conn:
+            try:
+                if not conn.execute(
+                    "SELECT 1 FROM periods WHERE period = ?", (period,)
+                ).fetchone():
+                    raise PeriodCalculationError(f"Unknown period: {period}")
+                later = conn.execute("""
+                    SELECT 1
+                    FROM meter_readings current
+                    JOIN meter_readings newer
+                      ON newer.channel_id = current.channel_id
+                     AND newer.period > current.period
+                    WHERE current.period = ? LIMIT 1
+                """, (period,)).fetchone()
+                if later:
+                    raise PeriodCalculationError(
+                        "Cannot delete a period with later meter history"
+                    )
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='readings'"
+                ).fetchone():
+                    conn.execute("DELETE FROM readings WHERE period = ?", (period,))
+                conn.execute("DELETE FROM periods WHERE period = ?", (period,))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    @staticmethod
+    def _validate_unique_inputs(utilities):
+        service_keys = [item.service_key for item in utilities]
+        if len(service_keys) != len(set(service_keys)):
+            raise PeriodCalculationError("Utility inputs must be unique")
+
+    def _save_inputs(self, conn, period, utilities):
+        return tuple(self._save_utility(conn, period, item) for item in utilities)
 
     def record_payments(self, period, payments):
         self.update_charges(period, payments=payments)
@@ -85,11 +138,6 @@ class SQLiteNormalizedPeriodWorkflow:
 
     def _save_utility(self, conn, period, period_input):
         _validate_update_values(period_input)
-        if period_input.service_key in LEGACY_SERVICE_KEYS:
-            raise PeriodCalculationError(
-                f"Legacy-owned utility cannot use normalized writes yet: "
-                f"{period_input.service_key}"
-            )
         definition = load_utility_definition(conn, period_input.service_key)
         if not definition or not definition.active:
             raise PeriodCalculationError(
@@ -110,8 +158,11 @@ class SQLiteNormalizedPeriodWorkflow:
         }
         current_readings = self._current_readings(conn, period, channel_ids)
         current_quantities = self._current_quantities(conn, period, component_ids)
+        defaults = self._quantity_defaults(conn, component_ids)
         current_readings.update(_input_values(period_input.readings))
         current_quantities.update(_input_values(period_input.quantities))
+        for key, value in defaults.items():
+            current_quantities.setdefault(key, value)
         previous = self._previous_readings(conn, period, channel_ids)
         effective_input = UtilityPeriodInput(
             service_key=period_input.service_key,
@@ -126,7 +177,10 @@ class SQLiteNormalizedPeriodWorkflow:
 
         conn.execute("INSERT OR IGNORE INTO periods(period) VALUES (?)", (period,))
         self._write_values(conn, period, "meter_readings", "channel_id", channel_ids, period_input.readings)
-        self._write_values(conn, period, "charge_quantities", "component_id", component_ids, period_input.quantities)
+        self._write_values(
+            conn, period, "charge_quantities", "component_id", component_ids,
+            effective_input.quantities,
+        )
         billed = period_input.billed.value if period_input.billed else None
         conn.execute("""
             INSERT INTO charges(period, service_key, calculated, billed, paid, status)
@@ -184,6 +238,12 @@ class SQLiteNormalizedPeriodWorkflow:
             """, (channel_id, period)).fetchone()
             values[key] = Decimal(row["value"]) if row else None
         return values
+
+    @staticmethod
+    def _quantity_defaults(conn, component_ids):
+        return _period_values_by_id(
+            conn, "quantity_defaults", "component_id", component_ids
+        )
 
     @staticmethod
     def _write_values(conn, period, table, id_column, ids, values):
@@ -245,5 +305,17 @@ def _period_values(conn, period, table, id_column, ids):
         f"SELECT {id_column}, value FROM {table} "
         f"WHERE period = ? AND {id_column} IN ({placeholders})",
         (period, *by_id),
+    )
+    return {by_id[row[id_column]]: Decimal(row["value"]) for row in rows}
+
+
+def _period_values_by_id(conn, table, id_column, ids):
+    by_id = {value: key for key, value in ids.items()}
+    if not by_id:
+        return {}
+    placeholders = ", ".join("?" for _item in by_id)
+    rows = conn.execute(
+        f"SELECT {id_column}, value FROM {table} "
+        f"WHERE {id_column} IN ({placeholders})", tuple(by_id),
     )
     return {by_id[row[id_column]]: Decimal(row["value"]) for row in rows}

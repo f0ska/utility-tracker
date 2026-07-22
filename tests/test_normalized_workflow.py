@@ -24,6 +24,7 @@ from core.period_workflow import (
     UtilityPeriodInput,
 )
 from core.services import BillingMode, PaymentStatus
+from db_migrations import default_entry_period
 
 
 class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
@@ -99,6 +100,144 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         ).lines
         self.assertEqual(Decimal("5"), edited_lines[0].quantity)
         self.assertEqual(Decimal("125.00"), edited_lines[0].amount)
+
+    def test_builtin_service_uses_normalized_write_path(self):
+        effective_period = default_entry_period()
+
+        result = self.workflow.save(effective_period, (UtilityPeriodInput(
+            "electricity", readings=(
+                NamedValue("night", Decimal("100.123456789")),
+                NamedValue("day", Decimal("200.987654321")),
+            ),
+        ),))[0]
+
+        self.assertEqual(Decimal("0.00"), result.total)
+        details = NormalizedPeriodReader().get_utility_details(
+            effective_period, "electricity"
+        )
+        self.assertEqual(
+            [Decimal("100.123456789"), Decimal("200.987654321")],
+            [item.value for item in details.readings],
+        )
+
+    def test_quantity_default_is_applied_by_command(self):
+        self.catalog.save(UtilityDefinition(
+            key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "area", "Area", ChargeKind.QUANTITY,
+                rates=(TariffRateDefinition("2026-01", Decimal("2")),),
+            ),),
+        ))
+        with db.get_connection() as conn:
+            component_id = conn.execute(
+                "SELECT id FROM tariff_components WHERE service_key='hoa'"
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO quantity_defaults(component_id, value) VALUES (?, '42.5')",
+                (component_id,),
+            )
+            conn.commit()
+
+        result = self.workflow.save(
+            "2026-07", (UtilityPeriodInput("hoa"),)
+        )[0]
+
+        self.assertEqual(Decimal("85.00"), result.total)
+        with db.get_connection() as conn:
+            stored = conn.execute("""
+                SELECT cq.value FROM charge_quantities cq
+                JOIN tariff_components tc ON tc.id = cq.component_id
+                WHERE cq.period = '2026-07' AND tc.service_key = 'hoa'
+            """).fetchone()[0]
+        self.assertEqual("42.5", stored)
+
+    def test_amend_requires_existing_period_and_rolls_back_batch(self):
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Heating", billing_mode=BillingMode.BILLED_ONLY,
+        ))
+        with self.assertRaisesRegex(PeriodCalculationError, "Unknown period"):
+            self.workflow.amend_period_inputs("2026-07", (
+                UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("10"))),
+            ))
+
+        self.workflow.save("2026-06", (
+            UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("10"))),
+        ))
+        with self.assertRaises(PeriodCalculationError):
+            self.workflow.amend_period_inputs("2026-06", (
+                UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("20"))),
+                UtilityPeriodInput("missing"),
+            ))
+        self.assertEqual(
+            Decimal("10"),
+            NormalizedPeriodReader().get_utility_details("2026-06", "heating").billed,
+        )
+
+    def test_delete_period_removes_complete_mixed_period(self):
+        self.catalog.save(UtilityDefinition(
+            key="heating", title="Heating", billing_mode=BillingMode.BILLED_ONLY,
+        ))
+        period = default_entry_period()
+        self.workflow.save(period, (
+            UtilityPeriodInput("electricity", readings=(
+                NamedValue("night", Decimal("10")),
+                NamedValue("day", Decimal("20")),
+            )),
+            UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("300"))),
+        ))
+
+        self.workflow.delete_period(period)
+
+        self.assertNotIn(period, NormalizedPeriodReader().list_periods())
+        with db.get_connection() as conn:
+            self.assertEqual(0, conn.execute(
+                "SELECT COUNT(*) FROM charges WHERE period = ?", (period,)
+            ).fetchone()[0])
+
+    def test_delete_rejects_period_with_later_meter_history(self):
+        period = default_entry_period()
+        year, month = map(int, period.split("-"))
+        later = f"{year + (month == 12):04d}-{1 if month == 12 else month + 1:02d}"
+        self.workflow.save(period, (UtilityPeriodInput(
+            "electricity", readings=(
+                NamedValue("night", Decimal("10")), NamedValue("day", Decimal("20")),
+            ),
+        ),))
+        self.workflow.save(later, (UtilityPeriodInput(
+            "electricity", readings=(
+                NamedValue("night", Decimal("11")), NamedValue("day", Decimal("21")),
+            ),
+        ),))
+
+        with self.assertRaisesRegex(PeriodCalculationError, "later meter history"):
+            self.workflow.delete_period(period)
+        self.assertIn(period, NormalizedPeriodReader().list_periods())
+
+        with self.assertRaisesRegex(PeriodCalculationError, "later history"):
+            self.workflow.amend_period_inputs(period, (UtilityPeriodInput(
+                "electricity", readings=(NamedValue("night", Decimal("99")),),
+            ),))
+        unchanged = NormalizedPeriodReader().get_utility_details(
+            period, "electricity"
+        )
+        self.assertEqual(Decimal("10"), unchanged.readings[0].value)
+
+    def test_deleted_legacy_period_is_not_resurrected_by_future_migration(self):
+        period = default_entry_period()
+        db.save_reading({
+            "period": period,
+            "elec_night_reading": 10,
+            "elec_day_reading": 20,
+        })
+
+        self.workflow.delete_period(period)
+        with db.get_connection() as conn:
+            conn.execute("DELETE FROM schema_migrations WHERE version = 8")
+            conn.commit()
+        db.init_db()
+
+        self.assertNotIn(period, NormalizedPeriodReader().list_periods())
+        self.assertIsNone(db.get_reading(period))
 
     def test_previous_reading_is_resolved_independently_per_channel(self):
         self.catalog.save(self._zoned_definition())

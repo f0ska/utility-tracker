@@ -1,9 +1,8 @@
 import db
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
-from adapters.sqlite_catalog import LEGACY_SERVICE_KEYS
 from core.period_workflow import PeriodCalculationError, UtilityPeriodInput
 from core.services import PaymentStatus
-from db_migrations import decimal_text
+from db_migrations import CURRENT_TARIFF_KEYS, decimal_text
 
 
 class SQLiteNormalizedTariffWorkflow:
@@ -26,10 +25,6 @@ class SQLiteNormalizedTariffWorkflow:
                 service_keys = set()
                 for update in updates:
                     update.validate()
-                    if update.service_key in LEGACY_SERVICE_KEYS:
-                        raise PeriodCalculationError(
-                            "Legacy-owned tariff cannot use normalized writes yet"
-                        )
                     component = conn.execute("""
                         SELECT tc.id
                         FROM tariff_components tc
@@ -51,6 +46,15 @@ class SQLiteNormalizedTariffWorkflow:
                         component["id"], update.effective_from,
                         decimal_text(update.value),
                     ))
+                    legacy_key = CURRENT_TARIFF_KEYS.get(
+                        (update.service_key, update.component_key)
+                    )
+                    if legacy_key and update.value is not None:
+                        conn.execute("""
+                            INSERT INTO tariffs(service_name, value) VALUES (?, ?)
+                            ON CONFLICT(service_name) DO UPDATE
+                            SET value = excluded.value
+                        """, (legacy_key, decimal_text(update.value)))
                     service_keys.add(update.service_key)
 
                 if recalculate_unpaid:

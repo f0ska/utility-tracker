@@ -19,11 +19,6 @@ def format_money(value):
     return f"{money_value(value):.2f} грн"
 
 
-def parse_decimal(value):
-    """Parse a decimal entered with either a comma or a dot."""
-    return float(value.strip().replace(",", "."))
-
-
 def parse_decimal_amount(value):
     """Parse an exact decimal amount entered with either a comma or a dot."""
     try:
@@ -32,58 +27,48 @@ def parse_decimal_amount(value):
         raise ValueError("Invalid decimal amount") from error
 
 
+def _entry_decimal(entries, service_key, field_kind, field_key):
+    entry = entries.get((service_key, field_kind, field_key))
+    if entry is None or not entry.get_text().strip():
+        return None
+    return parse_decimal_amount(entry.get_text())
+
+
 import gi
 
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 
-import db
-from adapters.sqlite_repository import SQLiteUtilityRepository
-from adapters.normalized_periods import NormalizedPeriodReader
-from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
-from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
-from adapters.sqlite_defaults import SQLiteQuantityDefaults
-from adapters.tariff_settings import SQLiteTariffSettingsReader
-from adapters.excel_export import build_periods_workbook
+from application import build_application_services
 from core.period_workflow import (
     BilledUpdate,
     CalculationDetailsStatus,
     IncompleteMeterReadingsError,
     NamedValue,
-    PaymentUpdate,
+    PeriodCalculationError,
+    UtilityPeriodInput,
     validate_complete_meter_readings,
 )
 from core.reminders import ReminderKind
-from core.defaults import QuantityDefaultUpdate
-from core.services import PaymentStatus
+from core.services import BillingMode, PaymentStatus
+from core.payments import PaymentAmountChoice
 from core.tariff_settings import (
     TariffSettingKind,
-    TariffSettingOwner,
     collect_tariff_setting_changes,
 )
-from core.tariff_workflow import RateUpdate
-from models import UtilityService, UtilityCalculator
-from constants import UKR_MONTHS, SERVICE_PREFIX_MAP, STATUS_LABELS
+from constants import UKR_MONTHS, STATUS_LABELS
 from ui.dialogs import ModalWindow
 from ui.formatting import format_decimal
 from ui.styles import CSS_STYLE
 from ui.widgets import create_string_dropdown
 from presentation.quick_report import build_quick_report
-import openpyxl
-from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 
 
 class UtilityTrackerApp(Gtk.Application):
-    def __init__(self):
+    def __init__(self, services=None):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
-        db.init_db()
-        self.utility_service = UtilityService(SQLiteUtilityRepository())
-        self.period_reader = NormalizedPeriodReader()
-        self.period_workflow = SQLiteNormalizedPeriodWorkflow()
-        self.quantity_defaults = SQLiteQuantityDefaults()
-        self.tariff_settings_reader = SQLiteTariffSettingsReader()
-        self.normalized_tariff_workflow = SQLiteNormalizedTariffWorkflow()
+        self.services = services or build_application_services()
         self.install_system_icon()
         self.active_tab = "dashboard"
         self.details_period = None
@@ -270,7 +255,6 @@ class UtilityTrackerApp(Gtk.Application):
         self.build_tariffs_view()
         self.build_accounts_view()
         self.build_details_view()
-        self.build_edit_history_view()
         
         # Initial refresh
         self.refresh_dashboard()
@@ -388,7 +372,7 @@ class UtilityTrackerApp(Gtk.Application):
             
         # Get period (current month)
         now_period = datetime.now().strftime("%Y-%m")
-        available_periods = self.period_reader.list_periods()
+        available_periods = self.services.list_periods()
         has_period = now_period in available_periods
         
         # If no reading for current, fallback to latest available month to display something
@@ -396,11 +380,11 @@ class UtilityTrackerApp(Gtk.Application):
             now_period = available_periods[0]
             has_period = True
         period_details = (
-            self.period_reader.get_period_details(now_period) if has_period else None
+            self.services.period_details(now_period) if has_period else None
         )
         
         # 1. Reminders
-        reminders = self.period_reader.get_reminders()
+        reminders = self.services.reminders()
         for r in reminders:
             banner_class = "reminder-banner" if r.kind is ReminderKind.READINGS_MISSING else "reminder-banner-info"
             banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -478,7 +462,7 @@ class UtilityTrackerApp(Gtk.Application):
         grid.set_column_homogeneous(True)
         self.dash_box.append(grid)
         
-        for index, utility in enumerate(self.period_reader.get_utilities(now_period)):
+        for index, utility in enumerate(self.services.period_utilities(now_period)):
             self.append_service_card(
                 grid, index % 2, index // 2, now_period, utility
             )
@@ -668,7 +652,7 @@ class UtilityTrackerApp(Gtk.Application):
         
         self.hist_box.append(header_box)
         
-        periods = self.period_reader.list_period_details()
+        periods = self.services.list_period_details()
         if not periods:
             no_data = Gtk.Label(label="Історія порожня.")
             self.hist_box.append(no_data)
@@ -711,15 +695,12 @@ class UtilityTrackerApp(Gtk.Application):
             btn_details.connect("clicked", lambda x, p=period: self.show_details_view(p, origin="history"))
             btn_box.append(btn_details)
             
-            is_legacy_period = all(
-                utility.service_key in SERVICE_PREFIX_MAP
-                for utility in details.utilities
+            btn_edit = Gtk.Button(label="Редагувати")
+            btn_edit.add_css_class("btn-secondary")
+            btn_edit.connect(
+                "clicked", lambda x, p=period: self.show_readings_entry_dialog(p)
             )
-            if is_legacy_period:
-                btn_edit = Gtk.Button(label="Редагувати")
-                btn_edit.add_css_class("btn-secondary")
-                btn_edit.connect("clicked", lambda x, p=period: self.show_edit_history_view(p))
-                btn_box.append(btn_edit)
+            btn_box.append(btn_edit)
             
             btn_del = Gtk.Button(label="Видалити")
             btn_del.add_css_class("btn-danger")
@@ -771,7 +752,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.tariffs_box.append(title)
         
         self.tariff_effective_period = datetime.now().strftime("%Y-%m")
-        self.tariff_settings = self.tariff_settings_reader.list(
+        self.tariff_settings = self.services.tariff_settings(
             self.tariff_effective_period
         )
         
@@ -830,7 +811,7 @@ class UtilityTrackerApp(Gtk.Application):
             if item[0].kind is TariffSettingKind.RATE
         ]
         service_keys = {setting.service_key for setting, _value in rate_changes}
-        if rate_changes and self.tariff_settings_reader.has_unpaid(service_keys):
+        if rate_changes and self.services.has_unpaid(service_keys):
             # Show recalculation prompt
             self.show_recalc_prompt_dialog(changed)
         else:
@@ -906,30 +887,9 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def _save_tariff_changes(self, changed, recalculate_unpaid):
-        owners = {setting.owner for setting, _value in changed}
-        if len(owners) != 1:
-            raise ValueError("Tariff setting owners require separate batches")
-        owner = next(iter(owners))
-        if owner is TariffSettingOwner.LEGACY_RATE:
-            self.utility_service.update_tariffs_and_recalculate(
-                {setting.legacy_key: float(value) for setting, value in changed},
-                recalculate_unpaid=recalculate_unpaid,
-            )
-        elif owner is TariffSettingOwner.NORMALIZED_RATE:
-            self.normalized_tariff_workflow.apply(tuple(
-                RateUpdate(
-                    setting.service_key, setting.component_key,
-                    self.tariff_effective_period, value,
-                )
-                for setting, value in changed
-            ), recalculate_unpaid=recalculate_unpaid)
-        else:
-            self.quantity_defaults.save(tuple(
-                QuantityDefaultUpdate(
-                    setting.service_key, setting.component_key, value
-                )
-                for setting, value in changed
-            ))
+        self.services.save_tariff_changes(
+            changed, self.tariff_effective_period, recalculate_unpaid,
+        )
 
     # ==========================================
     # ACTION DIALOGS & HANDLERS
@@ -962,41 +922,47 @@ class UtilityTrackerApp(Gtk.Application):
             p_entry.set_sensitive(False) # Cannot edit period of existing
         else:
             p_entry.set_text(self._previous_month_period())
+            p_entry.set_sensitive(False)
         p_box.append(p_lbl)
         p_box.append(p_entry)
         box.append(p_box)
         
-        # Load existing data if edit mode
-        existing = db.get_reading(period) if period else {}
-        
-        # Entry rows helper
+        editor = self.services.edit_period(p_entry.get_text())
+
         entries = {}
-        def add_row(label_text, key, val_type=float):
+        def add_row(service_key, field_kind, field, initial):
             r_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            lbl = Gtk.Label(label=label_text)
+            unit = f" ({field.unit})" if field.unit else ""
+            lbl = Gtk.Label(label=f"{field.title}{unit}:")
             lbl.set_hexpand(True)
             lbl.set_halign(Gtk.Align.START)
             ent = Gtk.Entry()
-            
-            curr_val = existing.get(key)
-            if curr_val is not None:
-                ent.set_text(str(curr_val))
-            elif key == "gas_dist_volume":
-                curr_val = self.quantity_defaults.list().get(
-                    ("gas_dist", "distribution"), Decimal("70.66")
-                )
-                ent.set_text(str(curr_val))
-                
+            ent.set_sensitive(field.editable)
+            if initial is not None:
+                ent.set_text(str(initial))
             r_box.append(lbl)
             r_box.append(ent)
             box.append(r_box)
-            entries[key] = ent
-            
-        add_row("Електрика Ніч (кВт):", "elec_night_reading")
-        add_row("Електрика День (кВт):", "elec_day_reading")
-        add_row("Газ Показник (м³):", "gas_reading")
-        add_row("Газ Розподіл Обсяг (м³):", "gas_dist_volume")
-        add_row("Вода Показник (м³):", "water_reading")
+            entries[(service_key, field_kind, field.key)] = ent
+
+        for utility in editor.utilities:
+            if utility.billing_mode is BillingMode.BILLED_ONLY:
+                continue
+            if period and not utility.exists_in_period:
+                continue
+            if not (utility.readings or utility.quantities):
+                continue
+            heading = Gtk.Label(label=utility.title)
+            heading.set_halign(Gtk.Align.START)
+            heading.add_css_class("heading")
+            box.append(heading)
+            for field in utility.readings:
+                add_row(utility.service_key, "reading", field, field.value)
+            for field in utility.quantities:
+                add_row(
+                    utility.service_key, "quantity", field,
+                    field.value if field.value is not None else field.default,
+                )
         
         # Left-aligned button container
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1020,21 +986,34 @@ class UtilityTrackerApp(Gtk.Application):
                 return
                 
             try:
-                e_day = parse_decimal(entries["elec_day_reading"].get_text()) if entries["elec_day_reading"].get_text() else None
-                e_night = parse_decimal(entries["elec_night_reading"].get_text()) if entries["elec_night_reading"].get_text() else None
-                g_read = parse_decimal(entries["gas_reading"].get_text()) if entries["gas_reading"].get_text() else None
-                g_dist = parse_decimal(entries["gas_dist_volume"].get_text()) if entries["gas_dist_volume"].get_text() else None
-                w_read = parse_decimal(entries["water_reading"].get_text()) if entries["water_reading"].get_text() else None
-                
-                self.utility_service.register_readings(p_text, e_day, e_night, g_read, w_read, g_dist)
+                projection = self.services.edit_period(p_text)
+                utilities = []
+                for utility in projection.utilities:
+                    if utility.billing_mode is BillingMode.BILLED_ONLY:
+                        continue
+                    if period and not utility.exists_in_period:
+                        continue
+                    readings = tuple(NamedValue(
+                        field.key, _entry_decimal(entries, utility.service_key, "reading", field.key)
+                    ) for field in utility.readings if field.editable)
+                    quantities = tuple(NamedValue(
+                        field.key, _entry_decimal(entries, utility.service_key, "quantity", field.key)
+                    ) for field in utility.quantities)
+                    utilities.append(UtilityPeriodInput(
+                        utility.service_key, readings, quantities
+                    ))
+                if period:
+                    self.services.amend_period_inputs(p_text, tuple(utilities))
+                else:
+                    self.services.save_period(p_text, tuple(utilities))
                 
                 self.refresh_dashboard()
                 self.refresh_history()
                 dialog.destroy()
             except IncompleteMeterReadingsError as error:
                 self.show_error_dialog("Неповні показники", str(error))
-            except ValueError:
-                self.show_error_dialog("Помилка", "Будь ласка, введіть числові значення показників!")
+            except (PeriodCalculationError, ValueError) as error:
+                self.show_error_dialog("Помилка", str(error))
                 
         btn_save.connect("clicked", do_save)
         btn_cancel.connect("clicked", lambda x: dialog.destroy())
@@ -1053,7 +1032,10 @@ class UtilityTrackerApp(Gtk.Application):
         box.set_margin_bottom(15)
         content.append(box)
         
-        lbl = Gtk.Label(label=f"Ви впевнені, що хочете видалити запис за період {period}?")
+        lbl = Gtk.Label(
+            label=(f"Видалити весь період {period}? Будуть видалені всі "
+                   "послуги цього періоду, включно з custom-послугами.")
+        )
         lbl.set_wrap(True)
         lbl.set_halign(Gtk.Align.START)
         box.append(lbl)
@@ -1074,7 +1056,11 @@ class UtilityTrackerApp(Gtk.Application):
         box.append(btn_box)
         
         def do_delete(btn):
-            db.delete_reading(period)
+            try:
+                self.services.delete_period(period)
+            except ValueError as error:
+                self.show_error_dialog("Помилка", str(error))
+                return
             self.refresh_dashboard()
             self.refresh_history()
             dialog.destroy()
@@ -1101,7 +1087,7 @@ class UtilityTrackerApp(Gtk.Application):
         
         entry = Gtk.Entry()
         # Prepopulate existing
-        details = self.period_reader.get_utility_details(period, service)
+        details = self.services.utility_details(period, service)
         if not details:
             return
         existing_val = details.billed
@@ -1127,8 +1113,8 @@ class UtilityTrackerApp(Gtk.Application):
         def do_save(btn):
             try:
                 val = parse_decimal_amount(entry.get_text())
-                self.period_workflow.record_billed(
-                    period, (BilledUpdate(service, val),)
+                self.services.update_charges(
+                    period, billed_updates=(BilledUpdate(service, val),)
                 )
                 self.refresh_dashboard()
                 dialog.destroy()
@@ -1141,12 +1127,13 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def on_pay_clicked(self, period, service):
-        details = self.period_reader.get_utility_details(period, service)
+        details = self.services.utility_details(period, service)
         if not details:
             return
 
-        calc_val = details.calculated or Decimal("0")
-        billed_val = details.billed
+        options = self.services.payment_options(period, service)
+        calc_val = options.calculated
+        billed_val = options.billed
         
         dialog = ModalWindow(title="Сплатити", transient_for=self.win, modal=True)
         dialog.set_default_size(400, -1)
@@ -1164,14 +1151,21 @@ class UtilityTrackerApp(Gtk.Application):
         box.append(lbl)
         
         # Radio buttons (simulated with standard check buttons as group)
-        rad_calc = Gtk.CheckButton(label=f"Розрахована програмою: {calc_val:.2f} грн")
-        rad_calc.set_active(True)
+        calc_label = (
+            f"Розрахована програмою: {calc_val:.2f} грн"
+            if calc_val is not None else "Розрахована програмою: -- грн"
+        )
+        rad_calc = Gtk.CheckButton(label=calc_label)
+        rad_calc.set_sensitive(calc_val is not None)
+        rad_calc.set_active(calc_val is not None)
         box.append(rad_calc)
         
         rad_billed = Gtk.CheckButton(label="Нарахована компанією: -- грн")
         rad_billed.set_group(rad_calc)
         if billed_val is not None:
             rad_billed.set_label(f"Нарахована компанією: {billed_val:.2f} грн")
+            if calc_val is None:
+                rad_billed.set_active(True)
         else:
             rad_billed.set_sensitive(False)
         box.append(rad_billed)
@@ -1206,30 +1200,21 @@ class UtilityTrackerApp(Gtk.Application):
         box.append(btn_box)
         
         def do_submit(btn):
-            choice = 'calculated'
+            choice = PaymentAmountChoice.CALCULATED
             custom_val = None
             
             if rad_billed.get_active():
-                choice = 'billed'
+                choice = PaymentAmountChoice.BILLED
             elif rad_custom.get_active():
-                choice = 'custom'
+                choice = PaymentAmountChoice.CUSTOM
                 try:
                     custom_val = parse_decimal_amount(custom_entry.get_text())
                 except ValueError:
                     self.show_error_dialog("Помилка", "Будь ласка, введіть числове значення суми!")
                     return
                     
-            if choice == 'billed':
-                paid_amount = billed_val if billed_val is not None else calc_val
-            elif choice == 'custom':
-                paid_amount = custom_val
-            else:
-                paid_amount = calc_val
             try:
-                self.period_workflow.record_payments(period, (PaymentUpdate(
-                    service, paid_amount, PaymentStatus.PAID,
-                    datetime.now().strftime("%Y-%m-%d"),
-                ),))
+                self.services.pay(period, service, choice, custom_val)
             except ValueError as error:
                 self.show_error_dialog("Помилка", str(error))
                 return
@@ -1242,20 +1227,20 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def on_skip_clicked(self, period, service):
-        self.period_workflow.record_payments(period, (PaymentUpdate(
-            service, Decimal("0"), PaymentStatus.PREPAID,
-        ),))
+        self.services.record_payment(
+            period, service, Decimal("0"), PaymentStatus.PREPAID,
+        )
         self.show_info_dialog("Успішно", "Позначено як Аванс / Пропущено. Ця послуга більше не вважатиметься боргом за цей місяць.")
         self.refresh_dashboard()
 
     def on_reset_payment_clicked(self, period, service):
-        self.period_workflow.record_payments(period, (PaymentUpdate(
-            service, Decimal("0"), PaymentStatus.UNPAID,
-        ),))
+        self.services.record_payment(
+            period, service, Decimal("0"), PaymentStatus.UNPAID,
+        )
         self.refresh_dashboard()
 
     def show_report_modal(self, period):
-        details = self.period_reader.get_period_details(period)
+        details = self.services.period_details(period)
         if not details:
             return
         
@@ -1422,7 +1407,7 @@ class UtilityTrackerApp(Gtk.Application):
         title.set_halign(Gtk.Align.START)
         self.accounts_box.append(title)
         
-        accounts = db.get_all_accounts()
+        accounts = self.services.accounts()
         
         grid = Gtk.Grid()
         grid.set_row_spacing(10)
@@ -1431,27 +1416,17 @@ class UtilityTrackerApp(Gtk.Application):
         
         self.account_entries = {}
         
-        account_labels = {
-            'electricity': 'Електрика (Особовий рахунок):',
-            'gas': 'Газ (Особовий рахунок):',
-            'water': 'Вода (Особовий рахунок):',
-            'garbage': 'Вивіз сміття (Особовий рахунок):'
-        }
-        
-        idx = 0
-        for key, label_text in account_labels.items():
-            lbl = Gtk.Label(label=label_text)
+        for idx, account in enumerate(accounts):
+            lbl = Gtk.Label(label=f"{account.title} (Особовий рахунок):")
             lbl.set_halign(Gtk.Align.START)
             grid.attach(lbl, 0, idx, 1, 1)
             
-            val = accounts.get(key, '')
             entry = Gtk.Entry()
-            entry.set_text(str(val))
+            entry.set_text(account.account_number)
             entry.set_hexpand(True) # Automatically expand to the full width
             grid.attach(entry, 1, idx, 1, 1)
             
-            self.account_entries[key] = entry
-            idx += 1
+            self.account_entries[account.key] = entry
             
         btn_save = Gtk.Button(label="Зберегти рахунки")
         btn_save.add_css_class("btn-primary")
@@ -1459,9 +1434,9 @@ class UtilityTrackerApp(Gtk.Application):
         self.accounts_box.append(btn_save)
 
     def on_save_accounts_clicked(self, btn):
-        for key, entry in self.account_entries.items():
-            val = entry.get_text().strip()
-            db.update_account(key, val)
+        self.services.save_accounts({
+            key: entry.get_text() for key, entry in self.account_entries.items()
+        })
             
         self.show_info_dialog("Успішно", "Особові рахунки збережено!")
         self.refresh_accounts()
@@ -1486,7 +1461,7 @@ class UtilityTrackerApp(Gtk.Application):
             button.remove_css_class("sidebar-button-active")
         self._clear_container(self.details_box)
 
-        details = self.period_reader.get_period_details(period)
+        details = self.services.period_details(period)
         if details is None:
             self.show_error_dialog(
                 "Помилка", f"Не знайдено даних для періоду {period}!"
@@ -1716,7 +1691,7 @@ class UtilityTrackerApp(Gtk.Application):
 
             notebook.append_page(tab, Gtk.Label(label=utility.title))
     def on_export_clicked(self, btn):
-        available_periods = self.period_reader.list_periods()
+        available_periods = self.services.list_periods()
         if not available_periods:
             self.show_error_dialog("Помилка", "Немає записів для експорту!")
             return
@@ -1839,11 +1814,10 @@ class UtilityTrackerApp(Gtk.Application):
 
     def export_to_excel(self, start_period, end_period, filepath):
         try:
-            periods = self.period_reader.list_period_details(start_period, end_period)
-            if not periods:
+            workbook = self.services.export_workbook(start_period, end_period)
+            if workbook is None:
                 self.show_error_dialog("Помилка", "Не знайдено даних у вибраному діапазоні!")
                 return
-            workbook = build_periods_workbook(periods, start_period, end_period)
             workbook.save(filepath)
             self.show_info_dialog(
                 "Успішно", f"Звіт успішно експортовано в файл:\n{filepath}"
@@ -1852,660 +1826,6 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_error_dialog(
                 "Помилка експорту", f"Не вдалося виконати експорт:\n{error}"
             )
-
-    def _export_to_excel_legacy(self, start_period, end_period, filepath):
-        try:
-            wb = openpyxl.Workbook()
-            
-            readings = db.get_readings_in_range(start_period, end_period)
-            if not readings:
-                self.show_error_dialog("Помилка", "Не знайдено даних у вибраному діапазоні!")
-                return
-                
-            # Styling config
-            font_title = Font(name='Segoe UI', size=14, bold=True, color='1F4E79')
-            font_header = Font(name='Segoe UI', size=11, bold=True, color='FFFFFF')
-            font_body = Font(name='Segoe UI', size=10)
-            font_bold = Font(name='Segoe UI', size=10, bold=True)
-            
-            fill_header = PatternFill(start_color='1F4E79', end_color='1F4E79', fill_type='solid')
-            fill_stripe = PatternFill(start_color='F2F5F8', end_color='F2F5F8', fill_type='solid')
-            fill_total = PatternFill(start_color='D9E1F2', end_color='D9E1F2', fill_type='solid')
-            
-            thin_border = Border(
-                left=Side(style='thin', color='D9D9D9'),
-                right=Side(style='thin', color='D9D9D9'),
-                top=Side(style='thin', color='D9D9D9'),
-                bottom=Side(style='thin', color='D9D9D9')
-            )
-            
-            double_bottom = Border(
-                bottom=Side(style='double', color='000000'),
-                top=Side(style='thin', color='D9D9D9')
-            )
-            
-            align_left = Alignment(horizontal='left', vertical='center')
-            align_right = Alignment(horizontal='right', vertical='center')
-            align_center = Alignment(horizontal='center', vertical='center')
-
-            def get_status_text(status):
-                return STATUS_LABELS.get(status, STATUS_LABELS[0])
-
-            # ----------------------------------------------------
-            # SHEET 1: Зведена (Summary Sheet)
-            # ----------------------------------------------------
-            ws_sum = wb.active
-            ws_sum.title = "Зведена"
-            
-            ws_sum.append(["Зведена таблиця розрахунків комунальних послуг"])
-            ws_sum.cell(row=1, column=1).font = font_title
-            ws_sum.row_dimensions[1].height = 30
-            
-            ws_sum.append([f"Діапазон періодів: {start_period} — {end_period}"])
-            ws_sum.append([]) # Empty spacer
-            
-            headers = [
-                "Період", "Електрика Розраховано", "Електрика Сплачено", 
-                "Газ Споживання Розраховано", "Газ Споживання Сплачено",
-                "Газ Розподіл Розраховано", "Газ Розподіл Сплачено",
-                "Водоканал Розраховано", "Водоканал Сплачено",
-                "Вивіз сміття Розраховано", "Вивіз сміття Сплачено",
-                "РАЗОМ Розраховано", "РАЗОМ Сплачено"
-            ]
-            ws_sum.append(headers)
-            ws_sum.row_dimensions[4].height = 24
-            
-            for col_idx, h in enumerate(headers, start=1):
-                cell = ws_sum.cell(row=4, column=col_idx)
-                cell.font = font_header
-                cell.fill = fill_header
-                cell.alignment = align_center
-                cell.border = thin_border
-                
-            for row_idx, r in enumerate(readings, start=5):
-                period = r['period']
-                
-                e_calc = r.get('elec_calculated', 0.0) or 0.0
-                e_paid = r.get('elec_paid', 0.0) or 0.0 if r.get('elec_paid_status', 0) == 1 else 0.0
-                
-                g_calc = r.get('gas_calculated', 0.0) or 0.0
-                g_paid = r.get('gas_paid', 0.0) or 0.0 if r.get('gas_paid_status', 0) == 1 else 0.0
-                
-                gd_calc = r.get('gas_dist_calculated', 0.0) or 0.0
-                gd_paid = r.get('gas_dist_paid', 0.0) or 0.0 if r.get('gas_dist_paid_status', 0) == 1 else 0.0
-                
-                w_calc = r.get('water_calculated', 0.0) or 0.0
-                w_paid = r.get('water_paid', 0.0) or 0.0 if r.get('water_paid_status', 0) == 1 else 0.0
-                
-                gb_calc = r.get('garbage_calculated', 0.0) or 0.0
-                gb_paid = r.get('garbage_paid', 0.0) or 0.0 if r.get('garbage_paid_status', 0) == 1 else 0.0
-                
-                tot_calc = e_calc + g_calc + gd_calc + w_calc + gb_calc
-                tot_paid = e_paid + g_paid + gd_paid + w_paid + gb_paid
-                
-                row_data = [
-                    period, e_calc, e_paid, g_calc, g_paid, gd_calc, gd_paid,
-                    w_calc, w_paid, gb_calc, gb_paid, tot_calc, tot_paid
-                ]
-                ws_sum.append(row_data)
-                ws_sum.row_dimensions[row_idx].height = 20
-                
-                is_stripe = (row_idx % 2 == 0)
-                for col_idx, val in enumerate(row_data, start=1):
-                    cell = ws_sum.cell(row=row_idx, column=col_idx)
-                    cell.font = font_body
-                    cell.border = thin_border
-                    if is_stripe:
-                        cell.fill = fill_stripe
-                    if col_idx == 1:
-                        cell.alignment = align_center
-                    else:
-                        cell.alignment = align_right
-                        cell.number_format = '#,##0.00" грн"'
-                        
-            tot_row_idx = len(readings) + 5
-            tot_cells = [
-                "РАЗОМ",
-                f"=SUM(B5:B{tot_row_idx-1})", f"=SUM(C5:C{tot_row_idx-1})",
-                f"=SUM(D5:D{tot_row_idx-1})", f"=SUM(E5:E{tot_row_idx-1})",
-                f"=SUM(F5:F{tot_row_idx-1})", f"=SUM(G5:G{tot_row_idx-1})",
-                f"=SUM(H5:H{tot_row_idx-1})", f"=SUM(I5:I{tot_row_idx-1})",
-                f"=SUM(J5:J{tot_row_idx-1})", f"=SUM(K5:K{tot_row_idx-1})",
-                f"=SUM(L5:L{tot_row_idx-1})", f"=SUM(M5:M{tot_row_idx-1})"
-            ]
-            ws_sum.append(tot_cells)
-            ws_sum.row_dimensions[tot_row_idx].height = 22
-            
-            for col_idx, val in enumerate(tot_cells, start=1):
-                cell = ws_sum.cell(row=tot_row_idx, column=col_idx)
-                cell.font = font_bold
-                cell.fill = fill_total
-                cell.border = double_bottom
-                if col_idx == 1:
-                    cell.alignment = align_center
-                else:
-                    cell.alignment = align_right
-                    cell.number_format = '#,##0.00" грн"'
-
-            for col in ws_sum.columns:
-                max_len = max(len(str(cell.value or '')) for cell in col)
-                col_letter = openpyxl.utils.get_column_letter(col[0].column)
-                ws_sum.column_dimensions[col_letter].width = max(max_len + 4, 12)
-
-            # ----------------------------------------------------
-            # SHEET 2: Електрика (Electricity Sheet)
-            # ----------------------------------------------------
-            ws_elec = wb.create_sheet("Електрика")
-            ws_elec.append(["Детальний звіт за електроенергію"])
-            ws_elec.cell(row=1, column=1).font = font_title
-            ws_elec.row_dimensions[1].height = 30
-            ws_elec.append([])
-            
-            e_headers = [
-                "Період", "Поточний Ніч", "Поточний День", "Попередній Ніч", "Попередній День",
-                "Спожито Ніч (кВт)", "Спожито День (кВт)", "Тариф Ніч", "Тариф День",
-                "Розраховано", "Нараховано", "Сплачено", "Статус", "Дата оплати"
-            ]
-            ws_elec.append(e_headers)
-            ws_elec.row_dimensions[3].height = 24
-            
-            for col_idx, h in enumerate(e_headers, start=1):
-                cell = ws_elec.cell(row=3, column=col_idx)
-                cell.font = font_header
-                cell.fill = fill_header
-                cell.alignment = align_center
-                cell.border = thin_border
-                
-            for row_idx, r in enumerate(readings, start=4):
-                period = r['period']
-                prev_r = db.get_previous_reading(period) or {}
-                
-                curr_d = r.get('elec_day_reading')
-                prev_d = prev_r.get('elec_day_reading', curr_d)
-                curr_n = r.get('elec_night_reading')
-                prev_n = prev_r.get('elec_night_reading', curr_n)
-                
-                diff_d = (curr_d - prev_d) if (curr_d is not None and prev_d is not None) else 0.0
-                diff_n = (curr_n - prev_n) if (curr_n is not None and prev_n is not None) else 0.0
-                
-                row_data = [
-                    period, curr_n, curr_d, prev_n, prev_d, diff_n, diff_d,
-                    r.get('elec_night_tariff', 0.0), r.get('elec_day_tariff', 0.0),
-                    r.get('elec_calculated', 0.0), r.get('elec_billed'),
-                    r.get('elec_paid', 0.0) if r.get('elec_paid_status', 0) == 1 else 0.0,
-                    get_status_text(r.get('elec_paid_status', 0)),
-                    r.get('elec_paid_date', '')
-                ]
-                ws_elec.append(row_data)
-                ws_elec.row_dimensions[row_idx].height = 20
-                
-                is_stripe = (row_idx % 2 == 0)
-                for col_idx, val in enumerate(row_data, start=1):
-                    cell = ws_elec.cell(row=row_idx, column=col_idx)
-                    cell.font = font_body
-                    cell.border = thin_border
-                    if is_stripe:
-                        cell.fill = fill_stripe
-                    if col_idx in [1, 13, 14]:
-                        cell.alignment = align_center
-                    elif col_idx in [2, 3, 4, 5, 6, 7]:
-                        cell.alignment = align_right
-                        cell.number_format = '#,##0'
-                    else:
-                        cell.alignment = align_right
-                        cell.number_format = '#,##0.00'
-                        
-            for col in ws_elec.columns:
-                max_len = max(len(str(cell.value or '')) for cell in col)
-                col_letter = openpyxl.utils.get_column_letter(col[0].column)
-                ws_elec.column_dimensions[col_letter].width = max(max_len + 4, 12)
-
-            # ----------------------------------------------------
-            # SHEET 3: Газ (Gas Sheet)
-            # ----------------------------------------------------
-            ws_gas = wb.create_sheet("Газ")
-            ws_gas.append(["Детальний звіт за Газ (Споживання та Розподіл)"])
-            ws_gas.cell(row=1, column=1).font = font_title
-            ws_gas.row_dimensions[1].height = 30
-            ws_gas.append([])
-            
-            g_headers = [
-                "Період", "Поточний Газ", "Попередній Газ", "Спожито (м³)", "Тариф Газ", "Споживання Розраховано",
-                "Споживання Нараховано", "Споживання Сплачено", "Споживання Статус",
-                "Обсяг Розподілу", "Тариф Розподілу", "Розподіл Розраховано", "Розподіл Нараховано",
-                "Розподіл Сплачено", "Розподіл Статус"
-            ]
-            ws_gas.append(g_headers)
-            ws_gas.row_dimensions[3].height = 24
-            
-            for col_idx, h in enumerate(g_headers, start=1):
-                cell = ws_gas.cell(row=3, column=col_idx)
-                cell.font = font_header
-                cell.fill = fill_header
-                cell.alignment = align_center
-                cell.border = thin_border
-                
-            for row_idx, r in enumerate(readings, start=4):
-                period = r['period']
-                prev_r = db.get_previous_reading(period) or {}
-                
-                curr_g = r.get('gas_reading')
-                prev_g = prev_r.get('gas_reading', curr_g)
-                diff_g = (curr_g - prev_g) if (curr_g is not None and prev_g is not None) else 0.0
-                
-                row_data = [
-                    period, curr_g, prev_g, diff_g, r.get('gas_tariff', 0.0),
-                    r.get('gas_calculated', 0.0), r.get('gas_billed'),
-                    r.get('gas_paid', 0.0) if r.get('gas_paid_status', 0) == 1 else 0.0,
-                    get_status_text(r.get('gas_paid_status', 0)),
-                    r.get('gas_dist_volume', 0.0), r.get('gas_dist_tariff', 0.0),
-                    r.get('gas_dist_calculated', 0.0), r.get('gas_dist_billed'),
-                    r.get('gas_dist_paid', 0.0) if r.get('gas_dist_paid_status', 0) == 1 else 0.0,
-                    get_status_text(r.get('gas_dist_paid_status', 0))
-                ]
-                ws_gas.append(row_data)
-                ws_gas.row_dimensions[row_idx].height = 20
-                
-                is_stripe = (row_idx % 2 == 0)
-                for col_idx, val in enumerate(row_data, start=1):
-                    cell = ws_gas.cell(row=row_idx, column=col_idx)
-                    cell.font = font_body
-                    cell.border = thin_border
-                    if is_stripe:
-                        cell.fill = fill_stripe
-                    if col_idx in [1, 9, 15]:
-                        cell.alignment = align_center
-                    elif col_idx in [2, 3, 4]:
-                        cell.alignment = align_right
-                        cell.number_format = '#,##0.00'
-                    elif col_idx in [5, 11]:
-                        cell.alignment = align_right
-                        cell.number_format = '#,##0.0000'
-                    else:
-                        cell.alignment = align_right
-                        cell.number_format = '#,##0.00'
-                        
-            for col in ws_gas.columns:
-                max_len = max(len(str(cell.value or '')) for cell in col)
-                col_letter = openpyxl.utils.get_column_letter(col[0].column)
-                ws_gas.column_dimensions[col_letter].width = max(max_len + 4, 12)
-
-            # ----------------------------------------------------
-            # SHEET 4: Вода (Water Sheet)
-            # ----------------------------------------------------
-            ws_water = wb.create_sheet("Вода")
-            ws_water.append(["Детальний звіт за Водопостачання та Водовідведення"])
-            ws_water.cell(row=1, column=1).font = font_title
-            ws_water.row_dimensions[1].height = 30
-            ws_water.append([])
-            
-            w_headers = [
-                "Період", "Поточний Вода", "Попередній Вода", "Спожито (м³)", "Тариф Постач", "Тариф Водовідв",
-                "Абонплата", "Розраховано", "Нараховано", "Сплачено", "Статус"
-            ]
-            ws_water.append(w_headers)
-            ws_water.row_dimensions[3].height = 24
-            
-            for col_idx, h in enumerate(w_headers, start=1):
-                cell = ws_water.cell(row=3, column=col_idx)
-                cell.font = font_header
-                cell.fill = fill_header
-                cell.alignment = align_center
-                cell.border = thin_border
-                
-            for row_idx, r in enumerate(readings, start=4):
-                period = r['period']
-                prev_r = db.get_previous_reading(period) or {}
-                
-                curr_w = r.get('water_reading')
-                prev_w = prev_r.get('water_reading', curr_w)
-                diff_w = (curr_w - prev_w) if (curr_w is not None and prev_w is not None) else 0.0
-                
-                row_data = [
-                    period, curr_w, prev_w, diff_w, r.get('water_supply_tariff', 0.0),
-                    r.get('water_drainage_tariff', 0.0), r.get('water_sub_tariff', 0.0),
-                    r.get('water_calculated', 0.0), r.get('water_billed'),
-                    r.get('water_paid', 0.0) if r.get('water_paid_status', 0) == 1 else 0.0,
-                    get_status_text(r.get('water_paid_status', 0))
-                ]
-                ws_water.append(row_data)
-                ws_water.row_dimensions[row_idx].height = 20
-                
-                is_stripe = (row_idx % 2 == 0)
-                for col_idx, val in enumerate(row_data, start=1):
-                    cell = ws_water.cell(row=row_idx, column=col_idx)
-                    cell.font = font_body
-                    cell.border = thin_border
-                    if is_stripe:
-                        cell.fill = fill_stripe
-                    if col_idx in [1, 11]:
-                        cell.alignment = align_center
-                    elif col_idx in [2, 3, 4]:
-                        cell.alignment = align_right
-                        cell.number_format = '#,##0.00'
-                    else:
-                        cell.alignment = align_right
-                        cell.number_format = '#,##0.00'
-                        
-            for col in ws_water.columns:
-                max_len = max(len(str(cell.value or '')) for cell in col)
-                col_letter = openpyxl.utils.get_column_letter(col[0].column)
-                ws_water.column_dimensions[col_letter].width = max(max_len + 4, 12)
-
-            # ----------------------------------------------------
-            # SHEET 5: Сміття (Garbage Sheet)
-            # ----------------------------------------------------
-            ws_garbage = wb.create_sheet("Сміття")
-            ws_garbage.append(["Детальний звіт за вивіз сміття"])
-            ws_garbage.cell(row=1, column=1).font = font_title
-            ws_garbage.row_dimensions[1].height = 30
-            ws_garbage.append([])
-            
-            m_headers = [
-                "Період", "Діючий Тариф за місяць", "Розраховано", "Нараховано", "Сплачено", "Статус"
-            ]
-            ws_garbage.append(m_headers)
-            ws_garbage.row_dimensions[3].height = 24
-            
-            for col_idx, h in enumerate(m_headers, start=1):
-                cell = ws_garbage.cell(row=3, column=col_idx)
-                cell.font = font_header
-                cell.fill = fill_header
-                cell.alignment = align_center
-                cell.border = thin_border
-                
-            for row_idx, r in enumerate(readings, start=4):
-                period = r['period']
-                
-                row_data = [
-                    period, r.get('garbage_tariff', 0.0), r.get('garbage_calculated', 0.0),
-                    r.get('garbage_billed'),
-                    r.get('garbage_paid', 0.0) if r.get('garbage_paid_status', 0) == 1 else 0.0,
-                    get_status_text(r.get('garbage_paid_status', 0))
-                ]
-                ws_garbage.append(row_data)
-                ws_garbage.row_dimensions[row_idx].height = 20
-                
-                is_stripe = (row_idx % 2 == 0)
-                for col_idx, val in enumerate(row_data, start=1):
-                    cell = ws_garbage.cell(row=row_idx, column=col_idx)
-                    cell.font = font_body
-                    cell.border = thin_border
-                    if is_stripe:
-                        cell.fill = fill_stripe
-                    if col_idx in [1, 6]:
-                        cell.alignment = align_center
-                    else:
-                        cell.alignment = align_right
-                        cell.number_format = '#,##0.00'
-                        
-            for col in ws_garbage.columns:
-                max_len = max(len(str(cell.value or '')) for cell in col)
-                col_letter = openpyxl.utils.get_column_letter(col[0].column)
-                ws_garbage.column_dimensions[col_letter].width = max(max_len + 4, 12)
-
-            wb.save(filepath)
-            self.show_info_dialog("Успішно", f"Звіт успішно експортовано в файл:\n{filepath}")
-        except Exception as e:
-            self.show_error_dialog("Помилка експорту", f"Не вдалося виконати експорт:\n{str(e)}")
-
-    def build_edit_history_view(self):
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        
-        self.edit_hist_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        self.edit_hist_box.add_css_class("dashboard-container")
-        scroll.set_child(self.edit_hist_box)
-        
-        self.stack.add_named(scroll, "edit_history")
-
-    def show_edit_history_view(self, period):
-        # Switch tab directly and deactivate sidebar buttons
-        self.active_tab = "edit_history"
-        self.stack.set_visible_child_name("edit_history")
-        
-        self.btn_dash.remove_css_class("sidebar-button-active")
-        self.btn_hist.remove_css_class("sidebar-button-active")
-        self.btn_tariffs.remove_css_class("sidebar-button-active")
-        self.btn_accs.remove_css_class("sidebar-button-active")
-        
-        # Clear previous elements from container
-        self._clear_container(self.edit_hist_box)
-            
-        record = db.get_reading(period)
-        if not record:
-            self.show_error_dialog("Помилка", f"Не знайдено даних для періоду {period}!")
-            self.switch_tab("history")
-            return
-        normalized_details = self.period_reader.get_period_details(period)
-        normalized_by_key = {
-            utility.service_key: utility
-            for utility in normalized_details.utilities
-        } if normalized_details else {}
-            
-        # Format month name nicely using shared helper
-        period_name = self._format_period_name(period)
-            
-        # Header navigation row
-        header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=15)
-        header_box.add_css_class("details-header-box")
-        
-        btn_back = Gtk.Button(label="← Скасувати")
-        btn_back.add_css_class("btn-secondary")
-        btn_back.connect("clicked", lambda x: self.switch_tab("history"))
-        header_box.append(btn_back)
-        
-        lbl_title = Gtk.Label(label=f"Редагування періоду: {period_name}")
-        lbl_title.add_css_class("dashboard-section-title")
-        lbl_title.set_hexpand(True)
-        lbl_title.set_halign(Gtk.Align.START)
-        header_box.append(lbl_title)
-        
-        self.edit_hist_box.append(header_box)
-        
-        # Red Warning Banner
-        banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        banner.add_css_class("reminder-banner")
-        
-        lbl_w_title = Gtk.Label(label=f"⚠️ Увага! Ви редагуєте архівний запис за період {period_name}.")
-        lbl_w_title.set_halign(Gtk.Align.START)
-        lbl_w_title.add_css_class("banner-title")
-        banner.append(lbl_w_title)
-        
-        lbl_w_desc = Gtk.Label(label="Будь ласка, будьте обережні. Зміни змінять зафіксовані історичні розрахунки. Рекомендуємо зробити резервну копію за допомогою кнопки Експорт перед початком редагування.")
-        lbl_w_desc.set_halign(Gtk.Align.START)
-        lbl_w_desc.set_wrap(True)
-        banner.append(lbl_w_desc)
-        lbl_tariff_note = Gtk.Label(
-            label=(
-                "Тарифи та фінансові поля тут доступні лише для перегляду. "
-                "Тарифи змінюються на сторінці «Тарифи», оплати — у платіжці."
-            )
-        )
-        lbl_tariff_note.set_halign(Gtk.Align.START)
-        lbl_tariff_note.set_wrap(True)
-        banner.append(lbl_tariff_note)
-        self.edit_hist_box.append(banner)
-        
-        # Grid of Cards
-        grid = Gtk.Grid()
-        grid.set_row_spacing(10)
-        grid.set_column_spacing(10)
-        grid.set_row_homogeneous(True)
-        grid.set_column_homogeneous(True)
-        self.edit_hist_box.append(grid)
-        
-        def create_card(title):
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            card.add_css_class("card")
-            
-            lbl = Gtk.Label(label=title)
-            lbl.add_css_class("card-title")
-            lbl.set_halign(Gtk.Align.START)
-            card.append(lbl)
-            
-            card_grid = Gtk.Grid()
-            card_grid.set_row_spacing(6)
-            card_grid.set_column_spacing(10)
-            card_grid.set_column_homogeneous(True)
-            card.append(card_grid)
-            return card, card_grid
-            
-        def add_field(card_grid, row_idx, label_text, val, editable=True):
-            lbl = Gtk.Label(label=label_text)
-            lbl.set_halign(Gtk.Align.START)
-            lbl.add_css_class("value-label")
-            card_grid.attach(lbl, 0, row_idx, 1, 1)
-            
-            entry = Gtk.Entry()
-            entry.set_text(str(val) if val is not None else "")
-            entry.set_hexpand(True)
-            entry.set_sensitive(editable)
-            card_grid.attach(entry, 1, row_idx, 1, 1)
-            return entry
-
-        def add_status_combo(card_grid, row_idx, val):
-            lbl = Gtk.Label(label="Статус платежу:")
-            lbl.set_halign(Gtk.Align.START)
-            lbl.add_css_class("value-label")
-            card_grid.attach(lbl, 0, row_idx, 1, 1)
-            
-            combo = create_string_dropdown(["Не сплачено", "Сплачено", "Аванс / Пропуск"], val)
-            combo.set_hexpand(True)
-            combo.set_sensitive(False)
-            card_grid.attach(combo, 1, row_idx, 1, 1)
-            return combo
-
-        e_charge = normalized_by_key.get("electricity")
-        g_charge = normalized_by_key.get("gas")
-        gd_charge = normalized_by_key.get("gas_dist")
-        w_charge = normalized_by_key.get("water")
-        m_charge = normalized_by_key.get("garbage")
-
-        # 1. Electricity Card
-        card_e, grid_e = create_card("Електрика")
-        ent_e_night = add_field(grid_e, 0, "Ніч Показник (кВт):", record.get('elec_night_reading'))
-        ent_e_day = add_field(grid_e, 1, "День Показник (кВт):", record.get('elec_day_reading'))
-        ent_e_night_t = add_field(grid_e, 2, "Ніч Тариф (грн):", record.get('elec_night_tariff'), False)
-        ent_e_day_t = add_field(grid_e, 3, "День Тариф (грн):", record.get('elec_day_tariff'), False)
-        ent_e_billed = add_field(grid_e, 4, "Нараховано (грн):", e_charge.billed if e_charge else None, False)
-        ent_e_paid = add_field(grid_e, 5, "Сплачено (грн):", e_charge.paid if e_charge else 0, False)
-        combo_e_status = add_status_combo(grid_e, 6, int(e_charge.payment_status) if e_charge else 0)
-        grid.attach(card_e, 0, 0, 1, 1)
-        
-        # 2. Gas Consumption Card
-        card_g, grid_g = create_card("Газ (Споживання)")
-        ent_g = add_field(grid_g, 0, "Показник лічильника (м³):", record.get('gas_reading'))
-        ent_g_t = add_field(grid_g, 1, "Тариф (грн):", record.get('gas_tariff'), False)
-        ent_g_billed = add_field(grid_g, 2, "Нараховано (грн):", g_charge.billed if g_charge else None, False)
-        ent_g_paid = add_field(grid_g, 3, "Сплачено (грн):", g_charge.paid if g_charge else 0, False)
-        combo_g_status = add_status_combo(grid_g, 4, int(g_charge.payment_status) if g_charge else 0)
-        grid.attach(card_g, 1, 0, 1, 1)
-        
-        # 3. Gas Distribution Card
-        card_gd, grid_gd = create_card("Газ (Розподіл)")
-        ent_gd_v = add_field(grid_gd, 0, "Обсяг розподілу (м³):", record.get('gas_dist_volume'))
-        ent_gd_t = add_field(grid_gd, 1, "Тариф розподілу (грн):", record.get('gas_dist_tariff'), False)
-        ent_gd_billed = add_field(grid_gd, 2, "Нараховано (грн):", gd_charge.billed if gd_charge else None, False)
-        ent_gd_paid = add_field(grid_gd, 3, "Сплачено (грн):", gd_charge.paid if gd_charge else 0, False)
-        combo_gd_status = add_status_combo(grid_gd, 4, int(gd_charge.payment_status) if gd_charge else 0)
-        grid.attach(card_gd, 0, 1, 1, 1)
-        
-        # 4. Water Card
-        card_w, grid_w = create_card("Водоканал")
-        ent_w = add_field(grid_w, 0, "Показник лічильника (м³):", record.get('water_reading'))
-        ent_w_t_s = add_field(grid_w, 1, "Тариф постачання (грн):", record.get('water_supply_tariff'), False)
-        ent_w_t_d = add_field(grid_w, 2, "Тариф водовідведення (грн):", record.get('water_drainage_tariff'), False)
-        ent_w_t_sub = add_field(grid_w, 3, "Абонентська плата (грн):", record.get('water_sub_tariff'), False)
-        ent_w_billed = add_field(grid_w, 4, "Нараховано (грн):", w_charge.billed if w_charge else None, False)
-        ent_w_paid = add_field(grid_w, 5, "Сплачено (грн):", w_charge.paid if w_charge else 0, False)
-        combo_w_status = add_status_combo(grid_w, 6, int(w_charge.payment_status) if w_charge else 0)
-        grid.attach(card_w, 1, 1, 1, 1)
-        
-        # 5. Garbage Card
-        card_m, grid_m = create_card("Вивіз сміття")
-        ent_m_t = add_field(grid_m, 0, "Фіксований тариф (грн):", record.get('garbage_tariff'), False)
-        ent_m_billed = add_field(grid_m, 1, "Нараховано (грн):", m_charge.billed if m_charge else None, False)
-        ent_m_paid = add_field(grid_m, 2, "Сплачено (грн):", m_charge.paid if m_charge else 0, False)
-        combo_m_status = add_status_combo(grid_m, 3, int(m_charge.payment_status) if m_charge else 0)
-        grid.attach(card_m, 0, 2, 1, 1)
-        
-        # Bottom Save Box
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_margin_top(15)
-        
-        btn_save = Gtk.Button(label="Зберегти зміни")
-        btn_save.add_css_class("btn-primary")
-        btn_box.append(btn_save)
-        
-        btn_cancel = Gtk.Button(label="Скасувати")
-        btn_cancel.add_css_class("btn-secondary")
-        btn_box.append(btn_cancel)
-        
-        self.edit_hist_box.append(btn_box)
-        
-        def get_val(entry, name):
-            txt = entry.get_text().strip()
-            if not txt:
-                return None
-            try:
-                return parse_decimal(txt)
-            except ValueError:
-                raise ValueError(f"Поле '{name}' повинно бути числовим значенням!")
-                
-        def do_save(btn):
-            try:
-                e_day = get_val(ent_e_day, "Електрика День Показник")
-                e_night = get_val(ent_e_night, "Електрика Ніч Показник")
-                gas_val = get_val(ent_g, "Газ Показник")
-                gd_vol = get_val(ent_gd_v, "Газ Розподіл Обсяг")
-                water_val = get_val(ent_w, "Вода Показник")
-                validate_complete_meter_readings(
-                    {"night": "Ніч", "day": "День"},
-                    (
-                        NamedValue("night", e_night),
-                        NamedValue("day", e_day),
-                    ),
-                )
-                reading_data = db.get_reading(period)
-                if not reading_data:
-                    raise ValueError(f"Період {period} більше не існує")
-                reading_data.update({
-                    'elec_day_reading': e_day,
-                    'elec_night_reading': e_night,
-                    'gas_reading': gas_val,
-                    'gas_dist_volume': gd_vol,
-                    'water_reading': water_val,
-                })
-                
-                # Perform recalculations
-                previous = db.get_previous_reading(period)
-                reading_data = UtilityCalculator.calculate_all(reading_data, previous)
-
-                archive_update_fields = (
-                    "period",
-                    "elec_day_reading", "elec_night_reading", "elec_calculated",
-                    "gas_reading", "gas_calculated",
-                    "gas_dist_volume", "gas_dist_calculated",
-                    "water_reading", "water_calculated",
-                    "garbage_calculated",
-                )
-                readings_update = {
-                    field: reading_data.get(field) for field in archive_update_fields
-                }
-
-                # Save and refresh
-                db.save_reading(readings_update, snapshot_lines=True)
-                self.refresh_dashboard()
-                self.refresh_history()
-                
-                self.show_info_dialog("Успішно", f"Зміни для періоду {period} збережено та перераховано!")
-                self.switch_tab("history")
-            except (ValueError, ArithmeticError, TypeError) as e:
-                self.show_error_dialog("Помилка вводу", str(e))
-                
-        btn_save.connect("clicked", do_save)
-        btn_cancel.connect("clicked", lambda x: self.switch_tab("history"))
 
 if __name__ == "__main__":
     GLib.set_prgname(APP_ID)

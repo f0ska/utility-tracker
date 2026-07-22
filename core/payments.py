@@ -1,0 +1,35 @@
+from dataclasses import dataclass
+from decimal import Decimal
+from enum import Enum
+
+from core.period_workflow import PeriodCalculationError
+
+
+class PaymentAmountChoice(Enum):
+    CALCULATED = "calculated"
+    BILLED = "billed"
+    CUSTOM = "custom"
+
+
+@dataclass(frozen=True)
+class PaymentOptions:
+    calculated: Decimal | None
+    billed: Decimal | None
+
+
+def choose_payment_amount(options, choice, custom_amount=None):
+    if choice is PaymentAmountChoice.CALCULATED:
+        amount = options.calculated
+    elif choice is PaymentAmountChoice.BILLED:
+        amount = options.billed
+    elif choice is PaymentAmountChoice.CUSTOM:
+        amount = custom_amount
+    else:
+        raise PeriodCalculationError("Unknown payment amount choice")
+    if amount is None:
+        raise PeriodCalculationError(
+            f"Payment amount is unavailable for choice: {choice.value}"
+        )
+    if not amount.is_finite() or amount < 0:
+        raise PeriodCalculationError("Payment amount must be finite and non-negative")
+    return amount

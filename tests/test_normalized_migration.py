@@ -1,10 +1,11 @@
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
 import db
-from db_migrations import migrate_normalized_schema
+from db_migrations import default_entry_period, migrate_normalized_schema
 
 
 class NormalizedMigrationTests(unittest.TestCase):
@@ -97,6 +98,53 @@ class NormalizedMigrationTests(unittest.TestCase):
         with db.get_connection() as conn:
             self.assertEqual(8, conn.execute("SELECT COUNT(*) FROM tariff_rates").fetchone()[0])
 
+    def test_version_six_current_month_seed_is_repaired_for_default_entry(self):
+        db.init_db()
+        with db.get_connection() as conn:
+            current_period = datetime.now().strftime("%Y-%m")
+            conn.execute("UPDATE tariff_rates SET effective_from = ?", (current_period,))
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 7")
+            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            repaired = conn.execute(
+                "SELECT COUNT(*) FROM tariff_rates WHERE effective_from = ?",
+                (default_entry_period(),),
+            ).fetchone()[0]
+            self.assertEqual(8, repaired)
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 8"
+            ).fetchone())
+
+    def test_version_seven_upgrade_preserves_normalized_authoritative_value(self):
+        self._prepare_legacy_history()
+        with db.get_connection() as conn:
+            channel_id = conn.execute("""
+                SELECT id FROM meter_channels
+                WHERE service_key = 'electricity' AND key = 'day'
+            """).fetchone()[0]
+            conn.execute("""
+                UPDATE meter_readings SET value = '999'
+                WHERE period = '2026-06' AND channel_id = ?
+            """, (channel_id,))
+            conn.execute("DELETE FROM schema_migrations WHERE version = 8")
+            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            value = conn.execute("""
+                SELECT mr.value FROM meter_readings mr
+                JOIN meter_channels mc ON mc.id = mr.channel_id
+                WHERE mr.period = '2026-06'
+                  AND mc.service_key = 'electricity' AND mc.key = 'day'
+            """).fetchone()[0]
+        self.assertEqual("999", value)
+
     def test_tariff_history_preserves_value_gaps(self):
         common = {
             "elec_night_tariff": 2.16,
@@ -132,6 +180,7 @@ class NormalizedMigrationTests(unittest.TestCase):
         with db.get_connection() as conn:
             conn.execute("DROP TABLE charge_quantities")
             conn.execute("DELETE FROM schema_migrations WHERE version >= 2")
+            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
             conn.execute("UPDATE utility_services SET account_number = '' WHERE key = 'gas_dist'")
             conn.commit()
 
@@ -160,6 +209,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 VALUES ('heating', 'Теплопостачання', 'billed_only', 'H-OLD', 5, 1)
             """)
             conn.execute("DELETE FROM schema_migrations WHERE version >= 3")
+            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
             conn.execute("ALTER TABLE utility_services DROP COLUMN catalog_mode")
             conn.execute("ALTER TABLE utility_services DROP COLUMN account_key")
             conn.execute("ALTER TABLE utility_services DROP COLUMN reading_caption")
@@ -216,6 +266,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 VALUES ('2026-05', 'custom_heating', NULL, '500', '0', 0)
             """)
             conn.execute("DELETE FROM schema_migrations WHERE version >= 4")
+            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
             conn.execute("ALTER TABLE utility_services DROP COLUMN catalog_mode")
             conn.commit()
 
@@ -243,6 +294,7 @@ class NormalizedMigrationTests(unittest.TestCase):
         with db.get_connection() as conn:
             conn.execute("DROP TABLE charge_lines")
             conn.execute("DELETE FROM schema_migrations WHERE version >= 5")
+            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
             conn.commit()
 
         db.init_db()
@@ -266,7 +318,8 @@ class NormalizedMigrationTests(unittest.TestCase):
         self._prepare_legacy_history()
         with db.get_connection() as conn:
             conn.execute("DROP TABLE quantity_defaults")
-            conn.execute("DELETE FROM schema_migrations WHERE version = 6")
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 6")
+            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
             conn.commit()
 
         db.init_db()

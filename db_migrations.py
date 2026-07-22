@@ -1,9 +1,9 @@
 from decimal import Decimal
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 6
+NORMALIZED_SCHEMA_VERSION = 8
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -83,6 +83,11 @@ def decimal_text(value):
     return format(Decimal(str(value)), "f")
 
 
+def default_entry_period(now=None):
+    now = now or datetime.now()
+    return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+
+
 def migrate_normalized_schema(conn):
     if conn.in_transaction:
         raise RuntimeError("Normalized migration requires a connection without pending changes")
@@ -99,12 +104,19 @@ def migrate_normalized_schema(conn):
     ).fetchone():
         return
 
+    authoritative = _normalized_storage_is_authoritative(conn)
     try:
         _create_schema(conn)
         _upgrade_schema(conn)
         _seed_catalog(conn)
-        _backfill_history(conn)
-        _verify_backfill(conn)
+        if not authoritative:
+            _backfill_history(conn)
+            _repair_initial_tariff_period(conn)
+            _verify_backfill(conn)
+        conn.execute("""
+            INSERT INTO normalized_state(key, value) VALUES ('authoritative', '1')
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """)
         conn.executemany(
             "INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)",
             [(version,) for version in range(1, NORMALIZED_SCHEMA_VERSION + 1)],
@@ -118,6 +130,10 @@ def migrate_normalized_schema(conn):
 def _create_schema(conn):
     conn.executescript("""
         BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS normalized_state (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS utility_services (
             key TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -209,6 +225,23 @@ def _create_schema(conn):
                 REFERENCES charges(period, service_key) ON DELETE CASCADE
         );
     """)
+
+
+def _normalized_storage_is_authoritative(conn):
+    table = conn.execute("""
+        SELECT 1 FROM sqlite_master
+        WHERE type = 'table' AND name = 'normalized_state'
+    """).fetchone()
+    if table and conn.execute("""
+        SELECT 1 FROM normalized_state
+        WHERE key = 'authoritative' AND value = '1'
+    """).fetchone():
+        return True
+    # Version 7 enabled normalized built-in writes. Its data must win during
+    # the one-time upgrade that introduces the durable marker.
+    return conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE version = 7"
+    ).fetchone() is not None
 
 
 def _upgrade_schema(conn):
@@ -374,7 +407,7 @@ def _backfill_history(conn):
                 ),
             )
 
-    current_period = datetime.now().strftime("%Y-%m")
+    current_period = default_entry_period()
     current_tariffs = dict(conn.execute("SELECT service_name, value FROM tariffs"))
     for component_key, tariff_key in CURRENT_TARIFF_KEYS.items():
         component_id = component_ids[component_key]
@@ -386,6 +419,30 @@ def _backfill_history(conn):
                 "INSERT INTO tariff_rates(component_id, effective_from, value) VALUES (?, ?, ?)",
                 (component_id, current_period, decimal_text(current_tariffs[tariff_key])),
             )
+
+
+def _repair_initial_tariff_period(conn):
+    """Repair the pre-v7 fresh-install seed that started one month too late."""
+    previous_period = default_entry_period()
+    current_period = datetime.now().strftime("%Y-%m")
+    if previous_period == current_period:
+        return
+    for identity in CURRENT_TARIFF_KEYS:
+        component = conn.execute("""
+            SELECT id FROM tariff_components
+            WHERE service_key = ? AND key = ?
+        """, identity).fetchone()
+        if not component:
+            continue
+        only_rate = conn.execute("""
+            SELECT effective_from, value FROM tariff_rates
+            WHERE component_id = ? ORDER BY effective_from
+        """, (component["id"],)).fetchall()
+        if len(only_rate) == 1 and only_rate[0]["effective_from"] == current_period:
+            conn.execute("""
+                UPDATE tariff_rates SET effective_from = ?
+                WHERE component_id = ? AND effective_from = ?
+            """, (previous_period, component["id"], current_period))
 
 
 def _verify_backfill(conn):
@@ -461,7 +518,7 @@ def _verify_backfill(conn):
                 "SELECT value FROM tariffs WHERE service_name = ?", (tariff_key,)
             ).fetchone()
             if current_value:
-                expected_rates.append((datetime.now().strftime("%Y-%m"), decimal_text(current_value[0])))
+                expected_rates.append((default_entry_period(), decimal_text(current_value[0])))
         actual_rates = [
             (row["effective_from"], row["value"])
             for row in conn.execute(

@@ -362,6 +362,15 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual(Decimal("321.45"), details.paid)
         self.assertEqual(PaymentStatus.PAID, details.payment_status)
         self.assertEqual("2026-07-22", details.paid_date)
+        with self.connections() as conn:
+            payment = conn.execute("""
+                SELECT account_key, period, amount, paid_date
+                FROM account_payments
+            """).fetchone()
+        self.assertEqual("electricity", payment["account_key"])
+        self.assertEqual(period, payment["period"])
+        self.assertEqual(Decimal("321.45"), Decimal(payment["amount"]))
+        self.assertEqual("2026-07-22", payment["paid_date"])
 
     def test_custom_payment_reports_invalid_amount_field(self):
         period = self._save_complete_period()
@@ -398,20 +407,31 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual(PaymentStatus.UNPAID, details.payment_status)
         self.assertEqual(Decimal("0"), details.paid)
 
-    def test_skip_and_reset_payment_return_refresh_effects(self):
+    def test_skip_is_immutable_and_reset_returns_conflict(self):
         period = self._save_complete_period()
 
         skipped = self.workflow.skip_payment(period, "electricity")
         details = self.periods.get_utility_details(period, "electricity")
         self.assertEqual(PaymentStatus.PREPAID, details.payment_status)
         self.assertIn("dashboard", skipped.refresh)
+        with self.connections() as conn:
+            self.assertEqual(
+                1, conn.execute("SELECT COUNT(*) FROM charge_skips").fetchone()[0]
+            )
+            self.assertEqual(
+                0, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
+            )
 
-        reset = self.workflow.reset_payment(period, "electricity")
+        with self.assertRaisesRegex(ConflictError, "оновити оплату"):
+            self.workflow.reset_payment(period, "electricity")
         details = self.periods.get_utility_details(period, "electricity")
-        self.assertEqual(PaymentStatus.UNPAID, details.payment_status)
+        self.assertEqual(PaymentStatus.PREPAID, details.payment_status)
         self.assertEqual(Decimal("0"), details.paid)
         self.assertIsNone(details.paid_date)
-        self.assertIn("dashboard", reset.refresh)
+        with self.connections() as conn:
+            self.assertEqual(
+                1, conn.execute("SELECT COUNT(*) FROM charge_skips").fetchone()[0]
+            )
 
     def test_tariff_form_saves_raw_rate_change(self):
         form = self.workflow.tariff_form()

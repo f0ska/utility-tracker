@@ -1,36 +1,68 @@
-# Domain glossary
+# Комунальні розрахунки
 
-## Period
+Модель обліку показників, нарахувань, платежів і взаєморозрахунків за
+комунальними послугами.
+
+## Language
+
+**Період**:
 
 A calendar month in `YYYY-MM` form for which utility readings, quantities,
 charges and payments are recorded.
 
-## Utility
+**Послуга**:
 
 A catalog entry representing one provider charge. A utility may be metered,
 fixed, quantity-based, or billed-only.
 
-## Period entry
+**Введення за період**:
 
 The complete set of editable meter readings and charge quantities submitted
 for a period. Billed-only amounts are not meter readings and do not belong to
 period entry.
 
-## Meter group
+**Група лічильника**:
 
 All active channels of one utility meter for a period. A meter group is either
 entirely populated or entirely empty.
 
-## Charge
+**Нарахування**:
 
-The financial state of one utility in one period: calculated amount, billed
-amount, paid amount and payment status.
+Сума, яку належить сплатити за одну послугу в одному періоді. Нарахування не
+є платежем і не містить статус оплати.
+_Avoid_: платіжка, оплата
 
-## Payment amount choice
+**Платіж**:
+
+Фактично внесена сума за послугу. Платіж є окремим фактом і не перезаписує
+нарахування.
+
+**Переплата**:
+
+Додатний грошовий кредит, що залишився після покриття нарахувань і переноситься
+на наступні періоди того самого особового рахунку (`account_key`).
+_Avoid_: пропуск, аванс-статус
+
+**Покрито переплатою**:
+
+Стан нарахування, яке погашено перенесеним кредитом, а не новим платежем цього
+періоду.
+
+**Пропуск**:
+
+Явне виключення нарахування з нагадувань без платежу та без зміни грошового
+балансу.
+_Avoid_: переплата, аванс
+
+**Баланс**:
+
+Різниця між доступними платежами та нарахуваннями одного особового рахунку;
+додатне значення є переплатою, від’ємне — боргом.
+
+**Вибір суми платежу**:
 
 The source selected for a payment amount: calculated, billed, or custom.
 
-## Effective tariff period
+**Період дії тарифу**:
 
 The first period from which a tariff rate applies.
-

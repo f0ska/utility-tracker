@@ -258,6 +258,12 @@ def _assert_historical_definition_compatible(conn, definition):
     has_charges = conn.execute(
         "SELECT 1 FROM charges WHERE service_key = ? LIMIT 1", (definition.key,)
     ).fetchone()
+    requested_account_key = definition.account_key or definition.key
+    if has_charges and existing.account_key != requested_account_key:
+        raise ValueError(
+            f"Cannot change account identity with historical charges: "
+            f"{definition.key}"
+        )
     if has_charges and (
         existing.billing_mode != definition.billing_mode
         or existing.channels != definition.channels

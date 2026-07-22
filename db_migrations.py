@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 9
+NORMALIZED_SCHEMA_VERSION = 11
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -113,6 +113,7 @@ def migrate_normalized_schema(conn):
             _import_legacy_storage_once(conn)
             _repair_initial_tariff_period(conn)
             _verify_backfill(conn)
+        _backfill_payment_ledger(conn)
         conn.execute("""
             INSERT INTO normalized_state(key, value) VALUES ('authoritative', '1')
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
@@ -239,6 +240,37 @@ def _create_schema(conn):
         );
         CREATE INDEX IF NOT EXISTS idx_charges_service_period
             ON charges(service_key, period DESC);
+        CREATE TABLE IF NOT EXISTS account_payments (
+            id INTEGER PRIMARY KEY,
+            account_key TEXT NOT NULL,
+            period TEXT NOT NULL REFERENCES periods(period) ON DELETE RESTRICT,
+            amount TEXT NOT NULL,
+            paid_date TEXT,
+            source_period TEXT,
+            source_service_key TEXT,
+            UNIQUE(source_period, source_service_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_account_payments_account_period
+            ON account_payments(account_key, period);
+        CREATE TABLE IF NOT EXISTS charge_skips (
+            period TEXT NOT NULL,
+            service_key TEXT NOT NULL,
+            PRIMARY KEY(period, service_key),
+            FOREIGN KEY(period, service_key)
+                REFERENCES charges(period, service_key) ON DELETE RESTRICT
+        );
+        CREATE TRIGGER IF NOT EXISTS reject_account_payments_update
+        BEFORE UPDATE ON account_payments
+        BEGIN SELECT RAISE(ABORT, 'payment history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_account_payments_delete
+        BEFORE DELETE ON account_payments
+        BEGIN SELECT RAISE(ABORT, 'payment history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_charge_skips_update
+        BEFORE UPDATE ON charge_skips
+        BEGIN SELECT RAISE(ABORT, 'skip history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_charge_skips_delete
+        BEFORE DELETE ON charge_skips
+        BEGIN SELECT RAISE(ABORT, 'skip history is immutable'); END;
         CREATE TABLE IF NOT EXISTS charge_lines (
             period TEXT NOT NULL,
             service_key TEXT NOT NULL,
@@ -449,6 +481,24 @@ def _import_legacy_storage_once(conn):
                 "INSERT INTO tariff_rates(component_id, effective_from, value) VALUES (?, ?, ?)",
                 (component_id, current_period, decimal_text(current_tariffs[tariff_key])),
             )
+
+
+def _backfill_payment_ledger(conn):
+    """Translate legacy charge flags into immutable financial/skip facts once."""
+    conn.execute("""
+        INSERT OR IGNORE INTO account_payments
+            (account_key, period, amount, paid_date,
+             source_period, source_service_key)
+        SELECT us.account_key, c.period, c.paid, c.paid_date,
+               c.period, c.service_key
+        FROM charges c
+        JOIN utility_services us ON us.key = c.service_key
+        WHERE c.status = 1 AND c.paid IS NOT NULL
+    """)
+    conn.execute("""
+        INSERT OR IGNORE INTO charge_skips(period, service_key)
+        SELECT period, service_key FROM charges WHERE status = 2
+    """)
 
 
 def _repair_initial_tariff_period(conn):

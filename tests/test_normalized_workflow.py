@@ -255,6 +255,22 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(Decimal("10"), unchanged.readings[0].value)
 
+    def test_delete_rejects_period_with_payment_ledger_history(self):
+        period = default_entry_period()
+        self.workflow.save(period, (UtilityPeriodInput(
+            "electricity", readings=(
+                NamedValue("night", Decimal("10")),
+                NamedValue("day", Decimal("20")),
+            ),
+        ),))
+        self.workflow.update_charges(period, payments=(PaymentUpdate(
+            "electricity", Decimal("100"), PaymentStatus.PAID, "2026-07-22",
+        ),))
+
+        self.assertFalse(self.workflow.can_delete_period(period))
+        with self.assertRaisesRegex(PeriodCalculationError, "financial history"):
+            self.workflow.delete_period(period)
+
     def test_deleted_legacy_period_is_not_resurrected_by_future_migration(self):
         period = default_entry_period()
         with db.get_connection() as conn:

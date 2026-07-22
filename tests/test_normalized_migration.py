@@ -1,6 +1,8 @@
 import tempfile
 import unittest
+import sqlite3
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -80,6 +82,42 @@ class NormalizedMigrationTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM schema_migrations WHERE version = 5"
             ).fetchone()[0])
             self.assertEqual(10, conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0])
+
+    def test_legacy_payment_and_prepaid_status_become_separate_ledger_facts(self):
+        db.import_legacy_reading({
+            "period": "2026-06",
+            "elec_paid": 150,
+            "elec_paid_status": 1,
+            "elec_paid_date": "2026-07-10",
+            "water_paid": 0,
+            "water_paid_status": 2,
+        })
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            migrate_normalized_schema(conn)
+            payment = conn.execute(
+                "SELECT account_key, period, amount, paid_date FROM account_payments"
+            ).fetchone()
+            self.assertEqual("electricity", payment["account_key"])
+            self.assertEqual("2026-06", payment["period"])
+            self.assertEqual(Decimal("150"), Decimal(payment["amount"]))
+            self.assertEqual("2026-07-10", payment["paid_date"])
+            skipped = conn.execute(
+                "SELECT period, service_key FROM charge_skips"
+            ).fetchone()
+            self.assertEqual(("2026-06", "water"), tuple(skipped))
+            self.assertEqual(
+                1, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
+            )
+            self.assertEqual(
+                1, conn.execute("SELECT COUNT(*) FROM charge_skips").fetchone()[0]
+            )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                conn.execute("UPDATE account_payments SET amount = '1'")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                conn.execute("DELETE FROM charge_skips")
 
     def test_invalid_legacy_period_rolls_back_without_version_marker(self):
         db.import_legacy_reading({"period": "2026-99"})

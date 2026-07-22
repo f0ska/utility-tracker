@@ -1,0 +1,79 @@
+import unittest
+from decimal import Decimal
+
+from core.settlement import (
+    AccountCharge,
+    AccountPayment,
+    SettlementStatus,
+    settle_account,
+)
+
+
+class AccountSettlementTests(unittest.TestCase):
+    def test_overpayment_covers_next_period_and_keeps_remainder(self):
+        result = settle_account(
+            charges=(
+                AccountCharge("2026-06", Decimal("100")),
+                AccountCharge("2026-07", Decimal("40")),
+            ),
+            payments=(
+                AccountPayment("2026-06", Decimal("150")),
+            ),
+        )
+
+        june, july = result.periods
+        self.assertEqual(SettlementStatus.SETTLED, june.status)
+        self.assertEqual(Decimal("50"), june.balance_as_of_period)
+        self.assertEqual(SettlementStatus.COVERED_BY_CREDIT, july.status)
+        self.assertEqual(Decimal("40"), july.credit_applied)
+        self.assertEqual(Decimal("10"), july.balance_as_of_period)
+        self.assertEqual(Decimal("10"), result.balance)
+
+    def test_skip_does_not_create_or_consume_money(self):
+        result = settle_account(
+            charges=(
+                AccountCharge("2026-06", Decimal("100")),
+                AccountCharge("2026-07", Decimal("40"), skipped=True),
+            ),
+            payments=(AccountPayment("2026-06", Decimal("150")),),
+        )
+
+        july = result.periods[1]
+        self.assertEqual(SettlementStatus.SKIPPED, july.status)
+        self.assertEqual(Decimal("0"), july.credit_applied)
+        self.assertEqual(Decimal("50"), july.balance_as_of_period)
+        self.assertEqual(Decimal("50"), result.balance)
+
+    def test_later_payment_settles_oldest_debt_first(self):
+        result = settle_account(
+            charges=(
+                AccountCharge("2026-06", Decimal("100")),
+                AccountCharge("2026-07", Decimal("40")),
+            ),
+            payments=(AccountPayment("2026-07", Decimal("120")),),
+        )
+
+        june, july = result.periods
+        self.assertEqual(SettlementStatus.SETTLED, june.status)
+        self.assertEqual(Decimal("100"), june.payments)
+        self.assertEqual(Decimal("-100"), june.balance_as_of_period)
+        self.assertEqual(SettlementStatus.OUTSTANDING, july.status)
+        self.assertEqual(Decimal("20"), july.payments)
+        self.assertEqual(Decimal("-20"), july.balance_as_of_period)
+        self.assertEqual(Decimal("-20"), result.balance)
+
+    def test_credit_before_first_charge_is_included_in_balance(self):
+        result = settle_account(
+            charges=(AccountCharge("2026-07", Decimal("40")),),
+            payments=(AccountPayment("2026-06", Decimal("50")),),
+        )
+
+        july = result.periods[0]
+        self.assertEqual(SettlementStatus.COVERED_BY_CREDIT, july.status)
+        self.assertEqual(Decimal("40"), july.credit_applied)
+        self.assertEqual(Decimal("10"), july.balance_as_of_period)
+        self.assertEqual(Decimal("10"), result.balance)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -261,6 +261,31 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
 
         self.assertEqual(original, self.catalog.get("hoa"))
 
+    def test_account_identity_is_frozen_after_first_charge(self):
+        original = UtilityDefinition(
+            key="heating", title="Heating",
+            billing_mode=BillingMode.BILLED_ONLY,
+            account_key="building",
+        )
+        self.catalog.save(original)
+        with db.get_connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO periods(period) VALUES ('2026-07')")
+            conn.execute("""
+                INSERT INTO charges(period, service_key, billed, paid, status)
+                VALUES ('2026-07', 'heating', '100', '0', 0)
+            """)
+            conn.commit()
+
+        changed = UtilityDefinition(
+            key="heating", title="Heating",
+            billing_mode=BillingMode.BILLED_ONLY,
+            account_key="other_building",
+        )
+        with self.assertRaisesRegex(ValueError, "account identity"):
+            self.catalog.save(changed)
+
+        self.assertEqual("building", self.catalog.get("heating").account_key)
+
 
 if __name__ == "__main__":
     unittest.main()

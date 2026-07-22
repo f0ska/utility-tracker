@@ -62,6 +62,10 @@ class SQLiteNormalizedPeriodWorkflow:
                     "SELECT 1 FROM periods WHERE period = ?", (period,)
                 ).fetchone():
                     raise PeriodCalculationError(f"Unknown period: {period}")
+                if self._has_financial_history(conn, period):
+                    raise PeriodCalculationError(
+                        "Cannot delete a period with financial history"
+                    )
                 if self._has_later_meter_history(conn, period):
                     raise PeriodCalculationError(
                         "Cannot delete a period with later meter history"
@@ -80,8 +84,19 @@ class SQLiteNormalizedPeriodWorkflow:
                 "SELECT 1 FROM periods WHERE period = ?", (period,)
             ).fetchone()
             return bool(
-                exists and not self._has_later_meter_history(conn, period)
+                exists
+                and not self._has_financial_history(conn, period)
+                and not self._has_later_meter_history(conn, period)
             )
+
+    @staticmethod
+    def _has_financial_history(conn, period):
+        return conn.execute("""
+            SELECT 1 FROM account_payments WHERE period = ?
+            UNION ALL
+            SELECT 1 FROM charge_skips WHERE period = ?
+            LIMIT 1
+        """, (period, period)).fetchone() is not None
 
     @staticmethod
     def _has_later_meter_history(conn, period):
@@ -139,6 +154,7 @@ class SQLiteNormalizedPeriodWorkflow:
                     )
                 for payment in payments:
                     payment.validate()
+                    self._sync_ledger_fact(conn, period, payment)
                     self._update_existing_charge(
                         conn, period, payment.service_key,
                         "paid = ?, status = ?, paid_date = ?", (
@@ -149,6 +165,47 @@ class SQLiteNormalizedPeriodWorkflow:
             except Exception:
                 conn.rollback()
                 raise
+
+    @staticmethod
+    def _sync_ledger_fact(conn, period, payment):
+        service = conn.execute("""
+            SELECT us.account_key
+            FROM charges c
+            JOIN utility_services us ON us.key = c.service_key
+            WHERE c.period = ? AND c.service_key = ?
+        """, (period, payment.service_key)).fetchone()
+        if not service:
+            raise PeriodCalculationError(
+                f"Unknown utility charge: {period}/{payment.service_key}"
+            )
+        identity = (period, payment.service_key)
+        has_financial_fact = conn.execute("""
+            SELECT 1 FROM account_payments
+            WHERE source_period = ? AND source_service_key = ?
+            UNION ALL
+            SELECT 1 FROM charge_skips
+            WHERE period = ? AND service_key = ?
+            LIMIT 1
+        """, (*identity, *identity)).fetchone()
+        if has_financial_fact:
+            raise PeriodCalculationError(
+                f"Financial history is immutable: {period}/{payment.service_key}"
+            )
+        if payment.status is PaymentStatus.PAID:
+            conn.execute("""
+                INSERT INTO account_payments
+                    (account_key, period, amount, paid_date,
+                     source_period, source_service_key)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                service["account_key"], period, decimal_text(payment.amount),
+                payment.paid_date, *identity,
+            ))
+        elif payment.status is PaymentStatus.PREPAID:
+            conn.execute(
+                "INSERT INTO charge_skips(period, service_key) VALUES (?, ?)",
+                identity,
+            )
 
     @staticmethod
     def _update_existing_charge(conn, period, service_key, assignments, values):

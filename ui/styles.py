@@ -1,3 +1,12 @@
+HISTORY_TONE_COLORS = {
+    "paid": "#15803d",
+    "prepaid": "#3b82f6",
+    "unpaid": "#ef4444",
+    "warning": "#b45309",
+    "neutral": "#64748b",
+}
+
+
 # CSS for modern premium UI styling (inspired by LocalSend's clean layout and Cinnamon GTK theme compatibility)
 CSS_STYLE = """
 window {

@@ -23,7 +23,7 @@ from application import (
 )
 from core.payments import PaymentAmountChoice
 from ui.dialogs import ModalWindow
-from ui.styles import CSS_STYLE
+from ui.styles import CSS_STYLE, HISTORY_TONE_COLORS
 from ui.widgets import create_string_dropdown
 
 
@@ -642,13 +642,8 @@ class UtilityTrackerApp(Gtk.Application):
                 lbl.set_halign(Gtk.Align.START)
                 title = GLib.markup_escape_text(summary.title)
                 status = GLib.markup_escape_text(summary.status_text)
-                colors = {
-                    "paid": "#15803d",
-                    "prepaid": "#3b82f6",
-                    "unpaid": "#ef4444",
-                }
                 lbl.set_markup(
-                    f"<span size='small' foreground='{colors[summary.tone]}'>"
+                    f"<span size='small' foreground='{HISTORY_TONE_COLORS[summary.tone]}'>"
                     f"<b>{title}:</b> {status}</span>"
                 )
                 box.append(lbl)

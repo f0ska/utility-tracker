@@ -47,9 +47,6 @@ class ApplicationServices:
     def reminders(self):
         return self._period_reader.get_reminders()
 
-    def delete_period(self, period):
-        self._period_workflow.delete_period(period)
-
     def update_charges(self, period, billed_updates=(), payments=()):
         return self._period_workflow.update_charges(
             period, billed_updates=billed_updates, payments=payments,

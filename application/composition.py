@@ -44,6 +44,7 @@ def build_desktop_workflow(connection_factory=None, clock=kyiv_clock):
         db.init_db()
         connection_factory = db.get_connection
     return DesktopWorkflow(
+        period_reader=NormalizedPeriodReader(connection_factory),
         period_editor=SQLitePeriodEditor(connection_factory),
         period_workflow=SQLiteNormalizedPeriodWorkflow(connection_factory),
         clock=clock,
@@ -67,6 +68,7 @@ def build_desktop_application(connection_factory=None, clock=kyiv_clock):
         clock=clock,
     )
     workflows = DesktopWorkflow(
+        period_reader=period_reader,
         period_editor=period_editor,
         period_workflow=period_workflow,
         clock=clock,

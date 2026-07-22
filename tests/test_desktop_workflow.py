@@ -8,7 +8,11 @@ from zoneinfo import ZoneInfo
 
 import db
 from application.composition import build_desktop_workflow
-from application.desktop_workflow import NotFoundError, ValidationError
+from application.desktop_workflow import (
+    ConflictError,
+    NotFoundError,
+    ValidationError,
+)
 from adapters.normalized_periods import NormalizedPeriodReader
 from core.services import PaymentStatus
 
@@ -166,6 +170,28 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         )
 
         self.assertEqual("2025-12", workflow.period_form().period)
+
+    def test_delete_period_requires_bound_single_use_confirmation(self):
+        form = self.workflow.period_form()
+        values = {
+            field.key: "10" for group in form.groups for field in group.fields
+        }
+        self.workflow.submit_period(form.submission(values))
+
+        confirmation = self.workflow.delete_period_confirmation("2026-06")
+
+        self.assertEqual("Видалення періоду", confirmation.title)
+        self.assertIn("2026-06", confirmation.message)
+        self.assertIn("Електрика", confirmation.message)
+        result = self.workflow.confirm_delete_period(confirmation.token)
+        self.assertEqual(frozenset({"dashboard", "history"}), result.refresh)
+        self.assertNotIn("2026-06", self.periods.list_periods())
+        with self.assertRaisesRegex(ConflictError, "недійсне"):
+            self.workflow.confirm_delete_period(confirmation.token)
+
+    def test_delete_confirmation_rejects_unknown_period(self):
+        with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
+            self.workflow.delete_period_confirmation("2024-01")
 
 
 if __name__ == "__main__":

@@ -957,7 +957,14 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def on_delete_reading_clicked(self, period):
-        dialog = ModalWindow(title="Видалення", transient_for=self.win, modal=True)
+        try:
+            confirmation = self.workflows.delete_period_confirmation(period)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        dialog = ModalWindow(
+            title=confirmation.title, transient_for=self.win, modal=True,
+        )
         dialog.set_default_size(380, -1)
         
         content = dialog.get_content_area()
@@ -968,10 +975,7 @@ class UtilityTrackerApp(Gtk.Application):
         box.set_margin_bottom(15)
         content.append(box)
         
-        lbl = Gtk.Label(
-            label=(f"Видалити весь період {period}? Будуть видалені всі "
-                   "послуги цього періоду, включно з custom-послугами.")
-        )
+        lbl = Gtk.Label(label=confirmation.message)
         lbl.set_wrap(True)
         lbl.set_halign(Gtk.Align.START)
         box.append(lbl)
@@ -981,7 +985,7 @@ class UtilityTrackerApp(Gtk.Application):
         btn_box.set_halign(Gtk.Align.START)
         btn_box.set_margin_top(4)
         
-        btn_del = Gtk.Button(label="Видалити")
+        btn_del = Gtk.Button(label=confirmation.confirm_label)
         btn_del.add_css_class("btn-warning")
         
         btn_cancel = Gtk.Button(label="Скасувати")
@@ -991,18 +995,26 @@ class UtilityTrackerApp(Gtk.Application):
         btn_box.append(btn_cancel)
         box.append(btn_box)
         
-        def do_delete(btn):
+        def do_delete(_button):
             try:
-                self.services.delete_period(period)
-            except ValueError as error:
+                result = self.workflows.confirm_delete_period(
+                    confirmation.token
+                )
+            except DesktopWorkflowError as error:
                 self.show_error_dialog("Помилка", str(error))
                 return
-            self.refresh_dashboard()
-            self.refresh_history()
+            if "dashboard" in result.refresh:
+                self.refresh_dashboard()
+            if "history" in result.refresh:
+                self.refresh_history()
             dialog.destroy()
             
+        def do_cancel(_button):
+            self.workflows.cancel_confirmation(confirmation.token)
+            dialog.destroy()
+
         btn_del.connect("clicked", do_delete)
-        btn_cancel.connect("clicked", lambda x: dialog.destroy())
+        btn_cancel.connect("clicked", do_cancel)
         
         dialog.present()
 

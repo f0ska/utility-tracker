@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from enum import Enum
+from secrets import token_urlsafe
 from types import MappingProxyType
 from typing import Mapping
 
@@ -59,6 +60,14 @@ class MutationResult:
 
 
 @dataclass(frozen=True)
+class ConfirmationRequest:
+    token: str
+    title: str
+    message: str
+    confirm_label: str
+
+
+@dataclass(frozen=True)
 class FieldProblem:
     field: str
     message: str
@@ -85,10 +94,12 @@ class ConflictError(DesktopWorkflowError):
 class DesktopWorkflow:
     """Framework-neutral desktop workflows shared by GTK and Qt adapters."""
 
-    def __init__(self, period_editor, period_workflow, clock):
+    def __init__(self, period_reader, period_editor, period_workflow, clock):
+        self._period_reader = period_reader
         self._period_editor = period_editor
         self._period_workflow = period_workflow
         self._clock = clock
+        self._confirmations = {}
 
     def period_form(self, period=None):
         mode = PeriodFormMode.AMEND if period else PeriodFormMode.CREATE
@@ -193,6 +204,44 @@ class DesktopWorkflow:
         return MutationResult(
             "Показники збережено", frozenset({"dashboard", "history"})
         )
+
+    def delete_period_confirmation(self, period):
+        details = self._period_reader.get_period_details(period)
+        if details is None:
+            raise NotFoundError(f"Період {period} не знайдено")
+        titles = ", ".join(utility.title for utility in details.utilities)
+        token = token_urlsafe(24)
+        self._confirmations[token] = ("delete_period", period)
+        return ConfirmationRequest(
+            token=token,
+            title="Видалення періоду",
+            message=(
+                f"Видалити весь період {period}? Будуть видалені всі його "
+                f"дані: {titles}."
+            ),
+            confirm_label="Видалити",
+        )
+
+    def confirm_delete_period(self, token):
+        operation = self._confirmations.pop(token, None)
+        if operation is None or operation[0] != "delete_period":
+            raise ConflictError("Підтвердження недійсне або вже використане")
+        period = operation[1]
+        try:
+            self._period_workflow.delete_period(period)
+        except PeriodCalculationError as error:
+            message = str(error)
+            if message.startswith("Unknown period:"):
+                raise NotFoundError(f"Період {period} не знайдено") from error
+            raise ConflictError(
+                "Період не можна видалити, оскільки існують пізніші показники"
+            ) from error
+        return MutationResult(
+            "Період видалено", frozenset({"dashboard", "history"})
+        )
+
+    def cancel_confirmation(self, token):
+        self._confirmations.pop(token, None)
 
 def _previous_period(now):
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")

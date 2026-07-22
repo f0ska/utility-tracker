@@ -11,11 +11,14 @@ from application.composition import build_desktop_workflow
 from application.desktop_workflow import (
     ConflictError,
     NotFoundError,
+    RecalculationRequest,
     ValidationError,
 )
 from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
 from core.services import PaymentStatus
 from core.payments import PaymentAmountChoice
+from core.tariff_workflow import RateUpdate
 
 
 class DesktopWorkflowPeriodTests(unittest.TestCase):
@@ -290,6 +293,134 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual(Decimal("0"), details.paid)
         self.assertIsNone(details.paid_date)
         self.assertIn("dashboard", reset.refresh)
+
+    def test_tariff_form_saves_raw_rate_change(self):
+        form = self.workflow.tariff_form()
+        field = next(
+            item for item in form.fields
+            if item.key == "tariff.rate.electricity.day"
+        )
+        values = {
+            item.key: "" if item.initial is None else str(item.initial)
+            for item in form.fields
+        }
+        values[field.key] = "9,25"
+
+        result = self.workflow.submit_tariffs(form.submission(values))
+
+        self.assertEqual("Тарифи збережено", result.notice)
+        refreshed = self.workflow.tariff_form()
+        changed = next(item for item in refreshed.fields if item.key == field.key)
+        self.assertEqual(Decimal("9.25"), changed.initial)
+        with self.connections() as connection:
+            legacy = connection.execute(
+                "SELECT value FROM tariffs WHERE service_name='electricity_day'"
+            ).fetchone()[0]
+        self.assertEqual(4.32, legacy)
+
+    def test_tariff_form_reports_stable_invalid_field(self):
+        form = self.workflow.tariff_form()
+        field = next(item for item in form.fields if item.initial is not None)
+
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_tariffs(form.submission({field.key: "oops"}))
+
+        self.assertEqual(field.key, raised.exception.fields[0].field)
+
+    def test_rate_change_with_unpaid_period_requires_single_use_decision(self):
+        self._save_complete_period()
+        form = self.workflow.tariff_form()
+        values = {
+            item.key: "" if item.initial is None else str(item.initial)
+            for item in form.fields
+        }
+        rate = next(
+            item for item in form.fields
+            if item.key == "tariff.rate.electricity.day"
+        )
+        values[rate.key] = str(rate.initial + Decimal("1"))
+
+        request = self.workflow.submit_tariffs(form.submission(values))
+
+        self.assertIsInstance(request, RecalculationRequest)
+        result = self.workflow.resolve_tariff_recalculation(
+            request.token, recalculate=True,
+        )
+        self.assertIn("перераховано", result.notice)
+        self.assertIn("history", result.refresh)
+        with self.assertRaisesRegex(ConflictError, "недійсне"):
+            self.workflow.resolve_tariff_recalculation(
+                request.token, recalculate=False,
+            )
+
+    def test_tariff_decision_rejects_concurrent_rate_change(self):
+        self._save_complete_period()
+        form = self.workflow.tariff_form()
+        values = {
+            item.key: "" if item.initial is None else str(item.initial)
+            for item in form.fields
+        }
+        rate = next(
+            item for item in form.fields
+            if item.key == "tariff.rate.electricity.day"
+        )
+        values[rate.key] = str(rate.initial + Decimal("1"))
+        request = self.workflow.submit_tariffs(form.submission(values))
+        SQLiteNormalizedTariffWorkflow(self.connections).apply((RateUpdate(
+            "electricity", "day", form.effective_period, Decimal("8.88"),
+        ),))
+
+        with self.assertRaisesRegex(ConflictError, "Не вдалося зберегти"):
+            self.workflow.resolve_tariff_recalculation(
+                request.token, recalculate=True,
+            )
+
+        refreshed = self.workflow.tariff_form()
+        current = next(item for item in refreshed.fields if item.key == rate.key)
+        self.assertEqual(Decimal("8.88"), current.initial)
+
+    def test_quantity_default_is_saved_without_recalculation_prompt(self):
+        form = self.workflow.tariff_form()
+        field = next(
+            item for item in form.fields
+            if item.key == "tariff.quantity_default.gas_dist.distribution"
+        )
+
+        result = self.workflow.submit_tariffs(
+            form.submission({field.key: "71,25"})
+        )
+
+        self.assertNotIsInstance(result, RecalculationRequest)
+        refreshed = self.workflow.tariff_form()
+        current = next(item for item in refreshed.fields if item.key == field.key)
+        self.assertEqual(Decimal("71.25"), current.initial)
+
+    def test_mixed_tariff_owners_are_rejected_without_mutation(self):
+        form = self.workflow.tariff_form()
+        rate = next(
+            item for item in form.fields
+            if item.key == "tariff.rate.electricity.day"
+        )
+        quantity = next(
+            item for item in form.fields
+            if item.key == "tariff.quantity_default.gas_dist.distribution"
+        )
+
+        with self.assertRaisesRegex(ConflictError, "різних типів"):
+            self.workflow.submit_tariffs(form.submission({
+                rate.key: str(rate.initial + Decimal("1")),
+                quantity.key: str(quantity.initial + Decimal("1")),
+            }))
+
+        refreshed = self.workflow.tariff_form()
+        current_rate = next(
+            item for item in refreshed.fields if item.key == rate.key
+        )
+        current_quantity = next(
+            item for item in refreshed.fields if item.key == quantity.key
+        )
+        self.assertEqual(rate.initial, current_rate.initial)
+        self.assertEqual(quantity.initial, current_quantity.initial)
 
     def _save_complete_period(self):
         form = self.workflow.period_form()

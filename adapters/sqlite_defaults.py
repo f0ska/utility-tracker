@@ -26,13 +26,15 @@ class SQLiteQuantityDefaults:
                 """)
             }
 
-    def save(self, updates):
+    def save(self, updates, expected_values=None):
         updates = tuple(updates)
+        expected_values = expected_values or {}
         identities = [(item.service_key, item.component_key) for item in updates]
         if len(identities) != len(set(identities)):
             raise PeriodCalculationError("Quantity default updates must be unique")
         with self.connection_factory() as conn:
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 for update in updates:
                     update.validate()
                     component = conn.execute("""
@@ -47,6 +49,18 @@ class SQLiteQuantityDefaults:
                             f"Unknown active quantity component: "
                             f"{update.service_key}/{update.component_key}"
                         )
+                    identity = (update.service_key, update.component_key)
+                    if identity in expected_values:
+                        current = conn.execute(
+                            "SELECT value FROM quantity_defaults "
+                            "WHERE component_id = ?",
+                            (component["id"],),
+                        ).fetchone()
+                        current_value = Decimal(current["value"]) if current else None
+                        if current_value != expected_values[identity]:
+                            raise PeriodCalculationError(
+                                "Quantity default changed since the form was opened"
+                            )
                     conn.execute("""
                         INSERT INTO quantity_defaults(component_id, value)
                         VALUES (?, ?)

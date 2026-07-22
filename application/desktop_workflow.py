@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -20,6 +20,12 @@ from core.payments import (
     PaymentOptions,
     choose_payment_amount,
 )
+from core.defaults import QuantityDefaultUpdate
+from core.tariff_settings import (
+    TariffSettingKind,
+    collect_tariff_setting_changes,
+)
+from core.tariff_workflow import RateUpdate
 
 
 class PeriodFormMode(Enum):
@@ -132,6 +138,35 @@ class PaymentForm:
 
 
 @dataclass(frozen=True)
+class SubmitTariffs:
+    effective_period: str
+    values: Mapping[str, str]
+    baseline: Mapping[str, Decimal | None]
+
+
+@dataclass(frozen=True)
+class TariffForm:
+    effective_period: str
+    fields: tuple[DecimalField, ...]
+
+    def submission(self, values: Mapping[str, str]) -> SubmitTariffs:
+        return SubmitTariffs(
+            self.effective_period,
+            MappingProxyType(dict(values)),
+            MappingProxyType({field.key: field.initial for field in self.fields}),
+        )
+
+
+@dataclass(frozen=True)
+class RecalculationRequest:
+    token: str
+    title: str
+    message: str
+    recalculate_label: str
+    save_only_label: str
+
+
+@dataclass(frozen=True)
 class FieldProblem:
     field: str
     message: str
@@ -158,10 +193,16 @@ class ConflictError(DesktopWorkflowError):
 class DesktopWorkflow:
     """Framework-neutral desktop workflows shared by GTK and Qt adapters."""
 
-    def __init__(self, period_reader, period_editor, period_workflow, clock):
+    def __init__(
+        self, period_reader, period_editor, period_workflow,
+        tariff_settings, tariff_workflow, quantity_defaults, clock,
+    ):
         self._period_reader = period_reader
         self._period_editor = period_editor
         self._period_workflow = period_workflow
+        self._tariff_settings = tariff_settings
+        self._tariff_workflow = tariff_workflow
+        self._quantity_defaults = quantity_defaults
         self._clock = clock
         self._confirmations = {}
 
@@ -462,6 +503,137 @@ class DesktopWorkflow:
                 ) from error
             raise ConflictError("Не вдалося оновити оплату") from error
 
+    def tariff_form(self):
+        effective_period = self._clock().strftime("%Y-%m")
+        settings = self._tariff_settings.list(effective_period)
+        return TariffForm(
+            effective_period,
+            tuple(DecimalField(
+                _tariff_field_key(setting),
+                setting.title,
+                setting.unit,
+                setting.value,
+                setting.kind is TariffSettingKind.QUANTITY_DEFAULT,
+                True,
+            ) for setting in settings),
+        )
+
+    def submit_tariffs(self, command):
+        settings = self._tariff_settings.list(command.effective_period)
+        by_key = {_tariff_field_key(setting): setting for setting in settings}
+        if set(command.baseline) != set(by_key):
+            raise ConflictError("Форма тарифів застаріла; оновіть її")
+        unknown = set(command.values) - set(by_key)
+        if unknown:
+            raise ValidationError(
+                f"Невідомі поля тарифів: {', '.join(sorted(unknown))}"
+            )
+        changes = []
+        for key, setting in by_key.items():
+            baseline = command.baseline[key]
+            raw = command.values.get(
+                key, "" if baseline is None else str(baseline),
+            )
+            try:
+                changes.extend(collect_tariff_setting_changes((
+                    (replace(setting, value=baseline), raw),
+                )))
+            except ValueError as error:
+                raise ValidationError(
+                    str(error), (FieldProblem(key, str(error)),),
+                ) from error
+        if not changes:
+            return MutationResult(
+                "Тарифи не змінилися", frozenset({"tariffs"})
+            )
+        owners = {setting.owner for setting, _value in changes}
+        if len(owners) != 1:
+            raise ConflictError(
+                "Зміни тарифів різних типів потрібно зберегти окремо"
+            )
+        changes = tuple(changes)
+        rate_services = {
+            setting.service_key for setting, _value in changes
+            if setting.kind is TariffSettingKind.RATE
+        }
+        if rate_services and self._tariff_settings.has_unpaid(rate_services):
+            token = token_urlsafe(24)
+            self._confirmations[token] = (
+                "tariff_recalculation", command.effective_period,
+                changes, dict(command.baseline),
+            )
+            return RecalculationRequest(
+                token,
+                "Зміна тарифів",
+                "Перерахувати неоплачені періоди за новими тарифами?",
+                "Так, перерахувати",
+                "Ні, тільки зберегти",
+            )
+        self._apply_tariff_changes(
+            command.effective_period, changes,
+            dict(command.baseline), recalculate=False,
+        )
+        return MutationResult(
+            "Тарифи збережено", frozenset({"tariffs"})
+        )
+
+    def resolve_tariff_recalculation(self, token, recalculate):
+        operation = self._confirmations.pop(token, None)
+        if operation is None or operation[0] != "tariff_recalculation":
+            raise ConflictError("Підтвердження недійсне або вже використане")
+        _kind, effective_period, changes, baseline = operation
+        self._apply_tariff_changes(
+            effective_period, changes, baseline, recalculate=recalculate,
+        )
+        notice = (
+            "Тарифи збережено та неоплачені рахунки перераховано"
+            if recalculate else "Тарифи збережено без перерахунку"
+        )
+        return MutationResult(
+            notice, frozenset({"tariffs", "dashboard", "history"})
+        )
+
+    def _apply_tariff_changes(
+        self, effective_period, changes, baseline, recalculate,
+    ):
+        rate_updates = tuple(
+            RateUpdate(
+                setting.service_key, setting.component_key,
+                effective_period, value,
+            )
+            for setting, value in changes
+            if setting.kind is TariffSettingKind.RATE
+        )
+        default_updates = tuple(
+            QuantityDefaultUpdate(
+                setting.service_key, setting.component_key, value,
+            )
+            for setting, value in changes
+            if setting.kind is TariffSettingKind.QUANTITY_DEFAULT
+        )
+        try:
+            if rate_updates:
+                self._tariff_workflow.apply(
+                    rate_updates,
+                    recalculate_unpaid=recalculate,
+                    expected_values={
+                        (setting.service_key, setting.component_key):
+                            baseline[_tariff_field_key(setting)]
+                        for setting, _value in changes
+                    },
+                )
+            elif default_updates:
+                self._quantity_defaults.save(
+                    default_updates,
+                    expected_values={
+                        (setting.service_key, setting.component_key):
+                            baseline[_tariff_field_key(setting)]
+                        for setting, _value in changes
+                    },
+                )
+        except (PeriodCalculationError, ValueError) as error:
+            raise ConflictError("Не вдалося зберегти тарифи") from error
+
 def _previous_period(now):
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
 
@@ -471,6 +643,13 @@ def _payment_option(choice, label, amount, default):
     return PaymentChoiceOption(
         choice, f"{label}: {amount_text}", amount,
         amount is not None, choice is default, False,
+    )
+
+
+def _tariff_field_key(setting):
+    return (
+        f"tariff.{setting.kind.value}."
+        f"{setting.service_key}.{setting.component_key}"
     )
 
 

@@ -30,9 +30,6 @@ def build_application_services(connection_factory=None):
         connection_factory = db.get_connection
     return ApplicationServices(
         period_reader=NormalizedPeriodReader(connection_factory),
-        tariff_settings=SQLiteTariffSettingsReader(connection_factory),
-        tariff_workflow=SQLiteNormalizedTariffWorkflow(connection_factory),
-        quantity_defaults=SQLiteQuantityDefaults(connection_factory),
         accounts=SQLiteAccounts(connection_factory),
     )
 
@@ -45,6 +42,9 @@ def build_desktop_workflow(connection_factory=None, clock=kyiv_clock):
         period_reader=NormalizedPeriodReader(connection_factory),
         period_editor=SQLitePeriodEditor(connection_factory),
         period_workflow=SQLiteNormalizedPeriodWorkflow(connection_factory),
+        tariff_settings=SQLiteTariffSettingsReader(connection_factory),
+        tariff_workflow=SQLiteNormalizedTariffWorkflow(connection_factory),
+        quantity_defaults=SQLiteQuantityDefaults(connection_factory),
         clock=clock,
     )
 
@@ -56,17 +56,20 @@ def build_desktop_application(connection_factory=None, clock=kyiv_clock):
     period_reader = NormalizedPeriodReader(connection_factory)
     period_editor = SQLitePeriodEditor(connection_factory)
     period_workflow = SQLiteNormalizedPeriodWorkflow(connection_factory)
+    tariff_settings = SQLiteTariffSettingsReader(connection_factory)
+    tariff_workflow = SQLiteNormalizedTariffWorkflow(connection_factory)
+    quantity_defaults = SQLiteQuantityDefaults(connection_factory)
     services = ApplicationServices(
         period_reader=period_reader,
-        tariff_settings=SQLiteTariffSettingsReader(connection_factory),
-        tariff_workflow=SQLiteNormalizedTariffWorkflow(connection_factory),
-        quantity_defaults=SQLiteQuantityDefaults(connection_factory),
         accounts=SQLiteAccounts(connection_factory),
     )
     workflows = DesktopWorkflow(
         period_reader=period_reader,
         period_editor=period_editor,
         period_workflow=period_workflow,
+        tariff_settings=tariff_settings,
+        tariff_workflow=tariff_workflow,
+        quantity_defaults=quantity_defaults,
         clock=clock,
     )
     return DesktopApplication(services, workflows)

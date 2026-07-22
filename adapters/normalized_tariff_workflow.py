@@ -1,4 +1,5 @@
 import db
+from decimal import Decimal
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from core.period_workflow import PeriodCalculationError, UtilityPeriodInput
 from core.services import PaymentStatus
@@ -11,8 +12,9 @@ class SQLiteNormalizedTariffWorkflow:
     def __init__(self, connection_factory=db.get_connection):
         self.connection_factory = connection_factory
 
-    def apply(self, updates, recalculate_unpaid=False):
+    def apply(self, updates, recalculate_unpaid=False, expected_values=None):
         updates = tuple(updates)
+        expected_values = expected_values or {}
         identities = [
             (item.service_key, item.component_key, item.effective_from)
             for item in updates
@@ -22,6 +24,7 @@ class SQLiteNormalizedTariffWorkflow:
 
         with self.connection_factory() as conn:
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 service_keys = set()
                 for update in updates:
                     update.validate()
@@ -37,6 +40,20 @@ class SQLiteNormalizedTariffWorkflow:
                             f"Unknown active tariff component: "
                             f"{update.service_key}/{update.component_key}"
                         )
+                    identity = (update.service_key, update.component_key)
+                    if identity in expected_values:
+                        current = conn.execute("""
+                            SELECT tr.value FROM tariff_rates tr
+                            WHERE tr.component_id = ? AND tr.effective_from <= ?
+                            ORDER BY tr.effective_from DESC LIMIT 1
+                        """, (component["id"], update.effective_from)).fetchone()
+                        current_value = (
+                            Decimal(current["value"]) if current else None
+                        )
+                        if current_value != expected_values[identity]:
+                            raise PeriodCalculationError(
+                                "Tariff changed since the form was opened"
+                            )
                     conn.execute("""
                         INSERT INTO tariff_rates(component_id, effective_from, value)
                         VALUES (?, ?, ?)

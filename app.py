@@ -26,6 +26,7 @@ from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 from application import (
     DesktopApplication,
     DesktopWorkflowError,
+    RecalculationRequest,
     ValidationError,
     build_desktop_application,
 )
@@ -36,10 +37,6 @@ from core.period_workflow import (
 from core.reminders import ReminderKind
 from core.services import PaymentStatus
 from core.payments import PaymentAmountChoice
-from core.tariff_settings import (
-    TariffSettingKind,
-    collect_tariff_setting_changes,
-)
 from constants import UKR_MONTHS, STATUS_LABELS
 from ui.dialogs import ModalWindow
 from ui.formatting import format_decimal
@@ -728,10 +725,7 @@ class UtilityTrackerApp(Gtk.Application):
         title.set_halign(Gtk.Align.START)
         self.tariffs_box.append(title)
         
-        self.tariff_effective_period = datetime.now().strftime("%Y-%m")
-        self.tariff_settings = self.services.tariff_settings(
-            self.tariff_effective_period
-        )
+        self.tariff_form = self.workflows.tariff_form()
         
         # Grid of inputs
         grid = Gtk.Grid()
@@ -741,20 +735,20 @@ class UtilityTrackerApp(Gtk.Application):
         
         self.tariff_entries = {}
         
-        for idx, setting in enumerate(self.tariff_settings):
-            label_text = setting.title
-            if setting.unit:
-                label_text += f" ({setting.unit})"
+        for idx, field in enumerate(self.tariff_form.fields):
+            label_text = field.label
+            if field.unit:
+                label_text += f" ({field.unit})"
             label_text += ":"
             lbl = Gtk.Label(label=label_text)
             lbl.set_halign(Gtk.Align.START)
             grid.attach(lbl, 0, idx, 1, 1)
             
             entry = Gtk.Entry()
-            entry.set_text("" if setting.value is None else str(setting.value))
+            entry.set_text("" if field.initial is None else str(field.initial))
             grid.attach(entry, 1, idx, 1, 1)
             
-            self.tariff_entries[setting] = entry
+            self.tariff_entries[field.key] = entry
             
         btn_save = Gtk.Button(label="Зберегти тарифи")
         btn_save.add_css_class("btn-primary")
@@ -763,46 +757,30 @@ class UtilityTrackerApp(Gtk.Application):
 
     def on_save_tariffs_clicked(self, btn):
         try:
-            changed = collect_tariff_setting_changes(
-                (setting, entry.get_text())
-                for setting, entry in self.tariff_entries.items()
+            result = self.workflows.submit_tariffs(
+                self.tariff_form.submission({
+                    key: entry.get_text()
+                    for key, entry in self.tariff_entries.items()
+                })
             )
-        except ValueError as error:
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                for problem in error.fields:
+                    if problem.field in self.tariff_entries:
+                        self.tariff_entries[problem.field].grab_focus()
+                        break
             self.show_error_dialog("Помилка", str(error))
             return
-                
-        if not changed:
-            self.show_info_dialog("Інформація", "Тарифи не змінилися.")
-            return
-            
-        # Check if we have unpaid readings to offer recalculation
-        owners = {setting.owner for setting, _value in changed}
-        if len(owners) != 1:
-            self.show_error_dialog(
-                "Збережіть окремо",
-                "Зміни тарифів різних типів потрібно зберегти окремо.",
-            )
-            return
-        rate_changes = [
-            item for item in changed
-            if item[0].kind is TariffSettingKind.RATE
-        ]
-        service_keys = {setting.service_key for setting, _value in rate_changes}
-        if rate_changes and self.services.has_unpaid(service_keys):
-            # Show recalculation prompt
-            self.show_recalc_prompt_dialog(changed)
+        if isinstance(result, RecalculationRequest):
+            self.show_recalc_prompt_dialog(result)
         else:
-            # Just save
-            try:
-                self._save_tariff_changes(changed, recalculate_unpaid=False)
-            except Exception as error:
-                self.show_error_dialog("Помилка збереження", str(error))
-                return
-            self.show_info_dialog("Успішно", "Тарифи збережено!")
+            self.show_info_dialog("Інформація", result.notice)
             self.refresh_tariffs()
 
-    def show_recalc_prompt_dialog(self, changed_tariffs):
-        dialog = ModalWindow(title="Зміна тарифів", transient_for=self.win, modal=True)
+    def show_recalc_prompt_dialog(self, request):
+        dialog = ModalWindow(
+            title=request.title, transient_for=self.win, modal=True,
+        )
         dialog.set_default_size(420, -1)
         
         content = dialog.get_content_area()
@@ -813,7 +791,7 @@ class UtilityTrackerApp(Gtk.Application):
         box.set_margin_end(15)
         content.append(box)
         
-        lbl = Gtk.Label(label="Ви змінили тарифи. Бажаєте перерахувати суми до сплати для неоплачених періодів за новими тарифами?")
+        lbl = Gtk.Label(label=request.message)
         lbl.set_wrap(True)
         lbl.set_halign(Gtk.Align.START)
         box.append(lbl)
@@ -823,10 +801,10 @@ class UtilityTrackerApp(Gtk.Application):
         btn_box.set_halign(Gtk.Align.START)
         btn_box.set_margin_top(4)
         
-        btn_yes = Gtk.Button(label="Так, перерахувати")
+        btn_yes = Gtk.Button(label=request.recalculate_label)
         btn_yes.add_css_class("btn-success")
         
-        btn_no = Gtk.Button(label="Ні, тільки зберегти")
+        btn_no = Gtk.Button(label=request.save_only_label)
         btn_no.add_css_class("btn-secondary")
         
         btn_cancel = Gtk.Button(label="Скасувати")
@@ -837,36 +815,37 @@ class UtilityTrackerApp(Gtk.Application):
         btn_box.append(btn_cancel)
         box.append(btn_box)
         
-        def do_yes(btn):
+        def resolve(recalculate):
             try:
-                self._save_tariff_changes(changed_tariffs, recalculate_unpaid=True)
-            except Exception as error:
-                self.show_error_dialog("Помилка збереження", str(error))
+                result = self.workflows.resolve_tariff_recalculation(
+                    request.token, recalculate,
+                )
+            except DesktopWorkflowError as error:
+                self.show_error_dialog("Помилка", str(error))
                 return
-            self.show_info_dialog("Успішно", "Тарифи збережено та неоплачені рахунки перераховано!")
+            self.show_info_dialog("Успішно", result.notice)
             dialog.destroy()
-            self.refresh_tariffs()
-            
-        def do_no(btn):
-            try:
-                self._save_tariff_changes(changed_tariffs, recalculate_unpaid=False)
-            except Exception as error:
-                self.show_error_dialog("Помилка збереження", str(error))
-                return
-            self.show_info_dialog("Успішно", "Тарифи збережено без перерахунку.")
+            if "tariffs" in result.refresh:
+                self.refresh_tariffs()
+            if "dashboard" in result.refresh:
+                self.refresh_dashboard()
+            if "history" in result.refresh:
+                self.refresh_history()
+
+        def cancel(_button):
+            self.workflows.cancel_confirmation(request.token)
             dialog.destroy()
-            self.refresh_tariffs()
-            
-        btn_yes.connect("clicked", do_yes)
-        btn_no.connect("clicked", do_no)
-        btn_cancel.connect("clicked", lambda x: dialog.destroy())
+
+        def on_close(_dialog):
+            self.workflows.cancel_confirmation(request.token)
+            return False
+
+        btn_yes.connect("clicked", lambda _button: resolve(True))
+        btn_no.connect("clicked", lambda _button: resolve(False))
+        btn_cancel.connect("clicked", cancel)
+        dialog.connect("close-request", on_close)
         
         dialog.present()
-
-    def _save_tariff_changes(self, changed, recalculate_unpaid):
-        self.services.save_tariff_changes(
-            changed, self.tariff_effective_period, recalculate_unpaid,
-        )
 
     # ==========================================
     # ACTION DIALOGS & HANDLERS

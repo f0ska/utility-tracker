@@ -1,7 +1,4 @@
-from core.defaults import QuantityDefaultUpdate
 from core.accounts import AccountUpdate
-from core.tariff_settings import TariffSettingKind
-from core.tariff_workflow import RateUpdate
 from adapters.excel_export import build_periods_workbook
 
 
@@ -9,13 +6,9 @@ class ApplicationServices:
     """Framework-neutral use cases consumed by GTK and future UI adapters."""
 
     def __init__(
-        self, period_reader, tariff_settings, tariff_workflow,
-        quantity_defaults, accounts,
+        self, period_reader, accounts,
     ):
         self._period_reader = period_reader
-        self._tariff_settings = tariff_settings
-        self._tariff_workflow = tariff_workflow
-        self._quantity_defaults = quantity_defaults
         self._accounts = accounts
 
     def list_periods(self):
@@ -49,35 +42,3 @@ class ApplicationServices:
         self._accounts.save(tuple(
             AccountUpdate(key, value) for key, value in values.items()
         ))
-
-    def tariff_settings(self, effective_period):
-        return self._tariff_settings.list(effective_period)
-
-    def has_unpaid(self, service_keys):
-        return self._tariff_settings.has_unpaid(service_keys)
-
-    def save_tariff_changes(self, changes, effective_period, recalculate_unpaid):
-        changes = tuple(changes)
-        rate_updates = tuple(
-            RateUpdate(
-                setting.service_key, setting.component_key,
-                effective_period, value,
-            )
-            for setting, value in changes
-            if setting.kind is TariffSettingKind.RATE
-        )
-        default_updates = tuple(
-            QuantityDefaultUpdate(
-                setting.service_key, setting.component_key, value,
-            )
-            for setting, value in changes
-            if setting.kind is TariffSettingKind.QUANTITY_DEFAULT
-        )
-        if rate_updates and default_updates:
-            raise ValueError("Rate and quantity-default changes require separate batches")
-        if rate_updates:
-            self._tariff_workflow.apply(
-                rate_updates, recalculate_unpaid=recalculate_unpaid,
-            )
-        elif default_updates:
-            self._quantity_defaults.save(default_updates)

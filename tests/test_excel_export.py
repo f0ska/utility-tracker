@@ -14,6 +14,7 @@ from core.period_workflow import (
     UtilityBillDetails,
 )
 from core.services import BillingMode, PaymentStatus
+from core.settlement import AccountPeriodSettlementView, SettlementStatus
 
 
 class ExcelExportTests(unittest.TestCase):
@@ -41,13 +42,23 @@ class ExcelExportTests(unittest.TestCase):
             paid_total=Decimal("220"),
         )
 
-        workbook = build_periods_workbook((period,), "2026-06", "2026-06")
+        settlements = (AccountPeriodSettlementView(
+            period="2026-06", account_key="hot_water", title="Гаряча вода",
+            account_number="HW-1", amount=Decimal("220"),
+            recorded_payments=Decimal("220"), credit_applied=Decimal("0"),
+            balance=Decimal("0"), status=SettlementStatus.SETTLED,
+        ),)
+        workbook = build_periods_workbook(
+            (period,), settlements, "2026-06", "2026-06"
+        )
 
         self.assertEqual(
-            ["Періоди", "Платіжки", "Показники", "Рядки нарахувань", "Про експорт"],
+            ["Періоди", "Нарахування", "Розрахунки", "Показники", "Рядки нарахувань", "Про експорт"],
             workbook.sheetnames,
         )
-        self.assertEqual("hot_water", workbook["Платіжки"]["B5"].value)
+        self.assertEqual("hot_water", workbook["Нарахування"]["B5"].value)
+        self.assertEqual("hot_water", workbook["Розрахунки"]["B5"].value)
+        self.assertEqual("Сплачено", workbook["Розрахунки"]["I5"].value)
         self.assertEqual(105.5, workbook["Показники"]["F5"].value)
         self.assertEqual(5.25, workbook["Показники"]["H5"].value)
         self.assertEqual(42.1234, workbook["Рядки нарахувань"]["I5"].value)
@@ -73,14 +84,14 @@ class ExcelExportTests(unittest.TestCase):
             "2026-06", (utility,), Decimal("0"), Decimal("10"), Decimal("0")
         )
 
-        workbook = build_periods_workbook((period,), "2026-06", "2026-06")
+        workbook = build_periods_workbook((period,), (), "2026-06", "2026-06")
 
         output = BytesIO()
         workbook.save(output)
         output.seek(0)
         reopened = openpyxl.load_workbook(output, data_only=False)
-        self.assertEqual("'\t=HYPERLINK(\"x\")", reopened["Платіжки"]["C5"].value)
-        self.assertEqual("'  +123", reopened["Платіжки"]["D5"].value)
+        self.assertEqual("'\t=HYPERLINK(\"x\")", reopened["Нарахування"]["C5"].value)
+        self.assertEqual("'  +123", reopened["Нарахування"]["D5"].value)
 
     def test_preserves_high_precision_decimal_as_exact_text(self):
         utility = UtilityBillDetails(
@@ -98,7 +109,7 @@ class ExcelExportTests(unittest.TestCase):
             "2026-06", (utility,), Decimal("0"), None, Decimal("0")
         )
 
-        workbook = build_periods_workbook((period,), "2026-06", "2026-06")
+        workbook = build_periods_workbook((period,), (), "2026-06", "2026-06")
         output = BytesIO()
         workbook.save(output)
         output.seek(0)

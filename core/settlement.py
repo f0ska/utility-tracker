@@ -41,6 +41,19 @@ class AccountSettlement:
     balance: Decimal
 
 
+@dataclass(frozen=True)
+class AccountPeriodSettlementView:
+    period: str
+    account_key: str
+    title: str
+    account_number: str
+    amount: Decimal
+    recorded_payments: Decimal
+    credit_applied: Decimal
+    balance: Decimal
+    status: SettlementStatus
+
+
 def settle_account(charges, payments):
     """Settle one account chronologically, carrying credit into later periods."""
     payment_by_period = {}

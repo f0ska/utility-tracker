@@ -3,17 +3,19 @@ from decimal import Decimal
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-from core.services import PaymentStatus
+from core.settlement import SettlementStatus
 
 
 STATUS_TEXT = {
-    PaymentStatus.UNPAID: "Не сплачено",
-    PaymentStatus.PAID: "Сплачено",
-    PaymentStatus.PREPAID: "Аванс",
+    SettlementStatus.NO_OBLIGATION: "Немає нарахування",
+    SettlementStatus.OUTSTANDING: "Не сплачено",
+    SettlementStatus.SETTLED: "Сплачено",
+    SettlementStatus.COVERED_BY_CREDIT: "Покрито переплатою",
+    SettlementStatus.SKIPPED: "Пропущено",
 }
 
 
-def build_periods_workbook(periods, start_period, end_period):
+def build_periods_workbook(periods, settlements, start_period, end_period):
     """Build a generic workbook from immutable normalized period projections."""
     periods = tuple(sorted(periods, key=lambda item: item.period))
     if not periods:
@@ -23,24 +25,37 @@ def build_periods_workbook(periods, start_period, end_period):
     summary = workbook.active
     summary.title = "Періоди"
     _title(summary, "Зведена таблиця комунальних послуг", start_period, end_period)
-    _table(summary, 4, ["Період", "Розраховано", "Нараховано", "Сплачено"], [
-        [item.period, item.calculated_total, item.billed_total, item.paid_total]
+    _table(summary, 4, ["Період", "Розраховано", "Нараховано"], [
+        [item.period, item.calculated_total, item.billed_total]
         for item in periods
-    ], money_columns={2, 3, 4})
+    ], money_columns={2, 3})
 
-    services = workbook.create_sheet("Платіжки")
-    _title(services, "Нарахування та оплати за послугами", start_period, end_period)
+    services = workbook.create_sheet("Нарахування")
+    _title(services, "Нарахування за послугами", start_period, end_period)
     _table(services, 4, [
         "Період", "Ключ послуги", "Послуга", "Особовий рахунок", "Тип",
-        "Розраховано", "Нараховано", "Сплачено", "Статус", "Дата оплати",
-        "Деталізація",
+        "Розраховано", "Нараховано", "Деталізація",
     ], [
         [period.period, utility.service_key, utility.title, utility.account_number,
-         utility.billing_mode.value, utility.calculated, utility.billed, utility.paid,
-         STATUS_TEXT[utility.payment_status], utility.paid_date,
+         utility.billing_mode.value, utility.calculated, utility.billed,
          utility.calculation_details.value]
         for period in periods for utility in period.utilities
-    ], money_columns={6, 7, 8})
+    ], money_columns={6, 7})
+
+    settlement_sheet = workbook.create_sheet("Розрахунки")
+    _title(
+        settlement_sheet, "Взаєморозрахунки за особовими рахунками",
+        start_period, end_period,
+    )
+    _table(settlement_sheet, 4, [
+        "Період", "Ключ рахунку", "Послуги", "Особовий рахунок",
+        "Нараховано", "Внесено", "Покрито переплатою", "Баланс", "Статус",
+    ], [
+        [item.period, item.account_key, item.title, item.account_number,
+         item.amount, item.recorded_payments, item.credit_applied, item.balance,
+         STATUS_TEXT[item.status]]
+        for item in settlements
+    ], money_columns={5, 6, 7, 8})
 
     readings = workbook.create_sheet("Показники")
     _title(readings, "Показники лічильників", start_period, end_period)
@@ -68,7 +83,7 @@ def build_periods_workbook(periods, start_period, end_period):
     ], decimal_columns={7, 9}, money_columns={10})
 
     about = workbook.create_sheet("Про експорт")
-    about.append(["Формат експорту", "2"])
+    about.append(["Формат експорту", "3"])
     about.append(["Період від", start_period])
     about.append(["Період до", end_period])
     about.append(["Примітка", "Назви послуг та особові рахунки є поточними даними каталогу."])

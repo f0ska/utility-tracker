@@ -658,7 +658,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             tuple(action.key for action in electricity.actions),
         )
         self.assertEqual(
-            ("calculated", "billed", "paid"),
+            ("calculated", "billed"),
             tuple(amount.key for amount in electricity.amounts),
         )
         self.assertEqual("one_per_service", screen.selection_policy)
@@ -879,6 +879,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             artifact.suggested_filename,
         )
         self.assertIn("Періоди", artifact.workbook.sheetnames)
+        self.assertIn("Розрахунки", artifact.workbook.sheetnames)
 
     def test_export_rejects_empty_history_and_reversed_range(self):
         with self.assertRaisesRegex(NotFoundError, "Немає записів"):

@@ -16,7 +16,7 @@ from core.period_workflow import (
 )
 from core.services import BillingMode
 from core.services import PaymentStatus
-from core.settlement import SettlementStatus
+from core.settlement import AccountPeriodSettlementView, SettlementStatus
 from core.payments import (
     PaymentAmountChoice,
     PaymentOptions,
@@ -1086,9 +1086,38 @@ class DesktopWorkflow:
         )
         if not periods:
             raise NotFoundError("Не знайдено даних у вибраному діапазоні")
+        settlements = []
+        settlement_cache = {}
+        for details in periods:
+            account_groups = {}
+            for utility in details.utilities:
+                account_key = utility.account_key or utility.service_key
+                account_groups.setdefault(account_key, []).append(utility)
+            for account_key, utilities in account_groups.items():
+                if account_key not in settlement_cache:
+                    settlement_cache[account_key] = (
+                        self._settlement_reader.get(account_key)
+                    )
+                account = settlement_cache[account_key]
+                period_settlement = next(
+                    item for item in account.periods
+                    if item.period == details.period
+                )
+                settlements.append(AccountPeriodSettlementView(
+                    period=details.period,
+                    account_key=account_key,
+                    title=" + ".join(utility.title for utility in utilities),
+                    account_number=utilities[0].account_number,
+                    amount=period_settlement.amount,
+                    recorded_payments=period_settlement.recorded_payments,
+                    credit_applied=period_settlement.credit_applied,
+                    balance=period_settlement.balance_as_of_period,
+                    status=period_settlement.status,
+                ))
         try:
             workbook = self._export_builder(
-                periods, command.start_period, command.end_period,
+                periods, tuple(settlements),
+                command.start_period, command.end_period,
             )
         except Exception as error:
             raise ConflictError("Не вдалося сформувати Excel-звіт") from error
@@ -1164,9 +1193,6 @@ def _dashboard_card(utility, settlement):
             ),
             _dashboard_amount(
                 "billed", "Нараховано компанією", utility.billed, utility.key,
-            ),
-            _dashboard_amount(
-                "paid", "Сплачено фактично", utility.paid, utility.key,
             ),
         ),
         actions=tuple(actions),

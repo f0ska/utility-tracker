@@ -27,6 +27,8 @@ from core.tariff_settings import (
     collect_tariff_setting_changes,
 )
 from core.tariff_workflow import RateUpdate
+from core.reminders import ReminderKind
+from constants import UKR_MONTHS
 
 
 class PeriodFormMode(Enum):
@@ -190,6 +192,56 @@ class AccountForm:
             MappingProxyType(dict(values)),
             MappingProxyType({field.key: field.initial for field in self.fields}),
         )
+
+
+@dataclass(frozen=True)
+class DashboardReminder:
+    title: str
+    message: str
+    tone: str
+
+
+@dataclass(frozen=True)
+class DashboardAmount:
+    key: str
+    label: str
+    value: Decimal | None
+    display: str
+    selectable: bool
+    copyable: bool
+    selection_group: str
+
+
+@dataclass(frozen=True)
+class DashboardAction:
+    key: str
+    label: str
+    tone: str
+
+
+@dataclass(frozen=True)
+class DashboardCard:
+    service_key: str
+    title: str
+    description: str
+    account_number: str
+    status_label: str
+    status_tone: str
+    amounts: tuple[DashboardAmount, ...]
+    actions: tuple[DashboardAction, ...]
+
+
+@dataclass(frozen=True)
+class DashboardScreen:
+    period: str
+    title: str
+    reminders: tuple[DashboardReminder, ...]
+    cards: tuple[DashboardCard, ...]
+    show_quick_report: bool
+    show_details: bool
+    empty_message: str | None
+    selection_policy: str
+    selection_summary_label: str
 
 
 @dataclass(frozen=True)
@@ -708,6 +760,46 @@ class DesktopWorkflow:
             frozenset({"accounts", "dashboard", "details"}),
         )
 
+    def dashboard(self):
+        now = self._clock()
+        current_period = now.strftime("%Y-%m")
+        periods = self._period_reader.list_periods()
+        period = current_period if current_period in periods else (
+            periods[0] if periods else current_period
+        )
+        details = (
+            self._period_reader.get_period_details(period) if periods else None
+        )
+        utilities = self._period_reader.get_utilities(period) if details else ()
+        reminders = tuple(
+            DashboardReminder(
+                item.title,
+                item.message,
+                "warning" if item.kind is ReminderKind.READINGS_MISSING
+                else "info",
+            )
+            for item in self._period_reader.get_reminders(now)
+        )
+        return DashboardScreen(
+            period=period,
+            title=f"Поточний стан на {_period_name(period)}",
+            reminders=reminders,
+            cards=tuple(_dashboard_card(utility) for utility in utilities),
+            show_quick_report=bool(
+                details and any(
+                    utility.readings for utility in details.utilities
+                )
+            ),
+            show_details=details is not None,
+            empty_message=(
+                None if details else
+                "Немає даних за цей період. Скористайтеся кнопкою "
+                "«+ Показники» в бічній панелі ліворуч!"
+            ),
+            selection_policy="one_per_service",
+            selection_summary_label="Обрано до оплати",
+        )
+
 def _previous_period(now):
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
 
@@ -724,6 +816,64 @@ def _tariff_field_key(setting):
     return (
         f"tariff.{setting.kind.value}."
         f"{setting.service_key}.{setting.component_key}"
+    )
+
+
+def _period_name(period):
+    try:
+        year, month = map(int, period.split("-"))
+        return f"{UKR_MONTHS[month]} {year}"
+    except (ValueError, KeyError):
+        return period
+
+
+def _dashboard_card(utility):
+    statuses = {
+        PaymentStatus.UNPAID: ("Не сплачено", "unpaid"),
+        PaymentStatus.PAID: ("Сплачено", "paid"),
+        PaymentStatus.PREPAID: ("Аванс / Пропуск", "prepaid"),
+    }
+    status_label, status_tone = statuses[utility.payment_status]
+    actions = [DashboardAction("billed", "Нараховано", "secondary")]
+    if utility.payment_status is PaymentStatus.UNPAID:
+        actions.extend((
+            DashboardAction("pay", "Сплатити", "success"),
+            DashboardAction("skip", "Аванс", "warning"),
+        ))
+    else:
+        actions.append(DashboardAction(
+            "reset_payment", "Змінити оплату", "secondary",
+        ))
+    return DashboardCard(
+        service_key=utility.key,
+        title=utility.title,
+        description=utility.description,
+        account_number=utility.account_number,
+        status_label=status_label,
+        status_tone=status_tone,
+        amounts=(
+            _dashboard_amount(
+                "calculated", "Розраховано програмою", utility.calculated,
+                utility.key,
+            ),
+            _dashboard_amount(
+                "billed", "Нараховано компанією", utility.billed, utility.key,
+            ),
+            _dashboard_amount(
+                "paid", "Сплачено фактично", utility.paid, utility.key,
+            ),
+        ),
+        actions=tuple(actions),
+    )
+
+
+def _dashboard_amount(key, label, value, selection_group):
+    return DashboardAmount(
+        key, label, value,
+        f"{value:.2f} грн" if value is not None else "-- грн",
+        value is not None,
+        value is not None,
+        selection_group,
     )
 
 

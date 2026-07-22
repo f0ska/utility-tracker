@@ -34,7 +34,6 @@ from core.period_workflow import (
     CalculationDetailsStatus,
     validate_complete_meter_readings,
 )
-from core.reminders import ReminderKind
 from core.services import PaymentStatus
 from core.payments import PaymentAmountChoice
 from constants import UKR_MONTHS, STATUS_LABELS
@@ -344,32 +343,24 @@ class UtilityTrackerApp(Gtk.Application):
         self.dashboard_selected_amounts = {}
         self.dashboard_selected_checks = {}
             
-        # Get period (current month)
-        now_period = datetime.now().strftime("%Y-%m")
-        available_periods = self.services.list_periods()
-        has_period = now_period in available_periods
-        
-        # If no reading for current, fallback to latest available month to display something
-        if not has_period and available_periods:
-            now_period = available_periods[0]
-            has_period = True
-        period_details = (
-            self.services.period_details(now_period) if has_period else None
-        )
+        screen = self.workflows.dashboard()
+        self.dashboard_selection_summary_label = screen.selection_summary_label
         
         # 1. Reminders
-        reminders = self.services.reminders()
-        for r in reminders:
-            banner_class = "reminder-banner" if r.kind is ReminderKind.READINGS_MISSING else "reminder-banner-info"
+        for reminder in screen.reminders:
+            banner_class = (
+                "reminder-banner" if reminder.tone == "warning"
+                else "reminder-banner-info"
+            )
             banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             banner.add_css_class(banner_class)
             
-            title = Gtk.Label(label=r.title)
+            title = Gtk.Label(label=reminder.title)
             title.set_halign(Gtk.Align.START)
             title.add_css_class("banner-title")
             banner.append(title)
             
-            msg = Gtk.Label(label=r.message)
+            msg = Gtk.Label(label=reminder.message)
             msg.set_halign(Gtk.Align.START)
             banner.append(msg)
             
@@ -390,7 +381,7 @@ class UtilityTrackerApp(Gtk.Application):
         title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         title_box.set_valign(Gtk.Align.CENTER)
         
-        lbl_period = Gtk.Label(label=f"Поточний стан на {self._format_period_name(now_period)}")
+        lbl_period = Gtk.Label(label=screen.title)
         lbl_period.set_halign(Gtk.Align.START)
         lbl_period.set_valign(Gtk.Align.CENTER)
         lbl_period.add_css_class("dashboard-section-title")
@@ -398,21 +389,24 @@ class UtilityTrackerApp(Gtk.Application):
         title_box.append(lbl_period)
         
         # Add share/report button
-        if period_details and any(
-            utility.readings for utility in period_details.utilities
-        ):
+        if screen.show_quick_report:
             btn_share = Gtk.Button(label="Швидкий звіт")
             btn_share.add_css_class("btn-secondary")
             btn_share.set_valign(Gtk.Align.CENTER)
-            btn_share.connect("clicked", lambda x, p=now_period: self.show_report_modal(p))
+            btn_share.connect(
+                "clicked", lambda _button, p=screen.period: self.show_report_modal(p)
+            )
             title_box.append(btn_share)
 
-        if period_details:
+        if screen.show_details:
             btn_details = Gtk.Button(label="Детально")
             btn_details.add_css_class("btn-secondary")
             btn_details.set_valign(Gtk.Align.CENTER)
             btn_details.set_margin_start(6)
-            btn_details.connect("clicked", lambda x, p=now_period: self.show_details_view(p, origin="dashboard"))
+            btn_details.connect(
+                "clicked", lambda _button, p=screen.period:
+                    self.show_details_view(p, origin="dashboard")
+            )
             title_box.append(btn_details)
             
         self.dash_box.append(title_box)
@@ -422,8 +416,8 @@ class UtilityTrackerApp(Gtk.Application):
         title_spacer.set_size_request(-1, 8)
         self.dash_box.append(title_spacer)
         
-        if not has_period:
-            no_data = Gtk.Label(label="Немає даних за цей період. Скористайтеся кнопкою «+ Показники» в бічній панелі ліворуч!")
+        if screen.empty_message:
+            no_data = Gtk.Label(label=screen.empty_message)
             no_data.set_margin_top(40)
             self.dash_box.append(no_data)
             return
@@ -436,15 +430,14 @@ class UtilityTrackerApp(Gtk.Application):
         grid.set_column_homogeneous(True)
         self.dash_box.append(grid)
         
-        for index, utility in enumerate(self.services.period_utilities(now_period)):
+        for index, card in enumerate(screen.cards):
             self.append_service_card(
-                grid, index % 2, index // 2, now_period, utility
+                grid, index % 2, index // 2, screen.period, card
             )
 
 
     def append_service_card(self, grid, col, row, period, utility):
-        service_key = utility.key
-        status = utility.payment_status
+        service_key = utility.service_key
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card.add_css_class("card")
         
@@ -463,15 +456,8 @@ class UtilityTrackerApp(Gtk.Application):
         # Badge
         badge = Gtk.Label()
         badge.set_valign(Gtk.Align.CENTER)
-        if status == 1:
-            badge.set_label("Сплачено")
-            badge.add_css_class("status-badge-paid")
-        elif status == 2:
-            badge.set_label("Аванс / Пропуск")
-            badge.add_css_class("status-badge-prepaid")
-        else:
-            badge.set_label("Не сплачено")
-            badge.add_css_class("status-badge-unpaid")
+        badge.set_label(utility.status_label)
+        badge.add_css_class(f"status-badge-{utility.status_tone}")
         h_box.append(badge)
         
         card.append(h_box)
@@ -490,7 +476,8 @@ class UtilityTrackerApp(Gtk.Application):
         
         amount_checks = []
 
-        def append_amount_row(label, amount):
+        def append_amount_row(amount_model):
+            amount = amount_model.value
             amount_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             amount_box.add_css_class("amount-row")
             if amount is None:
@@ -498,16 +485,15 @@ class UtilityTrackerApp(Gtk.Application):
 
             check = Gtk.CheckButton()
             check.set_tooltip_text("Додати суму до підсумку")
-            check.set_sensitive(amount is not None)
+            check.set_sensitive(amount_model.selectable)
             amount_checks.append(check)
             amount_box.append(check)
 
-            title_label = Gtk.Label(label=label)
+            title_label = Gtk.Label(label=f"{amount_model.label}:")
             title_label.add_css_class("value-label")
             amount_box.append(title_label)
 
-            value_text = f" {amount:.2f} грн" if amount is not None else " -- грн"
-            value_label = Gtk.Label(label=value_text)
+            value_label = Gtk.Label(label=f" {amount_model.display}")
             value_label.add_css_class("bold-value")
             value_label.set_hexpand(True)
             value_label.set_halign(Gtk.Align.START)
@@ -516,8 +502,8 @@ class UtilityTrackerApp(Gtk.Application):
             copy_button = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
             copy_button.add_css_class("copy-amount-button")
             copy_button.set_tooltip_text("Копіювати суму")
-            copy_button.set_sensitive(amount is not None)
-            if amount is not None:
+            copy_button.set_sensitive(amount_model.copyable)
+            if amount_model.copyable:
                 copy_button.connect("clicked", lambda _button, value=amount: self.copy_amount(value))
                 check.connect(
                     "toggled",
@@ -536,38 +522,29 @@ class UtilityTrackerApp(Gtk.Application):
             amount_box.append(copy_button)
             card.append(amount_box)
 
-        append_amount_row("Розраховано програмою:", utility.calculated)
-        append_amount_row("Нараховано компанією:", utility.billed)
-        append_amount_row("Сплачено фактично:", utility.paid)
+        for amount in utility.amounts:
+            append_amount_row(amount)
         
         # Buttons Box
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         btn_box.set_margin_top(10)
         card.append(btn_box)
         
-        # 1. Billed input button
-        btn_bill = Gtk.Button(label="Нараховано")
-        btn_bill.add_css_class("btn-secondary")
-        btn_bill.connect("clicked", lambda x, p=period, s=service_key: self.on_enter_billed_clicked(p, s))
-        btn_box.append(btn_bill)
-        
-        # 2. Pay Button (only if unpaid)
-        if status == 0:
-            btn_pay = Gtk.Button(label="Сплатити")
-            btn_pay.add_css_class("btn-success")
-            btn_pay.connect("clicked", lambda x, p=period, s=service_key: self.on_pay_clicked(p, s))
-            btn_box.append(btn_pay)
-            
-            btn_skip = Gtk.Button(label="Аванс")
-            btn_skip.add_css_class("btn-warning")
-            btn_skip.connect("clicked", lambda x, p=period, s=service_key: self.on_skip_clicked(p, s))
-            btn_box.append(btn_skip)
-        else:
-            # Edit payment button
-            btn_edit_pay = Gtk.Button(label="Змінити оплату")
-            btn_edit_pay.add_css_class("btn-secondary")
-            btn_edit_pay.connect("clicked", lambda x, p=period, s=service_key: self.on_reset_payment_clicked(p, s))
-            btn_box.append(btn_edit_pay)
+        handlers = {
+            "billed": self.on_enter_billed_clicked,
+            "pay": self.on_pay_clicked,
+            "skip": self.on_skip_clicked,
+            "reset_payment": self.on_reset_payment_clicked,
+        }
+        for action in utility.actions:
+            button = Gtk.Button(label=action.label)
+            button.add_css_class(f"btn-{action.tone}")
+            button.connect(
+                "clicked",
+                lambda _button, handler=handlers[action.key],
+                    p=period, s=service_key: handler(p, s),
+            )
+            btn_box.append(button)
             
         grid.attach(card, col, row, 1, 1)
 
@@ -589,7 +566,8 @@ class UtilityTrackerApp(Gtk.Application):
         total = sum(self.dashboard_selected_amounts.values())
         count = len(self.dashboard_selected_amounts)
         self.dashboard_total_label.set_markup(
-            f"<b>Обрано до оплати: {total:.2f} грн</b>  ({count})"
+            f"<b>{self.dashboard_selection_summary_label}: "
+            f"{total:.2f} грн</b>  ({count})"
         )
         self.dashboard_total_box.set_visible(count > 0)
 

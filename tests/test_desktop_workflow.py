@@ -472,6 +472,39 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         current = next(item for item in refreshed.fields if item.key == field.key)
         self.assertEqual("NEWER", current.initial)
 
+    def test_dashboard_falls_back_to_latest_period_and_projects_actions(self):
+        period = self._save_complete_period()
+
+        screen = self.workflow.dashboard()
+
+        self.assertEqual(period, screen.period)
+        self.assertEqual("Поточний стан на Червень 2026", screen.title)
+        self.assertTrue(screen.show_details)
+        self.assertTrue(screen.show_quick_report)
+        electricity = next(
+            card for card in screen.cards if card.service_key == "electricity"
+        )
+        self.assertEqual("Не сплачено", electricity.status_label)
+        self.assertEqual(
+            ("billed", "pay", "skip"),
+            tuple(action.key for action in electricity.actions),
+        )
+        self.assertEqual(
+            ("calculated", "billed", "paid"),
+            tuple(amount.key for amount in electricity.amounts),
+        )
+        self.assertEqual("one_per_service", screen.selection_policy)
+        self.assertTrue(electricity.amounts[0].selectable)
+        self.assertFalse(electricity.amounts[1].selectable)
+
+    def test_empty_dashboard_has_presentation_ready_message(self):
+        screen = self.workflow.dashboard()
+
+        self.assertEqual("2026-07", screen.period)
+        self.assertFalse(screen.show_details)
+        self.assertEqual((), screen.cards)
+        self.assertIn("Немає даних", screen.empty_message)
+
     def _save_complete_period(self):
         form = self.workflow.period_form()
         values = {

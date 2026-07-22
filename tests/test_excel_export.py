@@ -55,7 +55,17 @@ class ExcelExportTests(unittest.TestCase):
         )
         self.assertEqual("hot_water", workbook["Нарахування"]["B5"].value)
         self.assertEqual("hot_water", workbook["Розрахунки"]["B5"].value)
-        self.assertEqual("Сплачено", workbook["Розрахунки"]["I5"].value)
+        self.assertEqual(
+            [
+                "Період", "Ключ рахунку", "Послуги", "Особовий рахунок",
+                "Зобов’язання", "Сплачено за період",
+                "Зараховано з переплати", "Борг", "Переплата", "Статус",
+            ],
+            [cell.value for cell in workbook["Розрахунки"][4]],
+        )
+        self.assertEqual(0, workbook["Розрахунки"]["H5"].value)
+        self.assertEqual(0, workbook["Розрахунки"]["I5"].value)
+        self.assertEqual("Сплачено", workbook["Розрахунки"]["J5"].value)
         self.assertEqual(105.5, workbook["Показники"]["F5"].value)
         self.assertEqual(5.25, workbook["Показники"]["H5"].value)
         self.assertEqual(42.1234, workbook["Рядки нарахувань"]["I5"].value)

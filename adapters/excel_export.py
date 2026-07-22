@@ -49,13 +49,16 @@ def build_periods_workbook(periods, settlements, start_period, end_period):
     )
     _table(settlement_sheet, 4, [
         "Період", "Ключ рахунку", "Послуги", "Особовий рахунок",
-        "Нараховано", "Внесено", "Покрито переплатою", "Баланс", "Статус",
+        "Зобов’язання", "Сплачено за період", "Зараховано з переплати",
+        "Борг", "Переплата", "Статус",
     ], [
         [item.period, item.account_key, item.title, item.account_number,
-         item.amount, item.recorded_payments, item.credit_applied, item.balance,
+         item.amount, item.recorded_payments, item.credit_applied,
+         -item.balance if item.balance < 0 else Decimal("0"),
+         item.balance if item.balance > 0 else Decimal("0"),
          STATUS_TEXT[item.status]]
         for item in settlements
-    ], money_columns={5, 6, 7, 8})
+    ], money_columns={5, 6, 7, 8, 9})
 
     readings = workbook.create_sheet("Показники")
     _title(readings, "Показники лічильників", start_period, end_period)

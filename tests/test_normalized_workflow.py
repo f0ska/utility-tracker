@@ -224,20 +224,37 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
 
     def test_deleted_legacy_period_is_not_resurrected_by_future_migration(self):
         period = default_entry_period()
-        db.save_reading({
+        with db.get_connection() as conn:
+            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
+            conn.commit()
+        db.import_legacy_reading({
             "period": period,
             "elec_night_reading": 10,
             "elec_day_reading": 20,
         })
+        with db.get_connection() as conn:
+            conn.execute("""
+                INSERT INTO normalized_state(key, value) VALUES ('authoritative', '1')
+            """)
+            conn.commit()
+        self.workflow.save(period, (UtilityPeriodInput(
+            "electricity", readings=(
+                NamedValue("night", Decimal("10")),
+                NamedValue("day", Decimal("20")),
+            ),
+        ),))
 
         self.workflow.delete_period(period)
         with db.get_connection() as conn:
-            conn.execute("DELETE FROM schema_migrations WHERE version = 8")
+            conn.execute("DELETE FROM schema_migrations WHERE version = 9")
             conn.commit()
         db.init_db()
 
         self.assertNotIn(period, NormalizedPeriodReader().list_periods())
-        self.assertIsNone(db.get_reading(period))
+        with db.get_connection() as conn:
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM readings WHERE period = ?", (period,)
+            ).fetchone())
 
     def test_previous_reading_is_resolved_independently_per_channel(self):
         self.catalog.save(self._zoned_definition())

@@ -98,9 +98,10 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(4.32, legacy)
 
-        db.save_reading({
-            "period": "2026-06", "elec_day_tariff": 1.23,
-        })
+        with self.assertRaisesRegex(Exception, "unavailable after normalized cutover"):
+            db.import_legacy_reading({
+                "period": "2026-06", "elec_day_tariff": 1.23,
+            })
         day_after_legacy_write = next(
             item for item in self.catalog.get("electricity").components
             if item.key == "day"

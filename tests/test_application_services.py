@@ -54,7 +54,7 @@ class ApplicationServicesTests(unittest.TestCase):
             reading.value for reading in details.readings
         ])
 
-    def test_tariff_orchestration_updates_normalized_and_legacy_storage(self):
+    def test_tariff_orchestration_updates_normalized_storage_only(self):
         period = default_entry_period()
         setting = next(
             item for item in self.services.tariff_settings(period)

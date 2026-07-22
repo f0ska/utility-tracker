@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 8
+NORMALIZED_SCHEMA_VERSION = 9
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -110,7 +110,7 @@ def migrate_normalized_schema(conn):
         _upgrade_schema(conn)
         _seed_catalog(conn)
         if not authoritative:
-            _backfill_history(conn)
+            _import_legacy_storage_once(conn)
             _repair_initial_tariff_period(conn)
             _verify_backfill(conn)
         conn.execute("""
@@ -134,6 +134,36 @@ def _create_schema(conn):
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+        CREATE TRIGGER IF NOT EXISTS reject_authoritative_readings_insert
+        BEFORE INSERT ON readings
+        WHEN EXISTS (SELECT 1 FROM normalized_state
+                     WHERE key = 'authoritative' AND value = '1')
+        BEGIN SELECT RAISE(ABORT, 'legacy readings are read-only after normalized cutover'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_authoritative_readings_update
+        BEFORE UPDATE ON readings
+        WHEN EXISTS (SELECT 1 FROM normalized_state
+                     WHERE key = 'authoritative' AND value = '1')
+        BEGIN SELECT RAISE(ABORT, 'legacy readings are read-only after normalized cutover'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_authoritative_readings_delete
+        BEFORE DELETE ON readings
+        WHEN EXISTS (SELECT 1 FROM normalized_state
+                     WHERE key = 'authoritative' AND value = '1')
+        BEGIN SELECT RAISE(ABORT, 'legacy readings are read-only after normalized cutover'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_authoritative_tariffs_insert
+        BEFORE INSERT ON tariffs
+        WHEN EXISTS (SELECT 1 FROM normalized_state
+                     WHERE key = 'authoritative' AND value = '1')
+        BEGIN SELECT RAISE(ABORT, 'legacy tariffs are read-only after normalized cutover'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_authoritative_tariffs_update
+        BEFORE UPDATE ON tariffs
+        WHEN EXISTS (SELECT 1 FROM normalized_state
+                     WHERE key = 'authoritative' AND value = '1')
+        BEGIN SELECT RAISE(ABORT, 'legacy tariffs are read-only after normalized cutover'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_authoritative_tariffs_delete
+        BEFORE DELETE ON tariffs
+        WHEN EXISTS (SELECT 1 FROM normalized_state
+                     WHERE key = 'authoritative' AND value = '1')
+        BEGIN SELECT RAISE(ABORT, 'legacy tariffs are read-only after normalized cutover'); END;
         CREATE TABLE IF NOT EXISTS utility_services (
             key TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -352,7 +382,7 @@ def _seed_catalog(conn):
         """, (component["id"], decimal_text(gas_distribution_volume)))
 
 
-def _backfill_history(conn):
+def _import_legacy_storage_once(conn):
     legacy_rows = conn.execute("SELECT * FROM readings ORDER BY period").fetchall()
     invalid_periods = [row["period"] for row in legacy_rows if not _valid_period(row["period"])]
     if invalid_periods:

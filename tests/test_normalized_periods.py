@@ -5,10 +5,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 import db
-from adapters.legacy_periods import legacy_period_utilities
 from adapters.normalized_periods import NormalizedPeriodReader
 from core.period_workflow import CalculationDetailsStatus
 from core.reminders import ReminderKind
+
+
+def update_account(key, value):
+    with db.get_connection() as conn:
+        conn.execute("""
+            INSERT INTO accounts(service_name, account_number) VALUES (?, ?)
+            ON CONFLICT(service_name) DO UPDATE SET account_number = excluded.account_number
+        """, (key, value))
+        conn.commit()
 
 
 class NormalizedPeriodReaderTests(unittest.TestCase):
@@ -19,11 +27,11 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         with patch("db.migrate_normalized_schema"):
             db.init_db()
 
-        db.update_account("electricity", "E-1")
-        db.update_account("gas", "G-1")
-        db.update_account("water", "W-1")
-        db.update_account("garbage", "M-1")
-        db.save_reading({
+        update_account("electricity", "E-1")
+        update_account("gas", "G-1")
+        update_account("water", "W-1")
+        update_account("garbage", "M-1")
+        db.import_legacy_reading({
             "period": "2026-06",
             "elec_night_reading": 120,
             "elec_day_reading": 250,
@@ -65,14 +73,12 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         db.DB_PATH = self._original_db_path
         self._temp_dir.cleanup()
 
-    def test_normalized_projection_matches_legacy_projection(self):
-        legacy = legacy_period_utilities(
-            db.get_reading("2026-06"), db.get_all_accounts()
-        )
-
+    def test_normalized_projection_contains_imported_services(self):
         normalized = NormalizedPeriodReader().get_utilities("2026-06")
-
-        self.assertEqual(legacy, normalized)
+        self.assertEqual(
+            ["electricity", "gas", "gas_dist", "water", "garbage"],
+            [utility.key for utility in normalized],
+        )
 
     def test_unknown_period_returns_no_utilities(self):
         self.assertEqual((), NormalizedPeriodReader().get_utilities("2099-01"))
@@ -153,8 +159,14 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         self.assertEqual(("2026-06",), NormalizedPeriodReader().list_periods())
 
     def test_period_history_can_be_limited_to_inclusive_range(self):
-        db.save_reading({"period": "2026-05", "garbage_billed": 100})
-        db.save_reading({"period": "2026-07", "garbage_billed": 120})
+        with db.get_connection() as conn:
+            for period, billed in (("2026-05", "100"), ("2026-07", "120")):
+                conn.execute("INSERT INTO periods(period) VALUES (?)", (period,))
+                conn.execute("""
+                    INSERT INTO charges(period, service_key, calculated, billed, paid, status)
+                    VALUES (?, 'garbage', NULL, ?, '0', 0)
+                """, (period, billed))
+            conn.commit()
 
         history = NormalizedPeriodReader().list_period_details(
             "2026-06", "2026-07"
@@ -229,21 +241,19 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         )
         self.assertIn("2025-12", readings_reminder.message)
 
-    def test_sparse_readings_and_later_account_edits_keep_parity(self):
-        db.update_account("gas", "G-NEW")
+    def test_sparse_readings_and_later_account_edits_project_normally(self):
+        update_account("gas", "G-NEW")
         with db.get_connection() as conn:
             conn.execute("DELETE FROM meter_readings WHERE period = '2026-06'")
             conn.execute("DELETE FROM charge_quantities WHERE period = '2026-06'")
-            conn.execute("UPDATE readings SET elec_night_reading = NULL, elec_day_reading = NULL, gas_reading = NULL, gas_dist_volume = NULL, water_reading = NULL WHERE period = '2026-06'")
             conn.commit()
 
-        legacy = legacy_period_utilities(db.get_reading("2026-06"), db.get_all_accounts())
         normalized = NormalizedPeriodReader().get_utilities("2026-06")
-
-        self.assertEqual(legacy, normalized)
+        gas = next(item for item in normalized if item.key == "gas")
+        self.assertEqual("G-NEW", gas.account_number)
 
     def test_billed_only_catalog_entry_projects_without_reader_changes(self):
-        db.update_account("heating", "H-1")
+        update_account("heating", "H-1")
         with db.get_connection() as conn:
             conn.execute("""
                 INSERT INTO utility_services

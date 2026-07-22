@@ -39,8 +39,8 @@ class NormalizedMigrationTests(unittest.TestCase):
             "water_paid_status": 2,
             "water_paid": 0,
         }
-        db.save_reading(dict(base, period="2026-05", water_billed=None))
-        db.save_reading(dict(base, period="2026-06", elec_day_reading=120))
+        db.import_legacy_reading(dict(base, period="2026-05", water_billed=None))
+        db.import_legacy_reading(dict(base, period="2026-06", elec_day_reading=120))
 
         # Open the populated legacy database with the new application version.
         db.init_db()
@@ -82,7 +82,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             self.assertEqual(10, conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0])
 
     def test_invalid_legacy_period_rolls_back_without_version_marker(self):
-        db.save_reading({"period": "2026-99"})
+        db.import_legacy_reading({"period": "2026-99"})
 
         with self.assertRaisesRegex(RuntimeError, "invalid legacy periods"):
             db.init_db()
@@ -116,7 +116,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             ).fetchone()[0]
             self.assertEqual(8, repaired)
             self.assertIsNotNone(conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 8"
+                "SELECT 1 FROM schema_migrations WHERE version = 9"
             ).fetchone())
 
     def test_version_seven_upgrade_preserves_normalized_authoritative_value(self):
@@ -130,7 +130,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 UPDATE meter_readings SET value = '999'
                 WHERE period = '2026-06' AND channel_id = ?
             """, (channel_id,))
-            conn.execute("DELETE FROM schema_migrations WHERE version = 8")
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 8")
             conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
             conn.commit()
 
@@ -145,6 +145,28 @@ class NormalizedMigrationTests(unittest.TestCase):
             """).fetchone()[0]
         self.assertEqual("999", value)
 
+    def test_authoritative_marker_blocks_direct_legacy_mutations(self):
+        db.init_db()
+        with db.get_connection() as conn:
+            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
+            conn.execute("INSERT INTO readings(period) VALUES ('2025-12')")
+            conn.execute("""
+                INSERT INTO normalized_state(key, value) VALUES ('authoritative', '1')
+            """)
+            conn.commit()
+        statements = (
+            "INSERT INTO readings(period) VALUES ('2026-01')",
+            "UPDATE readings SET period = period",
+            "DELETE FROM readings",
+            "INSERT INTO tariffs(service_name, value) VALUES ('blocked', 1)",
+            "UPDATE tariffs SET value = value",
+            "DELETE FROM tariffs",
+        )
+        for statement in statements:
+            with self.subTest(statement=statement), db.get_connection() as conn:
+                with self.assertRaisesRegex(Exception, "read-only after normalized cutover"):
+                    conn.execute(statement)
+
     def test_tariff_history_preserves_value_gaps(self):
         common = {
             "elec_night_tariff": 2.16,
@@ -155,9 +177,9 @@ class NormalizedMigrationTests(unittest.TestCase):
             "water_sub_tariff": 28.10,
             "garbage_tariff": 118.07,
         }
-        db.save_reading(dict(common, period="2026-05", elec_day_tariff=4.32))
-        db.save_reading(dict(common, period="2026-06", elec_day_tariff=None))
-        db.save_reading(dict(common, period="2026-07", elec_day_tariff=4.32))
+        db.import_legacy_reading(dict(common, period="2026-05", elec_day_tariff=4.32))
+        db.import_legacy_reading(dict(common, period="2026-06", elec_day_tariff=None))
+        db.import_legacy_reading(dict(common, period="2026-07", elec_day_tariff=4.32))
 
         db.init_db()
 
@@ -176,7 +198,12 @@ class NormalizedMigrationTests(unittest.TestCase):
 
     def test_version_one_database_is_upgraded_with_charge_quantities(self):
         self._prepare_legacy_history()
-        db.update_account("gas", "G-1")
+        with db.get_connection() as conn:
+            conn.execute("""
+                INSERT INTO accounts(service_name, account_number) VALUES ('gas', 'G-1')
+                ON CONFLICT(service_name) DO UPDATE SET account_number = excluded.account_number
+            """)
+            conn.commit()
         with db.get_connection() as conn:
             conn.execute("DROP TABLE charge_quantities")
             conn.execute("DELETE FROM schema_migrations WHERE version >= 2")

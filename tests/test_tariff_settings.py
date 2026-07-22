@@ -58,8 +58,12 @@ class TariffSettingsReaderTests(unittest.TestCase):
         self.assertEqual(TariffSettingOwner.NORMALIZED_RATE, heating.owner)
         self.assertEqual("грн", heating.unit)
 
-    def test_builtin_projection_ignores_legacy_mutation_after_cutover(self):
-        db.update_tariff("electricity_day", 5.25)
+    def test_builtin_projection_rejects_legacy_mutation_after_cutover(self):
+        with db.get_connection() as conn:
+            with self.assertRaisesRegex(Exception, "read-only after normalized cutover"):
+                conn.execute(
+                    "UPDATE tariffs SET value = 5.25 WHERE service_name = 'electricity_day'"
+                )
 
         settings = SQLiteTariffSettingsReader().list("2026-07")
         day = next(

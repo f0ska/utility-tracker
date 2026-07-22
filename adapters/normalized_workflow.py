@@ -72,10 +72,6 @@ class SQLiteNormalizedPeriodWorkflow:
                     raise PeriodCalculationError(
                         "Cannot delete a period with later meter history"
                     )
-                if conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='readings'"
-                ).fetchone():
-                    conn.execute("DELETE FROM readings WHERE period = ?", (period,))
                 conn.execute("DELETE FROM periods WHERE period = ?", (period,))
                 conn.commit()
             except Exception:

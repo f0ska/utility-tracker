@@ -26,6 +26,10 @@ class SQLiteNormalizedPeriodWorkflow:
         with self.connection_factory() as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                if conn.execute(
+                    "SELECT 1 FROM periods WHERE period = ?", (period,)
+                ).fetchone():
+                    raise PeriodCalculationError(f"Period already exists: {period}")
                 results = self._save_inputs(conn, period, utilities)
                 conn.commit()
                 return results
@@ -34,80 +38,31 @@ class SQLiteNormalizedPeriodWorkflow:
                 raise
 
     def amend_period_inputs(self, period, utilities):
-        """Atomically patch inputs of an existing normalized period."""
+        """Reject mutations of submitted historical inputs."""
         validate_period(period)
-        utilities = tuple(utilities)
-        self._validate_unique_inputs(utilities)
         with self.connection_factory() as conn:
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                if not conn.execute(
-                    "SELECT 1 FROM periods WHERE period = ?", (period,)
-                ).fetchone():
-                    raise PeriodCalculationError(f"Unknown period: {period}")
-                results = self._save_inputs(conn, period, utilities)
-                conn.commit()
-                return results
-            except Exception:
-                conn.rollback()
-                raise
+            if not conn.execute(
+                "SELECT 1 FROM periods WHERE period = ?", (period,)
+            ).fetchone():
+                raise PeriodCalculationError(f"Unknown period: {period}")
+        raise PeriodCalculationError(
+            f"Historical period inputs are immutable: {period}"
+        )
 
     def delete_period(self, period):
-        """Delete the complete mixed/custom period in one transaction."""
+        """Reject deletion of submitted historical periods."""
         validate_period(period)
         with self.connection_factory() as conn:
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                if not conn.execute(
-                    "SELECT 1 FROM periods WHERE period = ?", (period,)
-                ).fetchone():
-                    raise PeriodCalculationError(f"Unknown period: {period}")
-                if self._has_financial_history(conn, period):
-                    raise PeriodCalculationError(
-                        "Cannot delete a period with financial history"
-                    )
-                if self._has_later_meter_history(conn, period):
-                    raise PeriodCalculationError(
-                        "Cannot delete a period with later meter history"
-                    )
-                conn.execute("DELETE FROM periods WHERE period = ?", (period,))
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+            if not conn.execute(
+                "SELECT 1 FROM periods WHERE period = ?", (period,)
+            ).fetchone():
+                raise PeriodCalculationError(f"Unknown period: {period}")
+        raise PeriodCalculationError(f"Historical periods are immutable: {period}")
 
     def can_delete_period(self, period):
-        """Return whether deleting this stored period preserves meter history."""
+        """Historical periods are never deletable."""
         validate_period(period)
-        with self.connection_factory() as conn:
-            exists = conn.execute(
-                "SELECT 1 FROM periods WHERE period = ?", (period,)
-            ).fetchone()
-            return bool(
-                exists
-                and not self._has_financial_history(conn, period)
-                and not self._has_later_meter_history(conn, period)
-            )
-
-    @staticmethod
-    def _has_financial_history(conn, period):
-        return conn.execute("""
-            SELECT 1 FROM account_payments WHERE period = ?
-            UNION ALL
-            SELECT 1 FROM charge_skips WHERE period = ?
-            LIMIT 1
-        """, (period, period)).fetchone() is not None
-
-    @staticmethod
-    def _has_later_meter_history(conn, period):
-        return conn.execute("""
-            SELECT 1
-            FROM meter_readings current
-            JOIN meter_readings newer
-              ON newer.channel_id = current.channel_id
-             AND newer.period > current.period
-            WHERE current.period = ? LIMIT 1
-        """, (period,)).fetchone() is not None
+        return False
 
     @staticmethod
     def _validate_unique_inputs(utilities):

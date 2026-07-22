@@ -41,7 +41,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         db.DB_PATH = self._original_db_path
         self._temp_dir.cleanup()
 
-    def test_saves_hot_water_calculation_and_preserves_payment_on_partial_edit(self):
+    def test_saves_hot_water_calculation_and_rejects_later_input_edit(self):
         self.catalog.save(UtilityDefinition(
             key="hot_water", title="Гаряча вода", billing_mode=BillingMode.METERED,
             account_number="HW-1", reading_caption="Показник:", sort_order=5,
@@ -87,11 +87,13 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             """)
             conn.commit()
 
-        edited = self.workflow.save("2026-07", (
-            UtilityPeriodInput("hot_water", readings=(NamedValue("main", Decimal("105")),)),
-        ))[0]
+        with self.assertRaisesRegex(PeriodCalculationError, "already exists"):
+            self.workflow.save("2026-07", (
+                UtilityPeriodInput(
+                    "hot_water", readings=(NamedValue("main", Decimal("105")),)
+                ),
+            ))
 
-        self.assertEqual(Decimal("155.00"), edited.total)
         projected = NormalizedPeriodReader().get_utilities("2026-07")[-1]
         self.assertEqual(Decimal("131.50"), projected.billed)
         self.assertEqual(Decimal("0"), projected.paid)
@@ -99,8 +101,8 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         edited_lines = NormalizedPeriodReader().get_utility_details(
             "2026-07", "hot_water"
         ).lines
-        self.assertEqual(Decimal("5"), edited_lines[0].quantity)
-        self.assertEqual(Decimal("125.00"), edited_lines[0].amount)
+        self.assertEqual(Decimal("4"), edited_lines[0].quantity)
+        self.assertEqual(Decimal("100.00"), edited_lines[0].amount)
 
     def test_builtin_service_uses_normalized_write_path(self):
         effective_period = default_entry_period()
@@ -152,7 +154,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             """).fetchone()[0]
         self.assertEqual("42.5", stored)
 
-    def test_amend_requires_existing_period_and_rolls_back_batch(self):
+    def test_amend_requires_existing_period_and_rejects_archive_mutation(self):
         self.catalog.save(UtilityDefinition(
             key="heating", title="Heating", billing_mode=BillingMode.BILLED_ONLY,
         ))
@@ -164,7 +166,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         self.workflow.save("2026-06", (
             UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("10"))),
         ))
-        with self.assertRaises(PeriodCalculationError):
+        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
             self.workflow.amend_period_inputs("2026-06", (
                 UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("20"))),
                 UtilityPeriodInput("missing"),
@@ -174,7 +176,28 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             NormalizedPeriodReader().get_utility_details("2026-06", "heating").billed,
         )
 
-    def test_delete_period_removes_complete_mixed_period(self):
+    def test_save_cannot_overwrite_an_existing_archive_period(self):
+        self.workflow.save("2026-06", (UtilityPeriodInput(
+            "electricity", readings=(
+                NamedValue("night", Decimal("10")),
+                NamedValue("day", Decimal("20")),
+            ),
+        ),))
+
+        with self.assertRaisesRegex(PeriodCalculationError, "already exists"):
+            self.workflow.save("2026-06", (UtilityPeriodInput(
+                "electricity", readings=(
+                    NamedValue("night", Decimal("99")),
+                    NamedValue("day", Decimal("99")),
+                ),
+            ),))
+
+        unchanged = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "electricity"
+        )
+        self.assertEqual(Decimal("10"), unchanged.readings[0].value)
+
+    def test_delete_period_rejects_immutable_archive(self):
         self.catalog.save(UtilityDefinition(
             key="heating", title="Heating", billing_mode=BillingMode.BILLED_ONLY,
         ))
@@ -187,15 +210,16 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("300"))),
         ))
 
-        self.workflow.delete_period(period)
+        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
+            self.workflow.delete_period(period)
 
-        self.assertNotIn(period, NormalizedPeriodReader().list_periods())
+        self.assertIn(period, NormalizedPeriodReader().list_periods())
         with db.get_connection() as conn:
-            self.assertEqual(0, conn.execute(
+            self.assertEqual(2, conn.execute(
                 "SELECT COUNT(*) FROM charges WHERE period = ?", (period,)
             ).fetchone()[0])
 
-    def test_input_and_delete_transactions_acquire_writer_lock_up_front(self):
+    def test_input_transaction_acquires_writer_lock_up_front(self):
         statements = []
 
         @contextmanager
@@ -214,19 +238,6 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         ),))
         self.assertIn("BEGIN IMMEDIATE", statements)
 
-        statements.clear()
-        workflow.amend_period_inputs(period, (UtilityPeriodInput(
-            "electricity", readings=(
-                NamedValue("night", Decimal("11")),
-                NamedValue("day", Decimal("21")),
-            ),
-        ),))
-        self.assertIn("BEGIN IMMEDIATE", statements)
-
-        statements.clear()
-        workflow.delete_period(period)
-        self.assertIn("BEGIN IMMEDIATE", statements)
-
     def test_delete_rejects_period_with_later_meter_history(self):
         period = default_entry_period()
         year, month = map(int, period.split("-"))
@@ -242,11 +253,11 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             ),
         ),))
 
-        with self.assertRaisesRegex(PeriodCalculationError, "later meter history"):
+        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
             self.workflow.delete_period(period)
         self.assertIn(period, NormalizedPeriodReader().list_periods())
 
-        with self.assertRaisesRegex(PeriodCalculationError, "later history"):
+        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
             self.workflow.amend_period_inputs(period, (UtilityPeriodInput(
                 "electricity", readings=(NamedValue("night", Decimal("99")),),
             ),))
@@ -268,10 +279,10 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         ),))
 
         self.assertFalse(self.workflow.can_delete_period(period))
-        with self.assertRaisesRegex(PeriodCalculationError, "financial history"):
+        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
             self.workflow.delete_period(period)
 
-    def test_deleted_legacy_period_is_not_resurrected_by_future_migration(self):
+    def test_legacy_backfilled_period_is_also_immutable(self):
         period = default_entry_period()
         with db.get_connection() as conn:
             conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
@@ -293,13 +304,9 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             ),
         ),))
 
-        self.workflow.delete_period(period)
-        with db.get_connection() as conn:
-            conn.execute("DELETE FROM schema_migrations WHERE version = 9")
-            conn.commit()
-        db.init_db()
-
-        self.assertNotIn(period, NormalizedPeriodReader().list_periods())
+        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
+            self.workflow.delete_period(period)
+        self.assertIn(period, NormalizedPeriodReader().list_periods())
         with db.get_connection() as conn:
             self.assertIsNotNone(conn.execute(
                 "SELECT 1 FROM readings WHERE period = ?", (period,)
@@ -477,7 +484,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             )),
         ))
 
-        with self.assertRaisesRegex(PeriodCalculationError, "later history"):
+        with self.assertRaisesRegex(PeriodCalculationError, "already exists"):
             self.workflow.save("2026-06", (
                 UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
                 UtilityPeriodInput("zoned", readings=(NamedValue("day", Decimal("11")),)),

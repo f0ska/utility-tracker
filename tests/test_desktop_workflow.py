@@ -162,7 +162,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             "electricity.reading.day", raised.exception.fields[0].field
         )
 
-    def test_amend_preserves_billing_and_payment_state(self):
+    def test_archive_amend_is_rejected_and_preserves_state(self):
         form = self.workflow.period_form()
         values = {
             field.key: "10" for group in form.groups for field in group.fields
@@ -182,10 +182,11 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             for group in amend.groups for field in group.fields
         }
         amended_values["electricity.reading.night"] = "11"
-        self.workflow.submit_period(amend.submission(amended_values))
+        with self.assertRaisesRegex(ValidationError, "недоступне"):
+            self.workflow.submit_period(amend.submission(amended_values))
 
         details = self.periods.get_utility_details("2026-06", "electricity")
-        self.assertEqual(Decimal("11"), details.readings[0].value)
+        self.assertEqual(Decimal("10"), details.readings[0].value)
         self.assertEqual(Decimal("321.45"), details.billed)
         self.assertEqual(Decimal("0"), details.paid)
         self.assertEqual(PaymentStatus.PREPAID, details.payment_status)
@@ -206,17 +207,17 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertFalse(electricity.can_edit)
         self.assertTrue(all(not field.editable for field in electricity.fields))
         self.assertTrue(all(
-            field.lock_reason == "Послугу вже оплачено"
+            field.lock_reason == "Архівні показники незмінні"
             for field in electricity.fields
         ))
         with self.assertRaises(ValidationError) as raised:
             self.workflow.submit_period(form.submission({
                 "electricity.reading.night": "99",
             }))
-        self.assertIn("оплачено", raised.exception.fields[0].message)
+        self.assertIn("Архівні", raised.exception.fields[0].message)
 
         with self.assertRaisesRegex(
-            PeriodCalculationError, "Paid utility inputs are locked",
+            PeriodCalculationError, "immutable",
         ):
             SQLiteNormalizedPeriodWorkflow(self.connections).amend_period_inputs(
                 period, (UtilityPeriodInput("electricity", readings=(
@@ -269,31 +270,21 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         )
         unchanged = self.periods.get_utility_details(period, "electricity")
         self.assertEqual(Decimal("10"), unchanged.readings[0].value)
-        history = self.workflow.history()
-        delete = next(
-            action for action in history.periods[-1].actions
-            if action.key == "delete"
+        self.assertEqual(
+            ("details",),
+            tuple(action.key for action in self.workflow.history().periods[-1].actions),
         )
-        self.assertFalse(delete.enabled)
-        self.assertIn("пізніші", delete.disabled_reason)
 
-    def test_delete_period_requires_bound_single_use_confirmation(self):
+    def test_archive_delete_confirmation_is_unavailable(self):
         form = self.workflow.period_form()
         values = {
             field.key: "10" for group in form.groups for field in group.fields
         }
         self.workflow.submit_period(form.submission(values))
 
-        confirmation = self.workflow.delete_period_confirmation("2026-06")
-
-        self.assertEqual("Видалення періоду", confirmation.title)
-        self.assertIn("2026-06", confirmation.message)
-        self.assertIn("Електрика", confirmation.message)
-        result = self.workflow.confirm_delete_period(confirmation.token)
-        self.assertEqual(frozenset({"dashboard", "history"}), result.refresh)
-        self.assertNotIn("2026-06", self.periods.list_periods())
-        with self.assertRaisesRegex(ConflictError, "недійсне"):
-            self.workflow.confirm_delete_period(confirmation.token)
+        with self.assertRaisesRegex(ConflictError, "Архівні"):
+            self.workflow.delete_period_confirmation("2026-06")
+        self.assertIn("2026-06", self.periods.list_periods())
 
     def test_delete_confirmation_rejects_unknown_period(self):
         with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
@@ -301,12 +292,8 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
     def test_cancelled_delete_confirmation_cannot_be_reused(self):
         period = self._save_complete_period()
-        request = self.workflow.delete_period_confirmation(period)
-
-        self.workflow.cancel_confirmation(request.token)
-
-        with self.assertRaisesRegex(ConflictError, "недійсне"):
-            self.workflow.confirm_delete_period(request.token)
+        with self.assertRaisesRegex(ConflictError, "Архівні"):
+            self.workflow.delete_period_confirmation(period)
 
     def test_billed_form_parses_raw_amount_and_refreshes_dashboard(self):
         period = self._save_complete_period()
@@ -723,7 +710,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual("Червень 2026", row.title)
         self.assertEqual("123.45 грн", row.paid_total_display)
         self.assertEqual(
-            ("details", "edit", "delete"),
+            ("details",),
             tuple(action.key for action in row.actions),
         )
         electricity = next(
@@ -788,17 +775,15 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
     def test_details_projects_previous_difference_and_billed_only_message(self):
         self._save_complete_period()
         period = "2026-07"
-        SQLiteNormalizedPeriodWorkflow(self.connections).save(period, (
-            UtilityPeriodInput("electricity", readings=(
-                NamedValue("night", Decimal("15")),
-                NamedValue("day", Decimal("16")),
-            )),
-        ))
         SQLiteUtilityCatalog(self.connections).save(UtilityDefinition(
             key="heating", title="Опалення",
             billing_mode=BillingMode.BILLED_ONLY, sort_order=20,
         ))
         SQLiteNormalizedPeriodWorkflow(self.connections).save(period, (
+            UtilityPeriodInput("electricity", readings=(
+                NamedValue("night", Decimal("15")),
+                NamedValue("day", Decimal("16")),
+            )),
             UtilityPeriodInput(
                 "heating", billed=AmountUpdate(Decimal("900")),
             ),

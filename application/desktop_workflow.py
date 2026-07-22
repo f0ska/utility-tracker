@@ -530,18 +530,7 @@ class DesktopWorkflow:
         details = self._period_reader.get_period_details(period)
         if details is None:
             raise NotFoundError(f"Період {period} не знайдено")
-        titles = ", ".join(utility.title for utility in details.utilities)
-        token = token_urlsafe(24)
-        self._confirmations[token] = ("delete_period", period)
-        return ConfirmationRequest(
-            token=token,
-            title="Видалення періоду",
-            message=(
-                f"Видалити весь період {period}? Будуть видалені всі його "
-                f"дані: {titles}."
-            ),
-            confirm_label="Видалити",
-        )
+        raise ConflictError("Архівні періоди не можна видаляти")
 
     def confirm_delete_period(self, token):
         operation = self._confirmations.pop(token, None)
@@ -967,9 +956,7 @@ class DesktopWorkflow:
             title="Історія платежів та показників",
             periods=tuple(
                 _history_period(
-                    details, self._period_editor.load(details.period),
-                    self._period_workflow.can_delete_period(details.period),
-                    settlements,
+                    details, settlements,
                 )
                 for details in periods
             ),
@@ -1162,15 +1149,7 @@ def _dashboard_amount(key, label, value, selection_group):
     )
 
 
-def _history_period(details, editor, can_delete, settlements):
-    existing = tuple(
-        utility for utility in editor.utilities if utility.exists_in_period
-    )
-    editable = tuple(
-        utility for utility in existing
-        if utility.billing_mode is not BillingMode.BILLED_ONLY
-    )
-    can_edit = bool(editable) and any(utility.can_edit for utility in editable)
+def _history_period(details, settlements):
     account_groups = {}
     for utility in details.utilities:
         account_key = utility.account_key or utility.service_key
@@ -1195,14 +1174,6 @@ def _history_period(details, editor, can_delete, settlements):
         ),
         actions=(
             HistoryAction("details", "Детально", "secondary"),
-            HistoryAction(
-                "edit", "Редагувати", "secondary", can_edit,
-                None if can_edit else "Показники недоступні для редагування",
-            ),
-            HistoryAction(
-                "delete", "Видалити", "danger", can_delete,
-                None if can_delete else "Існують пізніші показники",
-            ),
         ),
     )
 

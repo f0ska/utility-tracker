@@ -10,14 +10,6 @@ setup_logging()
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
 
 
-def money_value(value):
-    return value if value is not None else 0.0
-
-
-def format_money(value):
-    return f"{money_value(value):.2f} грн"
-
-
 import gi
 
 gi.require_version('Gtk', '4.0')
@@ -590,13 +582,14 @@ class UtilityTrackerApp(Gtk.Application):
             
         header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         
-        title = Gtk.Label(label="Історія платежів та показників")
+        screen = self.workflows.history()
+        title = Gtk.Label(label=screen.title)
         title.add_css_class("card-title")
         title.set_halign(Gtk.Align.START)
         title.set_hexpand(True)
         header_box.append(title)
         
-        btn_export = Gtk.Button(label="Експорт")
+        btn_export = Gtk.Button(label=screen.export_label)
         btn_export.add_css_class("btn-secondary")
         btn_export.set_valign(Gtk.Align.CENTER)
         btn_export.connect("clicked", self.on_export_clicked)
@@ -604,19 +597,13 @@ class UtilityTrackerApp(Gtk.Application):
         
         self.hist_box.append(header_box)
         
-        periods = self.services.list_period_details()
-        if not periods:
-            no_data = Gtk.Label(label="Історія порожня.")
+        if screen.empty_message:
+            no_data = Gtk.Label(label=screen.empty_message)
             self.hist_box.append(no_data)
             return
 
-        for details in periods:
-            period = details.period
-            
-            # Localize period name (Ukrainian months)
-            period_name = self._format_period_name(period)
-                
-            tot_paid = details.paid_total
+        for period_model in screen.periods:
+            period = period_model.period
 
             # Main card container (vertical box for structured rows)
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -627,14 +614,18 @@ class UtilityTrackerApp(Gtk.Application):
             top_row.set_valign(Gtk.Align.CENTER)
             card.append(top_row)
             
-            lbl_p = Gtk.Label(label=period_name)
+            lbl_p = Gtk.Label(label=period_model.title)
             lbl_p.add_css_class("card-title")
             lbl_p.set_hexpand(True)
             lbl_p.set_halign(Gtk.Align.START)
             top_row.append(lbl_p)
             
             lbl_totals = Gtk.Label()
-            lbl_totals.set_markup(f"<span size='medium'>Сплачено: <span foreground='#15803d'><b>{tot_paid:.2f} грн</b></span></span>")
+            paid_total = GLib.markup_escape_text(period_model.paid_total_display)
+            lbl_totals.set_markup(
+                f"<span size='medium'>Сплачено: "
+                f"<span foreground='#15803d'><b>{paid_total}</b></span></span>"
+            )
             lbl_totals.set_margin_end(15)
             lbl_totals.set_valign(Gtk.Align.CENTER)
             top_row.append(lbl_totals)
@@ -642,42 +633,44 @@ class UtilityTrackerApp(Gtk.Application):
             btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             top_row.append(btn_box)
             
-            btn_details = Gtk.Button(label="Детально")
-            btn_details.add_css_class("btn-secondary")
-            btn_details.connect("clicked", lambda x, p=period: self.show_details_view(p, origin="history"))
-            btn_box.append(btn_details)
-            
-            btn_edit = Gtk.Button(label="Редагувати")
-            btn_edit.add_css_class("btn-secondary")
-            btn_edit.connect(
-                "clicked", lambda x, p=period: self.show_readings_entry_dialog(p)
-            )
-            btn_box.append(btn_edit)
-            
-            btn_del = Gtk.Button(label="Видалити")
-            btn_del.add_css_class("btn-danger")
-            btn_del.connect("clicked", lambda x, p=period: self.on_delete_reading_clicked(p))
-            btn_box.append(btn_del)
+            handlers = {
+                "details": lambda p: self.show_details_view(p, origin="history"),
+                "edit": self.show_readings_entry_dialog,
+                "delete": self.on_delete_reading_clicked,
+            }
+            for action in period_model.actions:
+                button = Gtk.Button(label=action.label)
+                button.add_css_class(f"btn-{action.tone}")
+                button.connect(
+                    "clicked",
+                    lambda _button, handler=handlers[action.key], p=period:
+                        handler(p),
+                )
+                btn_box.append(button)
             
             # 2. Bottom row: Individual service paid details
             bottom_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=15)
             bottom_row.set_margin_top(4)
             card.append(bottom_row)
             
-            def add_service_summary(box, utility):
+            def add_service_summary(box, summary):
                 lbl = Gtk.Label()
                 lbl.set_halign(Gtk.Align.START)
-                title = GLib.markup_escape_text(utility.title)
-                if utility.payment_status is PaymentStatus.PAID:
-                    lbl.set_markup(f"<span size='small' foreground='#15803d'><b>{title}:</b> {format_money(utility.paid)}</span>")
-                elif utility.payment_status is PaymentStatus.PREPAID:
-                    lbl.set_markup(f"<span size='small' foreground='#3b82f6'><b>{title}:</b> Аванс</span>")
-                else:
-                    lbl.set_markup(f"<span size='small' foreground='#ef4444'><b>{title}:</b> Не сплачено</span>")
+                title = GLib.markup_escape_text(summary.title)
+                status = GLib.markup_escape_text(summary.status_text)
+                colors = {
+                    "paid": "#15803d",
+                    "prepaid": "#3b82f6",
+                    "unpaid": "#ef4444",
+                }
+                lbl.set_markup(
+                    f"<span size='small' foreground='{colors[summary.tone]}'>"
+                    f"<b>{title}:</b> {status}</span>"
+                )
                 box.append(lbl)
 
-            for utility in details.utilities:
-                add_service_summary(bottom_row, utility)
+            for summary in period_model.services:
+                add_service_summary(bottom_row, summary)
             
             self.hist_box.append(card)
 

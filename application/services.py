@@ -12,11 +12,10 @@ class ApplicationServices:
     def list_periods(self):
         return self._period_reader.list_periods()
 
-    def list_period_details(self, start_period=None, end_period=None):
-        return self._period_reader.list_period_details(start_period, end_period)
-
     def export_workbook(self, start_period, end_period):
-        periods = self.list_period_details(start_period, end_period)
+        periods = self._period_reader.list_period_details(
+            start_period, end_period,
+        )
         if not periods:
             return None
         return build_periods_workbook(periods, start_period, end_period)

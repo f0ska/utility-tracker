@@ -505,6 +505,36 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual((), screen.cards)
         self.assertIn("Немає даних", screen.empty_message)
 
+    def test_history_projects_period_totals_statuses_and_actions(self):
+        period = self._save_complete_period()
+        form = self.workflow.payment_form(period, "electricity")
+        self.workflow.submit_payment(form.submission(
+            PaymentAmountChoice.CUSTOM, "123.45",
+        ))
+
+        screen = self.workflow.history()
+
+        self.assertEqual("Історія платежів та показників", screen.title)
+        self.assertIsNone(screen.empty_message)
+        row = screen.periods[0]
+        self.assertEqual("Червень 2026", row.title)
+        self.assertEqual("123.45 грн", row.paid_total_display)
+        self.assertEqual(
+            ("details", "edit", "delete"),
+            tuple(action.key for action in row.actions),
+        )
+        electricity = next(
+            item for item in row.services if item.title == "Електрика"
+        )
+        self.assertEqual("123.45 грн", electricity.status_text)
+        self.assertEqual("paid", electricity.tone)
+
+    def test_empty_history_has_presentation_ready_message(self):
+        screen = self.workflow.history()
+
+        self.assertEqual((), screen.periods)
+        self.assertEqual("Історія порожня.", screen.empty_message)
+
     def _save_complete_period(self):
         form = self.workflow.period_form()
         values = {

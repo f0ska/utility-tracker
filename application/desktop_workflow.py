@@ -245,6 +245,37 @@ class DashboardScreen:
 
 
 @dataclass(frozen=True)
+class HistoryServiceSummary:
+    title: str
+    status_text: str
+    tone: str
+
+
+@dataclass(frozen=True)
+class HistoryAction:
+    key: str
+    label: str
+    tone: str
+
+
+@dataclass(frozen=True)
+class HistoryPeriod:
+    period: str
+    title: str
+    paid_total_display: str
+    services: tuple[HistoryServiceSummary, ...]
+    actions: tuple[HistoryAction, ...]
+
+
+@dataclass(frozen=True)
+class HistoryScreen:
+    title: str
+    periods: tuple[HistoryPeriod, ...]
+    empty_message: str | None
+    export_label: str
+
+
+@dataclass(frozen=True)
 class FieldProblem:
     field: str
     message: str
@@ -800,6 +831,15 @@ class DesktopWorkflow:
             selection_summary_label="Обрано до оплати",
         )
 
+    def history(self):
+        periods = self._period_reader.list_period_details()
+        return HistoryScreen(
+            title="Історія платежів та показників",
+            periods=tuple(_history_period(details) for details in periods),
+            empty_message=None if periods else "Історія порожня.",
+            export_label="Експорт",
+        )
+
 def _previous_period(now):
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
 
@@ -875,6 +915,32 @@ def _dashboard_amount(key, label, value, selection_group):
         value is not None,
         selection_group,
     )
+
+
+def _history_period(details):
+    return HistoryPeriod(
+        period=details.period,
+        title=_period_name(details.period),
+        paid_total_display=f"{details.paid_total:.2f} грн",
+        services=tuple(
+            _history_service(utility) for utility in details.utilities
+        ),
+        actions=(
+            HistoryAction("details", "Детально", "secondary"),
+            HistoryAction("edit", "Редагувати", "secondary"),
+            HistoryAction("delete", "Видалити", "danger"),
+        ),
+    )
+
+
+def _history_service(utility):
+    if utility.payment_status is PaymentStatus.PAID:
+        return HistoryServiceSummary(
+            utility.title, f"{utility.paid:.2f} грн", "paid",
+        )
+    if utility.payment_status is PaymentStatus.PREPAID:
+        return HistoryServiceSummary(utility.title, "Аванс", "prepaid")
+    return HistoryServiceSummary(utility.title, "Не сплачено", "unpaid")
 
 
 def _parse_decimal(raw, field_key):

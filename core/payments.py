@@ -6,6 +6,7 @@ from core.period_workflow import PeriodCalculationError
 
 
 class PaymentAmountChoice(Enum):
+    OUTSTANDING = "outstanding"
     CALCULATED = "calculated"
     BILLED = "billed"
     CUSTOM = "custom"
@@ -15,10 +16,13 @@ class PaymentAmountChoice(Enum):
 class PaymentOptions:
     calculated: Decimal | None
     billed: Decimal | None
+    outstanding: Decimal | None = None
 
 
 def choose_payment_amount(options, choice, custom_amount=None):
-    if choice is PaymentAmountChoice.CALCULATED:
+    if choice is PaymentAmountChoice.OUTSTANDING:
+        amount = options.outstanding
+    elif choice is PaymentAmountChoice.CALCULATED:
         amount = options.calculated
     elif choice is PaymentAmountChoice.BILLED:
         amount = options.billed

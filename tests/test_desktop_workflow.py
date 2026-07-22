@@ -707,6 +707,53 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             tuple(action.key for action in card.actions),
         )
 
+    def test_current_gas_period_can_be_paid_while_account_has_older_debt(self):
+        with self.connections() as conn:
+            conn.executemany(
+                "INSERT INTO periods(period) VALUES (?)",
+                (("2026-05",), ("2026-06",)),
+            )
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, paid, status)
+                VALUES (?, ?, ?, '0', 0)
+            """, (
+                ("2026-05", "gas", "100"),
+                ("2026-06", "gas", "40"),
+                ("2026-06", "gas_dist", "20"),
+            ))
+            conn.executemany("""
+                INSERT INTO account_payments(
+                    account_key, period, amount, paid_date, source_service_key
+                ) VALUES ('gas', ?, ?, '2026-07-10', ?)
+            """, (
+                ("2026-05", "50", "gas"),
+                ("2026-06", "40", "gas"),
+                ("2026-06", "20", "gas_dist"),
+            ))
+            conn.commit()
+
+        gas_cards = [
+            card for card in self.workflow.dashboard().cards
+            if card.service_key in {"gas", "gas_dist"}
+        ]
+        self.assertEqual(
+            ["За період сплачено", "За період сплачено"],
+            [card.status_label for card in gas_cards],
+        )
+        self.assertTrue(all(
+            card.account_balance_display == "Борг рахунку: 50.00 грн"
+            for card in gas_cards
+        ))
+
+        form = self.workflow.payment_form("2026-06", "gas")
+        outstanding = next(
+            option for option in form.options
+            if option.choice is PaymentAmountChoice.OUTSTANDING
+        )
+        self.assertEqual(Decimal("50"), outstanding.amount)
+        self.assertTrue(outstanding.selected)
+
     def test_history_projects_period_totals_statuses_and_actions(self):
         period = self._save_complete_period()
         billed = self.workflow.billed_form(period, "electricity")

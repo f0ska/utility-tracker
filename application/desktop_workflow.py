@@ -231,6 +231,7 @@ class DashboardCard:
     title: str
     description: str
     account_number: str
+    account_balance_display: str | None
     status_label: str
     status_tone: str
     amounts: tuple[DashboardAmount, ...]
@@ -603,8 +604,13 @@ class DesktopWorkflow:
             raise NotFoundError(f"Платіж не знайдено: {period}/{service_key}")
         calculated = details.calculated
         billed = details.billed
+        account = self._settlement_reader.get(
+            details.account_key or details.service_key
+        )
+        outstanding = -account.balance if account.balance < 0 else None
         default = (
-            PaymentAmountChoice.CALCULATED if calculated is not None
+            PaymentAmountChoice.OUTSTANDING if outstanding is not None
+            else PaymentAmountChoice.CALCULATED if calculated is not None
             else PaymentAmountChoice.BILLED if billed is not None
             else PaymentAmountChoice.CUSTOM
         )
@@ -613,6 +619,10 @@ class DesktopWorkflow:
             service_key=service_key,
             utility_title=details.title,
             options=(
+                _payment_option(
+                    PaymentAmountChoice.OUTSTANDING,
+                    "Залишок боргу за рахунком", outstanding, default,
+                ),
                 _payment_option(
                     PaymentAmountChoice.CALCULATED,
                     "Розрахована програмою", calculated, default,
@@ -658,6 +668,10 @@ class DesktopWorkflow:
                     next(
                         option.amount for option in form.options
                         if option.choice is PaymentAmountChoice.BILLED
+                    ),
+                    next(
+                        option.amount for option in form.options
+                        if option.choice is PaymentAmountChoice.OUTSTANDING
                     ),
                 ),
                 command.choice,
@@ -1163,7 +1177,17 @@ def _dashboard_card(utility, settlement):
         SettlementStatus.COVERED_BY_CREDIT: ("Покрито переплатою", "paid"),
         SettlementStatus.SKIPPED: ("Пропущено", "prepaid"),
     }
-    if settlement.status is SettlementStatus.OUTSTANDING:
+    paid_for_period = (
+        settlement.amount > 0
+        and settlement.recorded_payments >= settlement.amount
+    )
+    if paid_for_period:
+        status_label, status_tone = "За період сплачено", "paid"
+        actions = (
+            [DashboardAction("pay", "Погасити борг", "success")]
+            if settlement.balance_as_of_period < 0 else []
+        )
+    elif settlement.status is SettlementStatus.OUTSTANDING:
         has_allocation = bool(settlement.payments or settlement.credit_applied)
         status_label = "Частково сплачено" if has_allocation else "Не сплачено"
         status_tone = "warning" if has_allocation else "unpaid"
@@ -1184,6 +1208,12 @@ def _dashboard_card(utility, settlement):
         title=utility.title,
         description=utility.description,
         account_number=utility.account_number,
+        account_balance_display=(
+            f"Борг рахунку: {-settlement.balance_as_of_period:.2f} грн"
+            if settlement.balance_as_of_period < 0 else
+            f"Переплата рахунку: {settlement.balance_as_of_period:.2f} грн"
+            if settlement.balance_as_of_period > 0 else None
+        ),
         status_label=status_label,
         status_tone=status_tone,
         amounts=(

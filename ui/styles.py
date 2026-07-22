@@ -194,6 +194,24 @@ button.copy-amount-button {
     font-weight: bold;
 }
 
+.status-badge-warning {
+    background-color: rgba(245, 158, 11, 0.14);
+    color: #b45309;
+    padding: 4px 14px;
+    border-radius: 20px;
+    font-size: 11px;
+    font-weight: bold;
+}
+
+.status-badge-neutral {
+    background-color: rgba(100, 116, 139, 0.12);
+    color: #64748b;
+    padding: 4px 14px;
+    border-radius: 20px;
+    font-size: 11px;
+    font-weight: bold;
+}
+
 button.btn-primary, window.dialog button.btn-primary, window button.btn-primary, .btn-primary {
     background-color: @theme_selected_bg_color; /* Dynamic system accent color */
     background-image: none;                     /* Crucial to override Cinnamon system gradients */

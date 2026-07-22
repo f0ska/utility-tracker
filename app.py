@@ -446,6 +446,11 @@ class UtilityTrackerApp(Gtk.Application):
             lbl_acc.add_css_class("value-label")
             lbl_acc.set_halign(Gtk.Align.START)
             card.append(lbl_acc)
+        if utility.account_balance_display:
+            lbl_balance = Gtk.Label(label=utility.account_balance_display)
+            lbl_balance.add_css_class("value-label")
+            lbl_balance.set_halign(Gtk.Align.START)
+            card.append(lbl_balance)
         
         amount_checks = []
 

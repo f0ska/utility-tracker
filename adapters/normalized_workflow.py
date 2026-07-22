@@ -4,9 +4,7 @@ import db
 from adapters.sqlite_catalog import load_utility_definition
 from core.period_workflow import (
     PeriodCalculationError,
-    BilledUpdate,
     NamedValue,
-    PaymentUpdate,
     UtilityPeriodInput,
     calculate_utility_period,
     validate_period,

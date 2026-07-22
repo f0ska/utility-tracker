@@ -7,12 +7,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import db
-from application import build_application_services
-from core.period_workflow import AmountUpdate, NamedValue, UtilityPeriodInput
+from application import build_application_services, build_desktop_workflow
+from core.period_workflow import AmountUpdate, UtilityPeriodInput
 from core.catalog import UtilityDefinition
 from core.services import BillingMode, PaymentStatus
 from core.payments import PaymentAmountChoice
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
+from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from core.tariff_settings import TariffSettingKind
 from db_migrations import default_entry_period
 
@@ -31,28 +32,29 @@ class ApplicationServicesTests(unittest.TestCase):
             connection.execute("PRAGMA foreign_keys = ON")
             return connection
 
-        self.services = build_application_services(
-            connections,
-            clock=lambda: datetime(2026, 7, 22, 23, 30, tzinfo=ZoneInfo("Europe/Kyiv")),
+        clock = lambda: datetime(
+            2026, 7, 22, 23, 30, tzinfo=ZoneInfo("Europe/Kyiv")
         )
+        self.services = build_application_services(connections, clock=clock)
+        self.workflows = build_desktop_workflow(connections, clock=clock)
+        self.period_workflow = SQLiteNormalizedPeriodWorkflow(connections)
 
     def tearDown(self):
         db.DB_PATH = self.original_db_path
         self.temp_dir.cleanup()
 
-    def test_period_use_case_is_available_through_the_facade(self):
-        period = default_entry_period()
-        self.services.save_period(period, (UtilityPeriodInput(
-            "electricity", readings=(
-                NamedValue("night", Decimal("100")),
-                NamedValue("day", Decimal("200")),
-            ),
-        ),))
-
-        details = self.services.utility_details(period, "electricity")
-        self.assertEqual([Decimal("100"), Decimal("200")], [
-            reading.value for reading in details.readings
-        ])
+    def _save_electricity(self):
+        form = self.workflows.period_form()
+        values = {field.key: "" for group in form.groups for field in group.fields}
+        values.update({
+            "electricity.reading.night": "100",
+            "electricity.reading.day": "200",
+            "gas.reading.main": "50",
+            "gas_dist.quantity.distribution": "70.66",
+            "water.reading.main": "20",
+        })
+        self.workflows.submit_period(form.submission(values))
+        return form.period
 
     def test_tariff_orchestration_updates_normalized_storage_only(self):
         period = default_entry_period()
@@ -79,13 +81,7 @@ class ApplicationServicesTests(unittest.TestCase):
         self.assertEqual(4.32, legacy)
 
     def test_payment_date_comes_from_injected_kyiv_clock(self):
-        period = default_entry_period()
-        self.services.save_period(period, (UtilityPeriodInput(
-            "electricity", readings=(
-                NamedValue("night", Decimal("100")),
-                NamedValue("day", Decimal("200")),
-            ),
-        ),))
+        period = self._save_electricity()
 
         self.services.record_payment(
             period, "electricity", Decimal("0"), PaymentStatus.PAID,
@@ -101,7 +97,7 @@ class ApplicationServicesTests(unittest.TestCase):
             key="heating", title="Heating", billing_mode=BillingMode.BILLED_ONLY,
             sort_order=20,
         ))
-        self.services.save_period(period := default_entry_period(), (
+        self.period_workflow.save(period := default_entry_period(), (
             UtilityPeriodInput(
                 "heating", billed=AmountUpdate(Decimal("345.67")),
             ),

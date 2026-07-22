@@ -1,0 +1,172 @@
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import db
+from application.composition import build_desktop_workflow
+from application.desktop_workflow import NotFoundError, ValidationError
+from adapters.normalized_periods import NormalizedPeriodReader
+from core.services import PaymentStatus
+
+
+class DesktopWorkflowPeriodTests(unittest.TestCase):
+    def setUp(self):
+        self.original_path = db.DB_PATH
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp_dir.name) / "desktop.sqlite3"
+        db.DB_PATH = self.path
+        db.init_db()
+
+        def connections():
+            connection = sqlite3.connect(self.path)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
+            return connection
+
+        self.connections = connections
+        self.workflow = build_desktop_workflow(
+            self.connections,
+            clock=lambda: datetime(
+                2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")
+            ),
+        )
+        self.periods = NormalizedPeriodReader(connections)
+
+    def tearDown(self):
+        db.DB_PATH = self.original_path
+        self.temp_dir.cleanup()
+
+    def test_new_period_form_is_complete_and_excludes_billed_only_utilities(self):
+        form = self.workflow.period_form()
+
+        self.assertEqual("2026-06", form.period)
+        self.assertEqual("create", form.mode.value)
+        self.assertFalse(form.period_editable)
+        self.assertNotIn("garbage", [group.service_key for group in form.groups])
+        self.assertEqual(
+            [
+                "electricity.reading.night",
+                "electricity.reading.day",
+                "gas.reading.main",
+                "gas_dist.quantity.distribution",
+                "water.reading.main",
+            ],
+            [field.key for group in form.groups for field in group.fields],
+        )
+
+    def test_submit_period_parses_raw_decimal_text_and_returns_refresh_effects(self):
+        form = self.workflow.period_form()
+        values = {
+            field.key: "" for group in form.groups for field in group.fields
+        }
+        values.update({
+            "electricity.reading.night": "100,25",
+            "electricity.reading.day": "200.75",
+            "gas.reading.main": "50",
+            "gas_dist.quantity.distribution": "70,66",
+            "water.reading.main": "20",
+        })
+
+        result = self.workflow.submit_period(form.submission(values))
+
+        self.assertEqual("Показники збережено", result.notice)
+        self.assertEqual(
+            frozenset({"dashboard", "history"}), result.refresh
+        )
+        details = self.periods.get_period_details("2026-06")
+        electricity = next(
+            item for item in details.utilities if item.service_key == "electricity"
+        )
+        self.assertEqual(
+            [Decimal("100.25"), Decimal("200.75")],
+            [reading.value for reading in electricity.readings],
+        )
+
+    def test_unknown_form_field_is_rejected_before_mutation(self):
+        form = self.workflow.period_form()
+        command = form.submission({"unknown.reading.key": "1"})
+
+        with self.assertRaisesRegex(ValueError, "Невідомі поля форми"):
+            self.workflow.submit_period(command)
+
+    def test_invalid_decimal_reports_stable_field_path(self):
+        form = self.workflow.period_form()
+
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_period(form.submission({
+                "electricity.reading.night": "not-a-number",
+                "electricity.reading.day": "1",
+                "gas_dist.quantity.distribution": "1",
+            }))
+
+        self.assertEqual(
+            "electricity.reading.night", raised.exception.fields[0].field
+        )
+
+    def test_missing_required_value_reports_stable_field_path(self):
+        form = self.workflow.period_form()
+        values = {
+            field.key: "1" for group in form.groups for field in group.fields
+        }
+        values["electricity.reading.day"] = ""
+
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_period(form.submission(values))
+
+        self.assertEqual(
+            "electricity.reading.day", raised.exception.fields[0].field
+        )
+
+    def test_amend_preserves_billing_and_payment_state(self):
+        form = self.workflow.period_form()
+        values = {
+            field.key: "10" for group in form.groups for field in group.fields
+        }
+        self.workflow.submit_period(form.submission(values))
+        with self.connections() as connection:
+            connection.execute("""
+                UPDATE charges
+                SET billed = '321.45', paid = '321.45', status = ?,
+                    paid_date = '2026-07-10'
+                WHERE period = '2026-06' AND service_key = 'electricity'
+            """, (int(PaymentStatus.PAID),))
+            connection.commit()
+
+        amend = self.workflow.period_form("2026-06")
+        amended_values = {
+            field.key: str(field.initial)
+            for group in amend.groups for field in group.fields
+        }
+        amended_values["electricity.reading.night"] = "11"
+        self.workflow.submit_period(amend.submission(amended_values))
+
+        details = self.periods.get_utility_details("2026-06", "electricity")
+        self.assertEqual(Decimal("11"), details.readings[0].value)
+        self.assertEqual(Decimal("321.45"), details.billed)
+        self.assertEqual(Decimal("321.45"), details.paid)
+        self.assertEqual(PaymentStatus.PAID, details.payment_status)
+        self.assertEqual("2026-07-10", details.paid_date)
+
+    def test_amend_unknown_period_has_presentation_error(self):
+        form = self.workflow.period_form("2024-01")
+
+        with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
+            self.workflow.submit_period(form.submission({}))
+
+    def test_default_period_crosses_year_boundary(self):
+        workflow = build_desktop_workflow(
+            self.connections,
+            clock=lambda: datetime(
+                2026, 1, 10, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")
+            ),
+        )
+
+        self.assertEqual("2025-12", workflow.period_form().period)
+
+
+if __name__ == "__main__":
+    unittest.main()

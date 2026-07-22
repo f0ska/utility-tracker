@@ -1,0 +1,217 @@
+from dataclasses import dataclass
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
+from enum import Enum
+from types import MappingProxyType
+from typing import Mapping
+
+from core.period_workflow import NamedValue, PeriodCalculationError, UtilityPeriodInput
+from core.services import BillingMode
+
+
+class PeriodFormMode(Enum):
+    CREATE = "create"
+    AMEND = "amend"
+
+
+@dataclass(frozen=True)
+class DecimalField:
+    key: str
+    label: str
+    unit: str
+    initial: Decimal | None
+    required: bool
+    editable: bool
+
+
+@dataclass(frozen=True)
+class UtilityFieldGroup:
+    service_key: str
+    title: str
+    fields: tuple[DecimalField, ...]
+
+
+@dataclass(frozen=True)
+class SubmitPeriod:
+    period: str
+    mode: PeriodFormMode
+    values: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class PeriodForm:
+    period: str
+    mode: PeriodFormMode
+    period_editable: bool
+    groups: tuple[UtilityFieldGroup, ...]
+
+    def submission(self, values: Mapping[str, str]) -> SubmitPeriod:
+        return SubmitPeriod(
+            self.period, self.mode, MappingProxyType(dict(values)),
+        )
+
+
+@dataclass(frozen=True)
+class MutationResult:
+    notice: str
+    refresh: frozenset[str]
+    navigate_to: str | None = None
+
+
+@dataclass(frozen=True)
+class FieldProblem:
+    field: str
+    message: str
+
+
+class DesktopWorkflowError(ValueError):
+    pass
+
+
+class ValidationError(DesktopWorkflowError):
+    def __init__(self, message, fields=()):
+        super().__init__(message)
+        self.fields = tuple(fields)
+
+
+class NotFoundError(DesktopWorkflowError):
+    pass
+
+
+class ConflictError(DesktopWorkflowError):
+    pass
+
+
+class DesktopWorkflow:
+    """Framework-neutral desktop workflows shared by GTK and Qt adapters."""
+
+    def __init__(self, period_editor, period_workflow, clock):
+        self._period_editor = period_editor
+        self._period_workflow = period_workflow
+        self._clock = clock
+
+    def period_form(self, period=None):
+        mode = PeriodFormMode.AMEND if period else PeriodFormMode.CREATE
+        period = period or _previous_period(self._clock())
+        projection = self._period_editor.load(period)
+        groups = []
+        for utility in projection.utilities:
+            if utility.billing_mode is BillingMode.BILLED_ONLY:
+                continue
+            if mode is PeriodFormMode.AMEND and not utility.exists_in_period:
+                continue
+            fields = tuple(
+                DecimalField(
+                    f"{utility.service_key}.reading.{field.key}",
+                    field.title, field.unit, field.value,
+                    field.required, field.editable,
+                )
+                for field in utility.readings
+            ) + tuple(
+                DecimalField(
+                    f"{utility.service_key}.quantity.{field.key}",
+                    field.title, field.unit,
+                    field.value if field.value is not None else field.default,
+                    field.required, field.editable,
+                )
+                for field in utility.quantities
+            )
+            if fields:
+                groups.append(UtilityFieldGroup(
+                    utility.service_key, utility.title, fields,
+                ))
+        return PeriodForm(period, mode, False, tuple(groups))
+
+    def submit_period(self, command):
+        form = self.period_form(
+            command.period if command.mode is PeriodFormMode.AMEND else None
+        )
+        if form.period != command.period:
+            raise ValidationError("Період не відповідає поточній формі")
+        known = {field.key for group in form.groups for field in group.fields}
+        unknown = set(command.values) - known
+        if unknown:
+            raise ValidationError(
+                f"Невідомі поля форми: {', '.join(sorted(unknown))}"
+            )
+        utilities = []
+        for group in form.groups:
+            reading_fields = tuple(
+                field for field in group.fields
+                if field.editable and ".reading." in field.key
+            )
+            populated_readings = tuple(
+                field for field in reading_fields
+                if command.values.get(field.key, "").strip()
+            )
+            if populated_readings and len(populated_readings) != len(reading_fields):
+                missing = tuple(
+                    FieldProblem(field.key, "Заповніть усі показники лічильника")
+                    for field in reading_fields
+                    if not command.values.get(field.key, "").strip()
+                )
+                raise ValidationError(
+                    "Показники багатозонного лічильника мають бути повними",
+                    missing,
+                )
+            readings = []
+            quantities = []
+            for field in group.fields:
+                if not field.editable:
+                    continue
+                raw = command.values.get(field.key, "")
+                if field.required and ".quantity." in field.key and not raw.strip():
+                    raise ValidationError(
+                        "Заповніть усі обов’язкові поля",
+                        (FieldProblem(field.key, "Обов’язкове поле"),),
+                    )
+                value = _parse_decimal(raw, field.key)
+                item = NamedValue(field.key.rsplit(".", 1)[-1], value)
+                if ".reading." in field.key:
+                    readings.append(item)
+                else:
+                    quantities.append(item)
+            utilities.append(UtilityPeriodInput(
+                group.service_key, tuple(readings), tuple(quantities),
+            ))
+        try:
+            if command.mode is PeriodFormMode.AMEND:
+                self._period_workflow.amend_period_inputs(
+                    command.period, tuple(utilities),
+                )
+            else:
+                self._period_workflow.save(command.period, tuple(utilities))
+        except PeriodCalculationError as error:
+            message = str(error)
+            if message.startswith("Unknown period:"):
+                raise NotFoundError(
+                    f"Період {command.period} не знайдено"
+                ) from error
+            raise ConflictError(
+                "Не вдалося зберегти показники через конфлікт даних"
+            ) from error
+        return MutationResult(
+            "Показники збережено", frozenset({"dashboard", "history"})
+        )
+
+def _previous_period(now):
+    return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+
+
+def _parse_decimal(raw, field_key):
+    text = raw.strip().replace(",", ".")
+    if not text:
+        return None
+    try:
+        value = Decimal(text)
+    except InvalidOperation as error:
+        raise ValidationError(
+            f"Некоректне числове значення: {field_key}",
+            (FieldProblem(field_key, "Введіть невід'ємне число"),),
+        ) from error
+    if not value.is_finite() or value < 0:
+        raise ValidationError(
+            f"Некоректне числове значення: {field_key}",
+            (FieldProblem(field_key, "Введіть невід'ємне число"),),
+        )
+    return value

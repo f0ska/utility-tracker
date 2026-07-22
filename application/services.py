@@ -12,11 +12,10 @@ class ApplicationServices:
     """Framework-neutral use cases consumed by GTK and future UI adapters."""
 
     def __init__(
-        self, period_reader, period_editor, period_workflow,
+        self, period_reader, period_workflow,
         tariff_settings, tariff_workflow, quantity_defaults, accounts, clock,
     ):
         self._period_reader = period_reader
-        self._period_editor = period_editor
         self._period_workflow = period_workflow
         self._tariff_settings = tariff_settings
         self._tariff_workflow = tariff_workflow
@@ -47,15 +46,6 @@ class ApplicationServices:
 
     def reminders(self):
         return self._period_reader.get_reminders()
-
-    def edit_period(self, period):
-        return self._period_editor.load(period)
-
-    def save_period(self, period, utilities):
-        return self._period_workflow.save(period, utilities)
-
-    def amend_period_inputs(self, period, utilities):
-        return self._period_workflow.amend_period_inputs(period, utilities)
 
     def delete_period(self, period):
         self._period_workflow.delete_period(period)

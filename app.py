@@ -27,30 +27,23 @@ def parse_decimal_amount(value):
         raise ValueError("Invalid decimal amount") from error
 
 
-def _entry_decimal(entries, service_key, field_kind, field_key):
-    entry = entries.get((service_key, field_kind, field_key))
-    if entry is None or not entry.get_text().strip():
-        return None
-    return parse_decimal_amount(entry.get_text())
-
-
 import gi
 
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 
-from application import build_application_services
+from application import (
+    DesktopApplication,
+    DesktopWorkflowError,
+    build_desktop_application,
+)
 from core.period_workflow import (
     BilledUpdate,
     CalculationDetailsStatus,
-    IncompleteMeterReadingsError,
-    NamedValue,
-    PeriodCalculationError,
-    UtilityPeriodInput,
     validate_complete_meter_readings,
 )
 from core.reminders import ReminderKind
-from core.services import BillingMode, PaymentStatus
+from core.services import PaymentStatus
 from core.payments import PaymentAmountChoice
 from core.tariff_settings import (
     TariffSettingKind,
@@ -65,10 +58,14 @@ from presentation.quick_report import build_quick_report
 
 
 class UtilityTrackerApp(Gtk.Application):
-    def __init__(self, services=None):
+    def __init__(self, desktop=None):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
-        self.services = services or build_application_services()
+        desktop = desktop or build_desktop_application()
+        if not isinstance(desktop, DesktopApplication):
+            raise TypeError("desktop must be a DesktopApplication")
+        self.services = desktop.services
+        self.workflows = desktop.workflows
         self.install_system_icon()
         self.active_tab = "dashboard"
         self.details_period = None
@@ -142,17 +139,6 @@ class UtilityTrackerApp(Gtk.Application):
             return f"{UKR_MONTHS[dt.month]} {dt.year}"
         except Exception:
             return period
-
-    @staticmethod
-    def _previous_month_period():
-        """Returns the period users usually submit readings for: previous month."""
-        now = datetime.now()
-        year = now.year
-        month = now.month - 1
-        if month == 0:
-            month = 12
-            year -= 1
-        return f"{year:04d}-{month:02d}"
 
     def build_ui(self):
         # Main layout: Sidebar + Content Stack
@@ -901,123 +887,73 @@ class UtilityTrackerApp(Gtk.Application):
         self.show_readings_entry_dialog(period)
 
     def show_readings_entry_dialog(self, period=None):
-        title_text = "Редагування показників" if period else "Зареєструвати показники"
-        dialog = ModalWindow(title=title_text, transient_for=self.win, modal=True)
+        title = "Редагування показників" if period else "Зареєструвати показники"
+        dialog = ModalWindow(title=title, transient_for=self.win, modal=True)
         dialog.set_default_size(450, -1)
-        
-        content = dialog.get_content_area()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         box.set_margin_top(15)
         box.set_margin_bottom(15)
         box.set_margin_start(15)
         box.set_margin_end(15)
-        content.append(box)
-        
-        # Period selection
-        p_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        p_lbl = Gtk.Label(label="Період (РРРР-ММ):")
-        p_entry = Gtk.Entry()
-        if period:
-            p_entry.set_text(period)
-            p_entry.set_sensitive(False) # Cannot edit period of existing
-        else:
-            p_entry.set_text(self._previous_month_period())
-            p_entry.set_sensitive(False)
-        p_box.append(p_lbl)
-        p_box.append(p_entry)
-        box.append(p_box)
-        
-        editor = self.services.edit_period(p_entry.get_text())
+        dialog.get_content_area().append(box)
+
+        form = self.workflows.period_form(period)
+        period_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        period_row.append(Gtk.Label(label="Період (РРРР-ММ):"))
+        period_entry = Gtk.Entry()
+        period_entry.set_text(form.period)
+        period_entry.set_sensitive(form.period_editable)
+        period_row.append(period_entry)
+        box.append(period_row)
 
         entries = {}
-        def add_row(service_key, field_kind, field, initial):
-            r_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            unit = f" ({field.unit})" if field.unit else ""
-            lbl = Gtk.Label(label=f"{field.title}{unit}:")
-            lbl.set_hexpand(True)
-            lbl.set_halign(Gtk.Align.START)
-            ent = Gtk.Entry()
-            ent.set_sensitive(field.editable)
-            if initial is not None:
-                ent.set_text(str(initial))
-            r_box.append(lbl)
-            r_box.append(ent)
-            box.append(r_box)
-            entries[(service_key, field_kind, field.key)] = ent
-
-        for utility in editor.utilities:
-            if utility.billing_mode is BillingMode.BILLED_ONLY:
-                continue
-            if period and not utility.exists_in_period:
-                continue
-            if not (utility.readings or utility.quantities):
-                continue
-            heading = Gtk.Label(label=utility.title)
+        for group in form.groups:
+            heading = Gtk.Label(label=group.title)
             heading.set_halign(Gtk.Align.START)
             heading.add_css_class("heading")
             box.append(heading)
-            for field in utility.readings:
-                add_row(utility.service_key, "reading", field, field.value)
-            for field in utility.quantities:
-                add_row(
-                    utility.service_key, "quantity", field,
-                    field.value if field.value is not None else field.default,
-                )
-        
-        # Left-aligned button container
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_halign(Gtk.Align.START)
-        btn_box.set_margin_top(4)
-        
-        btn_save = Gtk.Button(label="Зберегти")
-        btn_save.add_css_class("btn-primary")
-        
-        btn_cancel = Gtk.Button(label="Скасувати")
-        btn_cancel.add_css_class("btn-secondary")
-        
-        btn_box.append(btn_save)
-        btn_box.append(btn_cancel)
-        box.append(btn_box)
-        
-        def do_save(btn):
-            p_text = p_entry.get_text().strip()
-            if not p_text:
-                self.show_error_dialog("Помилка", "Період не може бути порожнім!")
-                return
-                
+            for field in group.fields:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                unit = f" ({field.unit})" if field.unit else ""
+                label = Gtk.Label(label=f"{field.label}{unit}:")
+                label.set_hexpand(True)
+                label.set_halign(Gtk.Align.START)
+                entry = Gtk.Entry()
+                entry.set_sensitive(field.editable)
+                if field.initial is not None:
+                    entry.set_text(str(field.initial))
+                row.append(label)
+                row.append(entry)
+                box.append(row)
+                entries[field.key] = entry
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_halign(Gtk.Align.START)
+        buttons.set_margin_top(4)
+        save = Gtk.Button(label="Зберегти")
+        save.add_css_class("btn-primary")
+        cancel = Gtk.Button(label="Скасувати")
+        cancel.add_css_class("btn-secondary")
+        buttons.append(save)
+        buttons.append(cancel)
+        box.append(buttons)
+
+        def do_save(_button):
             try:
-                projection = self.services.edit_period(p_text)
-                utilities = []
-                for utility in projection.utilities:
-                    if utility.billing_mode is BillingMode.BILLED_ONLY:
-                        continue
-                    if period and not utility.exists_in_period:
-                        continue
-                    readings = tuple(NamedValue(
-                        field.key, _entry_decimal(entries, utility.service_key, "reading", field.key)
-                    ) for field in utility.readings if field.editable)
-                    quantities = tuple(NamedValue(
-                        field.key, _entry_decimal(entries, utility.service_key, "quantity", field.key)
-                    ) for field in utility.quantities)
-                    utilities.append(UtilityPeriodInput(
-                        utility.service_key, readings, quantities
-                    ))
-                if period:
-                    self.services.amend_period_inputs(p_text, tuple(utilities))
-                else:
-                    self.services.save_period(p_text, tuple(utilities))
-                
-                self.refresh_dashboard()
-                self.refresh_history()
-                dialog.destroy()
-            except IncompleteMeterReadingsError as error:
-                self.show_error_dialog("Неповні показники", str(error))
-            except (PeriodCalculationError, ValueError) as error:
+                result = self.workflows.submit_period(form.submission({
+                    key: entry.get_text() for key, entry in entries.items()
+                }))
+            except DesktopWorkflowError as error:
                 self.show_error_dialog("Помилка", str(error))
-                
-        btn_save.connect("clicked", do_save)
-        btn_cancel.connect("clicked", lambda x: dialog.destroy())
-        
+                return
+            if "dashboard" in result.refresh:
+                self.refresh_dashboard()
+            if "history" in result.refresh:
+                self.refresh_history()
+            dialog.destroy()
+
+        save.connect("clicked", do_save)
+        cancel.connect("clicked", lambda _button: dialog.destroy())
         dialog.present()
 
     def on_delete_reading_clicked(self, period):

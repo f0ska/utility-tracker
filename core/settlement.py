@@ -25,6 +25,12 @@ class AccountPayment:
 
 
 @dataclass(frozen=True)
+class AccountAdjustment:
+    period: str
+    amount: Decimal
+
+
+@dataclass(frozen=True)
 class PeriodSettlement:
     period: str
     amount: Decimal
@@ -54,7 +60,7 @@ class AccountPeriodSettlementView:
     status: SettlementStatus
 
 
-def settle_account(charges, payments):
+def settle_account(charges, payments, adjustments=()):
     """Settle one account chronologically, carrying credit into later periods."""
     payment_by_period = {}
     for payment in payments:
@@ -62,22 +68,45 @@ def settle_account(charges, payments):
             payment_by_period.get(payment.period, Decimal("0")) + payment.amount
         )
     ordered_charges = sorted(charges, key=lambda item: item.period)
-    payment_lots = [
-        [payment.period, payment.amount]
-        for payment in sorted(payments, key=lambda item: item.period)
-    ]
+    positive_adjustments = tuple(
+        item for item in adjustments if item.amount > 0
+    )
+    payment_lots = sorted(
+        (
+            [[payment.period, payment.amount, False] for payment in payments]
+            + [[item.period, item.amount, True] for item in positive_adjustments]
+        ),
+        key=lambda item: (item[0], item[2]),
+    )
+    negative_adjustments = sorted(
+        (item for item in adjustments if item.amount < 0),
+        key=lambda item: item.period,
+    )
+    negative_index = 0
 
     allocations = []
     for charge in ordered_charges:
+        while (
+            negative_index < len(negative_adjustments)
+            and negative_adjustments[negative_index].period <= charge.period
+        ):
+            debt_remaining = -negative_adjustments[negative_index].amount
+            for lot in payment_lots:
+                applied = min(lot[1], debt_remaining)
+                if applied <= 0:
+                    continue
+                lot[1] -= applied
+                debt_remaining -= applied
+            negative_index += 1
         remaining = Decimal("0") if charge.skipped else charge.amount
         direct_payments = Decimal("0")
         credit_applied = Decimal("0")
         for lot in payment_lots:
-            payment_period, available = lot
+            payment_period, available, is_adjustment = lot
             applied = min(available, remaining)
             if applied <= 0:
                 continue
-            if payment_period < charge.period:
+            if is_adjustment or payment_period < charge.period:
                 credit_applied += applied
             else:
                 direct_payments += applied
@@ -87,7 +116,9 @@ def settle_account(charges, payments):
 
     balance = Decimal("0")
     ordered_payments = sorted(payments, key=lambda item: item.period)
+    ordered_adjustments = sorted(adjustments, key=lambda item: item.period)
     payment_index = 0
+    adjustment_index = 0
     periods = []
     for charge, allocation in zip(ordered_charges, allocations):
         effective_amount = Decimal("0") if charge.skipped else charge.amount
@@ -98,6 +129,12 @@ def settle_account(charges, payments):
         ):
             balance += ordered_payments[payment_index].amount
             payment_index += 1
+        while (
+            adjustment_index < len(ordered_adjustments)
+            and ordered_adjustments[adjustment_index].period <= charge.period
+        ):
+            balance += ordered_adjustments[adjustment_index].amount
+            adjustment_index += 1
         balance -= effective_amount
         if charge.skipped:
             status = SettlementStatus.SKIPPED
@@ -120,6 +157,8 @@ def settle_account(charges, payments):
         ))
     final_balance = sum(
         (payment.amount for payment in payments), Decimal("0")
+    ) + sum(
+        (adjustment.amount for adjustment in adjustments), Decimal("0")
     ) - sum(
         (Decimal("0") if charge.skipped else charge.amount for charge in charges),
         Decimal("0"),

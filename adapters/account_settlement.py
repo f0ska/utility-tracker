@@ -3,6 +3,7 @@ from decimal import Decimal
 import db
 from core.settlement import (
     AccountCharge,
+    AccountAdjustment,
     AccountPayment,
     SettlementStatus,
     settle_account,
@@ -60,21 +61,37 @@ class SQLiteAccountSettlementReader:
                            WHERE channel.service_key = c.service_key
                              AND previous.period < c.period
                        ) AS has_previous_reading,
-                       CASE WHEN cs.period IS NULL THEN 0 ELSE 1 END AS skipped
+                       CASE WHEN cs.period IS NULL OR csr.period IS NOT NULL
+                            THEN 0 ELSE 1 END AS skipped
                 FROM charges c
                 JOIN utility_services us ON us.key = c.service_key
                 LEFT JOIN charge_skips cs
                   ON cs.period = c.period AND cs.service_key = c.service_key
+                LEFT JOIN charge_skip_reversals csr
+                  ON csr.period = cs.period AND csr.service_key = cs.service_key
                 WHERE us.account_key = ?
                 {charge_period_filter}
                 ORDER BY c.period, c.service_key
             """, charge_parameters).fetchall()
         payment_rows = conn.execute(f"""
                 SELECT period, amount
-                FROM account_payments
+                FROM account_payments payment
+                LEFT JOIN account_payment_reversals reversal
+                  ON reversal.payment_id = payment.id
                 WHERE account_key = ?
+                  AND reversal.payment_id IS NULL
                 {payment_period_filter}
-                ORDER BY period, id
+                ORDER BY period, payment.id
+            """, payment_parameters).fetchall()
+        adjustment_rows = conn.execute(f"""
+                SELECT period, amount
+                FROM account_balance_adjustments adjustment
+                LEFT JOIN account_balance_adjustment_reversals reversal
+                  ON reversal.adjustment_id = adjustment.id
+                WHERE account_key = ?
+                  AND reversal.adjustment_id IS NULL
+                {payment_period_filter}
+                ORDER BY period, adjustment.id
             """, payment_parameters).fetchall()
 
         grouped = {}
@@ -110,4 +127,8 @@ class SQLiteAccountSettlementReader:
             AccountPayment(row["period"], Decimal(row["amount"]))
             for row in payment_rows
         )
-        return settle_account(charges, payments)
+        adjustments = tuple(
+            AccountAdjustment(row["period"], Decimal(row["amount"]))
+            for row in adjustment_rows
+        )
+        return settle_account(charges, payments, adjustments)

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 13
+NORMALIZED_SCHEMA_VERSION = 14
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -262,6 +262,28 @@ def _create_schema(conn):
         );
         CREATE INDEX IF NOT EXISTS idx_account_payments_account_period
             ON account_payments(account_key, period);
+        CREATE TABLE IF NOT EXISTS account_payment_reversals (
+            payment_id INTEGER PRIMARY KEY
+                REFERENCES account_payments(id) ON DELETE RESTRICT,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS account_balance_adjustments (
+            id INTEGER PRIMARY KEY,
+            account_key TEXT NOT NULL,
+            period TEXT NOT NULL REFERENCES periods(period) ON DELETE RESTRICT,
+            amount TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_account_balance_adjustments_account_period
+            ON account_balance_adjustments(account_key, period, id);
+        CREATE TABLE IF NOT EXISTS account_balance_adjustment_reversals (
+            adjustment_id INTEGER PRIMARY KEY
+                REFERENCES account_balance_adjustments(id) ON DELETE RESTRICT,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS charge_skips (
             period TEXT NOT NULL,
             service_key TEXT NOT NULL,
@@ -269,18 +291,51 @@ def _create_schema(conn):
             FOREIGN KEY(period, service_key)
                 REFERENCES charges(period, service_key) ON DELETE RESTRICT
         );
+        CREATE TABLE IF NOT EXISTS charge_skip_reversals (
+            period TEXT NOT NULL,
+            service_key TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(period, service_key),
+            FOREIGN KEY(period, service_key)
+                REFERENCES charge_skips(period, service_key) ON DELETE RESTRICT
+        );
         CREATE TRIGGER IF NOT EXISTS reject_account_payments_update
         BEFORE UPDATE ON account_payments
         BEGIN SELECT RAISE(ABORT, 'payment history is immutable'); END;
         CREATE TRIGGER IF NOT EXISTS reject_account_payments_delete
         BEFORE DELETE ON account_payments
         BEGIN SELECT RAISE(ABORT, 'payment history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_account_payment_reversals_update
+        BEFORE UPDATE ON account_payment_reversals
+        BEGIN SELECT RAISE(ABORT, 'payment reversal history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_account_payment_reversals_delete
+        BEFORE DELETE ON account_payment_reversals
+        BEGIN SELECT RAISE(ABORT, 'payment reversal history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_account_balance_adjustments_update
+        BEFORE UPDATE ON account_balance_adjustments
+        BEGIN SELECT RAISE(ABORT, 'balance adjustment history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_account_balance_adjustments_delete
+        BEFORE DELETE ON account_balance_adjustments
+        BEGIN SELECT RAISE(ABORT, 'balance adjustment history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_account_balance_adjustment_reversals_update
+        BEFORE UPDATE ON account_balance_adjustment_reversals
+        BEGIN SELECT RAISE(ABORT, 'balance adjustment reversal history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_account_balance_adjustment_reversals_delete
+        BEFORE DELETE ON account_balance_adjustment_reversals
+        BEGIN SELECT RAISE(ABORT, 'balance adjustment reversal history is immutable'); END;
         CREATE TRIGGER IF NOT EXISTS reject_charge_skips_update
         BEFORE UPDATE ON charge_skips
         BEGIN SELECT RAISE(ABORT, 'skip history is immutable'); END;
         CREATE TRIGGER IF NOT EXISTS reject_charge_skips_delete
         BEFORE DELETE ON charge_skips
         BEGIN SELECT RAISE(ABORT, 'skip history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_charge_skip_reversals_update
+        BEFORE UPDATE ON charge_skip_reversals
+        BEGIN SELECT RAISE(ABORT, 'skip reversal history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS reject_charge_skip_reversals_delete
+        BEFORE DELETE ON charge_skip_reversals
+        BEGIN SELECT RAISE(ABORT, 'skip reversal history is immutable'); END;
         CREATE TABLE IF NOT EXISTS charge_lines (
             period TEXT NOT NULL,
             service_key TEXT NOT NULL,

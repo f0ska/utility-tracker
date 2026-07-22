@@ -2,6 +2,7 @@ import unittest
 from decimal import Decimal
 
 from core.settlement import (
+    AccountAdjustment,
     AccountCharge,
     AccountPayment,
     SettlementStatus,
@@ -86,6 +87,41 @@ class AccountSettlementTests(unittest.TestCase):
         self.assertEqual(
             SettlementStatus.NO_OBLIGATION, result.periods[0].status
         )
+
+    def test_opening_credit_covers_later_short_payment(self):
+        result = settle_account(
+            charges=(
+                AccountCharge("2025-12", Decimal("290.40")),
+                AccountCharge("2026-01", Decimal("261.30")),
+            ),
+            payments=(
+                AccountPayment("2025-12", Decimal("290.40")),
+                AccountPayment("2026-01", Decimal("205.10")),
+            ),
+            adjustments=(
+                AccountAdjustment("2025-12", Decimal("56.20")),
+            ),
+        )
+
+        self.assertEqual(SettlementStatus.SETTLED, result.periods[0].status)
+        self.assertEqual(
+            SettlementStatus.SETTLED, result.periods[1].status
+        )
+        self.assertEqual(Decimal("56.20"), result.periods[1].credit_applied)
+        self.assertEqual(Decimal("0.00"), result.balance)
+
+    def test_opening_debt_is_settled_before_period_charge(self):
+        result = settle_account(
+            charges=(AccountCharge("2026-01", Decimal("100")),),
+            payments=(AccountPayment("2026-01", Decimal("100")),),
+            adjustments=(AccountAdjustment("2026-01", Decimal("-30")),),
+        )
+
+        january = result.periods[0]
+        self.assertEqual(SettlementStatus.OUTSTANDING, january.status)
+        self.assertEqual(Decimal("70"), january.payments)
+        self.assertEqual(Decimal("-30"), january.balance_as_of_period)
+        self.assertEqual(Decimal("-30"), result.balance)
 
 
 if __name__ == "__main__":

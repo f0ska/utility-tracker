@@ -147,6 +147,83 @@ class PaymentForm:
 
 
 @dataclass(frozen=True)
+class PaymentCancellationItem:
+    id: int
+    amount: Decimal
+    paid_date: str | None
+
+
+@dataclass(frozen=True)
+class SubmitPaymentCancellation:
+    period: str
+    service_key: str
+    payment_id: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class PaymentCancellationForm:
+    period: str
+    service_key: str
+    utility_title: str
+    payments: tuple[PaymentCancellationItem, ...]
+
+    def submission(self, payment_id, reason):
+        return SubmitPaymentCancellation(
+            self.period, self.service_key, payment_id, reason,
+        )
+
+
+class BalanceAdjustmentKind(Enum):
+    CREDIT = "credit"
+    DEBT = "debt"
+
+
+@dataclass(frozen=True)
+class SubmitBalanceAdjustment:
+    account_key: str
+    effective_period: str
+    kind: str
+    amount: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class BalanceAdjustmentItem:
+    id: int
+    period: str
+    amount: Decimal
+    reason: str
+
+
+@dataclass(frozen=True)
+class SubmitBalanceAdjustmentCancellation:
+    account_key: str
+    adjustment_id: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class BalanceAdjustmentForm:
+    account_key: str
+    account_title: str
+    current_balance: Decimal
+    effective_period: str
+    adjustments: tuple[BalanceAdjustmentItem, ...]
+
+    def submission(self, kind, amount, reason, effective_period=None):
+        return SubmitBalanceAdjustment(
+            self.account_key, effective_period or self.effective_period,
+            kind, amount, reason,
+        )
+
+    def cancellation(self, adjustment_id, reason):
+        return SubmitBalanceAdjustmentCancellation(
+            self.account_key, adjustment_id, reason,
+        )
+
+
+@dataclass(frozen=True)
 class SubmitTariffs:
     effective_period: str
     values: Mapping[str, str]
@@ -390,7 +467,7 @@ class DesktopWorkflow:
     def __init__(
         self, period_reader, period_editor, period_workflow,
         tariff_settings, tariff_workflow, quantity_defaults, accounts,
-        settlement_reader, export_builder, clock,
+        settlement_reader, account_ledger, export_builder, clock,
     ):
         self._period_reader = period_reader
         self._period_editor = period_editor
@@ -400,12 +477,97 @@ class DesktopWorkflow:
         self._quantity_defaults = quantity_defaults
         self._accounts = accounts
         self._settlement_reader = settlement_reader
+        self._account_ledger = account_ledger
         self._export_builder = export_builder
         self._clock = clock
         self._confirmations = {}
 
     def account_settlement(self, account_key):
         return self._settlement_reader.get(account_key)
+
+    def balance_adjustment_form(self, account_key):
+        account = next(
+            (item for item in self._accounts.list() if item.key == account_key),
+            None,
+        )
+        if account is None:
+            raise NotFoundError(f"Особовий рахунок не знайдено: {account_key}")
+        settlement = self._settlement_reader.get(account_key)
+        effective_period = (
+            settlement.periods[0].period if settlement.periods
+            else _previous_period(self._clock())
+        )
+        return BalanceAdjustmentForm(
+            account_key, account.title, settlement.balance, effective_period,
+            tuple(BalanceAdjustmentItem(
+                item.id, item.period, item.amount, item.reason,
+            ) for item in self._account_ledger.list_adjustments(account_key)),
+        )
+
+    def submit_balance_adjustment(self, command):
+        try:
+            if (
+                len(command.effective_period) != 7
+                or command.effective_period[4] != "-"
+            ):
+                raise ValueError
+            year, month = map(int, command.effective_period.split("-"))
+            if year < 1 or month not in range(1, 13):
+                raise ValueError
+        except (ValueError, AttributeError):
+            raise ValidationError(
+                "Період коригування має формат РРРР-ММ",
+                (FieldProblem("balance_adjustment.period", "Формат РРРР-ММ"),),
+            )
+        try:
+            kind = BalanceAdjustmentKind(command.kind)
+        except ValueError as error:
+            raise ValidationError("Оберіть вид коригування") from error
+        amount = _parse_decimal(command.amount, "balance_adjustment.amount")
+        if amount is None or amount == 0:
+            raise ValidationError(
+                "Введіть ненульову суму коригування",
+                (FieldProblem("balance_adjustment.amount", "Сума має бути більшою за нуль"),),
+            )
+        reason = command.reason.strip()
+        if not reason:
+            raise ValidationError(
+                "Вкажіть причину коригування",
+                (FieldProblem("balance_adjustment.reason", "Обов’язкове поле"),),
+            )
+        signed_amount = amount if kind is BalanceAdjustmentKind.CREDIT else -amount
+        try:
+            self._account_ledger.append_adjustment(
+                command.account_key, command.effective_period,
+                signed_amount, reason,
+            )
+        except ValueError as error:
+            raise ConflictError("Не вдалося скоригувати баланс") from error
+        return MutationResult(
+            "Баланс скориговано",
+            frozenset({"accounts", "dashboard", "history", "details"}),
+        )
+
+    def cancel_balance_adjustment(self, command):
+        form = self.balance_adjustment_form(command.account_key)
+        if command.adjustment_id not in {item.id for item in form.adjustments}:
+            raise ConflictError("Обране коригування вже недоступне")
+        reason = command.reason.strip()
+        if not reason:
+            raise ValidationError(
+                "Вкажіть причину скасування",
+                (FieldProblem("balance_adjustment.cancellation_reason", "Обов’язкове поле"),),
+            )
+        try:
+            self._account_ledger.reverse_adjustment(
+                command.adjustment_id, reason,
+            )
+        except ValueError as error:
+            raise ConflictError("Не вдалося скасувати коригування") from error
+        return MutationResult(
+            "Коригування скасовано",
+            frozenset({"accounts", "dashboard", "history", "details"}),
+        )
 
     def period_form(self, period=None):
         mode = PeriodFormMode.AMEND if period else PeriodFormMode.CREATE
@@ -687,6 +849,40 @@ class DesktopWorkflow:
             "Оплату збережено", frozenset({"dashboard", "history"})
         )
 
+    def payment_cancellation_form(self, period, service_key):
+        details = self._period_reader.get_utility_details(period, service_key)
+        if details is None:
+            raise NotFoundError(f"Платіж не знайдено: {period}/{service_key}")
+        payments = self._account_ledger.list_payments(period, service_key)
+        if not payments:
+            raise NotFoundError(f"Активну оплату не знайдено: {period}/{service_key}")
+        return PaymentCancellationForm(
+            period, service_key, details.title,
+            tuple(PaymentCancellationItem(
+                item.id, item.amount, item.paid_date,
+            ) for item in payments),
+        )
+
+    def cancel_payment(self, command):
+        form = self.payment_cancellation_form(
+            command.period, command.service_key,
+        )
+        if command.payment_id not in {item.id for item in form.payments}:
+            raise ConflictError("Обрана оплата вже недоступна")
+        reason = command.reason.strip()
+        if not reason:
+            raise ValidationError(
+                "Вкажіть причину скасування",
+                (FieldProblem("payment_cancellation.reason", "Обов’язкове поле"),),
+            )
+        try:
+            self._account_ledger.reverse_payment(command.payment_id, reason)
+        except ValueError as error:
+            raise ConflictError("Не вдалося скасувати оплату") from error
+        return MutationResult(
+            "Оплату скасовано", frozenset({"dashboard", "history", "details"})
+        )
+
     def skip_payment(self, period, service_key):
         self._record_payment(
             period, service_key, Decimal("0"), PaymentStatus.PREPAID,
@@ -702,6 +898,17 @@ class DesktopWorkflow:
         )
         return MutationResult(
             "Оплату скинуто", frozenset({"dashboard", "history"})
+        )
+
+    def restore_skipped_charge(self, period, service_key):
+        try:
+            self._period_workflow.restore_skipped_charge(
+                period, service_key, "Помилково позначено як пропущене",
+            )
+        except PeriodCalculationError as error:
+            raise ConflictError("Не вдалося скасувати пропуск") from error
+        return MutationResult(
+            "Переплату зараховано", frozenset({"dashboard", "history"})
         )
 
     def _record_payment(self, period, service_key, amount, status):
@@ -1014,7 +1221,7 @@ class DesktopWorkflow:
                 _money_text(settlement.amount),
                 _money_text(settlement.recorded_payments),
                 _money_text(settlement.credit_applied),
-                _money_text(settlement.balance_as_of_period),
+                _balance_text(settlement.balance_as_of_period),
                 _settlement_status_text(settlement),
             )))
         summary_rows = tuple(
@@ -1035,7 +1242,10 @@ class DesktopWorkflow:
                 summary_rows,
             ),
             settlements=DataTable(
-                ("Рахунок", "Нараховано", "Внесено", "Переплата", "Баланс", "Статус"),
+                (
+                    "Рахунок", "Зобов’язання", "Сплачено за період",
+                    "Зараховано з переплати", "Баланс після періоду", "Статус",
+                ),
                 tuple(settlement_rows),
             ),
             utilities=utilities,
@@ -1183,10 +1393,13 @@ def _dashboard_card(utility, settlement):
     )
     if paid_for_period:
         status_label, status_tone = "За період сплачено", "paid"
-        actions = (
-            [DashboardAction("pay", "Погасити борг", "success")]
-            if settlement.balance_as_of_period < 0 else []
-        )
+        actions = []
+        if settlement.balance_as_of_period < 0:
+            actions.append(DashboardAction("pay", "Погасити борг", "success"))
+        if settlement.recorded_payments > 0:
+            actions.append(DashboardAction(
+                "cancel_payment", "Скасувати оплату", "warning",
+            ))
     elif settlement.status is SettlementStatus.OUTSTANDING:
         has_allocation = bool(settlement.payments or settlement.credit_applied)
         status_label = "Частково сплачено" if has_allocation else "Не сплачено"
@@ -1195,14 +1408,22 @@ def _dashboard_card(utility, settlement):
             DashboardAction("billed", "Нараховано", "secondary"),
             DashboardAction("pay", "Сплатити", "success"),
         ]
+        if settlement.recorded_payments > 0:
+            actions.append(DashboardAction(
+                "cancel_payment", "Скасувати оплату", "warning",
+            ))
         if not has_allocation:
             actions.append(DashboardAction("skip", "Пропустити", "warning"))
     else:
         status_label, status_tone = statuses[settlement.status]
-        actions = (
-            [DashboardAction("billed", "Нараховано", "secondary")]
-            if settlement.status is SettlementStatus.NO_OBLIGATION else []
-        )
+        if settlement.status is SettlementStatus.NO_OBLIGATION:
+            actions = [DashboardAction("billed", "Нараховано", "secondary")]
+        elif settlement.status is SettlementStatus.SKIPPED:
+            actions = [DashboardAction(
+                "restore_charge", "Зарахувати переплату", "success",
+            )]
+        else:
+            actions = []
     return DashboardCard(
         service_key=utility.key,
         title=utility.title,
@@ -1395,6 +1616,14 @@ def _rates_text(utility):
 
 def _money_text(value):
     return "—" if value is None else f"{value:.2f} грн"
+
+
+def _balance_text(value):
+    if value < 0:
+        return f"Борг: {-value:.2f} грн"
+    if value > 0:
+        return f"Переплата: {value:.2f} грн"
+    return "0.00 грн"
 
 
 def _decimal_text(value):

@@ -29,3 +29,8 @@ The normalized read projections intentionally no longer expose legacy
 `paid/status/paid_date` fields. Those physical columns remain temporarily as
 inert migration compatibility storage and are not runtime financial authority;
 dropping them requires a later SQLite table rebuild.
+
+A mistaken payment, skip or balance adjustment is corrected by an immutable
+full reversal that references the original fact. A corrected value is then
+recorded as a new fact. Credit coverage is a derived allocation state and is
+never directly reversed.

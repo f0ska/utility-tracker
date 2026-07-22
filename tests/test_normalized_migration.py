@@ -118,6 +118,35 @@ class NormalizedMigrationTests(unittest.TestCase):
                 conn.execute("UPDATE account_payments SET amount = '1'")
             with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
                 conn.execute("DELETE FROM charge_skips")
+            conn.execute("""
+                INSERT INTO account_balance_adjustments(
+                    account_key, period, amount, reason
+                ) VALUES ('water', '2026-06', '10', 'Початкова переплата')
+            """)
+            conn.execute("""
+                INSERT INTO charge_skip_reversals(period, service_key, reason)
+                VALUES ('2026-06', 'water', 'Помилковий пропуск')
+            """)
+            conn.execute("""
+                INSERT INTO account_payment_reversals(payment_id, reason)
+                SELECT id, 'Помилкова сума' FROM account_payments LIMIT 1
+            """)
+            conn.execute("""
+                INSERT INTO account_balance_adjustment_reversals(
+                    adjustment_id, reason
+                ) SELECT id, 'Уточнення балансу'
+                  FROM account_balance_adjustments LIMIT 1
+            """)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                conn.execute(
+                    "UPDATE account_balance_adjustments SET amount = '1'"
+                )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                conn.execute("DELETE FROM charge_skip_reversals")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                conn.execute("DELETE FROM account_payment_reversals")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                conn.execute("DELETE FROM account_balance_adjustment_reversals")
 
     def test_invalid_legacy_period_rolls_back_without_version_marker(self):
         db.import_legacy_reading({"period": "2026-99"})

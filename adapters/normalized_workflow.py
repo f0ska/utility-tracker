@@ -92,6 +92,29 @@ class SQLiteNormalizedPeriodWorkflow:
     def record_billed(self, period, billed_updates):
         self.update_charges(period, billed_updates=billed_updates)
 
+    def restore_skipped_charge(self, period, service_key, reason):
+        validate_period(period)
+        with self.connection_factory() as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                cursor = conn.execute("""
+                    INSERT INTO charge_skip_reversals(period, service_key, reason)
+                    SELECT period, service_key, ? FROM charge_skips
+                    WHERE period = ? AND service_key = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM charge_skip_reversals
+                          WHERE period = ? AND service_key = ?
+                      )
+                """, (reason, period, service_key, period, service_key))
+                if cursor.rowcount != 1:
+                    raise PeriodCalculationError(
+                        f"Skipped charge not found: {period}/{service_key}"
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
     def update_charges(self, period, billed_updates=(), payments=()):
         """Atomically update company bills and payment state for existing charges."""
         validate_period(period)
@@ -130,14 +153,23 @@ class SQLiteNormalizedPeriodWorkflow:
             )
         identity = (period, payment.service_key)
         has_payment = conn.execute("""
-            SELECT 1 FROM account_payments
-            WHERE source_period = ? AND source_service_key = ?
-               OR (period = ? AND source_service_key = ?)
+            SELECT 1 FROM account_payments payment
+            LEFT JOIN account_payment_reversals reversal
+              ON reversal.payment_id = payment.id
+            WHERE reversal.payment_id IS NULL AND (
+                source_period = ? AND source_service_key = ?
+                OR (period = ? AND source_service_key = ?)
+            )
             LIMIT 1
         """, (*identity, *identity)).fetchone()
         has_skip = conn.execute("""
-            SELECT 1 FROM charge_skips
-            WHERE period = ? AND service_key = ?
+            SELECT 1 FROM charge_skips skip
+            WHERE skip.period = ? AND skip.service_key = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM charge_skip_reversals reversal
+                  WHERE reversal.period = skip.period
+                    AND reversal.service_key = skip.service_key
+              )
             LIMIT 1
         """, identity).fetchone()
         if has_skip or payment.status is not PaymentStatus.PAID and has_payment:

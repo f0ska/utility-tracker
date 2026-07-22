@@ -395,6 +395,39 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             "electricity"
         ).periods[0].payments)
 
+    def test_payment_can_be_cancelled_and_entered_again(self):
+        period = self._save_complete_period()
+        billed = self.workflow.billed_form(period, "electricity")
+        self.workflow.submit_billed(billed.submission("100"))
+        payment = self.workflow.payment_form(period, "electricity")
+        self.workflow.submit_payment(payment.submission(
+            PaymentAmountChoice.CUSTOM, "100",
+        ))
+
+        card = next(
+            item for item in self.workflow.dashboard().cards
+            if item.service_key == "electricity"
+        )
+        self.assertEqual(("cancel_payment",), tuple(
+            action.key for action in card.actions
+        ))
+        cancellation = self.workflow.payment_cancellation_form(
+            period, "electricity",
+        )
+        self.assertEqual(Decimal("100"), cancellation.payments[0].amount)
+
+        self.workflow.cancel_payment(cancellation.submission(
+            cancellation.payments[0].id, "Помилкова сума",
+        ))
+        replacement = self.workflow.payment_form(period, "electricity")
+        self.workflow.submit_payment(replacement.submission(
+            PaymentAmountChoice.CUSTOM, "80",
+        ))
+
+        settlement = self.workflow.account_settlement("electricity")
+        self.assertEqual(Decimal("-20"), settlement.balance)
+        self.assertEqual(Decimal("80"), settlement.periods[0].recorded_payments)
+
     def test_custom_payment_requires_amount(self):
         period = self._save_complete_period()
         form = self.workflow.payment_form(period, "electricity")
@@ -439,6 +472,91 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             self.assertEqual(
                 1, conn.execute("SELECT COUNT(*) FROM charge_skips").fetchone()[0]
             )
+
+    def test_skipped_charge_can_be_restored_and_covered_by_credit(self):
+        with self.connections() as conn:
+            conn.executemany(
+                "INSERT INTO periods(period) VALUES (?)",
+                (("2026-05",), ("2026-06",)),
+            )
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES (?, 'garbage', NULL, ?, '0', 0)
+            """, (("2026-05", "0"), ("2026-06", "40")))
+            conn.execute("""
+                INSERT INTO account_payments(
+                    account_key, period, amount, source_service_key
+                ) VALUES ('garbage', '2026-05', '100', 'garbage')
+            """)
+            conn.execute("""
+                INSERT INTO charge_skips(period, service_key)
+                VALUES ('2026-06', 'garbage')
+            """)
+            conn.commit()
+
+        card = next(
+            item for item in self.workflow.dashboard().cards
+            if item.service_key == "garbage"
+        )
+        self.assertEqual(("restore_charge",), tuple(
+            action.key for action in card.actions
+        ))
+
+        result = self.workflow.restore_skipped_charge("2026-06", "garbage")
+
+        self.assertEqual("Переплату зараховано", result.notice)
+        restored = next(
+            item for item in self.workflow.dashboard().cards
+            if item.service_key == "garbage"
+        )
+        self.assertEqual("Покрито переплатою", restored.status_label)
+        self.assertEqual(Decimal("60"), self.workflow.account_settlement(
+            "garbage"
+        ).balance)
+
+    def test_account_balance_can_be_corrected_with_opening_credit(self):
+        with self.connections() as conn:
+            conn.executemany(
+                "INSERT INTO periods(period) VALUES (?)",
+                (("2025-12",), ("2026-01",)),
+            )
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES (?, 'water', ?, NULL, '0', 0)
+            """, (("2025-12", "290.40"), ("2026-01", "261.30")))
+            conn.executemany("""
+                INSERT INTO account_payments(
+                    account_key, period, amount, source_service_key
+                ) VALUES ('water', ?, ?, 'water')
+            """, (("2025-12", "290.40"), ("2026-01", "205.10")))
+            conn.commit()
+
+        form = self.workflow.balance_adjustment_form("water")
+        self.assertEqual(Decimal("-56.20"), form.current_balance)
+        self.assertEqual("2025-12", form.effective_period)
+
+        result = self.workflow.submit_balance_adjustment(
+            form.submission(
+                "credit", "56.20", "Початкова переплата за квитанцією",
+            )
+        )
+
+        self.assertEqual("Баланс скориговано", result.notice)
+        self.assertEqual(
+            Decimal("0.00"), self.workflow.account_settlement("water").balance
+        )
+
+        refreshed = self.workflow.balance_adjustment_form("water")
+        adjustment = refreshed.adjustments[0]
+        self.workflow.cancel_balance_adjustment(
+            refreshed.cancellation(adjustment.id, "Уточнення балансу")
+        )
+
+        self.assertEqual(
+            Decimal("-56.20"), self.workflow.account_settlement("water").balance
+        )
 
     def test_tariff_form_saves_raw_rate_change(self):
         form = self.workflow.tariff_form()
@@ -703,7 +821,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         self.assertEqual("Частково сплачено", card.status_label)
         self.assertEqual(
-            ("billed", "pay"),
+            ("billed", "pay", "cancel_payment"),
             tuple(action.key for action in card.actions),
         )
 
@@ -824,7 +942,10 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual("РАЗОМ", screen.summary.rows[-1].values[0])
         self.assertEqual("total", screen.summary.rows[-1].role)
         self.assertEqual(
-            ("Рахунок", "Нараховано", "Внесено", "Переплата", "Баланс", "Статус"),
+            (
+                "Рахунок", "Зобов’язання", "Сплачено за період",
+                "Зараховано з переплати", "Баланс після періоду", "Статус",
+            ),
             screen.settlements.headers,
         )
         electricity_settlement = next(
@@ -832,7 +953,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             if row.values[0] == "Електрика"
         )
         self.assertEqual("40.00 грн", electricity_settlement.values[2])
-        self.assertEqual("-60.00 грн", electricity_settlement.values[4])
+        self.assertEqual("Борг: 60.00 грн", electricity_settlement.values[4])
         self.assertEqual("Частково сплачено", electricity_settlement.values[5])
         electricity = next(
             tab for tab in screen.utilities if tab.title == "Електрика"

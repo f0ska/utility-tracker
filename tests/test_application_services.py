@@ -76,7 +76,7 @@ class ApplicationServicesTests(unittest.TestCase):
             legacy = conn.execute(
                 "SELECT value FROM tariffs WHERE service_name='electricity_day'"
             ).fetchone()[0]
-        self.assertEqual(9.25, legacy)
+        self.assertEqual(4.32, legacy)
 
     def test_payment_date_comes_from_injected_kyiv_clock(self):
         period = default_entry_period()

@@ -48,19 +48,17 @@ class TariffSettingsReaderTests(unittest.TestCase):
             TariffSettingKind.QUANTITY_DEFAULT, "gas_dist", "distribution"
         )]
         heating = by_identity[(TariffSettingKind.RATE, "heating", "monthly")]
-        self.assertEqual("electricity_day", day.legacy_key)
         self.assertEqual(Decimal("4.32"), day.value)
-        self.assertEqual(TariffSettingOwner.LEGACY_RATE, day.owner)
+        self.assertEqual(TariffSettingOwner.NORMALIZED_RATE, day.owner)
         self.assertEqual("грн/кВт·год", day.unit)
         self.assertEqual(Decimal("70.66"), volume.value)
         self.assertEqual(TariffSettingOwner.QUANTITY_DEFAULT, volume.owner)
         self.assertEqual("м³", volume.unit)
         self.assertEqual(Decimal("900"), heating.value)
-        self.assertIsNone(heating.legacy_key)
         self.assertEqual(TariffSettingOwner.NORMALIZED_RATE, heating.owner)
         self.assertEqual("грн", heating.unit)
 
-    def test_builtin_projection_uses_current_legacy_owner(self):
+    def test_builtin_projection_ignores_legacy_mutation_after_cutover(self):
         db.update_tariff("electricity_day", 5.25)
 
         settings = SQLiteTariffSettingsReader().list("2026-07")
@@ -69,14 +67,14 @@ class TariffSettingsReaderTests(unittest.TestCase):
             if item.service_key == "electricity" and item.component_key == "day"
         )
 
-        self.assertEqual(Decimal("5.25"), day.value)
+        self.assertEqual(Decimal("4.32"), day.value)
 
 
 class TariffSettingChangesTests(unittest.TestCase):
-    def setting(self, value, legacy_key=None, kind=TariffSettingKind.RATE):
+    def setting(self, value, kind=TariffSettingKind.RATE):
         return TariffSetting(
             kind, "heating", "monthly", "Тепло — Абонплата", "грн",
-            value, legacy_key,
+            value,
         )
 
     def test_unchanged_missing_rate_does_not_block_another_edit(self):
@@ -97,17 +95,12 @@ class TariffSettingChangesTests(unittest.TestCase):
             collect_tariff_setting_changes(((setting, "  "),)),
         )
 
-    def test_blank_cannot_clear_legacy_rate_or_quantity_default(self):
-        settings = (
-            self.setting(Decimal("4.32"), legacy_key="electricity_day"),
-            self.setting(
-                Decimal("70.66"), kind=TariffSettingKind.QUANTITY_DEFAULT
-            ),
+    def test_blank_cannot_clear_quantity_default(self):
+        setting = self.setting(
+            Decimal("70.66"), kind=TariffSettingKind.QUANTITY_DEFAULT
         )
-        for setting in settings:
-            with self.subTest(owner=setting.owner):
-                with self.assertRaisesRegex(ValueError, "не може бути порожнім"):
-                    collect_tariff_setting_changes(((setting, ""),))
+        with self.assertRaisesRegex(ValueError, "не може бути порожнім"):
+            collect_tariff_setting_changes(((setting, ""),))
 
 
 if __name__ == "__main__":

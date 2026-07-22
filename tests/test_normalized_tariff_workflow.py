@@ -84,7 +84,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         self.assertEqual(Decimal("100.00"), details.calculated)
         self.assertEqual(Decimal("100"), definition.components[0].rates[0].value)
 
-    def test_builtin_tariff_updates_normalized_history_and_legacy_mirror(self):
+    def test_builtin_tariff_updates_normalized_history_only(self):
         self.tariffs.apply((RateUpdate(
             "electricity", "day", "2026-07", Decimal("5")
         ),))
@@ -96,7 +96,16 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
             legacy = conn.execute(
                 "SELECT value FROM tariffs WHERE service_name='electricity_day'"
             ).fetchone()[0]
-        self.assertEqual(5.0, legacy)
+        self.assertEqual(4.32, legacy)
+
+        db.save_reading({
+            "period": "2026-06", "elec_day_tariff": 1.23,
+        })
+        day_after_legacy_write = next(
+            item for item in self.catalog.get("electricity").components
+            if item.key == "day"
+        )
+        self.assertEqual(Decimal("5"), day_after_legacy_write.rates[-1].value)
 
     def test_null_gap_is_stored_without_recalc_but_rolls_back_failed_recalc(self):
         self.periods.save("2026-06", (UtilityPeriodInput("hoa"),))

@@ -72,7 +72,8 @@ def sync_legacy_period(conn, record, snapshot_lines=False):
             record[f"{prefix}_paid_date"],
         ))
 
-    rebuild_tariff_history(conn)
+    if not _normalized_authoritative(conn):
+        rebuild_tariff_history(conn)
     if snapshot_lines:
         rebuild_legacy_charge_lines(conn, record)
 
@@ -81,7 +82,8 @@ def delete_normalized_period(conn, period):
     if not _schema_available(conn):
         return
     conn.execute("DELETE FROM periods WHERE period = ?", (period,))
-    rebuild_tariff_history(conn)
+    if not _normalized_authoritative(conn):
+        rebuild_tariff_history(conn)
 
 
 def rebuild_tariff_history(conn):
@@ -238,3 +240,13 @@ def _schema_available(conn):
     return conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'periods'"
     ).fetchone() is not None
+
+
+def _normalized_authoritative(conn):
+    return conn.execute("""
+        SELECT 1 FROM sqlite_master
+        WHERE type = 'table' AND name = 'normalized_state'
+    """).fetchone() is not None and conn.execute("""
+        SELECT 1 FROM normalized_state
+        WHERE key = 'authoritative' AND value = '1'
+    """).fetchone() is not None

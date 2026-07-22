@@ -98,7 +98,15 @@ class NormalizedWriterTests(unittest.TestCase):
         self.assertIsNotNone(db.get_reading("2026-06"))
         self.assertNotEqual((), NormalizedPeriodReader().get_utilities("2026-06"))
 
-    def test_editing_old_period_rebuilds_tariff_transitions(self):
+    def test_legacy_period_edits_do_not_rebuild_authoritative_tariffs(self):
+        with db.get_connection() as conn:
+            before = conn.execute("""
+                SELECT tr.effective_from, tr.value
+                FROM tariff_rates tr
+                JOIN tariff_components tc ON tc.id = tr.component_id
+                WHERE tc.service_key = 'electricity' AND tc.key = 'day'
+                ORDER BY tr.effective_from
+            """).fetchall()
         db.save_reading({"period": "2026-05", "elec_day_tariff": 4.32})
         db.save_reading({"period": "2026-06", "elec_day_tariff": 5.00})
         db.save_reading({"period": "2026-05", "elec_day_tariff": 6.00})
@@ -112,7 +120,7 @@ class NormalizedWriterTests(unittest.TestCase):
                 ORDER BY tr.effective_from
             """).fetchall()
         self.assertEqual(
-            [("2026-05", "6.0"), ("2026-06", "5.0")],
+            [(row["effective_from"], row["value"]) for row in before],
             [(row["effective_from"], row["value"]) for row in transitions],
         )
 

@@ -9,7 +9,6 @@ class TariffSettingKind(Enum):
 
 
 class TariffSettingOwner(Enum):
-    LEGACY_RATE = "legacy_rate"
     NORMALIZED_RATE = "normalized_rate"
     QUANTITY_DEFAULT = "quantity_default"
 
@@ -22,14 +21,11 @@ class TariffSetting:
     title: str
     unit: str
     value: Decimal | None
-    legacy_key: str | None = None
 
     @property
     def owner(self):
         if self.kind is TariffSettingKind.QUANTITY_DEFAULT:
             return TariffSettingOwner.QUANTITY_DEFAULT
-        if self.legacy_key is not None:
-            return TariffSettingOwner.LEGACY_RATE
         return TariffSettingOwner.NORMALIZED_RATE
 
 

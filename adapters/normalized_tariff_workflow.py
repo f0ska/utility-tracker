@@ -2,7 +2,7 @@ import db
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from core.period_workflow import PeriodCalculationError, UtilityPeriodInput
 from core.services import PaymentStatus
-from db_migrations import CURRENT_TARIFF_KEYS, decimal_text
+from db_migrations import decimal_text
 
 
 class SQLiteNormalizedTariffWorkflow:
@@ -46,15 +46,6 @@ class SQLiteNormalizedTariffWorkflow:
                         component["id"], update.effective_from,
                         decimal_text(update.value),
                     ))
-                    legacy_key = CURRENT_TARIFF_KEYS.get(
-                        (update.service_key, update.component_key)
-                    )
-                    if legacy_key and update.value is not None:
-                        conn.execute("""
-                            INSERT INTO tariffs(service_name, value) VALUES (?, ?)
-                            ON CONFLICT(service_name) DO UPDATE
-                            SET value = excluded.value
-                        """, (legacy_key, decimal_text(update.value)))
                     service_keys.add(update.service_key)
 
                 if recalculate_unpaid:

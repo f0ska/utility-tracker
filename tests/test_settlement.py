@@ -23,6 +23,7 @@ class AccountSettlementTests(unittest.TestCase):
 
         june, july = result.periods
         self.assertEqual(SettlementStatus.SETTLED, june.status)
+        self.assertEqual(Decimal("150"), june.recorded_payments)
         self.assertEqual(Decimal("50"), june.balance_as_of_period)
         self.assertEqual(SettlementStatus.COVERED_BY_CREDIT, july.status)
         self.assertEqual(Decimal("40"), july.credit_applied)
@@ -56,9 +57,11 @@ class AccountSettlementTests(unittest.TestCase):
         june, july = result.periods
         self.assertEqual(SettlementStatus.SETTLED, june.status)
         self.assertEqual(Decimal("100"), june.payments)
+        self.assertEqual(Decimal("0"), june.recorded_payments)
         self.assertEqual(Decimal("-100"), june.balance_as_of_period)
         self.assertEqual(SettlementStatus.OUTSTANDING, july.status)
         self.assertEqual(Decimal("20"), july.payments)
+        self.assertEqual(Decimal("120"), july.recorded_payments)
         self.assertEqual(Decimal("-20"), july.balance_as_of_period)
         self.assertEqual(Decimal("-20"), result.balance)
 

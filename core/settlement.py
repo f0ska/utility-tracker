@@ -29,6 +29,7 @@ class PeriodSettlement:
     period: str
     amount: Decimal
     payments: Decimal
+    recorded_payments: Decimal
     credit_applied: Decimal
     balance_as_of_period: Decimal
     status: SettlementStatus
@@ -42,6 +43,11 @@ class AccountSettlement:
 
 def settle_account(charges, payments):
     """Settle one account chronologically, carrying credit into later periods."""
+    payment_by_period = {}
+    for payment in payments:
+        payment_by_period[payment.period] = (
+            payment_by_period.get(payment.period, Decimal("0")) + payment.amount
+        )
     ordered_charges = sorted(charges, key=lambda item: item.period)
     payment_lots = [
         [payment.period, payment.amount]
@@ -94,6 +100,7 @@ def settle_account(charges, payments):
             charge.period,
             charge.amount,
             allocated_payments,
+            payment_by_period.get(charge.period, Decimal("0")),
             credit_applied,
             balance,
             status,

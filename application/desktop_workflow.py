@@ -955,12 +955,21 @@ class DesktopWorkflow:
 
     def history(self):
         periods = self._period_reader.list_period_details()
+        account_keys = {
+            utility.account_key or utility.service_key
+            for details in periods for utility in details.utilities
+        }
+        settlements = {
+            account_key: self._settlement_reader.get(account_key)
+            for account_key in account_keys
+        }
         return HistoryScreen(
             title="Історія платежів та показників",
             periods=tuple(
                 _history_period(
                     details, self._period_editor.load(details.period),
                     self._period_workflow.can_delete_period(details.period),
+                    settlements,
                 )
                 for details in periods
             ),
@@ -1153,7 +1162,7 @@ def _dashboard_amount(key, label, value, selection_group):
     )
 
 
-def _history_period(details, editor, can_delete):
+def _history_period(details, editor, can_delete, settlements):
     existing = tuple(
         utility for utility in editor.utilities if utility.exists_in_period
     )
@@ -1162,12 +1171,27 @@ def _history_period(details, editor, can_delete):
         if utility.billing_mode is not BillingMode.BILLED_ONLY
     )
     can_edit = bool(editable) and any(utility.can_edit for utility in editable)
+    account_groups = {}
+    for utility in details.utilities:
+        account_key = utility.account_key or utility.service_key
+        account_groups.setdefault(account_key, []).append(utility)
+    period_settlements = {
+        account_key: next(
+            (item for item in settlements[account_key].periods
+             if item.period == details.period),
+            None,
+        )
+        for account_key in account_groups
+    }
     return HistoryPeriod(
         period=details.period,
         title=_period_name(details.period),
-        paid_total_display=f"{details.paid_total:.2f} грн",
+        paid_total_display=(
+            f"{sum((item.recorded_payments for item in period_settlements.values()), Decimal('0')):.2f} грн"
+        ),
         services=tuple(
-            _history_service(utility) for utility in details.utilities
+            _history_account(account_groups[account_key], period_settlements[account_key])
+            for account_key in account_groups
         ),
         actions=(
             HistoryAction("details", "Детально", "secondary"),
@@ -1183,14 +1207,24 @@ def _history_period(details, editor, can_delete):
     )
 
 
-def _history_service(utility):
-    if utility.payment_status is PaymentStatus.PAID:
+def _history_account(utilities, settlement):
+    title = " + ".join(utility.title for utility in utilities)
+    if settlement.status is SettlementStatus.SETTLED:
         return HistoryServiceSummary(
-            utility.title, f"{utility.paid:.2f} грн", "paid",
+            title, f"{settlement.amount:.2f} грн", "paid",
         )
-    if utility.payment_status is PaymentStatus.PREPAID:
-        return HistoryServiceSummary(utility.title, "Аванс", "prepaid")
-    return HistoryServiceSummary(utility.title, "Не сплачено", "unpaid")
+    if settlement.status is SettlementStatus.COVERED_BY_CREDIT:
+        return HistoryServiceSummary(title, "Покрито переплатою", "paid")
+    if settlement.status is SettlementStatus.SKIPPED:
+        return HistoryServiceSummary(title, "Пропущено", "prepaid")
+    if settlement.status is SettlementStatus.NO_OBLIGATION:
+        return HistoryServiceSummary(title, "Немає нарахування", "neutral")
+    allocated = settlement.payments + settlement.credit_applied
+    if allocated:
+        return HistoryServiceSummary(
+            title, f"Частково: {allocated:.2f} грн", "warning",
+        )
+    return HistoryServiceSummary(title, "Не сплачено", "unpaid")
 
 
 def _summary_row(utility):

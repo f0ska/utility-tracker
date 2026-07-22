@@ -708,6 +708,8 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
     def test_history_projects_period_totals_statuses_and_actions(self):
         period = self._save_complete_period()
+        billed = self.workflow.billed_form(period, "electricity")
+        self.workflow.submit_billed(billed.submission("123.45"))
         form = self.workflow.payment_form(period, "electricity")
         self.workflow.submit_payment(form.submission(
             PaymentAmountChoice.CUSTOM, "123.45",
@@ -735,6 +737,29 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         self.assertEqual((), screen.periods)
         self.assertEqual("Історія порожня.", screen.empty_message)
+
+    def test_history_groups_services_that_share_one_account(self):
+        with self.connections() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, paid, status)
+                VALUES ('2026-06', ?, ?, '0', 0)
+            """, (("gas", "100"), ("gas_dist", "20")))
+            conn.execute("""
+                INSERT INTO account_payments(account_key, period, amount, paid_date)
+                VALUES ('gas', '2026-06', '120', '2026-07-10')
+            """)
+            conn.commit()
+
+        row = self.workflow.history().periods[0]
+
+        self.assertEqual("120.00 грн", row.paid_total_display)
+        self.assertEqual(1, len(row.services))
+        self.assertEqual(
+            "Газ (Споживання) + Газ (Розподіл)", row.services[0].title
+        )
+        self.assertEqual("120.00 грн", row.services[0].status_text)
 
     def test_details_projects_summary_readings_lines_and_totals(self):
         period = self._save_complete_period()

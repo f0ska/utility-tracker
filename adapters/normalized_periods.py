@@ -222,6 +222,7 @@ class NormalizedPeriodReader:
             payment_status=PaymentStatus(service["status"]),
             paid_date=service["paid_date"],
             active_channel_keys=active_channel_keys,
+            account_key=service["account_key"],
         )
 
     def _project(self, conn, period, service, accounts):

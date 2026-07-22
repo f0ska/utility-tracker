@@ -83,6 +83,7 @@ class UtilityBillDetails:
     payment_status: PaymentStatus
     paid_date: str | None
     active_channel_keys: tuple[str, ...] = ()
+    account_key: str = ""
 
 
 @dataclass(frozen=True)

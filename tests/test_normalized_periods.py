@@ -174,7 +174,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
 
         self.assertEqual(["2026-07", "2026-06"], [item.period for item in history])
 
-    def test_reminders_use_active_meter_channels_and_normalized_debts(self):
+    def test_reminders_use_active_meter_channels(self):
         with db.get_connection() as conn:
             conn.execute("""
                 DELETE FROM meter_readings
@@ -190,7 +190,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            [ReminderKind.READINGS_MISSING, ReminderKind.PAYMENT_DUE],
+            [ReminderKind.READINGS_MISSING],
             [reminder.kind for reminder in reminders],
         )
         self.assertIn("Газ", reminders[0].message)
@@ -215,7 +215,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
             [reminder.kind for reminder in reminders],
         )
 
-    def test_payment_reminder_starts_on_fifteenth(self):
+    def test_reading_reader_does_not_own_payment_deadline(self):
         reader = NormalizedPeriodReader()
 
         before_deadline = reader.get_reminders(datetime(2026, 7, 14))
@@ -225,7 +225,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
             ReminderKind.PAYMENT_DUE,
             [reminder.kind for reminder in before_deadline],
         )
-        self.assertIn(
+        self.assertNotIn(
             ReminderKind.PAYMENT_DUE,
             [reminder.kind for reminder in on_deadline],
         )

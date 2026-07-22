@@ -673,6 +673,32 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual((), screen.cards)
         self.assertIn("Немає даних", screen.empty_message)
 
+    def test_dashboard_payment_reminder_uses_ledger_debt(self):
+        with self.connections() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
+            conn.execute("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES ('2026-06', 'garbage', NULL, '100', '100', 1)
+            """)
+            conn.commit()
+
+        before_payment = self.workflow.dashboard()
+        self.assertTrue(any(
+            "термін оплати" in reminder.title
+            for reminder in before_payment.reminders
+        ))
+
+        form = self.workflow.payment_form("2026-06", "garbage")
+        self.workflow.submit_payment(form.submission(
+            PaymentAmountChoice.CUSTOM, "100",
+        ))
+        after_payment = self.workflow.dashboard()
+        self.assertFalse(any(
+            "термін оплати" in reminder.title
+            for reminder in after_payment.reminders
+        ))
+
     def test_partially_paid_dashboard_allows_top_up_without_reset_or_skip(self):
         period = self._save_complete_period()
         billed = self.workflow.billed_form(period, "electricity")

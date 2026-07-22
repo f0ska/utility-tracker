@@ -1,7 +1,12 @@
 from decimal import Decimal
 
 import db
-from core.settlement import AccountCharge, AccountPayment, settle_account
+from core.settlement import (
+    AccountCharge,
+    AccountPayment,
+    SettlementStatus,
+    settle_account,
+)
 
 
 class SQLiteAccountSettlementReader:
@@ -12,7 +17,38 @@ class SQLiteAccountSettlementReader:
 
     def get(self, account_key):
         with self.connection_factory() as conn:
-            charge_rows = conn.execute("""
+            return self._read(conn, account_key)
+
+    def has_outstanding_before(self, period):
+        with self.connection_factory() as conn:
+            account_keys = tuple(row["account_key"] for row in conn.execute("""
+                SELECT DISTINCT us.account_key
+                FROM charges c
+                JOIN utility_services us ON us.key = c.service_key
+                WHERE c.period < ?
+            """, (period,)))
+            return any(
+                any(item.status is SettlementStatus.OUTSTANDING
+                    for item in self._read(
+                        conn, account_key,
+                        charge_before=period, payment_through=period,
+                    ).periods)
+                for account_key in account_keys
+            )
+
+    @staticmethod
+    def _read(
+        conn, account_key, charge_before=None, payment_through=None,
+    ):
+        charge_period_filter = "AND c.period < ?" if charge_before else ""
+        charge_parameters = (
+            (account_key, charge_before) if charge_before else (account_key,)
+        )
+        payment_period_filter = "AND period <= ?" if payment_through else ""
+        payment_parameters = (
+            (account_key, payment_through) if payment_through else (account_key,)
+        )
+        charge_rows = conn.execute(f"""
                 SELECT c.period, c.calculated, c.billed,
                        CASE WHEN cs.period IS NULL THEN 0 ELSE 1 END AS skipped
                 FROM charges c
@@ -20,14 +56,16 @@ class SQLiteAccountSettlementReader:
                 LEFT JOIN charge_skips cs
                   ON cs.period = c.period AND cs.service_key = c.service_key
                 WHERE us.account_key = ?
+                {charge_period_filter}
                 ORDER BY c.period, c.service_key
-            """, (account_key,)).fetchall()
-            payment_rows = conn.execute("""
+            """, charge_parameters).fetchall()
+        payment_rows = conn.execute(f"""
                 SELECT period, amount
                 FROM account_payments
                 WHERE account_key = ?
+                {payment_period_filter}
                 ORDER BY period, id
-            """, (account_key,)).fetchall()
+            """, payment_parameters).fetchall()
 
         grouped = {}
         for row in charge_rows:

@@ -29,7 +29,7 @@ from core.tariff_settings import (
     collect_tariff_setting_changes,
 )
 from core.tariff_workflow import RateUpdate
-from core.reminders import ReminderKind
+from core.reminders import Reminder, ReminderKind
 from constants import UKR_MONTHS
 from presentation.quick_report import QuickReportCard, build_quick_report
 
@@ -901,6 +901,19 @@ class DesktopWorkflow:
             account_key: self._settlement_reader.get(account_key)
             for account_key in {utility.account_key for utility in utilities}
         }
+        reminder_items = list(self._period_reader.get_reminders(now))
+        if (
+            now.day >= 15
+            and self._settlement_reader.has_outstanding_before(current_period)
+        ):
+            reminder_items.append(Reminder(
+                kind=ReminderKind.PAYMENT_DUE,
+                title="Наближається термін оплати (до 20 числа)!",
+                message=(
+                    "У вас є неоплачені комунальні послуги "
+                    "за попередні періоди."
+                ),
+            ))
         reminders = tuple(
             DashboardReminder(
                 item.title,
@@ -908,7 +921,7 @@ class DesktopWorkflow:
                 "warning" if item.kind is ReminderKind.READINGS_MISSING
                 else "info",
             )
-            for item in self._period_reader.get_reminders(now)
+            for item in reminder_items
         )
         return DashboardScreen(
             period=period,

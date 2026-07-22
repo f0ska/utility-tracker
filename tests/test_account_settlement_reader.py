@@ -89,6 +89,26 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
         self.assertEqual(SettlementStatus.SKIPPED, result.periods[0].status)
         self.assertEqual(Decimal("0"), result.balance)
 
+    def test_outstanding_check_uses_ledger_and_excludes_current_period(self):
+        with db.get_connection() as conn:
+            conn.executemany(
+                "INSERT INTO periods(period) VALUES (?)",
+                (("2026-06",), ("2026-07",)),
+            )
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, paid, status)
+                VALUES (?, 'electricity', '100', '100', 1)
+            """, (("2026-06",), ("2026-07",)))
+            conn.execute("""
+                INSERT INTO account_payments(account_key, period, amount, paid_date)
+                VALUES ('electricity', '2026-06', '50', '2026-07-10')
+            """)
+            conn.commit()
+
+        self.assertTrue(self.reader.has_outstanding_before("2026-07"))
+        self.assertFalse(self.reader.has_outstanding_before("2026-06"))
+
 
 if __name__ == "__main__":
     unittest.main()

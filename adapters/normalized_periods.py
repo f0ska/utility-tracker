@@ -94,12 +94,11 @@ class NormalizedPeriodReader:
             """))
 
     def get_reminders(self, now=None):
-        """Build reminder projections from active meters and normalized charges."""
+        """Build missing-reading reminders from active meter channels."""
         now = now or datetime.now()
         previous_year = now.year if now.month > 1 else now.year - 1
         previous_month = now.month - 1 if now.month > 1 else 12
         previous_period = f"{previous_year:04d}-{previous_month:02d}"
-        current_period = f"{now.year:04d}-{now.month:02d}"
 
         with self.connection_factory() as conn:
             conn.execute("BEGIN")
@@ -115,11 +114,6 @@ class NormalizedPeriodReader:
                 HAVING COUNT(mr.channel_id) < COUNT(mc.id)
                 ORDER BY s.sort_order
             """, (previous_period,))]
-            has_unpaid = conn.execute("""
-                SELECT 1 FROM charges
-                WHERE period < ? AND status = ?
-                LIMIT 1
-            """, (current_period, int(PaymentStatus.UNPAID))).fetchone() is not None
 
         reminders = []
         if missing_titles:
@@ -130,12 +124,6 @@ class NormalizedPeriodReader:
                     f"Не введено показники за попередній період "
                     f"({previous_period}) для: {', '.join(missing_titles)}."
                 ),
-            ))
-        if now.day >= 15 and has_unpaid:
-            reminders.append(Reminder(
-                kind=ReminderKind.PAYMENT_DUE,
-                title="Наближається термін оплати (до 20 числа)!",
-                message="У вас є неоплачені комунальні послуги за попередні періоди.",
             ))
         return tuple(reminders)
 

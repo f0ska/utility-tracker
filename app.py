@@ -1680,6 +1680,13 @@ class UtilityTrackerApp(Gtk.Application):
         summary_title.set_halign(Gtk.Align.START)
         summary.append(summary_title)
         append_table(summary, screen.summary)
+
+        settlements_title = Gtk.Label(label="Оплати та баланс")
+        settlements_title.add_css_class("details-tab-title")
+        settlements_title.set_halign(Gtk.Align.START)
+        settlements_title.set_margin_top(12)
+        summary.append(settlements_title)
+        append_table(summary, screen.settlements)
         notebook.append_page(summary, Gtk.Label(label="Зведена"))
 
         for utility in screen.utilities:

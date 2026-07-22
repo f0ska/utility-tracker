@@ -34,7 +34,6 @@ class UtilityTrackerApp(Gtk.Application):
         desktop = desktop or build_desktop_application()
         if not isinstance(desktop, DesktopApplication):
             raise TypeError("desktop must be a DesktopApplication")
-        self.services = desktop.services
         self.workflows = desktop.workflows
         self.install_system_icon()
         self.active_tab = "dashboard"
@@ -1486,14 +1485,15 @@ class UtilityTrackerApp(Gtk.Application):
             notebook.append_page(tab, Gtk.Label(label=utility.title))
 
     def on_export_clicked(self, btn):
-        available_periods = self.services.list_periods()
-        if not available_periods:
-            self.show_error_dialog("Помилка", "Немає записів для експорту!")
+        try:
+            form = self.workflows.export_form()
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
             return
-            
-        periods = sorted(available_periods)
         
-        dialog = ModalWindow(title="Налаштування експорту", transient_for=self.win, modal=True)
+        dialog = ModalWindow(
+            title=form.title, transient_for=self.win, modal=True,
+        )
         dialog.set_default_size(350, -1)
         
         content = dialog.get_content_area()
@@ -1504,7 +1504,7 @@ class UtilityTrackerApp(Gtk.Application):
         box.set_margin_bottom(15)
         content.append(box)
         
-        lbl_msg = Gtk.Label(label="Виберіть діапазон періодів для експорту:")
+        lbl_msg = Gtk.Label(label=form.prompt)
         lbl_msg.set_halign(Gtk.Align.START)
         box.append(lbl_msg)
         
@@ -1517,24 +1517,24 @@ class UtilityTrackerApp(Gtk.Application):
         lbl_start.set_halign(Gtk.Align.START)
         grid.attach(lbl_start, 0, 0, 1, 1)
         
-        combo_start = create_string_dropdown(periods)
+        combo_start = create_string_dropdown(form.periods)
         grid.attach(combo_start, 1, 0, 1, 1)
         
         lbl_end = Gtk.Label(label="Кінцевий місяць:")
         lbl_end.set_halign(Gtk.Align.START)
         grid.attach(lbl_end, 0, 1, 1, 1)
         
-        combo_end = create_string_dropdown(periods)
+        combo_end = create_string_dropdown(form.periods)
         grid.attach(combo_end, 1, 1, 1, 1)
         
         # Set defaults: last 12 months range
-        default_start_idx = max(0, len(periods) - 12)
-        default_end_idx = len(periods) - 1
+        default_start_idx = form.periods.index(form.default_start)
+        default_end_idx = form.periods.index(form.default_end)
         combo_start.set_selected(default_start_idx)
         combo_end.set_selected(default_end_idx)
         
         lbl_format = Gtk.Label(
-            label="Формат файлу: універсальний Excel v2 (.xlsx)"
+            label=form.format_text
         )
         lbl_format.set_halign(Gtk.Align.START)
         lbl_format.add_css_class("value-label")
@@ -1546,7 +1546,7 @@ class UtilityTrackerApp(Gtk.Application):
         btn_box.set_margin_top(4)
         box.append(btn_box)
         
-        btn_export = Gtk.Button(label="Експортувати")
+        btn_export = Gtk.Button(label=form.export_label)
         btn_export.add_css_class("btn-primary")
         btn_box.append(btn_export)
         
@@ -1560,21 +1560,22 @@ class UtilityTrackerApp(Gtk.Application):
             start_p = start_item.get_string() if start_item else None
             end_p = end_item.get_string() if end_item else None
             
-            if not start_p or not end_p:
+            try:
+                artifact = self.workflows.build_export(
+                    form.submission(start_p, end_p)
+                )
+            except DesktopWorkflowError as error:
+                self.show_error_dialog("Помилка", str(error))
                 return
-            if start_p > end_p:
-                self.show_error_dialog("Помилка", "Початковий місяць не може бути пізнішим за кінцевий!")
-                return
-                
             dialog.destroy()
-            self.run_export_file_chooser(start_p, end_p)
+            self.run_export_file_chooser(artifact)
             
         btn_export.connect("clicked", do_export)
         btn_cancel.connect("clicked", lambda x: dialog.destroy())
         
         dialog.present()
 
-    def run_export_file_chooser(self, start_period, end_period):
+    def run_export_file_chooser(self, artifact):
         """Opens a native Save file dialog using the modern Gtk.FileDialog API
         (replaces the deprecated Gtk.FileChooserDialog).
         """
@@ -1590,30 +1591,31 @@ class UtilityTrackerApp(Gtk.Application):
         file_dialog.set_filters(filters)
 
         # Suggest filename
-        default_name = f"Комуналка_експорт_{start_period}_to_{end_period}.xlsx"
-        file_dialog.set_initial_name(default_name)
+        file_dialog.set_initial_name(artifact.suggested_filename)
 
         def on_save_done(dialog, result):
             try:
                 gfile = dialog.save_finish(result)
                 if gfile:
                     file_path = gfile.get_path()
+                    if not file_path:
+                        self.show_error_dialog(
+                            "Помилка експорту",
+                            "Підтримується збереження лише в локальний файл.",
+                        )
+                        return
                     if not file_path.lower().endswith(".xlsx"):
                         file_path += ".xlsx"
-                    self.export_to_excel(start_period, end_period, file_path)
+                    self.export_to_excel(artifact, file_path)
             except GLib.Error:
                 pass  # User cancelled
 
         file_dialog.save(self.win, None, on_save_done)
 
 
-    def export_to_excel(self, start_period, end_period, filepath):
+    def export_to_excel(self, artifact, filepath):
         try:
-            workbook = self.services.export_workbook(start_period, end_period)
-            if workbook is None:
-                self.show_error_dialog("Помилка", "Не знайдено даних у вибраному діапазоні!")
-                return
-            workbook.save(filepath)
+            artifact.workbook.save(filepath)
             self.show_info_dialog(
                 "Успішно", f"Звіт успішно експортовано в файл:\n{filepath}"
             )

@@ -9,28 +9,17 @@ from adapters.period_editor import SQLitePeriodEditor
 from adapters.sqlite_defaults import SQLiteQuantityDefaults
 from adapters.sqlite_accounts import SQLiteAccounts
 from adapters.tariff_settings import SQLiteTariffSettingsReader
-from application.services import ApplicationServices
+from adapters.excel_export import build_periods_workbook
 from application.desktop_workflow import DesktopWorkflow
 
 
 @dataclass(frozen=True)
 class DesktopApplication:
-    services: ApplicationServices
     workflows: DesktopWorkflow
 
 
 def kyiv_clock():
     return datetime.now(ZoneInfo("Europe/Kyiv"))
-
-
-def build_application_services(connection_factory=None):
-    """The shared composition root for desktop UI adapters."""
-    if connection_factory is None:
-        db.init_db()
-        connection_factory = db.get_connection
-    return ApplicationServices(
-        period_reader=NormalizedPeriodReader(connection_factory),
-    )
 
 
 def build_desktop_workflow(connection_factory=None, clock=kyiv_clock):
@@ -45,6 +34,7 @@ def build_desktop_workflow(connection_factory=None, clock=kyiv_clock):
         tariff_workflow=SQLiteNormalizedTariffWorkflow(connection_factory),
         quantity_defaults=SQLiteQuantityDefaults(connection_factory),
         accounts=SQLiteAccounts(connection_factory),
+        export_builder=build_periods_workbook,
         clock=clock,
     )
 
@@ -60,9 +50,6 @@ def build_desktop_application(connection_factory=None, clock=kyiv_clock):
     tariff_workflow = SQLiteNormalizedTariffWorkflow(connection_factory)
     quantity_defaults = SQLiteQuantityDefaults(connection_factory)
     accounts = SQLiteAccounts(connection_factory)
-    services = ApplicationServices(
-        period_reader=period_reader,
-    )
     workflows = DesktopWorkflow(
         period_reader=period_reader,
         period_editor=period_editor,
@@ -71,6 +58,7 @@ def build_desktop_application(connection_factory=None, clock=kyiv_clock):
         tariff_workflow=tariff_workflow,
         quantity_defaults=quantity_defaults,
         accounts=accounts,
+        export_builder=build_periods_workbook,
         clock=clock,
     )
-    return DesktopApplication(services, workflows)
+    return DesktopApplication(workflows)

@@ -576,6 +576,37 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
             self.workflow.quick_report("2024-01")
 
+    def test_export_form_builds_workbook_artifact(self):
+        period = self._save_complete_period()
+        form = self.workflow.export_form()
+
+        self.assertEqual((period,), form.periods)
+        self.assertEqual(period, form.default_start)
+        self.assertEqual(period, form.default_end)
+        artifact = self.workflow.build_export(
+            form.submission(period, period)
+        )
+
+        self.assertEqual(
+            f"Комуналка_експорт_{period}_to_{period}.xlsx",
+            artifact.suggested_filename,
+        )
+        self.assertIn("Періоди", artifact.workbook.sheetnames)
+
+    def test_export_rejects_empty_history_and_reversed_range(self):
+        with self.assertRaisesRegex(NotFoundError, "Немає записів"):
+            self.workflow.export_form()
+
+        period = self._save_complete_period()
+        form = self.workflow.export_form()
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.build_export(form.submission("2026-07", period))
+        self.assertEqual("export.start_period", raised.exception.fields[0].field)
+
+        with self.assertRaises(ValidationError) as missing:
+            self.workflow.build_export(form.submission(None, period))
+        self.assertEqual("export.start_period", missing.exception.fields[0].field)
+
     def _save_complete_period(self):
         form = self.workflow.period_form()
         values = {

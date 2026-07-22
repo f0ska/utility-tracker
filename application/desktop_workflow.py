@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from enum import Enum
 from secrets import token_urlsafe
 from types import MappingProxyType
-from typing import Mapping
+from typing import Mapping, Protocol
 
 from core.period_workflow import (
     BilledUpdate,
@@ -323,6 +323,36 @@ class QuickReportScreen:
 
 
 @dataclass(frozen=True)
+class SubmitExport:
+    start_period: str
+    end_period: str
+
+
+@dataclass(frozen=True)
+class ExportForm:
+    title: str
+    prompt: str
+    periods: tuple[str, ...]
+    default_start: str
+    default_end: str
+    format_text: str
+    export_label: str
+
+    def submission(self, start_period: str, end_period: str) -> SubmitExport:
+        return SubmitExport(start_period, end_period)
+
+
+@dataclass(frozen=True)
+class ExportArtifact:
+    workbook: "SaveableWorkbook"
+    suggested_filename: str
+
+
+class SaveableWorkbook(Protocol):
+    def save(self, filename) -> None: ...
+
+
+@dataclass(frozen=True)
 class FieldProblem:
     field: str
     message: str
@@ -351,7 +381,8 @@ class DesktopWorkflow:
 
     def __init__(
         self, period_reader, period_editor, period_workflow,
-        tariff_settings, tariff_workflow, quantity_defaults, accounts, clock,
+        tariff_settings, tariff_workflow, quantity_defaults, accounts,
+        export_builder, clock,
     ):
         self._period_reader = period_reader
         self._period_editor = period_editor
@@ -360,6 +391,7 @@ class DesktopWorkflow:
         self._tariff_workflow = tariff_workflow
         self._quantity_defaults = quantity_defaults
         self._accounts = accounts
+        self._export_builder = export_builder
         self._clock = clock
         self._confirmations = {}
 
@@ -928,6 +960,65 @@ class DesktopWorkflow:
             cards=build_quick_report(details),
             copy_label="Копіювати",
             copied_label="Скопійовано! ✓",
+        )
+
+    def export_form(self):
+        periods = tuple(sorted(self._period_reader.list_periods()))
+        if not periods:
+            raise NotFoundError("Немає записів для експорту")
+        return ExportForm(
+            title="Налаштування експорту",
+            prompt="Виберіть діапазон періодів для експорту:",
+            periods=periods,
+            default_start=periods[max(0, len(periods) - 12)],
+            default_end=periods[-1],
+            format_text="Формат файлу: універсальний Excel v2 (.xlsx)",
+            export_label="Експортувати",
+        )
+
+    def build_export(self, command):
+        problems = tuple(
+            FieldProblem(field, "Оберіть доступний період")
+            for field, value in (
+                ("export.start_period", command.start_period),
+                ("export.end_period", command.end_period),
+            )
+            if not isinstance(value, str) or not value
+        )
+        if problems:
+            raise ValidationError("Оберіть діапазон експорту", problems)
+        if command.start_period > command.end_period:
+            raise ValidationError(
+                "Початковий місяць не може бути пізнішим за кінцевий",
+                (FieldProblem(
+                    "export.start_period",
+                    "Оберіть місяць не пізніше кінцевого",
+                ),),
+            )
+        available = set(self._period_reader.list_periods())
+        unknown = {
+            period for period in (command.start_period, command.end_period)
+            if period not in available
+        }
+        if unknown:
+            raise ValidationError("Обраний період недоступний для експорту")
+        periods = self._period_reader.list_period_details(
+            command.start_period, command.end_period,
+        )
+        if not periods:
+            raise NotFoundError("Не знайдено даних у вибраному діапазоні")
+        try:
+            workbook = self._export_builder(
+                periods, command.start_period, command.end_period,
+            )
+        except Exception as error:
+            raise ConflictError("Не вдалося сформувати Excel-звіт") from error
+        return ExportArtifact(
+            workbook=workbook,
+            suggested_filename=(
+                f"Комуналка_експорт_{command.start_period}_to_"
+                f"{command.end_period}.xlsx"
+            ),
         )
 
 def _previous_period(now):

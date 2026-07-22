@@ -8,6 +8,7 @@ from typing import Mapping
 
 from core.period_workflow import (
     BilledUpdate,
+    CalculationDetailsStatus,
     NamedValue,
     PaymentUpdate,
     PeriodCalculationError,
@@ -273,6 +274,41 @@ class HistoryScreen:
     periods: tuple[HistoryPeriod, ...]
     empty_message: str | None
     export_label: str
+
+
+@dataclass(frozen=True)
+class DataRow:
+    values: tuple[str, ...]
+    role: str = "data"
+
+
+@dataclass(frozen=True)
+class DataTable:
+    headers: tuple[str, ...]
+    rows: tuple[DataRow, ...]
+
+    def __post_init__(self):
+        if any(len(row.values) != len(self.headers) for row in self.rows):
+            raise ValueError("Data table row width must match its headers")
+
+
+@dataclass(frozen=True)
+class UtilityDetailsTab:
+    title: str
+    account_text: str | None
+    readings: DataTable | None
+    calculation: DataTable | None
+    calculation_message: str | None
+    totals: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class DetailsScreen:
+    period: str
+    title: str
+    summary: DataTable
+    utilities: tuple[UtilityDetailsTab, ...]
+    back_label: str
 
 
 @dataclass(frozen=True)
@@ -840,6 +876,36 @@ class DesktopWorkflow:
             export_label="Експорт",
         )
 
+    def details(self, period):
+        details = self._period_reader.get_period_details(period)
+        if details is None:
+            raise NotFoundError(f"Період {period} не знайдено")
+        utilities = tuple(
+            _utility_details_tab(utility) for utility in details.utilities
+        )
+        summary_rows = tuple(
+            DataRow(_summary_row(utility)) for utility in details.utilities
+        ) + (DataRow((
+                "РАЗОМ", "", "",
+                _money_text(details.calculated_total),
+                _money_text(details.billed_total),
+                _money_text(details.paid_total),
+                "",
+            ), role="total"),)
+        return DetailsScreen(
+            period=period,
+            title=f"Деталі рахунків: {_period_name(period)}",
+            summary=DataTable(
+                (
+                    "Послуга", "Показники", "Тарифні позиції",
+                    "Розраховано", "Нараховано", "Сплачено", "Статус",
+                ),
+                summary_rows,
+            ),
+            utilities=utilities,
+            back_label="← Назад",
+        )
+
 def _previous_period(now):
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
 
@@ -941,6 +1007,117 @@ def _history_service(utility):
     if utility.payment_status is PaymentStatus.PREPAID:
         return HistoryServiceSummary(utility.title, "Аванс", "prepaid")
     return HistoryServiceSummary(utility.title, "Не сплачено", "unpaid")
+
+
+def _summary_row(utility):
+    return (
+        utility.title,
+        _readings_text(utility),
+        _rates_text(utility),
+        _money_text(utility.calculated),
+        _money_text(utility.billed),
+        _money_text(utility.paid),
+        _payment_status_text(utility.payment_status),
+    )
+
+
+def _utility_details_tab(utility):
+    readings = None
+    if utility.readings:
+        readings = DataTable(
+            ("Показник", "Поточний", "Попередній", "Різниця"),
+            tuple(DataRow(_reading_row(reading)) for reading in utility.readings),
+        )
+    calculation = None
+    calculation_message = None
+    if utility.calculation_details is CalculationDetailsStatus.SNAPSHOT:
+        calculation = DataTable(
+            ("Складова", "Кількість / споживання", "Тариф", "Сума"),
+            tuple(DataRow(_calculation_row(line)) for line in utility.lines),
+        )
+    elif utility.calculation_details is CalculationDetailsStatus.NOT_APPLICABLE:
+        calculation_message = (
+            "Сума вводиться з рахунку; програмний розрахунок не виконується."
+        )
+    else:
+        calculation_message = (
+            "Історична деталізація цього розрахунку не зберігалася."
+        )
+    return UtilityDetailsTab(
+        title=utility.title,
+        account_text=(
+            f"Особовий рахунок: {utility.account_number}"
+            if utility.account_number else None
+        ),
+        readings=readings,
+        calculation=calculation,
+        calculation_message=calculation_message,
+        totals=(
+            ("Розраховано", _money_text(utility.calculated)),
+            ("Нараховано", _money_text(utility.billed)),
+            ("Сплачено", _money_text(utility.paid)),
+            ("Статус", _payment_status_text(utility.payment_status)),
+            ("Дата оплати", utility.paid_date or "—"),
+        ),
+    )
+
+
+def _reading_row(reading):
+    unit = f" {reading.unit}" if reading.unit else ""
+    current = f"{_decimal_text(reading.value)}{unit}"
+    if reading.previous is None:
+        previous = difference = "—"
+    else:
+        previous = f"{_decimal_text(reading.previous)}{unit}"
+        difference = f"{_decimal_text(reading.value - reading.previous)}{unit}"
+    return reading.title, current, previous, difference
+
+
+def _calculation_row(line):
+    quantity = _decimal_text(line.quantity)
+    if line.quantity is not None and line.unit:
+        quantity += f" {line.unit}"
+    rate = f"{_decimal_text(line.rate)} грн"
+    if line.unit:
+        rate += f"/{line.unit}"
+    return line.title, quantity, rate, _money_text(line.amount)
+
+
+def _readings_text(utility):
+    if not utility.readings:
+        return "—"
+    return "\n".join(
+        f"{reading.title}: {_decimal_text(reading.value)} {reading.unit}".rstrip()
+        for reading in utility.readings
+    )
+
+
+def _rates_text(utility):
+    if utility.calculation_details is CalculationDetailsStatus.NOT_APPLICABLE:
+        return "За рахунком"
+    if utility.calculation_details is CalculationDetailsStatus.UNAVAILABLE_LEGACY:
+        return "Історична деталізація недоступна"
+    return "\n".join(
+        f"{line.title}: {_decimal_text(line.rate)}"
+        + (f" грн/{line.unit}" if line.unit else " грн")
+        for line in utility.lines
+    )
+
+
+def _money_text(value):
+    return "—" if value is None else f"{value:.2f} грн"
+
+
+def _decimal_text(value):
+    return "—" if value is None else format(value.normalize(), "f")
+
+
+def _payment_status_text(status):
+    return {
+        PaymentStatus.UNPAID: "Не сплачено",
+        PaymentStatus.PAID: "Сплачено",
+        PaymentStatus.PREPAID: "Аванс / Пропуск",
+    }[status]
 
 
 def _parse_decimal(raw, field_key):

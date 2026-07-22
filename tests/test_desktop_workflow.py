@@ -535,6 +535,30 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual((), screen.periods)
         self.assertEqual("Історія порожня.", screen.empty_message)
 
+    def test_details_projects_summary_readings_lines_and_totals(self):
+        period = self._save_complete_period()
+
+        screen = self.workflow.details(period)
+
+        self.assertEqual("Деталі рахунків: Червень 2026", screen.title)
+        self.assertEqual("РАЗОМ", screen.summary.rows[-1].values[0])
+        self.assertEqual("total", screen.summary.rows[-1].role)
+        electricity = next(
+            tab for tab in screen.utilities if tab.title == "Електрика"
+        )
+        self.assertEqual(
+            ("Показник", "Поточний", "Попередній", "Різниця"),
+            electricity.readings.headers,
+        )
+        self.assertEqual("10 кВт·год", electricity.readings.rows[0].values[1])
+        self.assertIsNotNone(electricity.calculation)
+        self.assertIn(("Статус", "Не сплачено"), electricity.totals)
+        self.assertIn(("Дата оплати", "—"), electricity.totals)
+
+    def test_details_rejects_unknown_period(self):
+        with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
+            self.workflow.details("2024-01")
+
     def _save_complete_period(self):
         form = self.workflow.period_form()
         values = {

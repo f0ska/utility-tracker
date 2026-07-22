@@ -1,7 +1,6 @@
 import sys
 import os
 import logging
-from datetime import datetime
 
 from app_logging import APP_LOGGER_NAME, get_log_path, get_log_status, mark_logs_seen, setup_logging
 from paths import APP_ID, icon_source_path, linux_icon_dir, project_path
@@ -22,15 +21,9 @@ from application import (
     ValidationError,
     build_desktop_application,
 )
-from core.period_workflow import (
-    CalculationDetailsStatus,
-    validate_complete_meter_readings,
-)
-from core.services import PaymentStatus
+from core.period_workflow import validate_complete_meter_readings
 from core.payments import PaymentAmountChoice
-from constants import UKR_MONTHS, STATUS_LABELS
 from ui.dialogs import ModalWindow
-from ui.formatting import format_decimal
 from ui.styles import CSS_STYLE
 from ui.widgets import create_string_dropdown
 from presentation.quick_report import build_quick_report
@@ -109,15 +102,6 @@ class UtilityTrackerApp(Gtk.Application):
             next_child = child.get_next_sibling()
             box.remove(child)
             child = next_child
-
-    @staticmethod
-    def _format_period_name(period):
-        """Converts 'YYYY-MM' into a localized Ukrainian string like 'Травень 2026'."""
-        try:
-            dt = datetime.strptime(period, "%Y-%m")
-            return f"{UKR_MONTHS[dt.month]} {dt.year}"
-        except Exception:
-            return period
 
     def build_ui(self):
         # Main layout: Sidebar + Content Stack
@@ -1385,24 +1369,23 @@ class UtilityTrackerApp(Gtk.Application):
             button.remove_css_class("sidebar-button-active")
         self._clear_container(self.details_box)
 
-        details = self.services.period_details(period)
-        if details is None:
-            self.show_error_dialog(
-                "Помилка", f"Не знайдено даних для періоду {period}!"
-            )
+        try:
+            screen = self.workflows.details(period)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
             self.switch_tab(origin)
             return
 
         header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=15)
         header_box.add_css_class("details-header-box")
-        btn_back = Gtk.Button(label="← Назад")
+        btn_back = Gtk.Button(label=screen.back_label)
         btn_back.add_css_class("btn-secondary")
-        btn_back.connect("clicked", lambda _button: self.switch_tab(self.details_origin))
+        btn_back.connect(
+            "clicked", lambda _button: self.switch_tab(self.details_origin)
+        )
         header_box.append(btn_back)
 
-        lbl_title = Gtk.Label(
-            label=f"Деталі рахунків: {self._format_period_name(period)}"
-        )
+        lbl_title = Gtk.Label(label=screen.title)
         lbl_title.add_css_class("dashboard-section-title")
         lbl_title.set_hexpand(True)
         lbl_title.set_halign(Gtk.Align.START)
@@ -1429,84 +1412,36 @@ class UtilityTrackerApp(Gtk.Application):
                 label.add_css_class("details-grid-cell")
             return label
 
-        def money_text(value):
-            return "—" if value is None else f"{value:.2f} грн"
-
-        def decimal_text(value):
-            if value is None:
-                return "—"
-            return format(value.normalize(), "f")
-
-        def readings_text(utility):
-            if not utility.readings:
-                return "—"
-            return "\n".join(
-                f"{reading.title}: {decimal_text(reading.value)} {reading.unit}".rstrip()
-                for reading in utility.readings
-            )
-
-        def rates_text(utility):
-            if utility.calculation_details is CalculationDetailsStatus.NOT_APPLICABLE:
-                return "За рахунком"
-            if utility.calculation_details is CalculationDetailsStatus.UNAVAILABLE_LEGACY:
-                return "Історична деталізація недоступна"
-            return "\n".join(
-                f"{line.title}: {decimal_text(line.rate)}"
-                + (f" грн/{line.unit}" if line.unit else " грн")
-                for line in utility.lines
-            )
+        def append_table(container, table):
+            grid = Gtk.Grid()
+            grid.add_css_class("details-grid")
+            grid.set_row_spacing(2)
+            grid.set_column_spacing(2)
+            container.append(grid)
+            for column, heading in enumerate(table.headers):
+                grid.attach(
+                    make_cell(heading, is_header=True), column, 0, 1, 1
+                )
+            for row, row_model in enumerate(table.rows, start=1):
+                for column, value in enumerate(row_model.values):
+                    grid.attach(
+                        make_cell(value, is_bold=row_model.role == "total"),
+                        column, row, 1, 1,
+                    )
 
         summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         summary.set_margin_start(10)
         summary.set_margin_end(10)
         summary.set_margin_top(15)
         summary.set_margin_bottom(10)
-
         summary_title = Gtk.Label(label="Зведена таблиця рахунків")
         summary_title.add_css_class("details-tab-title")
         summary_title.set_halign(Gtk.Align.START)
         summary.append(summary_title)
-
-        summary_grid = Gtk.Grid()
-        summary_grid.add_css_class("details-grid")
-        summary_grid.set_row_spacing(2)
-        summary_grid.set_column_spacing(2)
-        summary.append(summary_grid)
-
-        headers = (
-            "Послуга", "Показники", "Тарифні позиції",
-            "Розраховано", "Нараховано", "Сплачено", "Статус",
-        )
-        for column, title in enumerate(headers):
-            summary_grid.attach(make_cell(title, is_header=True), column, 0, 1, 1)
-
-        for row, utility in enumerate(details.utilities, start=1):
-            values = (
-                utility.title,
-                readings_text(utility),
-                rates_text(utility),
-                money_text(utility.calculated),
-                money_text(utility.billed),
-                money_text(utility.paid),
-                STATUS_LABELS.get(int(utility.payment_status), STATUS_LABELS[0]),
-            )
-            for column, value in enumerate(values):
-                summary_grid.attach(make_cell(value), column, row, 1, 1)
-
-        total_row = len(details.utilities) + 1
-        total_values = (
-            "РАЗОМ", "", "",
-            money_text(details.calculated_total),
-            money_text(details.billed_total),
-            money_text(details.paid_total),
-            "",
-        )
-        for column, value in enumerate(total_values):
-            summary_grid.attach(make_cell(value, is_bold=True), column, total_row, 1, 1)
-
+        append_table(summary, screen.summary)
         notebook.append_page(summary, Gtk.Label(label="Зведена"))
 
-        for utility in details.utilities:
+        for utility in screen.utilities:
             tab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
             tab.set_margin_start(10)
             tab.set_margin_end(10)
@@ -1518,102 +1453,33 @@ class UtilityTrackerApp(Gtk.Application):
             title.set_halign(Gtk.Align.START)
             tab.append(title)
 
-            if utility.account_number:
-                account = Gtk.Label(
-                    label=f"Особовий рахунок: {utility.account_number}"
-                )
+            if utility.account_text:
+                account = Gtk.Label(label=utility.account_text)
                 account.add_css_class("value-label")
                 account.set_halign(Gtk.Align.START)
                 tab.append(account)
-
             if utility.readings:
-                reading_grid = Gtk.Grid()
-                reading_grid.add_css_class("details-grid")
-                reading_grid.set_row_spacing(2)
-                reading_grid.set_column_spacing(2)
-                tab.append(reading_grid)
-                for column, heading in enumerate(
-                    ("Показник", "Поточний", "Попередній", "Різниця")
-                ):
-                    reading_grid.attach(
-                        make_cell(heading, is_header=True), column, 0, 1, 1
-                    )
-                for row, reading in enumerate(utility.readings, start=1):
-                    unit = f" {reading.unit}" if reading.unit else ""
-                    reading_grid.attach(make_cell(reading.title), 0, row, 1, 1)
-                    reading_grid.attach(
-                        make_cell(f"{decimal_text(reading.value)}{unit}"),
-                        1, row, 1, 1,
-                    )
-                    previous = (
-                        "—" if reading.previous is None
-                        else f"{decimal_text(reading.previous)}{unit}"
-                    )
-                    reading_grid.attach(make_cell(previous), 2, row, 1, 1)
-                    difference = (
-                        "—" if reading.previous is None
-                        else f"{decimal_text(reading.value - reading.previous)}{unit}"
-                    )
-                    reading_grid.attach(make_cell(difference), 3, row, 1, 1)
-
-            if utility.calculation_details is CalculationDetailsStatus.SNAPSHOT:
-                line_grid = Gtk.Grid()
-                line_grid.add_css_class("details-grid")
-                line_grid.set_row_spacing(2)
-                line_grid.set_column_spacing(2)
-                tab.append(line_grid)
-                for column, heading in enumerate(
-                    ("Складова", "Кількість / споживання", "Тариф", "Сума")
-                ):
-                    line_grid.attach(
-                        make_cell(heading, is_header=True), column, 0, 1, 1
-                    )
-                for row, line in enumerate(utility.lines, start=1):
-                    quantity = decimal_text(line.quantity)
-                    if line.quantity is not None and line.unit:
-                        quantity += f" {line.unit}"
-                    rate = f"{decimal_text(line.rate)} грн"
-                    if line.unit:
-                        rate += f"/{line.unit}"
-                    for column, value in enumerate(
-                        (line.title, quantity, rate, money_text(line.amount))
-                    ):
-                        line_grid.attach(make_cell(value), column, row, 1, 1)
-            else:
-                message = (
-                    "Сума вводиться з рахунку; програмний розрахунок не виконується."
-                    if utility.calculation_details
-                    is CalculationDetailsStatus.NOT_APPLICABLE
-                    else "Історична деталізація цього розрахунку не зберігалася."
-                )
-                info = Gtk.Label(label=message)
+                append_table(tab, utility.readings)
+            if utility.calculation:
+                append_table(tab, utility.calculation)
+            elif utility.calculation_message:
+                info = Gtk.Label(label=utility.calculation_message)
                 info.set_halign(Gtk.Align.START)
                 info.set_wrap(True)
                 info.add_css_class("value-label")
                 tab.append(info)
 
-            totals_grid = Gtk.Grid()
-            totals_grid.add_css_class("details-grid")
-            totals_grid.set_row_spacing(2)
-            totals_grid.set_column_spacing(2)
-            tab.append(totals_grid)
-            totals = (
-                ("Розраховано", money_text(utility.calculated)),
-                ("Нараховано", money_text(utility.billed)),
-                ("Сплачено", money_text(utility.paid)),
-                (
-                    "Статус",
-                    STATUS_LABELS.get(
-                        int(utility.payment_status), STATUS_LABELS[0]
-                    ),
-                ),
-                ("Дата оплати", utility.paid_date or "—"),
-            )
-            for row, (label, value) in enumerate(totals):
-                totals_grid.attach(make_cell(label, is_bold=True), 0, row, 1, 1)
-                totals_grid.attach(make_cell(value), 1, row, 1, 1)
+            totals = Gtk.Grid()
+            totals.add_css_class("details-grid")
+            totals.set_row_spacing(2)
+            totals.set_column_spacing(2)
+            tab.append(totals)
+            for row, (label, value) in enumerate(utility.totals):
+                totals.attach(make_cell(label, is_bold=True), 0, row, 1, 1)
+                totals.attach(make_cell(value), 1, row, 1, 1)
 
             notebook.append_page(tab, Gtk.Label(label=utility.title))
+
     def on_export_clicked(self, btn):
         available_periods = self.services.list_periods()
         if not available_periods:

@@ -22,6 +22,3 @@ class ApplicationServices:
 
     def period_details(self, period):
         return self._period_reader.get_period_details(period)
-
-    def utility_details(self, period, service_key):
-        return self._period_reader.get_utility_details(period, service_key)

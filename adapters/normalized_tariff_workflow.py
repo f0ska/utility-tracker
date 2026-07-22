@@ -2,17 +2,16 @@ import db
 from decimal import Decimal
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from core.period_workflow import PeriodCalculationError
-from core.services import PaymentStatus
 from db_migrations import decimal_text
 
 
 class SQLiteNormalizedTariffWorkflow:
-    """Atomically update effective rates and optional unpaid snapshots."""
+    """Atomically update effective rates and optional charge snapshots."""
 
     def __init__(self, connection_factory=db.get_connection):
         self.connection_factory = connection_factory
 
-    def apply(self, updates, recalculate_unpaid=False, expected_values=None):
+    def apply(self, updates, recalculate_charges=False, expected_values=None):
         updates = tuple(updates)
         expected_values = expected_values or {}
         identities = [
@@ -65,16 +64,16 @@ class SQLiteNormalizedTariffWorkflow:
                     ))
                     service_keys.add(update.service_key)
 
-                if recalculate_unpaid:
+                if recalculate_charges:
                     period_workflow = SQLiteNormalizedPeriodWorkflow(
                         self.connection_factory
                     )
                     for service_key in sorted(service_keys):
                         periods = [row["period"] for row in conn.execute("""
                             SELECT period FROM charges
-                            WHERE service_key = ? AND status = ?
+                            WHERE service_key = ?
                             ORDER BY period
-                        """, (service_key, int(PaymentStatus.UNPAID)))]
+                        """, (service_key,))]
                         for period in periods:
                             period_workflow.recalculate_existing_charge(
                                 conn, period, service_key

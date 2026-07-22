@@ -5,6 +5,7 @@ from pathlib import Path
 
 import db
 from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.account_settlement import SQLiteAccountSettlementReader
 from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
@@ -21,6 +22,7 @@ from core.period_workflow import (
     UtilityPeriodInput,
 )
 from core.services import BillingMode, PaymentStatus
+from core.settlement import SettlementStatus
 from core.tariff_workflow import RateUpdate
 
 
@@ -45,7 +47,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         db.DB_PATH = self.original_path
         self.temp_dir.cleanup()
 
-    def test_recalculates_only_unpaid_and_preserves_charge_state(self):
+    def test_recalculates_all_charges_and_preserves_payment_facts(self):
         self.periods.save("2026-06", (UtilityPeriodInput("hoa"),))
         self.periods.save("2026-07", (UtilityPeriodInput("hoa"),))
         self.periods.update_charges(
@@ -58,7 +60,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
 
         self.tariffs.apply((RateUpdate(
             "hoa", "monthly", "2026-01", Decimal("120")
-        ),), recalculate_unpaid=True)
+        ),), recalculate_charges=True)
 
         reader = NormalizedPeriodReader()
         june = reader.get_utility_details("2026-06", "hoa")
@@ -66,9 +68,12 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         self.assertEqual(Decimal("120.00"), june.calculated)
         self.assertEqual(Decimal("105"), june.billed)
         self.assertEqual(PaymentStatus.UNPAID, june.payment_status)
-        self.assertEqual(Decimal("100.00"), july.calculated)
+        self.assertEqual(Decimal("120.00"), july.calculated)
         self.assertEqual(Decimal("100"), july.paid)
         self.assertEqual(PaymentStatus.PAID, july.payment_status)
+        settlement = SQLiteAccountSettlementReader().get("hoa")
+        self.assertEqual(SettlementStatus.OUTSTANDING, settlement.periods[-1].status)
+        self.assertEqual(Decimal("-125.00"), settlement.balance)
 
     def test_invalid_batch_rolls_back_rate_and_recalculation(self):
         self.periods.save("2026-06", (UtilityPeriodInput("hoa"),))
@@ -77,7 +82,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
             self.tariffs.apply((
                 RateUpdate("hoa", "monthly", "2026-01", Decimal("120")),
                 RateUpdate("hoa", "missing", "2026-01", Decimal("5")),
-            ), recalculate_unpaid=True)
+            ), recalculate_charges=True)
 
         details = NormalizedPeriodReader().get_utility_details("2026-06", "hoa")
         definition = self.catalog.get("hoa")
@@ -113,12 +118,12 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         gap = RateUpdate("hoa", "monthly", "2026-01", None)
 
         with self.assertRaisesRegex(PeriodCalculationError, "unavailable"):
-            self.tariffs.apply((gap,), recalculate_unpaid=True)
+            self.tariffs.apply((gap,), recalculate_charges=True)
         self.assertEqual(
             Decimal("100"), self.catalog.get("hoa").components[0].rates[0].value
         )
 
-        self.tariffs.apply((gap,), recalculate_unpaid=False)
+        self.tariffs.apply((gap,), recalculate_charges=False)
         self.assertIsNone(self.catalog.get("hoa").components[0].rates[0].value)
 
 

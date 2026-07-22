@@ -762,7 +762,7 @@ class DesktopWorkflow:
             setting.service_key for setting, _value in changes
             if setting.kind is TariffSettingKind.RATE
         }
-        if rate_services and self._tariff_settings.has_unpaid(rate_services):
+        if rate_services and self._tariff_settings.has_charges(rate_services):
             token = token_urlsafe(24)
             self._confirmations[token] = (
                 "tariff_recalculation", command.effective_period,
@@ -771,7 +771,7 @@ class DesktopWorkflow:
             return RecalculationRequest(
                 token,
                 "Зміна тарифів",
-                "Перерахувати неоплачені періоди за новими тарифами?",
+                "Перерахувати історичні нарахування за новими тарифами?",
                 "Так, перерахувати",
                 "Ні, тільки зберегти",
             )
@@ -792,7 +792,7 @@ class DesktopWorkflow:
             effective_period, changes, baseline, recalculate=recalculate,
         )
         notice = (
-            "Тарифи збережено та неоплачені рахунки перераховано"
+            "Тарифи збережено та історичні нарахування перераховано"
             if recalculate else "Тарифи збережено без перерахунку"
         )
         return MutationResult(
@@ -821,7 +821,7 @@ class DesktopWorkflow:
             if rate_updates:
                 self._tariff_workflow.apply(
                     rate_updates,
-                    recalculate_unpaid=recalculate,
+                    recalculate_charges=recalculate,
                     expected_values={
                         (setting.service_key, setting.component_key):
                             baseline[_tariff_field_key(setting)]

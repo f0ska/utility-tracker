@@ -387,7 +387,7 @@ class DesktopWorkflow:
     def __init__(
         self, period_reader, period_editor, period_workflow,
         tariff_settings, tariff_workflow, quantity_defaults, accounts,
-        export_builder, clock,
+        settlement_reader, export_builder, clock,
     ):
         self._period_reader = period_reader
         self._period_editor = period_editor
@@ -396,9 +396,13 @@ class DesktopWorkflow:
         self._tariff_workflow = tariff_workflow
         self._quantity_defaults = quantity_defaults
         self._accounts = accounts
+        self._settlement_reader = settlement_reader
         self._export_builder = export_builder
         self._clock = clock
         self._confirmations = {}
+
+    def account_settlement(self, account_key):
+        return self._settlement_reader.get(account_key)
 
     def period_form(self, period=None):
         mode = PeriodFormMode.AMEND if period else PeriodFormMode.CREATE

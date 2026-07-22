@@ -29,6 +29,7 @@ from core.accounts import AccountUpdate
 from core.catalog import UtilityDefinition
 from core.services import BillingMode, PaymentStatus
 from core.payments import PaymentAmountChoice
+from core.settlement import SettlementStatus
 from core.tariff_workflow import RateUpdate
 from core.period_workflow import (
     AmountUpdate,
@@ -371,6 +372,11 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual(period, payment["period"])
         self.assertEqual(Decimal("321.45"), Decimal(payment["amount"]))
         self.assertEqual("2026-07-22", payment["paid_date"])
+        settlement = self.workflow.account_settlement("electricity")
+        self.assertEqual(Decimal("0"), settlement.balance)
+        self.assertEqual(
+            SettlementStatus.SETTLED, settlement.periods[0].status
+        )
 
     def test_custom_payment_reports_invalid_amount_field(self):
         period = self._save_complete_period()

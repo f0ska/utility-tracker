@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 11
+NORMALIZED_SCHEMA_VERSION = 12
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -68,6 +68,14 @@ SERVICE_CATALOG_MODES = {
     "gas_dist": "metered",
     "water": "metered",
     "garbage": "billed_only",
+}
+
+SERVICE_OBLIGATION_BASES = {
+    "electricity": "billed",
+    "gas": "calculated",
+    "gas_dist": "billed",
+    "water": "billed",
+    "garbage": "billed",
 }
 
 CHANNEL_SHOW_UNIT = {}
@@ -170,6 +178,8 @@ def _create_schema(conn):
             title TEXT NOT NULL,
             billing_mode TEXT NOT NULL CHECK (billing_mode IN ('calculated', 'billed_only')),
             catalog_mode TEXT NOT NULL DEFAULT 'fixed' CHECK (catalog_mode IN ('metered', 'fixed', 'billed_only')),
+            obligation_basis TEXT NOT NULL DEFAULT 'billed'
+                CHECK (obligation_basis IN ('calculated', 'billed')),
             account_number TEXT NOT NULL DEFAULT '',
             account_key TEXT NOT NULL DEFAULT '',
             reading_caption TEXT NOT NULL DEFAULT '',
@@ -330,6 +340,10 @@ def _upgrade_schema(conn):
     _add_column_if_missing(conn, "utility_services", "account_key", "TEXT NOT NULL DEFAULT ''")
     _add_column_if_missing(conn, "utility_services", "reading_caption", "TEXT NOT NULL DEFAULT ''")
     _add_column_if_missing(conn, "utility_services", "empty_description", "TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(
+        conn, "utility_services", "obligation_basis",
+        "TEXT NOT NULL DEFAULT 'billed' CHECK (obligation_basis IN ('calculated', 'billed'))",
+    )
     _add_column_if_missing(conn, "meter_channels", "show_unit", "INTEGER NOT NULL DEFAULT 0 CHECK (show_unit IN (0, 1))")
     _add_column_if_missing(conn, "tariff_components", "unit", "TEXT NOT NULL DEFAULT ''")
 
@@ -371,6 +385,11 @@ def _seed_catalog(conn):
         conn.execute(
             "UPDATE utility_services SET catalog_mode = ? WHERE key = ?",
             (catalog_mode, key),
+        )
+    for key, obligation_basis in SERVICE_OBLIGATION_BASES.items():
+        conn.execute(
+            "UPDATE utility_services SET obligation_basis = ? WHERE key = ?",
+            (obligation_basis, key),
         )
     for service, key, title, unit, _legacy_field, order in CHANNELS:
         conn.execute(

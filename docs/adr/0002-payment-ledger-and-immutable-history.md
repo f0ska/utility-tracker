@@ -20,8 +20,10 @@ oldest-first allocation result; its period balance is explicitly an as-of-time
 value and may therefore predate a later payment that eventually settled it.
 
 Existing legacy `PREPAID` rows migrate as skips because their historical credit
-amount is unknowable. A company-billed amount is the obligation when present;
-otherwise the calculated amount is used.
+amount is unknowable. Each utility declares whether its period obligation is
+based on the submitted-reading calculation or the provider’s period charge,
+with the other value as a fallback. A provider “amount due” balance snapshot is
+informational and must not be added to the ledger as a new period obligation.
 
 The normalized read projections intentionally no longer expose legacy
 `paid/status/paid_date` fields. Those physical columns remain temporarily as

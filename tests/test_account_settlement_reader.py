@@ -49,12 +49,12 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
         result = self.reader.get("gas")
 
         june, july = result.periods
-        self.assertEqual(Decimal("100"), june.amount)
+        self.assertEqual(Decimal("80"), june.amount)
         self.assertEqual(SettlementStatus.SETTLED, june.status)
-        self.assertEqual(Decimal("50"), june.balance_as_of_period)
+        self.assertEqual(Decimal("70"), june.balance_as_of_period)
         self.assertEqual(Decimal("40"), july.amount)
         self.assertEqual(SettlementStatus.COVERED_BY_CREDIT, july.status)
-        self.assertEqual(Decimal("10"), result.balance)
+        self.assertEqual(Decimal("30"), result.balance)
 
     def test_legacy_paid_projection_is_not_counted_as_money(self):
         with db.get_connection() as conn:
@@ -122,6 +122,33 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
         SQLiteAccountSettlementReader(connections).get("electricity")
 
         self.assertIn("BEGIN", statements)
+
+    def test_provider_amount_due_snapshot_does_not_create_meter_drift_debt(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2025-12')")
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES ('2025-12', ?, ?, ?, '0', 0)
+            """, (
+                ("gas", "845.20", "912.30"),
+                ("gas_dist", "131.40", "130.58"),
+            ))
+            conn.executemany("""
+                INSERT INTO account_payments(
+                    account_key, period, amount, source_service_key
+                ) VALUES ('gas', '2025-12', ?, ?)
+            """, (
+                ("845.20", "gas"),
+                ("130.58", "gas_dist"),
+            ))
+            conn.commit()
+
+        result = self.reader.get("gas")
+
+        self.assertEqual(Decimal("950.14"), result.periods[0].amount)
+        self.assertEqual(SettlementStatus.SETTLED, result.periods[0].status)
+        self.assertEqual(Decimal("0"), result.balance)
 
 
 if __name__ == "__main__":

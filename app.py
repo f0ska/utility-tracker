@@ -38,7 +38,6 @@ from application import (
     build_desktop_application,
 )
 from core.period_workflow import (
-    BilledUpdate,
     CalculationDetailsStatus,
     validate_complete_meter_readings,
 )
@@ -1019,7 +1018,16 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def on_enter_billed_clicked(self, period, service):
-        dialog = ModalWindow(title="Внесення нарахування", transient_for=self.win, modal=True)
+        try:
+            form = self.workflows.billed_form(period, service)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        dialog = ModalWindow(
+            title=f"Нарахування — {form.utility_title}",
+            transient_for=self.win,
+            modal=True,
+        )
         dialog.set_default_size(350, -1)
         
         content = dialog.get_content_area()
@@ -1030,17 +1038,13 @@ class UtilityTrackerApp(Gtk.Application):
         box.set_margin_bottom(15)
         content.append(box)
         
-        lbl = Gtk.Label(label=f"Введіть суму, нараховану компанією:")
+        unit = f" ({form.amount.unit})" if form.amount.unit else ""
+        lbl = Gtk.Label(label=f"{form.amount.label}{unit}:")
         box.append(lbl)
         
         entry = Gtk.Entry()
-        # Prepopulate existing
-        details = self.services.utility_details(period, service)
-        if not details:
-            return
-        existing_val = details.billed
-        if existing_val is not None:
-            entry.set_text(str(existing_val))
+        if form.amount.initial is not None:
+            entry.set_text(str(form.amount.initial))
         box.append(entry)
         
         # Left-aligned button container
@@ -1058,19 +1062,22 @@ class UtilityTrackerApp(Gtk.Application):
         btn_box.append(btn_cancel)
         box.append(btn_box)
         
-        def do_save(btn):
+        def do_save(_button):
             try:
-                val = parse_decimal_amount(entry.get_text())
-                self.services.update_charges(
-                    period, billed_updates=(BilledUpdate(service, val),)
+                result = self.workflows.submit_billed(
+                    form.submission(entry.get_text())
                 )
+            except DesktopWorkflowError as error:
+                self.show_error_dialog("Помилка", str(error))
+                return
+            if "dashboard" in result.refresh:
                 self.refresh_dashboard()
-                dialog.destroy()
-            except ValueError:
-                self.show_error_dialog("Помилка", "Будь ласка, введіть числове значення!")
+            if "history" in result.refresh:
+                self.refresh_history()
+            dialog.destroy()
                 
         btn_save.connect("clicked", do_save)
-        btn_cancel.connect("clicked", lambda x: dialog.destroy())
+        btn_cancel.connect("clicked", lambda _button: dialog.destroy())
         
         dialog.present()
 

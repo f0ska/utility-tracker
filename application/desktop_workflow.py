@@ -6,7 +6,12 @@ from secrets import token_urlsafe
 from types import MappingProxyType
 from typing import Mapping
 
-from core.period_workflow import NamedValue, PeriodCalculationError, UtilityPeriodInput
+from core.period_workflow import (
+    BilledUpdate,
+    NamedValue,
+    PeriodCalculationError,
+    UtilityPeriodInput,
+)
 from core.services import BillingMode
 
 
@@ -65,6 +70,24 @@ class ConfirmationRequest:
     title: str
     message: str
     confirm_label: str
+
+
+@dataclass(frozen=True)
+class SubmitBilled:
+    period: str
+    service_key: str
+    amount: str
+
+
+@dataclass(frozen=True)
+class BilledForm:
+    period: str
+    service_key: str
+    utility_title: str
+    amount: DecimalField
+
+    def submission(self, amount: str) -> SubmitBilled:
+        return SubmitBilled(self.period, self.service_key, amount)
 
 
 @dataclass(frozen=True)
@@ -242,6 +265,49 @@ class DesktopWorkflow:
 
     def cancel_confirmation(self, token):
         self._confirmations.pop(token, None)
+
+    def billed_form(self, period, service_key):
+        details = self._period_reader.get_utility_details(period, service_key)
+        if details is None:
+            raise NotFoundError(
+                f"Нарахування не знайдено: {period}/{service_key}"
+            )
+        return BilledForm(
+            period=period,
+            service_key=service_key,
+            utility_title=details.title,
+            amount=DecimalField(
+                key="billed.amount",
+                label="Сума, нарахована компанією",
+                unit="грн",
+                initial=details.billed,
+                required=True,
+                editable=True,
+            ),
+        )
+
+    def submit_billed(self, command):
+        if not command.amount.strip():
+            raise ValidationError(
+                "Введіть суму нарахування",
+                (FieldProblem("billed.amount", "Обов’язкове поле"),),
+            )
+        amount = _parse_decimal(command.amount, "billed.amount")
+        try:
+            self._period_workflow.update_charges(
+                command.period,
+                billed_updates=(BilledUpdate(command.service_key, amount),),
+            )
+        except PeriodCalculationError as error:
+            if str(error).startswith("Unknown utility charge:"):
+                raise NotFoundError(
+                    f"Нарахування не знайдено: "
+                    f"{command.period}/{command.service_key}"
+                ) from error
+            raise ConflictError("Не вдалося зберегти нарахування") from error
+        return MutationResult(
+            "Нарахування збережено", frozenset({"dashboard", "history"})
+        )
 
 def _previous_period(now):
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")

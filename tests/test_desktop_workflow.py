@@ -193,6 +193,40 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
             self.workflow.delete_period_confirmation("2024-01")
 
+    def test_billed_form_parses_raw_amount_and_refreshes_dashboard(self):
+        period = self._save_complete_period()
+        form = self.workflow.billed_form(period, "electricity")
+
+        self.assertEqual("Електрика", form.utility_title)
+        self.assertIsNone(form.amount.initial)
+        result = self.workflow.submit_billed(form.submission("321,45"))
+
+        self.assertEqual("Нарахування збережено", result.notice)
+        self.assertEqual(frozenset({"dashboard", "history"}), result.refresh)
+        details = self.periods.get_utility_details(period, "electricity")
+        self.assertEqual(Decimal("321.45"), details.billed)
+
+    def test_billed_form_reports_invalid_amount_field(self):
+        period = self._save_complete_period()
+        form = self.workflow.billed_form(period, "electricity")
+
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_billed(form.submission("oops"))
+
+        self.assertEqual("billed.amount", raised.exception.fields[0].field)
+
+    def test_billed_form_rejects_unknown_charge(self):
+        with self.assertRaisesRegex(NotFoundError, "Нарахування не знайдено"):
+            self.workflow.billed_form("2026-06", "missing")
+
+    def _save_complete_period(self):
+        form = self.workflow.period_form()
+        values = {
+            field.key: "10" for group in form.groups for field in group.fields
+        }
+        self.workflow.submit_period(form.submission(values))
+        return form.period
+
 
 if __name__ == "__main__":
     unittest.main()

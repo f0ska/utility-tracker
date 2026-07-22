@@ -9,6 +9,7 @@ from core.period_workflow import (
     calculate_utility_period,
     validate_period,
 )
+from core.services import PaymentStatus
 from db_migrations import decimal_text
 
 
@@ -24,6 +25,7 @@ class SQLiteNormalizedPeriodWorkflow:
         self._validate_unique_inputs(utilities)
         with self.connection_factory() as conn:
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 results = self._save_inputs(conn, period, utilities)
                 conn.commit()
                 return results
@@ -38,6 +40,7 @@ class SQLiteNormalizedPeriodWorkflow:
         self._validate_unique_inputs(utilities)
         with self.connection_factory() as conn:
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 if not conn.execute(
                     "SELECT 1 FROM periods WHERE period = ?", (period,)
                 ).fetchone():
@@ -54,19 +57,12 @@ class SQLiteNormalizedPeriodWorkflow:
         validate_period(period)
         with self.connection_factory() as conn:
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 if not conn.execute(
                     "SELECT 1 FROM periods WHERE period = ?", (period,)
                 ).fetchone():
                     raise PeriodCalculationError(f"Unknown period: {period}")
-                later = conn.execute("""
-                    SELECT 1
-                    FROM meter_readings current
-                    JOIN meter_readings newer
-                      ON newer.channel_id = current.channel_id
-                     AND newer.period > current.period
-                    WHERE current.period = ? LIMIT 1
-                """, (period,)).fetchone()
-                if later:
+                if self._has_later_meter_history(conn, period):
                     raise PeriodCalculationError(
                         "Cannot delete a period with later meter history"
                     )
@@ -76,6 +72,28 @@ class SQLiteNormalizedPeriodWorkflow:
                 conn.rollback()
                 raise
 
+    def can_delete_period(self, period):
+        """Return whether deleting this stored period preserves meter history."""
+        validate_period(period)
+        with self.connection_factory() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM periods WHERE period = ?", (period,)
+            ).fetchone()
+            return bool(
+                exists and not self._has_later_meter_history(conn, period)
+            )
+
+    @staticmethod
+    def _has_later_meter_history(conn, period):
+        return conn.execute("""
+            SELECT 1
+            FROM meter_readings current
+            JOIN meter_readings newer
+              ON newer.channel_id = current.channel_id
+             AND newer.period > current.period
+            WHERE current.period = ? LIMIT 1
+        """, (period,)).fetchone() is not None
+
     @staticmethod
     def _validate_unique_inputs(utilities):
         service_keys = [item.service_key for item in utilities]
@@ -83,7 +101,20 @@ class SQLiteNormalizedPeriodWorkflow:
             raise PeriodCalculationError("Utility inputs must be unique")
 
     def _save_inputs(self, conn, period, utilities):
-        return tuple(self._save_utility(conn, period, item) for item in utilities)
+        return tuple(self._persist_utility(conn, period, item) for item in utilities)
+
+    def recalculate_existing_charge(self, conn, period, service_key):
+        """Recalculate one charge inside the caller's open transaction."""
+        if not conn.execute(
+            "SELECT 1 FROM charges WHERE period = ? AND service_key = ?",
+            (period, service_key),
+        ).fetchone():
+            raise PeriodCalculationError(
+                f"Unknown utility charge: {period}/{service_key}"
+            )
+        return self._persist_utility(
+            conn, period, UtilityPeriodInput(service_key)
+        )
 
     def record_payments(self, period, payments):
         self.update_charges(period, payments=payments)
@@ -130,8 +161,21 @@ class SQLiteNormalizedPeriodWorkflow:
                 f"Unknown utility charge: {period}/{service_key}"
             )
 
-    def _save_utility(self, conn, period, period_input):
+    def _persist_utility(self, conn, period, period_input):
         _validate_update_values(period_input)
+        existing_charge = conn.execute(
+            "SELECT status FROM charges WHERE period = ? AND service_key = ?",
+            (period, period_input.service_key),
+        ).fetchone()
+        if (
+            existing_charge
+            and PaymentStatus(existing_charge["status"]) is PaymentStatus.PAID
+            and (period_input.readings or period_input.quantities)
+        ):
+            raise PeriodCalculationError(
+                f"Paid utility inputs are locked: "
+                f"{period}/{period_input.service_key}"
+            )
         definition = load_utility_definition(conn, period_input.service_key)
         if not definition or not definition.active:
             raise PeriodCalculationError(

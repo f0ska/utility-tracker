@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 
@@ -81,7 +82,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         self.assertEqual(Decimal("30.00"), lines[1].amount)
         with db.get_connection() as conn:
             conn.execute("""
-                UPDATE charges SET paid = '131.50', status = 1, paid_date = '2026-07-10'
+                UPDATE charges SET paid = '0', status = 2, paid_date = NULL
                 WHERE period = '2026-07' AND service_key = 'hot_water'
             """)
             conn.commit()
@@ -93,8 +94,8 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         self.assertEqual(Decimal("155.00"), edited.total)
         projected = NormalizedPeriodReader().get_utilities("2026-07")[-1]
         self.assertEqual(Decimal("131.50"), projected.billed)
-        self.assertEqual(Decimal("131.50"), projected.paid)
-        self.assertEqual(PaymentStatus.PAID, projected.payment_status)
+        self.assertEqual(Decimal("0"), projected.paid)
+        self.assertEqual(PaymentStatus.PREPAID, projected.payment_status)
         edited_lines = NormalizedPeriodReader().get_utility_details(
             "2026-07", "hot_water"
         ).lines
@@ -193,6 +194,38 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             self.assertEqual(0, conn.execute(
                 "SELECT COUNT(*) FROM charges WHERE period = ?", (period,)
             ).fetchone()[0])
+
+    def test_input_and_delete_transactions_acquire_writer_lock_up_front(self):
+        statements = []
+
+        @contextmanager
+        def traced_connections():
+            with db.get_connection() as connection:
+                connection.set_trace_callback(statements.append)
+                yield connection
+
+        workflow = SQLiteNormalizedPeriodWorkflow(traced_connections)
+        period = default_entry_period()
+        workflow.save(period, (UtilityPeriodInput(
+            "electricity", readings=(
+                NamedValue("night", Decimal("10")),
+                NamedValue("day", Decimal("20")),
+            ),
+        ),))
+        self.assertIn("BEGIN IMMEDIATE", statements)
+
+        statements.clear()
+        workflow.amend_period_inputs(period, (UtilityPeriodInput(
+            "electricity", readings=(
+                NamedValue("night", Decimal("11")),
+                NamedValue("day", Decimal("21")),
+            ),
+        ),))
+        self.assertIn("BEGIN IMMEDIATE", statements)
+
+        statements.clear()
+        workflow.delete_period(period)
+        self.assertIn("BEGIN IMMEDIATE", statements)
 
     def test_delete_rejects_period_with_later_meter_history(self):
         period = default_entry_period()

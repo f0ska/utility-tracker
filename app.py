@@ -622,6 +622,9 @@ class UtilityTrackerApp(Gtk.Application):
             for action in period_model.actions:
                 button = Gtk.Button(label=action.label)
                 button.add_css_class(f"btn-{action.tone}")
+                button.set_sensitive(action.enabled)
+                if action.disabled_reason:
+                    button.set_tooltip_text(action.disabled_reason)
                 button.connect(
                     "clicked",
                     lambda _button, handler=handlers[action.key], p=period:
@@ -842,6 +845,8 @@ class UtilityTrackerApp(Gtk.Application):
                 label.set_halign(Gtk.Align.START)
                 entry = Gtk.Entry()
                 entry.set_sensitive(field.editable)
+                if field.lock_reason:
+                    entry.set_tooltip_text(field.lock_reason)
                 if field.initial is not None:
                     entry.set_text(str(field.initial))
                 row.append(label)

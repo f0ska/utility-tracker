@@ -13,6 +13,7 @@ class PeriodField:
     default: Decimal | None = None
     required: bool = False
     editable: bool = True
+    lock_reason: str | None = None
 
 
 @dataclass(frozen=True)

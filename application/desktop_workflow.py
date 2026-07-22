@@ -46,6 +46,7 @@ class DecimalField:
     initial: Decimal | None
     required: bool
     editable: bool
+    lock_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,8 @@ class UtilityFieldGroup:
     service_key: str
     title: str
     fields: tuple[DecimalField, ...]
+    can_edit: bool
+    can_delete: bool
 
 
 @dataclass(frozen=True)
@@ -258,6 +261,8 @@ class HistoryAction:
     key: str
     label: str
     tone: str
+    enabled: bool = True
+    disabled_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -410,6 +415,7 @@ class DesktopWorkflow:
                     f"{utility.service_key}.reading.{field.key}",
                     field.title, field.unit, field.value,
                     field.required, field.editable,
+                    field.lock_reason,
                 )
                 for field in utility.readings
             ) + tuple(
@@ -418,12 +424,14 @@ class DesktopWorkflow:
                     field.title, field.unit,
                     field.value if field.value is not None else field.default,
                     field.required, field.editable,
+                    field.lock_reason,
                 )
                 for field in utility.quantities
             )
             if fields:
                 groups.append(UtilityFieldGroup(
                     utility.service_key, utility.title, fields,
+                    utility.can_edit, utility.can_delete,
                 ))
         return PeriodForm(period, mode, False, tuple(groups))
 
@@ -463,6 +471,19 @@ class DesktopWorkflow:
             quantities = []
             for field in group.fields:
                 if not field.editable:
+                    if field.key in command.values:
+                        submitted = _parse_decimal(
+                            command.values[field.key], field.key,
+                        )
+                        if submitted != field.initial:
+                            raise ValidationError(
+                                "Поле недоступне для редагування",
+                                (FieldProblem(
+                                    field.key,
+                                    field.lock_reason
+                                    or "Поле недоступне для редагування",
+                                ),),
+                            )
                     continue
                 raw = command.values.get(field.key, "")
                 if field.required and ".quantity." in field.key and not raw.strip():
@@ -476,9 +497,10 @@ class DesktopWorkflow:
                     readings.append(item)
                 else:
                     quantities.append(item)
-            utilities.append(UtilityPeriodInput(
-                group.service_key, tuple(readings), tuple(quantities),
-            ))
+            if readings or quantities:
+                utilities.append(UtilityPeriodInput(
+                    group.service_key, tuple(readings), tuple(quantities),
+                ))
         try:
             if command.mode is PeriodFormMode.AMEND:
                 self._period_workflow.amend_period_inputs(
@@ -914,7 +936,13 @@ class DesktopWorkflow:
         periods = self._period_reader.list_period_details()
         return HistoryScreen(
             title="Історія платежів та показників",
-            periods=tuple(_history_period(details) for details in periods),
+            periods=tuple(
+                _history_period(
+                    details, self._period_editor.load(details.period),
+                    self._period_workflow.can_delete_period(details.period),
+                )
+                for details in periods
+            ),
             empty_message=None if periods else "Історія порожня.",
             export_label="Експорт",
         )
@@ -1098,7 +1126,15 @@ def _dashboard_amount(key, label, value, selection_group):
     )
 
 
-def _history_period(details):
+def _history_period(details, editor, can_delete):
+    existing = tuple(
+        utility for utility in editor.utilities if utility.exists_in_period
+    )
+    editable = tuple(
+        utility for utility in existing
+        if utility.billing_mode is not BillingMode.BILLED_ONLY
+    )
+    can_edit = bool(editable) and any(utility.can_edit for utility in editable)
     return HistoryPeriod(
         period=details.period,
         title=_period_name(details.period),
@@ -1108,8 +1144,14 @@ def _history_period(details):
         ),
         actions=(
             HistoryAction("details", "Детально", "secondary"),
-            HistoryAction("edit", "Редагувати", "secondary"),
-            HistoryAction("delete", "Видалити", "danger"),
+            HistoryAction(
+                "edit", "Редагувати", "secondary", can_edit,
+                None if can_edit else "Показники недоступні для редагування",
+            ),
+            HistoryAction(
+                "delete", "Видалити", "danger", can_delete,
+                None if can_delete else "Існують пізніші показники",
+            ),
         ),
     )
 

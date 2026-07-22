@@ -1,7 +1,7 @@
 import db
 from decimal import Decimal
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
-from core.period_workflow import PeriodCalculationError, UtilityPeriodInput
+from core.period_workflow import PeriodCalculationError
 from core.services import PaymentStatus
 from db_migrations import decimal_text
 
@@ -76,8 +76,8 @@ class SQLiteNormalizedTariffWorkflow:
                             ORDER BY period
                         """, (service_key, int(PaymentStatus.UNPAID)))]
                         for period in periods:
-                            period_workflow._save_utility(
-                                conn, period, UtilityPeriodInput(service_key)
+                            period_workflow.recalculate_existing_charge(
+                                conn, period, service_key
                             )
                 conn.commit()
             except Exception:

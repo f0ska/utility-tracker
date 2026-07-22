@@ -7,15 +7,22 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import db
-from application.composition import build_desktop_workflow
+from application.composition import (
+    DesktopApplication,
+    build_desktop_application,
+    build_desktop_workflow,
+)
 from application.desktop_workflow import (
     ConflictError,
+    DataRow,
+    DataTable,
     NotFoundError,
     RecalculationRequest,
     ValidationError,
 )
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
+from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from adapters.sqlite_accounts import SQLiteAccounts
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
 from core.accounts import AccountUpdate
@@ -23,6 +30,12 @@ from core.catalog import UtilityDefinition
 from core.services import BillingMode, PaymentStatus
 from core.payments import PaymentAmountChoice
 from core.tariff_workflow import RateUpdate
+from core.period_workflow import (
+    AmountUpdate,
+    NamedValue,
+    PeriodCalculationError,
+    UtilityPeriodInput,
+)
 
 
 class DesktopWorkflowPeriodTests(unittest.TestCase):
@@ -69,6 +82,21 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             ],
             [field.key for group in form.groups for field in group.fields],
         )
+
+    def test_composition_builders_expose_one_workflow_seam(self):
+        default_workflow = build_desktop_workflow(clock=lambda: datetime(
+            2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")
+        ))
+        desktop = build_desktop_application(
+            self.connections,
+            clock=lambda: datetime(
+                2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")
+            ),
+        )
+
+        self.assertEqual("2026-06", default_workflow.period_form().period)
+        self.assertIsInstance(desktop, DesktopApplication)
+        self.assertEqual("2026-07", desktop.workflows.dashboard().period)
 
     def test_submit_period_parses_raw_decimal_text_and_returns_refresh_effects(self):
         form = self.workflow.period_form()
@@ -141,11 +169,10 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.workflow.submit_period(form.submission(values))
         with self.connections() as connection:
             connection.execute("""
-                UPDATE charges
-                SET billed = '321.45', paid = '321.45', status = ?,
-                    paid_date = '2026-07-10'
+                UPDATE charges SET billed = '321.45', paid = '0', status = ?,
+                    paid_date = NULL
                 WHERE period = '2026-06' AND service_key = 'electricity'
-            """, (int(PaymentStatus.PAID),))
+            """, (int(PaymentStatus.PREPAID),))
             connection.commit()
 
         amend = self.workflow.period_form("2026-06")
@@ -159,9 +186,45 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         details = self.periods.get_utility_details("2026-06", "electricity")
         self.assertEqual(Decimal("11"), details.readings[0].value)
         self.assertEqual(Decimal("321.45"), details.billed)
-        self.assertEqual(Decimal("321.45"), details.paid)
-        self.assertEqual(PaymentStatus.PAID, details.payment_status)
-        self.assertEqual("2026-07-10", details.paid_date)
+        self.assertEqual(Decimal("0"), details.paid)
+        self.assertEqual(PaymentStatus.PREPAID, details.payment_status)
+        self.assertIsNone(details.paid_date)
+
+    def test_paid_utility_fields_are_readonly_and_backend_locked(self):
+        period = self._save_complete_period()
+        payment = self.workflow.payment_form(period, "electricity")
+        self.workflow.submit_payment(payment.submission(
+            PaymentAmountChoice.CUSTOM, "12.34",
+        ))
+
+        form = self.workflow.period_form(period)
+        electricity = next(
+            group for group in form.groups
+            if group.service_key == "electricity"
+        )
+        self.assertFalse(electricity.can_edit)
+        self.assertTrue(all(not field.editable for field in electricity.fields))
+        self.assertTrue(all(
+            field.lock_reason == "Послугу вже оплачено"
+            for field in electricity.fields
+        ))
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_period(form.submission({
+                "electricity.reading.night": "99",
+            }))
+        self.assertIn("оплачено", raised.exception.fields[0].message)
+
+        with self.assertRaisesRegex(
+            PeriodCalculationError, "Paid utility inputs are locked",
+        ):
+            SQLiteNormalizedPeriodWorkflow(self.connections).amend_period_inputs(
+                period, (UtilityPeriodInput("electricity", readings=(
+                    NamedValue("night", Decimal("99")),
+                    NamedValue("day", Decimal("99")),
+                )),),
+            )
+        unchanged = self.periods.get_utility_details(period, "electricity")
+        self.assertEqual(Decimal("10"), unchanged.readings[0].value)
 
     def test_amend_unknown_period_has_presentation_error(self):
         form = self.workflow.period_form("2024-01")
@@ -178,6 +241,40 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         )
 
         self.assertEqual("2025-12", workflow.period_form().period)
+
+    def test_amend_rejects_changed_reading_locked_by_later_history(self):
+        period = self._save_complete_period()
+        SQLiteNormalizedPeriodWorkflow(self.connections).save("2026-07", (
+            UtilityPeriodInput("electricity", readings=(
+                NamedValue("night", Decimal("11")),
+                NamedValue("day", Decimal("11")),
+            )),
+        ))
+        form = self.workflow.period_form(period)
+        electricity_group = next(
+            group for group in form.groups
+            if group.service_key == "electricity"
+        )
+        self.assertFalse(electricity_group.can_edit)
+        self.assertFalse(electricity_group.can_delete)
+
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_period(form.submission({
+                "electricity.reading.night": "99",
+            }))
+
+        self.assertEqual(
+            "electricity.reading.night", raised.exception.fields[0].field
+        )
+        unchanged = self.periods.get_utility_details(period, "electricity")
+        self.assertEqual(Decimal("10"), unchanged.readings[0].value)
+        history = self.workflow.history()
+        delete = next(
+            action for action in history.periods[-1].actions
+            if action.key == "delete"
+        )
+        self.assertFalse(delete.enabled)
+        self.assertIn("пізніші", delete.disabled_reason)
 
     def test_delete_period_requires_bound_single_use_confirmation(self):
         form = self.workflow.period_form()
@@ -201,6 +298,15 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
             self.workflow.delete_period_confirmation("2024-01")
 
+    def test_cancelled_delete_confirmation_cannot_be_reused(self):
+        period = self._save_complete_period()
+        request = self.workflow.delete_period_confirmation(period)
+
+        self.workflow.cancel_confirmation(request.token)
+
+        with self.assertRaisesRegex(ConflictError, "недійсне"):
+            self.workflow.confirm_delete_period(request.token)
+
     def test_billed_form_parses_raw_amount_and_refreshes_dashboard(self):
         period = self._save_complete_period()
         form = self.workflow.billed_form(period, "electricity")
@@ -220,6 +326,15 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         with self.assertRaises(ValidationError) as raised:
             self.workflow.submit_billed(form.submission("oops"))
+
+        self.assertEqual("billed.amount", raised.exception.fields[0].field)
+
+    def test_billed_form_requires_amount(self):
+        period = self._save_complete_period()
+        form = self.workflow.billed_form(period, "electricity")
+
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_billed(form.submission(""))
 
         self.assertEqual("billed.amount", raised.exception.fields[0].field)
 
@@ -426,6 +541,20 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual(rate.initial, current_rate.initial)
         self.assertEqual(quantity.initial, current_quantity.initial)
 
+    def test_unchanged_tariff_and_account_forms_report_no_change(self):
+        tariff_form = self.workflow.tariff_form()
+        account_form = self.workflow.account_form()
+
+        tariff_result = self.workflow.submit_tariffs(
+            tariff_form.submission({})
+        )
+        account_result = self.workflow.submit_accounts(
+            account_form.submission({})
+        )
+
+        self.assertIn("не змінилися", tariff_result.notice)
+        self.assertIn("не змінилися", account_result.notice)
+
     def test_account_form_includes_custom_service_and_trims_values(self):
         SQLiteUtilityCatalog(self.connections).save(UtilityDefinition(
             key="heating", title="Опалення",
@@ -505,6 +634,24 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual((), screen.cards)
         self.assertIn("Немає даних", screen.empty_message)
 
+    def test_paid_dashboard_projects_reset_action(self):
+        period = self._save_complete_period()
+        form = self.workflow.payment_form(period, "electricity")
+        self.workflow.submit_payment(form.submission(
+            PaymentAmountChoice.CUSTOM, "12.34",
+        ))
+
+        card = next(
+            item for item in self.workflow.dashboard().cards
+            if item.service_key == "electricity"
+        )
+
+        self.assertEqual("Сплачено", card.status_label)
+        self.assertEqual(
+            ("billed", "reset_payment"),
+            tuple(action.key for action in card.actions),
+        )
+
     def test_history_projects_period_totals_statuses_and_actions(self):
         period = self._save_complete_period()
         form = self.workflow.payment_form(period, "electricity")
@@ -559,6 +706,39 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
             self.workflow.details("2024-01")
 
+    def test_details_projects_previous_difference_and_billed_only_message(self):
+        self._save_complete_period()
+        period = "2026-07"
+        SQLiteNormalizedPeriodWorkflow(self.connections).save(period, (
+            UtilityPeriodInput("electricity", readings=(
+                NamedValue("night", Decimal("15")),
+                NamedValue("day", Decimal("16")),
+            )),
+        ))
+        SQLiteUtilityCatalog(self.connections).save(UtilityDefinition(
+            key="heating", title="Опалення",
+            billing_mode=BillingMode.BILLED_ONLY, sort_order=20,
+        ))
+        SQLiteNormalizedPeriodWorkflow(self.connections).save(period, (
+            UtilityPeriodInput(
+                "heating", billed=AmountUpdate(Decimal("900")),
+            ),
+        ))
+
+        screen = self.workflow.details(period)
+        electricity = next(
+            item for item in screen.utilities if item.title == "Електрика"
+        )
+        self.assertEqual("10 кВт·год", electricity.readings.rows[0].values[2])
+        self.assertEqual("5 кВт·год", electricity.readings.rows[0].values[3])
+        heating = next(item for item in screen.utilities if item.title == "Опалення")
+        self.assertIn("рахунку", heating.calculation_message)
+        summary = next(
+            row.values for row in screen.summary.rows
+            if row.values[0] == "Опалення"
+        )
+        self.assertEqual("За рахунком", summary[2])
+
     def test_quick_report_projects_copy_actions(self):
         period = self._save_complete_period()
 
@@ -606,6 +786,26 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         with self.assertRaises(ValidationError) as missing:
             self.workflow.build_export(form.submission(None, period))
         self.assertEqual("export.start_period", missing.exception.fields[0].field)
+
+    def test_export_builder_failure_is_mapped_to_typed_conflict(self):
+        period = self._save_complete_period()
+        workflow = build_desktop_workflow(
+            self.connections,
+            clock=lambda: datetime(
+                2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")
+            ),
+            export_builder=lambda *_args: (_ for _ in ()).throw(
+                RuntimeError("boom")
+            ),
+        )
+        form = workflow.export_form()
+
+        with self.assertRaisesRegex(ConflictError, "Excel"):
+            workflow.build_export(form.submission(period, period))
+
+    def test_data_table_rejects_mismatched_row_width(self):
+        with self.assertRaisesRegex(ValueError, "row width"):
+            DataTable(("one", "two"), (DataRow(("only one",)),))
 
     def _save_complete_period(self):
         form = self.workflow.period_form()

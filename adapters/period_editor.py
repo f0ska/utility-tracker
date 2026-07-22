@@ -4,7 +4,7 @@ import db
 from core.catalog import ChargeKind
 from core.period_editor import PeriodEditor, PeriodField, UtilityPeriodEditor
 from core.period_workflow import validate_period
-from core.services import BillingMode
+from core.services import BillingMode, PaymentStatus
 
 
 class SQLitePeriodEditor:
@@ -46,31 +46,48 @@ class SQLitePeriodEditor:
             ORDER BY tc.sort_order, tc.key
         """, (period, service["key"])).fetchall()
         charge = conn.execute(
-            "SELECT billed FROM charges WHERE period = ? AND service_key = ?",
+            "SELECT billed, status FROM charges "
+            "WHERE period = ? AND service_key = ?",
             (period, service["key"]),
         ).fetchone()
+        is_paid = bool(
+            charge and PaymentStatus(charge["status"]) is PaymentStatus.PAID
+        )
         readings = tuple(PeriodField(
             row["key"], row["title"], row["unit"], _decimal(row["current_value"]),
-            required=True, editable=not bool(row["has_later"]),
+            required=True,
+            editable=not is_paid and not bool(row["has_later"]),
+            lock_reason=(
+                "Послугу вже оплачено" if is_paid
+                else "Існують пізніші показники" if row["has_later"]
+                else None
+            ),
         ) for row in channels)
         quantities = tuple(PeriodField(
             row["key"], row["title"], row["unit"],
             _decimal(row["current_value"]), _decimal(row["default_value"]),
-            required=True,
+            required=True, editable=not is_paid,
+            lock_reason="Послугу вже оплачено" if is_paid else None,
         ) for row in components)
         mode = BillingMode(service["catalog_mode"])
-        can_edit = all(field.editable for field in readings)
+        exists_in_period = bool(
+            charge
+            or any(field.value is not None for field in readings)
+            or any(field.value is not None for field in quantities)
+        )
+        can_edit = any(
+            field.editable for field in readings + quantities
+        )
+        can_delete = exists_in_period and not any(
+            bool(row["has_later"]) for row in channels
+        )
         return UtilityPeriodEditor(
             service_key=service["key"], title=service["title"], billing_mode=mode,
             readings=readings, quantities=quantities,
             billed=_decimal(charge["billed"]) if charge else None,
             billed_editable=mode is BillingMode.BILLED_ONLY,
-            can_edit=can_edit, can_delete=False,
-            exists_in_period=bool(
-                charge
-                or any(field.value is not None for field in readings)
-                or any(field.value is not None for field in quantities)
-            ),
+            can_edit=can_edit, can_delete=can_delete,
+            exists_in_period=exists_in_period,
         )
 
 

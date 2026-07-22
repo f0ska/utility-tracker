@@ -22,7 +22,10 @@ def kyiv_clock():
     return datetime.now(ZoneInfo("Europe/Kyiv"))
 
 
-def build_desktop_workflow(connection_factory=None, clock=kyiv_clock):
+def build_desktop_workflow(
+    connection_factory=None, clock=kyiv_clock,
+    export_builder=build_periods_workbook,
+):
     if connection_factory is None:
         db.init_db()
         connection_factory = db.get_connection
@@ -34,7 +37,7 @@ def build_desktop_workflow(connection_factory=None, clock=kyiv_clock):
         tariff_workflow=SQLiteNormalizedTariffWorkflow(connection_factory),
         quantity_defaults=SQLiteQuantityDefaults(connection_factory),
         accounts=SQLiteAccounts(connection_factory),
-        export_builder=build_periods_workbook,
+        export_builder=export_builder,
         clock=clock,
     )
 

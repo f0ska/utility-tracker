@@ -261,6 +261,7 @@ class NormalizedPeriodReader:
             title=service["title"],
             description=description,
             account_number=accounts.get(service["account_key"], ""),
+            account_key=service["account_key"],
             calculated=_money(service["calculated"]),
             billed=_money(service["billed"]),
             paid=_money(service["paid"]) or Decimal("0"),

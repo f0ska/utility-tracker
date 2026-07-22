@@ -4,6 +4,7 @@ from enum import Enum
 
 
 class SettlementStatus(Enum):
+    NO_OBLIGATION = "no_obligation"
     OUTSTANDING = "outstanding"
     SETTLED = "settled"
     COVERED_BY_CREDIT = "covered_by_credit"
@@ -81,6 +82,8 @@ def settle_account(charges, payments):
         balance -= effective_amount
         if charge.skipped:
             status = SettlementStatus.SKIPPED
+        elif charge.amount == 0:
+            status = SettlementStatus.NO_OBLIGATION
         elif remaining > 0:
             status = SettlementStatus.OUTSTANDING
         elif credit_applied == charge.amount and allocated_payments == 0:

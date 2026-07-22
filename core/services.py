@@ -23,6 +23,7 @@ class PeriodUtility:
     title: str
     description: str
     account_number: str
+    account_key: str
     calculated: Decimal | None
     billed: Decimal | None
     paid: Decimal

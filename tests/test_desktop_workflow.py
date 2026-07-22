@@ -389,6 +389,32 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         self.assertEqual("payment.custom_amount", raised.exception.fields[0].field)
 
+    def test_partial_payment_can_be_followed_by_another_immutable_payment(self):
+        period = self._save_complete_period()
+        billed = self.workflow.billed_form(period, "electricity")
+        self.workflow.submit_billed(billed.submission("200"))
+        form = self.workflow.payment_form(period, "electricity")
+        self.workflow.submit_payment(form.submission(
+            PaymentAmountChoice.CUSTOM, "100",
+        ))
+        self.workflow.submit_payment(form.submission(
+            PaymentAmountChoice.CUSTOM, "50",
+        ))
+
+        with self.connections() as conn:
+            amounts = conn.execute("""
+                SELECT amount FROM account_payments
+                WHERE account_key = 'electricity'
+                ORDER BY id
+            """).fetchall()
+        self.assertEqual(
+            [Decimal("100"), Decimal("50")],
+            [Decimal(row["amount"]) for row in amounts],
+        )
+        self.assertEqual(Decimal("150"), self.workflow.account_settlement(
+            "electricity"
+        ).periods[0].payments)
+
     def test_custom_payment_requires_amount(self):
         period = self._save_complete_period()
         form = self.workflow.payment_form(period, "electricity")
@@ -639,9 +665,9 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         electricity = next(
             card for card in screen.cards if card.service_key == "electricity"
         )
-        self.assertEqual("Не сплачено", electricity.status_label)
+        self.assertEqual("Немає нарахування", electricity.status_label)
         self.assertEqual(
-            ("billed", "pay", "skip"),
+            ("billed",),
             tuple(action.key for action in electricity.actions),
         )
         self.assertEqual(
@@ -660,8 +686,10 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual((), screen.cards)
         self.assertIn("Немає даних", screen.empty_message)
 
-    def test_paid_dashboard_projects_reset_action(self):
+    def test_partially_paid_dashboard_allows_top_up_without_reset_or_skip(self):
         period = self._save_complete_period()
+        billed = self.workflow.billed_form(period, "electricity")
+        self.workflow.submit_billed(billed.submission("20"))
         form = self.workflow.payment_form(period, "electricity")
         self.workflow.submit_payment(form.submission(
             PaymentAmountChoice.CUSTOM, "12.34",
@@ -672,9 +700,9 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             if item.service_key == "electricity"
         )
 
-        self.assertEqual("Сплачено", card.status_label)
+        self.assertEqual("Частково сплачено", card.status_label)
         self.assertEqual(
-            ("billed", "reset_payment"),
+            ("billed", "pay"),
             tuple(action.key for action in card.actions),
         )
 

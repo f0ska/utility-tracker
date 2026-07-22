@@ -74,6 +74,16 @@ class AccountSettlementTests(unittest.TestCase):
         self.assertEqual(Decimal("10"), july.balance_as_of_period)
         self.assertEqual(Decimal("10"), result.balance)
 
+    def test_zero_charge_has_no_obligation_instead_of_credit_coverage(self):
+        result = settle_account(
+            charges=(AccountCharge("2026-07", Decimal("0")),),
+            payments=(),
+        )
+
+        self.assertEqual(
+            SettlementStatus.NO_OBLIGATION, result.periods[0].status
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

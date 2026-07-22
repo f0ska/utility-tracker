@@ -16,6 +16,7 @@ from core.period_workflow import (
 )
 from core.services import BillingMode
 from core.services import PaymentStatus
+from core.settlement import SettlementStatus
 from core.payments import (
     PaymentAmountChoice,
     PaymentOptions,
@@ -907,6 +908,10 @@ class DesktopWorkflow:
             self._period_reader.get_period_details(period) if periods else None
         )
         utilities = self._period_reader.get_utilities(period) if details else ()
+        settlements = {
+            account_key: self._settlement_reader.get(account_key)
+            for account_key in {utility.account_key for utility in utilities}
+        }
         reminders = tuple(
             DashboardReminder(
                 item.title,
@@ -920,7 +925,19 @@ class DesktopWorkflow:
             period=period,
             title=f"Поточний стан на {_period_name(period)}",
             reminders=reminders,
-            cards=tuple(_dashboard_card(utility) for utility in utilities),
+            cards=tuple(
+                _dashboard_card(
+                    utility,
+                    next(
+                        (
+                            item for item in settlements[utility.account_key].periods
+                            if item.period == period
+                        ),
+                        None,
+                    ),
+                )
+                for utility in utilities
+            ),
             show_quick_report=bool(
                 details and any(
                     utility.readings for utility in details.utilities
@@ -1080,23 +1097,29 @@ def _period_name(period):
         return period
 
 
-def _dashboard_card(utility):
+def _dashboard_card(utility, settlement):
     statuses = {
-        PaymentStatus.UNPAID: ("Не сплачено", "unpaid"),
-        PaymentStatus.PAID: ("Сплачено", "paid"),
-        PaymentStatus.PREPAID: ("Аванс / Пропуск", "prepaid"),
+        SettlementStatus.NO_OBLIGATION: ("Немає нарахування", "neutral"),
+        SettlementStatus.SETTLED: ("Сплачено", "paid"),
+        SettlementStatus.COVERED_BY_CREDIT: ("Покрито переплатою", "paid"),
+        SettlementStatus.SKIPPED: ("Пропущено", "prepaid"),
     }
-    status_label, status_tone = statuses[utility.payment_status]
-    actions = [DashboardAction("billed", "Нараховано", "secondary")]
-    if utility.payment_status is PaymentStatus.UNPAID:
-        actions.extend((
+    if settlement.status is SettlementStatus.OUTSTANDING:
+        has_allocation = bool(settlement.payments or settlement.credit_applied)
+        status_label = "Частково сплачено" if has_allocation else "Не сплачено"
+        status_tone = "warning" if has_allocation else "unpaid"
+        actions = [
+            DashboardAction("billed", "Нараховано", "secondary"),
             DashboardAction("pay", "Сплатити", "success"),
-            DashboardAction("skip", "Аванс", "warning"),
-        ))
+        ]
+        if not has_allocation:
+            actions.append(DashboardAction("skip", "Пропустити", "warning"))
     else:
-        actions.append(DashboardAction(
-            "reset_payment", "Змінити оплату", "secondary",
-        ))
+        status_label, status_tone = statuses[settlement.status]
+        actions = (
+            [DashboardAction("billed", "Нараховано", "secondary")]
+            if settlement.status is SettlementStatus.NO_OBLIGATION else []
+        )
     return DashboardCard(
         service_key=utility.key,
         title=utility.title,

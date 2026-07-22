@@ -154,11 +154,11 @@ class SQLiteNormalizedPeriodWorkflow:
                     )
                 for payment in payments:
                     payment.validate()
-                    self._sync_ledger_fact(conn, period, payment)
+                    projected_paid = self._sync_ledger_fact(conn, period, payment)
                     self._update_existing_charge(
                         conn, period, payment.service_key,
                         "paid = ?, status = ?, paid_date = ?", (
-                        decimal_text(payment.amount), int(payment.status),
+                        decimal_text(projected_paid), int(payment.status),
                         payment.paid_date,
                     ))
                 conn.commit()
@@ -179,15 +179,18 @@ class SQLiteNormalizedPeriodWorkflow:
                 f"Unknown utility charge: {period}/{payment.service_key}"
             )
         identity = (period, payment.service_key)
-        has_financial_fact = conn.execute("""
+        has_payment = conn.execute("""
             SELECT 1 FROM account_payments
             WHERE source_period = ? AND source_service_key = ?
-            UNION ALL
+               OR (period = ? AND source_service_key = ?)
+            LIMIT 1
+        """, (*identity, *identity)).fetchone()
+        has_skip = conn.execute("""
             SELECT 1 FROM charge_skips
             WHERE period = ? AND service_key = ?
             LIMIT 1
-        """, (*identity, *identity)).fetchone()
-        if has_financial_fact:
+        """, identity).fetchone()
+        if has_skip or payment.status is not PaymentStatus.PAID and has_payment:
             raise PeriodCalculationError(
                 f"Financial history is immutable: {period}/{payment.service_key}"
             )
@@ -199,13 +202,21 @@ class SQLiteNormalizedPeriodWorkflow:
                 VALUES (?, ?, ?, ?, ?, ?)
             """, (
                 service["account_key"], period, decimal_text(payment.amount),
-                payment.paid_date, *identity,
+                payment.paid_date, None, payment.service_key,
             ))
+            amounts = conn.execute("""
+                SELECT amount FROM account_payments
+                WHERE period = ? AND source_service_key = ?
+            """, identity).fetchall()
+            return sum(
+                (Decimal(row["amount"]) for row in amounts), Decimal("0")
+            )
         elif payment.status is PaymentStatus.PREPAID:
             conn.execute(
                 "INSERT INTO charge_skips(period, service_key) VALUES (?, ?)",
                 identity,
             )
+        return payment.amount
 
     @staticmethod
     def _update_existing_charge(conn, period, service_key, assignments, values):

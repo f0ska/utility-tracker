@@ -15,6 +15,7 @@ from application.desktop_workflow import (
 )
 from adapters.normalized_periods import NormalizedPeriodReader
 from core.services import PaymentStatus
+from core.payments import PaymentAmountChoice
 
 
 class DesktopWorkflowPeriodTests(unittest.TestCase):
@@ -218,6 +219,77 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
     def test_billed_form_rejects_unknown_charge(self):
         with self.assertRaisesRegex(NotFoundError, "Нарахування не знайдено"):
             self.workflow.billed_form("2026-06", "missing")
+
+    def test_payment_form_selects_available_amount_and_uses_kyiv_date(self):
+        period = self._save_complete_period()
+        billed = self.workflow.billed_form(period, "electricity")
+        self.workflow.submit_billed(billed.submission("321,45"))
+        form = self.workflow.payment_form(period, "electricity")
+
+        billed_option = next(
+            option for option in form.options
+            if option.choice is PaymentAmountChoice.BILLED
+        )
+        self.assertTrue(billed_option.available)
+        result = self.workflow.submit_payment(
+            form.submission(PaymentAmountChoice.BILLED)
+        )
+
+        self.assertEqual("Оплату збережено", result.notice)
+        details = self.periods.get_utility_details(period, "electricity")
+        self.assertEqual(Decimal("321.45"), details.paid)
+        self.assertEqual(PaymentStatus.PAID, details.payment_status)
+        self.assertEqual("2026-07-22", details.paid_date)
+
+    def test_custom_payment_reports_invalid_amount_field(self):
+        period = self._save_complete_period()
+        form = self.workflow.payment_form(period, "electricity")
+
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_payment(form.submission(
+                PaymentAmountChoice.CUSTOM, "oops",
+            ))
+
+        self.assertEqual("payment.custom_amount", raised.exception.fields[0].field)
+
+    def test_custom_payment_requires_amount(self):
+        period = self._save_complete_period()
+        form = self.workflow.payment_form(period, "electricity")
+
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_payment(form.submission(
+                PaymentAmountChoice.CUSTOM, "",
+            ))
+
+        self.assertEqual("payment.custom_amount", raised.exception.fields[0].field)
+
+    def test_unavailable_payment_choice_does_not_mutate_charge(self):
+        period = self._save_complete_period()
+        form = self.workflow.payment_form(period, "electricity")
+
+        with self.assertRaisesRegex(ConflictError, "недоступна"):
+            self.workflow.submit_payment(form.submission(
+                PaymentAmountChoice.BILLED,
+            ))
+
+        details = self.periods.get_utility_details(period, "electricity")
+        self.assertEqual(PaymentStatus.UNPAID, details.payment_status)
+        self.assertEqual(Decimal("0"), details.paid)
+
+    def test_skip_and_reset_payment_return_refresh_effects(self):
+        period = self._save_complete_period()
+
+        skipped = self.workflow.skip_payment(period, "electricity")
+        details = self.periods.get_utility_details(period, "electricity")
+        self.assertEqual(PaymentStatus.PREPAID, details.payment_status)
+        self.assertIn("dashboard", skipped.refresh)
+
+        reset = self.workflow.reset_payment(period, "electricity")
+        details = self.periods.get_utility_details(period, "electricity")
+        self.assertEqual(PaymentStatus.UNPAID, details.payment_status)
+        self.assertEqual(Decimal("0"), details.paid)
+        self.assertIsNone(details.paid_date)
+        self.assertIn("dashboard", reset.refresh)
 
     def _save_complete_period(self):
         form = self.workflow.period_form()

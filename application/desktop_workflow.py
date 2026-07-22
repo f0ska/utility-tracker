@@ -9,10 +9,17 @@ from typing import Mapping
 from core.period_workflow import (
     BilledUpdate,
     NamedValue,
+    PaymentUpdate,
     PeriodCalculationError,
     UtilityPeriodInput,
 )
 from core.services import BillingMode
+from core.services import PaymentStatus
+from core.payments import (
+    PaymentAmountChoice,
+    PaymentOptions,
+    choose_payment_amount,
+)
 
 
 class PeriodFormMode(Enum):
@@ -88,6 +95,40 @@ class BilledForm:
 
     def submission(self, amount: str) -> SubmitBilled:
         return SubmitBilled(self.period, self.service_key, amount)
+
+
+@dataclass(frozen=True)
+class PaymentChoiceOption:
+    choice: PaymentAmountChoice
+    label: str
+    amount: Decimal | None
+    available: bool
+    selected: bool
+    enables_custom_amount: bool
+
+
+@dataclass(frozen=True)
+class SubmitPayment:
+    period: str
+    service_key: str
+    choice: PaymentAmountChoice
+    custom_amount: str = ""
+
+
+@dataclass(frozen=True)
+class PaymentForm:
+    period: str
+    service_key: str
+    utility_title: str
+    options: tuple[PaymentChoiceOption, ...]
+    custom_amount: DecimalField
+
+    def submission(
+        self, choice: PaymentAmountChoice, custom_amount: str = "",
+    ) -> SubmitPayment:
+        return SubmitPayment(
+            self.period, self.service_key, choice, custom_amount,
+        )
 
 
 @dataclass(frozen=True)
@@ -309,8 +350,128 @@ class DesktopWorkflow:
             "Нарахування збережено", frozenset({"dashboard", "history"})
         )
 
+    def payment_form(self, period, service_key):
+        details = self._period_reader.get_utility_details(period, service_key)
+        if details is None:
+            raise NotFoundError(f"Платіж не знайдено: {period}/{service_key}")
+        calculated = details.calculated
+        billed = details.billed
+        default = (
+            PaymentAmountChoice.CALCULATED if calculated is not None
+            else PaymentAmountChoice.BILLED if billed is not None
+            else PaymentAmountChoice.CUSTOM
+        )
+        return PaymentForm(
+            period=period,
+            service_key=service_key,
+            utility_title=details.title,
+            options=(
+                _payment_option(
+                    PaymentAmountChoice.CALCULATED,
+                    "Розрахована програмою", calculated, default,
+                ),
+                _payment_option(
+                    PaymentAmountChoice.BILLED,
+                    "Нарахована компанією", billed, default,
+                ),
+                PaymentChoiceOption(
+                    PaymentAmountChoice.CUSTOM,
+                    "Інша сума", None, True,
+                    default is PaymentAmountChoice.CUSTOM,
+                    True,
+                ),
+            ),
+            custom_amount=DecimalField(
+                "payment.custom_amount", "Інша сума", "грн",
+                None, True, True,
+            ),
+        )
+
+    def submit_payment(self, command: SubmitPayment) -> MutationResult:
+        form = self.payment_form(command.period, command.service_key)
+        custom_amount = None
+        if command.choice is PaymentAmountChoice.CUSTOM:
+            if not command.custom_amount.strip():
+                raise ValidationError(
+                    "Введіть суму оплати",
+                    (FieldProblem(
+                        "payment.custom_amount", "Обов’язкове поле",
+                    ),),
+                )
+            custom_amount = _parse_decimal(
+                command.custom_amount, "payment.custom_amount",
+            )
+        try:
+            amount = choose_payment_amount(
+                PaymentOptions(
+                    next(
+                        option.amount for option in form.options
+                        if option.choice is PaymentAmountChoice.CALCULATED
+                    ),
+                    next(
+                        option.amount for option in form.options
+                        if option.choice is PaymentAmountChoice.BILLED
+                    ),
+                ),
+                command.choice,
+                custom_amount,
+            )
+            self._record_payment(
+                command.period, command.service_key,
+                amount, PaymentStatus.PAID,
+            )
+        except PeriodCalculationError as error:
+            raise ConflictError("Обрана сума оплати недоступна") from error
+        return MutationResult(
+            "Оплату збережено", frozenset({"dashboard", "history"})
+        )
+
+    def skip_payment(self, period, service_key):
+        self._record_payment(
+            period, service_key, Decimal("0"), PaymentStatus.PREPAID,
+        )
+        return MutationResult(
+            "Позначено як аванс / пропущено",
+            frozenset({"dashboard", "history"}),
+        )
+
+    def reset_payment(self, period, service_key):
+        self._record_payment(
+            period, service_key, Decimal("0"), PaymentStatus.UNPAID,
+        )
+        return MutationResult(
+            "Оплату скинуто", frozenset({"dashboard", "history"})
+        )
+
+    def _record_payment(self, period, service_key, amount, status):
+        paid_date = (
+            self._clock().date().isoformat()
+            if status is PaymentStatus.PAID else None
+        )
+        try:
+            self._period_workflow.update_charges(
+                period,
+                payments=(PaymentUpdate(
+                    service_key, amount, status, paid_date,
+                ),),
+            )
+        except PeriodCalculationError as error:
+            if str(error).startswith("Unknown utility charge:"):
+                raise NotFoundError(
+                    f"Платіж не знайдено: {period}/{service_key}"
+                ) from error
+            raise ConflictError("Не вдалося оновити оплату") from error
+
 def _previous_period(now):
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+
+
+def _payment_option(choice, label, amount, default):
+    amount_text = f"{amount:.2f} грн" if amount is not None else "-- грн"
+    return PaymentChoiceOption(
+        choice, f"{label}: {amount_text}", amount,
+        amount is not None, choice is default, False,
+    )
 
 
 def _parse_decimal(raw, field_key):

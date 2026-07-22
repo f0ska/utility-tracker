@@ -1,8 +1,5 @@
 from core.defaults import QuantityDefaultUpdate
 from core.accounts import AccountUpdate
-from core.period_workflow import PaymentUpdate
-from core.services import PaymentStatus
-from core.payments import PaymentOptions, choose_payment_amount
 from core.tariff_settings import TariffSettingKind
 from core.tariff_workflow import RateUpdate
 from adapters.excel_export import build_periods_workbook
@@ -12,16 +9,14 @@ class ApplicationServices:
     """Framework-neutral use cases consumed by GTK and future UI adapters."""
 
     def __init__(
-        self, period_reader, period_workflow,
-        tariff_settings, tariff_workflow, quantity_defaults, accounts, clock,
+        self, period_reader, tariff_settings, tariff_workflow,
+        quantity_defaults, accounts,
     ):
         self._period_reader = period_reader
-        self._period_workflow = period_workflow
         self._tariff_settings = tariff_settings
         self._tariff_workflow = tariff_workflow
         self._quantity_defaults = quantity_defaults
         self._accounts = accounts
-        self._clock = clock
 
     def list_periods(self):
         return self._period_reader.list_periods()
@@ -46,32 +41,6 @@ class ApplicationServices:
 
     def reminders(self):
         return self._period_reader.get_reminders()
-
-    def update_charges(self, period, billed_updates=(), payments=()):
-        return self._period_workflow.update_charges(
-            period, billed_updates=billed_updates, payments=payments,
-        )
-
-    def record_payment(self, period, service_key, amount, status):
-        paid_date = (
-            self._clock().date().isoformat()
-            if status is PaymentStatus.PAID else None
-        )
-        self.update_charges(period, payments=(PaymentUpdate(
-            service_key, amount, status, paid_date,
-        ),))
-
-    def payment_options(self, period, service_key):
-        details = self.utility_details(period, service_key)
-        if details is None:
-            raise ValueError(f"Unknown utility charge: {period}/{service_key}")
-        return PaymentOptions(details.calculated, details.billed)
-
-    def pay(self, period, service_key, choice, custom_amount=None):
-        amount = choose_payment_amount(
-            self.payment_options(period, service_key), choice, custom_amount,
-        )
-        self.record_payment(period, service_key, amount, PaymentStatus.PAID)
 
     def accounts(self):
         return self._accounts.list()

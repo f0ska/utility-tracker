@@ -2,7 +2,6 @@ import sys
 import os
 import logging
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
 
 from app_logging import APP_LOGGER_NAME, get_log_path, get_log_status, mark_logs_seen, setup_logging
 from paths import APP_ID, icon_source_path, linux_icon_dir, project_path
@@ -19,14 +18,6 @@ def format_money(value):
     return f"{money_value(value):.2f} грн"
 
 
-def parse_decimal_amount(value):
-    """Parse an exact decimal amount entered with either a comma or a dot."""
-    try:
-        return Decimal(value.strip().replace(",", "."))
-    except InvalidOperation as error:
-        raise ValueError("Invalid decimal amount") from error
-
-
 import gi
 
 gi.require_version('Gtk', '4.0')
@@ -35,6 +26,7 @@ from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 from application import (
     DesktopApplication,
     DesktopWorkflowError,
+    ValidationError,
     build_desktop_application,
 )
 from core.period_workflow import (
@@ -1082,15 +1074,17 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def on_pay_clicked(self, period, service):
-        details = self.services.utility_details(period, service)
-        if not details:
+        try:
+            form = self.workflows.payment_form(period, service)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
             return
-
-        options = self.services.payment_options(period, service)
-        calc_val = options.calculated
-        billed_val = options.billed
         
-        dialog = ModalWindow(title="Сплатити", transient_for=self.win, modal=True)
+        dialog = ModalWindow(
+            title=f"Сплатити — {form.utility_title}",
+            transient_for=self.win,
+            modal=True,
+        )
         dialog.set_default_size(400, -1)
         
         content = dialog.get_content_area()
@@ -1106,28 +1100,18 @@ class UtilityTrackerApp(Gtk.Application):
         box.append(lbl)
         
         # Radio buttons (simulated with standard check buttons as group)
-        calc_label = (
-            f"Розрахована програмою: {calc_val:.2f} грн"
-            if calc_val is not None else "Розрахована програмою: -- грн"
-        )
-        rad_calc = Gtk.CheckButton(label=calc_label)
-        rad_calc.set_sensitive(calc_val is not None)
-        rad_calc.set_active(calc_val is not None)
-        box.append(rad_calc)
-        
-        rad_billed = Gtk.CheckButton(label="Нарахована компанією: -- грн")
-        rad_billed.set_group(rad_calc)
-        if billed_val is not None:
-            rad_billed.set_label(f"Нарахована компанією: {billed_val:.2f} грн")
-            if calc_val is None:
-                rad_billed.set_active(True)
-        else:
-            rad_billed.set_sensitive(False)
-        box.append(rad_billed)
-        
-        rad_custom = Gtk.CheckButton(label="Інша сума (ввести вручну):")
-        rad_custom.set_group(rad_calc)
-        box.append(rad_custom)
+        option_buttons = {}
+        first_button = None
+        for option in form.options:
+            button = Gtk.CheckButton(label=option.label)
+            if first_button is None:
+                first_button = button
+            else:
+                button.set_group(first_button)
+            button.set_sensitive(option.available)
+            button.set_active(option.selected)
+            box.append(button)
+            option_buttons[option.choice] = button
         
         custom_entry = Gtk.Entry()
         custom_entry.set_placeholder_text("Введіть суму...")
@@ -1136,8 +1120,17 @@ class UtilityTrackerApp(Gtk.Application):
         
         # Enable entry only when custom is selected
         def on_rad_toggled(btn):
-            custom_entry.set_sensitive(rad_custom.get_active())
-        rad_custom.connect("toggled", on_rad_toggled)
+            selected = next(
+                option for option in form.options
+                if option_buttons[option.choice].get_active()
+            )
+            custom_entry.set_sensitive(
+                selected.enables_custom_amount
+            )
+        option_buttons[PaymentAmountChoice.CUSTOM].connect(
+            "toggled", on_rad_toggled,
+        )
+        on_rad_toggled(None)
         
         # Left-aligned button container
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1154,45 +1147,56 @@ class UtilityTrackerApp(Gtk.Application):
         btn_box.append(btn_cancel)
         box.append(btn_box)
         
-        def do_submit(btn):
-            choice = PaymentAmountChoice.CALCULATED
-            custom_val = None
-            
-            if rad_billed.get_active():
-                choice = PaymentAmountChoice.BILLED
-            elif rad_custom.get_active():
-                choice = PaymentAmountChoice.CUSTOM
-                try:
-                    custom_val = parse_decimal_amount(custom_entry.get_text())
-                except ValueError:
-                    self.show_error_dialog("Помилка", "Будь ласка, введіть числове значення суми!")
-                    return
-                    
+        def do_submit(_button):
+            choice = next(
+                choice for choice, button in option_buttons.items()
+                if button.get_active()
+            )
             try:
-                self.services.pay(period, service, choice, custom_val)
-            except ValueError as error:
+                result = self.workflows.submit_payment(
+                    form.submission(choice, custom_entry.get_text())
+                )
+            except DesktopWorkflowError as error:
+                if isinstance(error, ValidationError) and any(
+                    problem.field == form.custom_amount.key
+                    for problem in error.fields
+                ):
+                    custom_entry.grab_focus()
                 self.show_error_dialog("Помилка", str(error))
                 return
-            self.refresh_dashboard()
+            if "dashboard" in result.refresh:
+                self.refresh_dashboard()
+            if "history" in result.refresh:
+                self.refresh_history()
             dialog.destroy()
             
         btn_submit.connect("clicked", do_submit)
-        btn_cancel.connect("clicked", lambda x: dialog.destroy())
+        btn_cancel.connect("clicked", lambda _button: dialog.destroy())
         
         dialog.present()
 
     def on_skip_clicked(self, period, service):
-        self.services.record_payment(
-            period, service, Decimal("0"), PaymentStatus.PREPAID,
-        )
-        self.show_info_dialog("Успішно", "Позначено як Аванс / Пропущено. Ця послуга більше не вважатиметься боргом за цей місяць.")
-        self.refresh_dashboard()
+        try:
+            result = self.workflows.skip_payment(period, service)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        self.show_info_dialog("Успішно", result.notice)
+        if "dashboard" in result.refresh:
+            self.refresh_dashboard()
+        if "history" in result.refresh:
+            self.refresh_history()
 
     def on_reset_payment_clicked(self, period, service):
-        self.services.record_payment(
-            period, service, Decimal("0"), PaymentStatus.UNPAID,
-        )
-        self.refresh_dashboard()
+        try:
+            result = self.workflows.reset_payment(period, service)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        if "dashboard" in result.refresh:
+            self.refresh_dashboard()
+        if "history" in result.refresh:
+            self.refresh_history()
 
     def show_report_modal(self, period):
         details = self.services.period_details(period)

@@ -4,12 +4,17 @@ from application.composition import (
     build_desktop_application,
     build_desktop_workflow,
 )
-from application.desktop_workflow import DesktopWorkflow, DesktopWorkflowError
+from application.desktop_workflow import (
+    DesktopWorkflow,
+    DesktopWorkflowError,
+    ValidationError,
+)
 from application.services import ApplicationServices
 
 __all__ = [
     "ApplicationServices", "DesktopApplication", "DesktopWorkflow",
     "DesktopWorkflowError",
+    "ValidationError",
     "build_application_services", "build_desktop_application",
     "build_desktop_workflow",
 ]

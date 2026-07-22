@@ -24,13 +24,15 @@ class SQLiteAccounts:
                 row["account_key"], row["titles"], row["account_number"]
             ) for row in rows)
 
-    def save(self, updates):
+    def save(self, updates, expected_values=None):
         updates = tuple(updates)
+        expected_values = expected_values or {}
         keys = [update.key for update in updates]
         if len(keys) != len(set(keys)):
             raise ValueError("Account updates must be unique")
         with self.connection_factory() as conn:
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 active_keys = {
                     row[0] for row in conn.execute(
                         "SELECT DISTINCT account_key FROM utility_services WHERE active = 1"
@@ -39,6 +41,17 @@ class SQLiteAccounts:
                 for update in updates:
                     if update.key not in active_keys:
                         raise ValueError(f"Unknown active account: {update.key}")
+                    if update.key in expected_values:
+                        row = conn.execute(
+                            "SELECT account_number FROM accounts "
+                            "WHERE service_name = ?",
+                            (update.key,),
+                        ).fetchone()
+                        current = row["account_number"] if row else ""
+                        if current != expected_values[update.key]:
+                            raise ValueError(
+                                "Account changed since the form was opened"
+                            )
                     conn.execute("""
                         INSERT INTO accounts(service_name, account_number, updated_at)
                         VALUES (?, ?, CURRENT_TIMESTAMP)

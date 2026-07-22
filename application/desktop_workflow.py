@@ -21,6 +21,7 @@ from core.payments import (
     choose_payment_amount,
 )
 from core.defaults import QuantityDefaultUpdate
+from core.accounts import AccountUpdate
 from core.tariff_settings import (
     TariffSettingKind,
     collect_tariff_setting_changes,
@@ -167,6 +168,31 @@ class RecalculationRequest:
 
 
 @dataclass(frozen=True)
+class TextField:
+    key: str
+    label: str
+    initial: str
+    account_key: str
+
+
+@dataclass(frozen=True)
+class SubmitAccounts:
+    values: Mapping[str, str]
+    baseline: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class AccountForm:
+    fields: tuple[TextField, ...]
+
+    def submission(self, values: Mapping[str, str]) -> SubmitAccounts:
+        return SubmitAccounts(
+            MappingProxyType(dict(values)),
+            MappingProxyType({field.key: field.initial for field in self.fields}),
+        )
+
+
+@dataclass(frozen=True)
 class FieldProblem:
     field: str
     message: str
@@ -195,7 +221,7 @@ class DesktopWorkflow:
 
     def __init__(
         self, period_reader, period_editor, period_workflow,
-        tariff_settings, tariff_workflow, quantity_defaults, clock,
+        tariff_settings, tariff_workflow, quantity_defaults, accounts, clock,
     ):
         self._period_reader = period_reader
         self._period_editor = period_editor
@@ -203,6 +229,7 @@ class DesktopWorkflow:
         self._tariff_settings = tariff_settings
         self._tariff_workflow = tariff_workflow
         self._quantity_defaults = quantity_defaults
+        self._accounts = accounts
         self._clock = clock
         self._confirmations = {}
 
@@ -633,6 +660,53 @@ class DesktopWorkflow:
                 )
         except (PeriodCalculationError, ValueError) as error:
             raise ConflictError("Не вдалося зберегти тарифи") from error
+
+    def account_form(self):
+        return AccountForm(tuple(
+            TextField(
+                f"account.{account.key}", account.title,
+                account.account_number, account.key,
+            )
+            for account in self._accounts.list()
+        ))
+
+    def submit_accounts(self, command):
+        current = self._accounts.list()
+        by_field = {f"account.{account.key}": account for account in current}
+        if set(command.baseline) != set(by_field):
+            raise ConflictError("Форма особових рахунків застаріла; оновіть її")
+        unknown = set(command.values) - set(by_field)
+        if unknown:
+            raise ValidationError(
+                f"Невідомі поля рахунків: {', '.join(sorted(unknown))}"
+            )
+        updates = tuple(
+            AccountUpdate(account.key, command.values.get(
+                field_key, command.baseline[field_key],
+            ))
+            for field_key, account in by_field.items()
+            if command.values.get(
+                field_key, command.baseline[field_key],
+            ).strip() != command.baseline[field_key].strip()
+        )
+        if not updates:
+            return MutationResult(
+                "Особові рахунки не змінилися", frozenset({"accounts"})
+            )
+        try:
+            self._accounts.save(
+                updates,
+                expected_values={
+                    update.key: command.baseline[f"account.{update.key}"]
+                    for update in updates
+                },
+            )
+        except ValueError as error:
+            raise ConflictError("Не вдалося зберегти особові рахунки") from error
+        return MutationResult(
+            "Особові рахунки збережено",
+            frozenset({"accounts", "dashboard", "details"}),
+        )
 
 def _previous_period(now):
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")

@@ -1,4 +1,3 @@
-from core.accounts import AccountUpdate
 from adapters.excel_export import build_periods_workbook
 
 
@@ -6,10 +5,9 @@ class ApplicationServices:
     """Framework-neutral use cases consumed by GTK and future UI adapters."""
 
     def __init__(
-        self, period_reader, accounts,
+        self, period_reader,
     ):
         self._period_reader = period_reader
-        self._accounts = accounts
 
     def list_periods(self):
         return self._period_reader.list_periods()
@@ -34,11 +32,3 @@ class ApplicationServices:
 
     def reminders(self):
         return self._period_reader.get_reminders()
-
-    def accounts(self):
-        return self._accounts.list()
-
-    def save_accounts(self, values):
-        self._accounts.save(tuple(
-            AccountUpdate(key, value) for key, value in values.items()
-        ))

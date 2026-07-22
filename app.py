@@ -1345,7 +1345,7 @@ class UtilityTrackerApp(Gtk.Application):
         title.set_halign(Gtk.Align.START)
         self.accounts_box.append(title)
         
-        accounts = self.services.accounts()
+        self.account_form = self.workflows.account_form()
         
         grid = Gtk.Grid()
         grid.set_row_spacing(10)
@@ -1354,17 +1354,17 @@ class UtilityTrackerApp(Gtk.Application):
         
         self.account_entries = {}
         
-        for idx, account in enumerate(accounts):
-            lbl = Gtk.Label(label=f"{account.title} (Особовий рахунок):")
+        for idx, field in enumerate(self.account_form.fields):
+            lbl = Gtk.Label(label=f"{field.label} (Особовий рахунок):")
             lbl.set_halign(Gtk.Align.START)
             grid.attach(lbl, 0, idx, 1, 1)
             
             entry = Gtk.Entry()
-            entry.set_text(account.account_number)
+            entry.set_text(field.initial)
             entry.set_hexpand(True) # Automatically expand to the full width
             grid.attach(entry, 1, idx, 1, 1)
             
-            self.account_entries[account.key] = entry
+            self.account_entries[field.key] = entry
             
         btn_save = Gtk.Button(label="Зберегти рахунки")
         btn_save.add_css_class("btn-primary")
@@ -1372,13 +1372,28 @@ class UtilityTrackerApp(Gtk.Application):
         self.accounts_box.append(btn_save)
 
     def on_save_accounts_clicked(self, btn):
-        self.services.save_accounts({
-            key: entry.get_text() for key, entry in self.account_entries.items()
-        })
-            
-        self.show_info_dialog("Успішно", "Особові рахунки збережено!")
-        self.refresh_accounts()
-        self.refresh_dashboard()
+        try:
+            result = self.workflows.submit_accounts(
+                self.account_form.submission({
+                    key: entry.get_text()
+                    for key, entry in self.account_entries.items()
+                })
+            )
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                for problem in error.fields:
+                    if problem.field in self.account_entries:
+                        self.account_entries[problem.field].grab_focus()
+                        break
+            self.show_error_dialog("Помилка", str(error))
+            return
+        self.show_info_dialog("Успішно", result.notice)
+        if "accounts" in result.refresh:
+            self.refresh_accounts()
+        if "dashboard" in result.refresh:
+            self.refresh_dashboard()
+        if "details" in result.refresh and self.active_tab == "details":
+            self.show_details_view(self.details_period, self.details_origin)
 
     def build_details_view(self):
         scroll = Gtk.ScrolledWindow()

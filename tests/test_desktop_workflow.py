@@ -16,7 +16,11 @@ from application.desktop_workflow import (
 )
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
-from core.services import PaymentStatus
+from adapters.sqlite_accounts import SQLiteAccounts
+from adapters.sqlite_catalog import SQLiteUtilityCatalog
+from core.accounts import AccountUpdate
+from core.catalog import UtilityDefinition
+from core.services import BillingMode, PaymentStatus
 from core.payments import PaymentAmountChoice
 from core.tariff_workflow import RateUpdate
 
@@ -421,6 +425,52 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         )
         self.assertEqual(rate.initial, current_rate.initial)
         self.assertEqual(quantity.initial, current_quantity.initial)
+
+    def test_account_form_includes_custom_service_and_trims_values(self):
+        SQLiteUtilityCatalog(self.connections).save(UtilityDefinition(
+            key="heating", title="Опалення",
+            billing_mode=BillingMode.BILLED_ONLY,
+            account_key="heating_account", sort_order=20,
+        ))
+        SQLiteUtilityCatalog(self.connections).save(UtilityDefinition(
+            key="heating_delivery", title="Доставка тепла",
+            billing_mode=BillingMode.BILLED_ONLY,
+            account_key="heating_account", sort_order=21,
+        ))
+        form = self.workflow.account_form()
+        shared = tuple(
+            item for item in form.fields
+            if item.key == "account.heating_account"
+        )
+        self.assertEqual(1, len(shared))
+        field = shared[0]
+        self.assertIn("Опалення", field.label)
+        self.assertIn("Доставка тепла", field.label)
+
+        result = self.workflow.submit_accounts(
+            form.submission({field.key: " H-42 "})
+        )
+
+        self.assertEqual("Особові рахунки збережено", result.notice)
+        refreshed = self.workflow.account_form()
+        current = next(item for item in refreshed.fields if item.key == field.key)
+        self.assertEqual("H-42", current.initial)
+
+    def test_account_form_rejects_stale_concurrent_update(self):
+        form = self.workflow.account_form()
+        field = form.fields[0]
+        SQLiteAccounts(self.connections).save((
+            AccountUpdate(field.account_key, "NEWER"),
+        ))
+
+        with self.assertRaisesRegex(ConflictError, "Не вдалося зберегти"):
+            self.workflow.submit_accounts(
+                form.submission({field.key: "OLDER"})
+            )
+
+        refreshed = self.workflow.account_form()
+        current = next(item for item in refreshed.fields if item.key == field.key)
+        self.assertEqual("NEWER", current.initial)
 
     def _save_complete_period(self):
         form = self.workflow.period_form()

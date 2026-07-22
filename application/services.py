@@ -19,6 +19,3 @@ class ApplicationServices:
         if not periods:
             return None
         return build_periods_workbook(periods, start_period, end_period)
-
-    def period_details(self, period):
-        return self._period_reader.get_period_details(period)

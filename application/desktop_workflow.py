@@ -30,6 +30,7 @@ from core.tariff_settings import (
 from core.tariff_workflow import RateUpdate
 from core.reminders import ReminderKind
 from constants import UKR_MONTHS
+from presentation.quick_report import QuickReportCard, build_quick_report
 
 
 class PeriodFormMode(Enum):
@@ -309,6 +310,16 @@ class DetailsScreen:
     summary: DataTable
     utilities: tuple[UtilityDetailsTab, ...]
     back_label: str
+
+
+@dataclass(frozen=True)
+class QuickReportScreen:
+    period: str
+    window_title: str
+    title: str
+    cards: tuple[QuickReportCard, ...]
+    copy_label: str
+    copied_label: str
 
 
 @dataclass(frozen=True)
@@ -904,6 +915,19 @@ class DesktopWorkflow:
             ),
             utilities=utilities,
             back_label="← Назад",
+        )
+
+    def quick_report(self, period):
+        details = self._period_reader.get_period_details(period)
+        if details is None:
+            raise NotFoundError(f"Період {period} не знайдено")
+        return QuickReportScreen(
+            period=period,
+            window_title="Звіт для месенджерів",
+            title="Передача показників в один клік",
+            cards=build_quick_report(details),
+            copy_label="Копіювати",
+            copied_label="Скопійовано! ✓",
         )
 
 def _previous_period(now):

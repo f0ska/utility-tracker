@@ -21,12 +21,10 @@ from application import (
     ValidationError,
     build_desktop_application,
 )
-from core.period_workflow import validate_complete_meter_readings
 from core.payments import PaymentAmountChoice
 from ui.dialogs import ModalWindow
 from ui.styles import CSS_STYLE
 from ui.widgets import create_string_dropdown
-from presentation.quick_report import build_quick_report
 
 
 class UtilityTrackerApp(Gtk.Application):
@@ -1133,11 +1131,15 @@ class UtilityTrackerApp(Gtk.Application):
             self.refresh_history()
 
     def show_report_modal(self, period):
-        details = self.services.period_details(period)
-        if not details:
+        try:
+            screen = self.workflows.quick_report(period)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
             return
         
-        dialog = ModalWindow(title="Звіт для месенджерів", transient_for=self.win, modal=True)
+        dialog = ModalWindow(
+            title=screen.window_title, transient_for=self.win, modal=True,
+        )
         dialog.set_default_size(550, 690)
         
         content = dialog.get_content_area()
@@ -1148,7 +1150,7 @@ class UtilityTrackerApp(Gtk.Application):
         box.set_margin_bottom(20)
         content.append(box)
         
-        title = Gtk.Label(label="Передача показників в один клік")
+        title = Gtk.Label(label=screen.title)
         title.add_css_class("dashboard-section-title")
         title.set_halign(Gtk.Align.START)
         box.append(title)
@@ -1196,7 +1198,7 @@ class UtilityTrackerApp(Gtk.Application):
             lbl_text.set_selectable(True)
             h_box.append(lbl_text)
             
-            btn_copy = Gtk.Button(label="Копіювати")
+            btn_copy = Gtk.Button(label=screen.copy_label)
             btn_copy.add_css_class("btn-secondary")
             btn_copy.set_valign(Gtk.Align.CENTER)
             
@@ -1204,15 +1206,18 @@ class UtilityTrackerApp(Gtk.Application):
                 clipboard = self.win.get_clipboard()
                 clipboard.set(str(copy_data))
                 # Micro-animation
-                btn.set_label("Скопіювано! ✓")
-                GLib.timeout_add(1500, lambda: btn.set_label("Копіювати") or False)
+                btn.set_label(screen.copied_label)
+                GLib.timeout_add(
+                    1500,
+                    lambda: btn.set_label(screen.copy_label) or False,
+                )
                 
             btn_copy.connect("clicked", do_copy)
             h_box.append(btn_copy)
             
             card_box.append(item_box)
 
-        for report_card in build_quick_report(details):
+        for report_card in screen.cards:
             card = create_service_card(report_card.title)
             for item in report_card.items:
                 add_copy_item(card, item.label, item.text, item.text)

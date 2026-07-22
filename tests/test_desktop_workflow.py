@@ -559,6 +559,23 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
             self.workflow.details("2024-01")
 
+    def test_quick_report_projects_copy_actions(self):
+        period = self._save_complete_period()
+
+        screen = self.workflow.quick_report(period)
+
+        self.assertEqual("Звіт для месенджерів", screen.window_title)
+        self.assertEqual("Передача показників в один клік", screen.title)
+        electricity = next(
+            card for card in screen.cards if card.title == "Електрика"
+        )
+        self.assertEqual("10 10", electricity.items[0].text)
+        self.assertEqual("Копіювати", screen.copy_label)
+
+    def test_quick_report_rejects_unknown_period(self):
+        with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
+            self.workflow.quick_report("2024-01")
+
     def _save_complete_period(self):
         form = self.workflow.period_form()
         values = {

@@ -188,9 +188,6 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         details = self.periods.get_utility_details("2026-06", "electricity")
         self.assertEqual(Decimal("10"), details.readings[0].value)
         self.assertEqual(Decimal("321.45"), details.billed)
-        self.assertEqual(Decimal("0"), details.paid)
-        self.assertEqual(PaymentStatus.PREPAID, details.payment_status)
-        self.assertIsNone(details.paid_date)
 
     def test_paid_utility_fields_are_readonly_and_backend_locked(self):
         period = self._save_complete_period()
@@ -346,10 +343,6 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         )
 
         self.assertEqual("Оплату збережено", result.notice)
-        details = self.periods.get_utility_details(period, "electricity")
-        self.assertEqual(Decimal("321.45"), details.paid)
-        self.assertEqual(PaymentStatus.PAID, details.payment_status)
-        self.assertEqual("2026-07-22", details.paid_date)
         with self.connections() as conn:
             payment = conn.execute("""
                 SELECT account_key, period, amount, paid_date
@@ -422,16 +415,15 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 PaymentAmountChoice.BILLED,
             ))
 
-        details = self.periods.get_utility_details(period, "electricity")
-        self.assertEqual(PaymentStatus.UNPAID, details.payment_status)
-        self.assertEqual(Decimal("0"), details.paid)
+        with self.connections() as conn:
+            self.assertEqual(
+                0, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
+            )
 
     def test_skip_is_immutable_and_reset_returns_conflict(self):
         period = self._save_complete_period()
 
         skipped = self.workflow.skip_payment(period, "electricity")
-        details = self.periods.get_utility_details(period, "electricity")
-        self.assertEqual(PaymentStatus.PREPAID, details.payment_status)
         self.assertIn("dashboard", skipped.refresh)
         with self.connections() as conn:
             self.assertEqual(
@@ -443,10 +435,6 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ConflictError, "оновити оплату"):
             self.workflow.reset_payment(period, "electricity")
-        details = self.periods.get_utility_details(period, "electricity")
-        self.assertEqual(PaymentStatus.PREPAID, details.payment_status)
-        self.assertEqual(Decimal("0"), details.paid)
-        self.assertIsNone(details.paid_date)
         with self.connections() as conn:
             self.assertEqual(
                 1, conn.execute("SELECT COUNT(*) FROM charge_skips").fetchone()[0]

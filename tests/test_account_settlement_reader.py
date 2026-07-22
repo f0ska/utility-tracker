@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
@@ -108,6 +109,19 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
 
         self.assertTrue(self.reader.has_outstanding_before("2026-07"))
         self.assertFalse(self.reader.has_outstanding_before("2026-06"))
+
+    def test_reads_charges_and_payments_in_one_snapshot(self):
+        statements = []
+
+        def connections():
+            connection = sqlite3.connect(db.DB_PATH)
+            connection.row_factory = sqlite3.Row
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        SQLiteAccountSettlementReader(connections).get("electricity")
+
+        self.assertIn("BEGIN", statements)
 
 
 if __name__ == "__main__":

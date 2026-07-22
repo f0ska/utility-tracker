@@ -17,10 +17,12 @@ class SQLiteAccountSettlementReader:
 
     def get(self, account_key):
         with self.connection_factory() as conn:
+            conn.execute("BEGIN")
             return self._read(conn, account_key)
 
     def has_outstanding_before(self, period):
         with self.connection_factory() as conn:
+            conn.execute("BEGIN")
             account_keys = tuple(row["account_key"] for row in conn.execute("""
                 SELECT DISTINCT us.account_key
                 FROM charges c

@@ -101,6 +101,7 @@ class SQLiteNormalizedPeriodWorkflow:
         _validate_unique_services(payments, "Payment utilities")
         with self.connection_factory() as conn:
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 for update in billed_updates:
                     update.validate()
                     self._update_existing_charge(
@@ -109,13 +110,7 @@ class SQLiteNormalizedPeriodWorkflow:
                     )
                 for payment in payments:
                     payment.validate()
-                    projected_paid = self._sync_ledger_fact(conn, period, payment)
-                    self._update_existing_charge(
-                        conn, period, payment.service_key,
-                        "paid = ?, status = ?, paid_date = ?", (
-                        decimal_text(projected_paid), int(payment.status),
-                        payment.paid_date,
-                    ))
+                    self._sync_ledger_fact(conn, period, payment)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -159,19 +154,11 @@ class SQLiteNormalizedPeriodWorkflow:
                 service["account_key"], period, decimal_text(payment.amount),
                 payment.paid_date, None, payment.service_key,
             ))
-            amounts = conn.execute("""
-                SELECT amount FROM account_payments
-                WHERE period = ? AND source_service_key = ?
-            """, identity).fetchall()
-            return sum(
-                (Decimal(row["amount"]) for row in amounts), Decimal("0")
-            )
         elif payment.status is PaymentStatus.PREPAID:
             conn.execute(
                 "INSERT INTO charge_skips(period, service_key) VALUES (?, ?)",
                 identity,
             )
-        return payment.amount
 
     @staticmethod
     def _update_existing_charge(conn, period, service_key, assignments, values):
@@ -186,19 +173,6 @@ class SQLiteNormalizedPeriodWorkflow:
 
     def _persist_utility(self, conn, period, period_input):
         _validate_update_values(period_input)
-        existing_charge = conn.execute(
-            "SELECT status FROM charges WHERE period = ? AND service_key = ?",
-            (period, period_input.service_key),
-        ).fetchone()
-        if (
-            existing_charge
-            and PaymentStatus(existing_charge["status"]) is PaymentStatus.PAID
-            and (period_input.readings or period_input.quantities)
-        ):
-            raise PeriodCalculationError(
-                f"Paid utility inputs are locked: "
-                f"{period}/{period_input.service_key}"
-            )
         definition = load_utility_definition(conn, period_input.service_key)
         if not definition or not definition.active:
             raise PeriodCalculationError(
@@ -243,6 +217,8 @@ class SQLiteNormalizedPeriodWorkflow:
             effective_input.quantities,
         )
         billed = period_input.billed.value if period_input.billed else None
+        # paid/status are inert compatibility values required by the pre-ledger
+        # physical schema; runtime financial authority lives in ledger tables.
         conn.execute("""
             INSERT INTO charges(period, service_key, calculated, billed, paid, status)
             VALUES (?, ?, ?, ?, '0', 0)

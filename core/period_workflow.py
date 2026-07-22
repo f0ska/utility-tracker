@@ -79,9 +79,6 @@ class UtilityBillDetails:
     calculation_details: CalculationDetailsStatus
     calculated: Decimal | None
     billed: Decimal | None
-    paid: Decimal
-    payment_status: PaymentStatus
-    paid_date: str | None
     active_channel_keys: tuple[str, ...] = ()
     account_key: str = ""
 
@@ -92,7 +89,6 @@ class PeriodBillDetails:
     utilities: tuple[UtilityBillDetails, ...]
     calculated_total: Decimal
     billed_total: Decimal | None
-    paid_total: Decimal
 
 
 @dataclass(frozen=True)

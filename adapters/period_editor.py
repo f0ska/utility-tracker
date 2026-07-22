@@ -46,7 +46,7 @@ class SQLitePeriodEditor:
             ORDER BY tc.sort_order, tc.key
         """, (period, service["key"])).fetchall()
         charge = conn.execute(
-            "SELECT billed, status FROM charges "
+            "SELECT billed FROM charges "
             "WHERE period = ? AND service_key = ?",
             (period, service["key"]),
         ).fetchone()

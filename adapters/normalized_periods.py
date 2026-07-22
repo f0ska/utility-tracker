@@ -11,7 +11,7 @@ from core.period_workflow import (
     UtilityBillDetails,
     validate_period,
 )
-from core.services import BillingMode, PaymentStatus, PeriodUtility
+from core.services import BillingMode, PeriodUtility
 from core.reminders import Reminder, ReminderKind
 
 
@@ -25,7 +25,7 @@ class NormalizedPeriodReader:
         with self.connection_factory() as conn:
             conn.execute("BEGIN")
             services = conn.execute("""
-                SELECT s.*, c.calculated, c.billed, c.paid, c.status
+                SELECT s.*, c.calculated, c.billed
                 FROM utility_services s
                 JOIN charges c ON c.service_key = s.key AND c.period = ?
                 ORDER BY s.sort_order
@@ -38,7 +38,7 @@ class NormalizedPeriodReader:
         with self.connection_factory() as conn:
             conn.execute("BEGIN")
             service = conn.execute("""
-                SELECT s.*, c.calculated, c.billed, c.paid, c.status, c.paid_date
+                SELECT s.*, c.calculated, c.billed
                 FROM utility_services s
                 JOIN charges c ON c.service_key = s.key AND c.period = ?
                 WHERE s.key = ?
@@ -129,7 +129,7 @@ class NormalizedPeriodReader:
 
     def _period_details(self, conn, period, accounts):
         services = conn.execute("""
-            SELECT s.*, c.calculated, c.billed, c.paid, c.status, c.paid_date
+            SELECT s.*, c.calculated, c.billed
             FROM utility_services s
             JOIN charges c ON c.service_key = s.key AND c.period = ?
             ORDER BY s.sort_order
@@ -150,7 +150,6 @@ class NormalizedPeriodReader:
                 Decimal("0"),
             ),
             billed_total=sum(billed_values, Decimal("0")) if billed_values else None,
-            paid_total=sum((utility.paid for utility in utilities), Decimal("0")),
         )
 
     def _details(self, conn, period, service, accounts):
@@ -206,9 +205,6 @@ class NormalizedPeriodReader:
             calculation_details=details_status,
             calculated=_money(service["calculated"]),
             billed=_money(service["billed"]),
-            paid=_money(service["paid"]) or Decimal("0"),
-            payment_status=PaymentStatus(service["status"]),
-            paid_date=service["paid_date"],
             active_channel_keys=active_channel_keys,
             account_key=service["account_key"],
         )
@@ -253,8 +249,6 @@ class NormalizedPeriodReader:
             account_key=service["account_key"],
             calculated=_money(service["calculated"]),
             billed=_money(service["billed"]),
-            paid=_money(service["paid"]) or Decimal("0"),
-            payment_status=PaymentStatus(service["status"]),
             billing_mode=mode,
         )
 

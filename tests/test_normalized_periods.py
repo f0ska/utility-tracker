@@ -105,7 +105,6 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         )
         self.assertEqual("259.2", str(details.calculated))
         self.assertEqual("260.1", str(details.billed))
-        self.assertEqual("259.2", str(details.paid))
 
     def test_period_details_collect_utilities_and_totals(self):
         details = NormalizedPeriodReader().get_period_details("2026-06")
@@ -117,7 +116,6 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         )
         self.assertEqual("730.36", str(details.calculated_total))
         self.assertEqual("691.1", str(details.billed_total))
-        self.assertEqual("379.2", str(details.paid_total))
         self.assertEqual((), details.utilities[0].lines)
         self.assertEqual(
             CalculationDetailsStatus.UNAVAILABLE_LEGACY,
@@ -149,7 +147,6 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         self.assertEqual(["heating"], [
             utility.service_key for utility in history[0].utilities
         ])
-        self.assertEqual("945.30", str(history[0].paid_total))
 
     def test_period_list_ignores_empty_period_rows(self):
         with db.get_connection() as conn:

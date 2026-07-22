@@ -22,3 +22,8 @@ value and may therefore predate a later payment that eventually settled it.
 Existing legacy `PREPAID` rows migrate as skips because their historical credit
 amount is unknowable. A company-billed amount is the obligation when present;
 otherwise the calculated amount is used.
+
+The normalized read projections intentionally no longer expose legacy
+`paid/status/paid_date` fields. Those physical columns remain temporarily as
+inert migration compatibility storage and are not runtime financial authority;
+dropping them requires a later SQLite table rebuild.

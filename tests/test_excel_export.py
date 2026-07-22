@@ -13,7 +13,7 @@ from core.period_workflow import (
     PeriodBillDetails,
     UtilityBillDetails,
 )
-from core.services import BillingMode, PaymentStatus
+from core.services import BillingMode
 from core.settlement import AccountPeriodSettlementView, SettlementStatus
 
 
@@ -33,13 +33,10 @@ class ExcelExportTests(unittest.TestCase):
             ),),
             calculation_details=CalculationDetailsStatus.SNAPSHOT,
             calculated=Decimal("221.15"), billed=Decimal("220"),
-            paid=Decimal("220"), payment_status=PaymentStatus.PAID,
-            paid_date="2026-07-15",
         )
         period = PeriodBillDetails(
             period="2026-06", utilities=(utility,),
             calculated_total=Decimal("221.15"), billed_total=Decimal("220"),
-            paid_total=Decimal("220"),
         )
 
         settlements = (AccountPeriodSettlementView(
@@ -77,11 +74,10 @@ class ExcelExportTests(unittest.TestCase):
             billing_mode=BillingMode.BILLED_ONLY,
             readings=(), lines=(),
             calculation_details=CalculationDetailsStatus.NOT_APPLICABLE,
-            calculated=None, billed=Decimal("10"), paid=Decimal("0"),
-            payment_status=PaymentStatus.UNPAID, paid_date=None,
+            calculated=None, billed=Decimal("10"),
         )
         period = PeriodBillDetails(
-            "2026-06", (utility,), Decimal("0"), Decimal("10"), Decimal("0")
+            "2026-06", (utility,), Decimal("0"), Decimal("10")
         )
 
         workbook = build_periods_workbook((period,), (), "2026-06", "2026-06")
@@ -102,11 +98,10 @@ class ExcelExportTests(unittest.TestCase):
                 value=Decimal("123456789012345.678900"), previous=None,
             ),), lines=(),
             calculation_details=CalculationDetailsStatus.UNAVAILABLE_LEGACY,
-            calculated=None, billed=None, paid=Decimal("0"),
-            payment_status=PaymentStatus.UNPAID, paid_date=None,
+            calculated=None, billed=None,
         )
         period = PeriodBillDetails(
-            "2026-06", (utility,), Decimal("0"), None, Decimal("0")
+            "2026-06", (utility,), Decimal("0"), None
         )
 
         workbook = build_periods_workbook((period,), (), "2026-06", "2026-06")

@@ -26,6 +26,4 @@ class PeriodUtility:
     account_key: str
     calculated: Decimal | None
     billed: Decimal | None
-    paid: Decimal
-    payment_status: PaymentStatus
     billing_mode: BillingMode

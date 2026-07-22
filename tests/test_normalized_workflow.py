@@ -80,13 +80,6 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         self.assertIsNone(lines[1].quantity)
         self.assertEqual(Decimal("30"), lines[1].rate)
         self.assertEqual(Decimal("30.00"), lines[1].amount)
-        with db.get_connection() as conn:
-            conn.execute("""
-                UPDATE charges SET paid = '0', status = 2, paid_date = NULL
-                WHERE period = '2026-07' AND service_key = 'hot_water'
-            """)
-            conn.commit()
-
         with self.assertRaisesRegex(PeriodCalculationError, "already exists"):
             self.workflow.save("2026-07", (
                 UtilityPeriodInput(
@@ -96,8 +89,6 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
 
         projected = NormalizedPeriodReader().get_utilities("2026-07")[-1]
         self.assertEqual(Decimal("131.50"), projected.billed)
-        self.assertEqual(Decimal("0"), projected.paid)
-        self.assertEqual(PaymentStatus.PREPAID, projected.payment_status)
         edited_lines = NormalizedPeriodReader().get_utility_details(
             "2026-07", "hot_water"
         ).lines
@@ -219,7 +210,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM charges WHERE period = ?", (period,)
             ).fetchone()[0])
 
-    def test_input_transaction_acquires_writer_lock_up_front(self):
+    def test_write_transactions_acquire_writer_lock_up_front(self):
         statements = []
 
         @contextmanager
@@ -236,6 +227,13 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
                 NamedValue("day", Decimal("20")),
             ),
         ),))
+        self.assertIn("BEGIN IMMEDIATE", statements)
+
+        statements.clear()
+        workflow.update_charges(
+            period,
+            billed_updates=(BilledUpdate("electricity", Decimal("100")),),
+        )
         self.assertIn("BEGIN IMMEDIATE", statements)
 
     def test_delete_rejects_period_with_later_meter_history(self):
@@ -396,12 +394,14 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             PaymentUpdate("garbage_extra", Decimal("120.10"), PaymentStatus.PAID, "2026-07-10"),
         ))
 
-        projected = {
-            item.key: item for item in NormalizedPeriodReader().get_utilities("2026-07")
-        }
-        self.assertEqual(Decimal("900.55"), projected["heating"].paid)
-        self.assertEqual(Decimal("120.10"), projected["garbage_extra"].paid)
-        self.assertEqual(PaymentStatus.PAID, projected["heating"].payment_status)
+        with db.get_connection() as conn:
+            amounts = conn.execute(
+                "SELECT amount FROM account_payments ORDER BY account_key"
+            ).fetchall()
+        self.assertEqual(
+            [Decimal("120.10"), Decimal("900.55")],
+            [Decimal(row["amount"]) for row in amounts],
+        )
 
     def test_payment_batch_rolls_back_if_any_charge_is_unknown(self):
         self.catalog.save(UtilityDefinition(
@@ -417,8 +417,10 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
                 PaymentUpdate("missing", Decimal("1"), PaymentStatus.PAID, "2026-07-10"),
             ))
 
-        heating = NormalizedPeriodReader().get_utilities("2026-07")[-1]
-        self.assertEqual(Decimal("0"), heating.paid)
+        with db.get_connection() as conn:
+            self.assertEqual(
+                0, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
+            )
 
     def test_billed_and_payment_updates_are_atomic(self):
         self.catalog.save(UtilityDefinition(
@@ -439,8 +441,13 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
 
         heating = NormalizedPeriodReader().get_utility_details("2026-06", "heating")
         self.assertEqual(Decimal("910.25"), heating.billed)
-        self.assertEqual(Decimal("910.25"), heating.paid)
-        self.assertEqual(PaymentStatus.PAID, heating.payment_status)
+        with db.get_connection() as conn:
+            self.assertEqual(
+                Decimal("910.25"),
+                Decimal(conn.execute(
+                    "SELECT amount FROM account_payments"
+                ).fetchone()[0]),
+            )
 
     def test_charge_update_batch_rolls_back_on_unknown_utility(self):
         self.catalog.save(UtilityDefinition(
@@ -462,8 +469,10 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
 
         heating = NormalizedPeriodReader().get_utility_details("2026-06", "heating")
         self.assertEqual(Decimal("900"), heating.billed)
-        self.assertEqual(Decimal("0"), heating.paid)
-        self.assertEqual(PaymentStatus.UNPAID, heating.payment_status)
+        with db.get_connection() as conn:
+            self.assertEqual(
+                0, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
+            )
 
     def test_rejects_historical_reading_edit_and_rolls_back_batch(self):
         self.catalog.save(self._zoned_definition())
@@ -507,11 +516,15 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             PaymentUpdate("heating", Decimal("0"), PaymentStatus.PREPAID),
         ))
 
-        heating = NormalizedPeriodReader().get_utilities("2026-07")[-1]
-        self.assertEqual(PaymentStatus.PREPAID, heating.payment_status)
-        self.assertEqual(Decimal("0"), heating.paid)
+        with db.get_connection() as conn:
+            self.assertEqual(
+                1, conn.execute("SELECT COUNT(*) FROM charge_skips").fetchone()[0]
+            )
+            self.assertEqual(
+                0, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
+            )
 
-    def test_retired_utility_remains_in_history_but_rejects_new_periods(self):
+    def test_utility_with_history_cannot_be_retired_even_when_skipped(self):
         heating = UtilityDefinition(
             key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
         )
@@ -519,7 +532,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         self.workflow.save("2026-07", (
             UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("900"))),
         ))
-        with self.assertRaisesRegex(ValueError, "unpaid charges"):
+        with self.assertRaisesRegex(ValueError, "historical charges"):
             self.catalog.save(UtilityDefinition(
                 key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
                 active=False,
@@ -527,17 +540,14 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         self.workflow.record_payments("2026-07", (PaymentUpdate(
             "heating", Decimal("0"), PaymentStatus.PREPAID,
         ),))
-        self.catalog.save(UtilityDefinition(
-            key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
-            active=False,
-        ))
+        with self.assertRaisesRegex(ValueError, "historical charges"):
+            self.catalog.save(UtilityDefinition(
+                key="heating", title="Тепло", billing_mode=BillingMode.BILLED_ONLY,
+                active=False,
+            ))
 
         historical = NormalizedPeriodReader().get_utilities("2026-07")
         self.assertEqual(["heating"], [item.key for item in historical])
-        with self.assertRaisesRegex(PeriodCalculationError, "Unknown active utility"):
-            self.workflow.save("2026-08", (
-                UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("950"))),
-            ))
 
     @staticmethod
     def _zoned_definition():

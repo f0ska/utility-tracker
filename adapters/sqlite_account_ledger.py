@@ -1,5 +1,5 @@
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import db
 from core.account_ledger import BalanceAdjustmentFact, PaymentFact
@@ -20,7 +20,12 @@ class SQLiteAccountLedger:
         self.connection_factory = connection_factory
 
     def append_payment(self, period, service_key, amount, paid_date):
-        amount = Decimal(amount)
+        try:
+            amount = Decimal(amount)
+        except (InvalidOperation, TypeError, ValueError) as error:
+            raise ValueError(
+                "Payment amount must be finite and non-negative"
+            ) from error
         if not amount.is_finite() or amount < 0:
             raise ValueError("Payment amount must be finite and non-negative")
         try:
@@ -45,10 +50,9 @@ class SQLiteAccountLedger:
                     SELECT 1
                     FROM charge_skips skip
                     LEFT JOIN charge_skip_reversals reversal
-                      ON reversal.period = skip.period
-                     AND reversal.service_key = skip.service_key
+                      ON reversal.skip_id = skip.id
                     WHERE skip.period = ? AND skip.service_key = ?
-                      AND reversal.period IS NULL
+                      AND reversal.skip_id IS NULL
                 """, (period, service_key)).fetchone():
                     raise ValueError(
                         f"Skipped utility charge: {period}/{service_key}"
@@ -127,17 +131,18 @@ class SQLiteAccountLedger:
                        WHERE channel.service_key = charge.service_key
                          AND previous.period < charge.period
                    ) AS has_previous_reading,
-                   CASE WHEN skip.period IS NULL OR skip_reversal.period IS NOT NULL
-                        THEN 0 ELSE 1 END AS skipped
+                   EXISTS(
+                       SELECT 1
+                       FROM charge_skips skip
+                       LEFT JOIN charge_skip_reversals skip_reversal
+                         ON skip_reversal.skip_id = skip.id
+                       WHERE skip.period = charge.period
+                         AND skip.service_key = charge.service_key
+                         AND skip_reversal.skip_id IS NULL
+                   ) AS skipped
             FROM charges charge
             JOIN utility_services utility
               ON utility.key = charge.service_key
-            LEFT JOIN charge_skips skip
-              ON skip.period = charge.period
-             AND skip.service_key = charge.service_key
-            LEFT JOIN charge_skip_reversals skip_reversal
-              ON skip_reversal.period = skip.period
-             AND skip_reversal.service_key = skip.service_key
             WHERE utility.account_key = ?
             {charge_period_filter}
             ORDER BY charge.period, charge.service_key
@@ -226,6 +231,17 @@ class SQLiteAccountLedger:
                     raise ValueError(
                         f"Paid utility charge: {period}/{service_key}"
                     )
+                if conn.execute("""
+                    SELECT 1
+                    FROM charge_skips skip
+                    LEFT JOIN charge_skip_reversals reversal
+                      ON reversal.skip_id = skip.id
+                    WHERE skip.period = ? AND skip.service_key = ?
+                      AND reversal.skip_id IS NULL
+                """, (period, service_key)).fetchone():
+                    raise ValueError(
+                        f"Already skipped: {period}/{service_key}"
+                    )
                 conn.execute("""
                     INSERT INTO charge_skips(period, service_key)
                     VALUES (?, ?)
@@ -236,23 +252,22 @@ class SQLiteAccountLedger:
                 raise
 
     def reverse_skip(self, period, service_key, reason):
-        reason = reason.strip()
-        if not reason:
-            raise ValueError("Skip reversal requires a reason")
+        reason = _required_reason(reason, "Skip reversal requires a reason")
         with self.connection_factory() as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 cursor = conn.execute("""
                     INSERT INTO charge_skip_reversals(
-                        period, service_key, reason
+                        skip_id, reason
                     )
-                    SELECT skip.period, skip.service_key, ?
+                    SELECT skip.id, ?
                     FROM charge_skips skip
                     LEFT JOIN charge_skip_reversals reversal
-                      ON reversal.period = skip.period
-                     AND reversal.service_key = skip.service_key
+                      ON reversal.skip_id = skip.id
                     WHERE skip.period = ? AND skip.service_key = ?
-                      AND reversal.period IS NULL
+                      AND reversal.skip_id IS NULL
+                    ORDER BY skip.id DESC
+                    LIMIT 1
                 """, (reason, period, service_key))
                 if cursor.rowcount != 1:
                     raise ValueError(
@@ -279,9 +294,9 @@ class SQLiteAccountLedger:
             """, (period, service_key)))
 
     def reverse_payment(self, period, service_key, payment_id, reason):
-        reason = reason.strip()
-        if not reason:
-            raise ValueError("Payment reversal requires a reason")
+        reason = _required_reason(
+            reason, "Payment reversal requires a reason"
+        )
         with self.connection_factory() as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -304,12 +319,17 @@ class SQLiteAccountLedger:
                 raise
 
     def append_adjustment(self, account_key, period, amount, reason):
-        amount = Decimal(amount)
+        try:
+            amount = Decimal(amount)
+        except (InvalidOperation, TypeError, ValueError) as error:
+            raise ValueError(
+                "Balance adjustment must be finite and non-zero"
+            ) from error
         if not amount.is_finite() or amount == 0:
             raise ValueError("Balance adjustment must be finite and non-zero")
-        reason = reason.strip()
-        if not reason:
-            raise ValueError("Balance adjustment requires a reason")
+        reason = _required_reason(
+            reason, "Balance adjustment requires a reason"
+        )
         with self.connection_factory() as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -347,9 +367,9 @@ class SQLiteAccountLedger:
             """, (account_key,)))
 
     def reverse_adjustment(self, account_key, adjustment_id, reason):
-        reason = reason.strip()
-        if not reason:
-            raise ValueError("Balance adjustment reversal requires a reason")
+        reason = _required_reason(
+            reason, "Balance adjustment reversal requires a reason"
+        )
         with self.connection_factory() as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -373,3 +393,9 @@ class SQLiteAccountLedger:
             except Exception:
                 conn.rollback()
                 raise
+
+
+def _required_reason(value, message):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(message)
+    return value.strip()

@@ -71,6 +71,25 @@ class SQLiteAccountLedgerContractTests(unittest.TestCase):
             Decimal("-100"), self.ledger.get("electricity").balance,
         )
 
+    def test_invalid_payment_amount_uses_stable_contract_error(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
+            conn.execute("""
+                INSERT INTO charges(
+                    period, service_key, calculated, billed, paid, status
+                ) VALUES ('2026-06', 'electricity', '100', NULL, '0', 0)
+            """)
+            conn.commit()
+
+        with self.assertRaisesRegex(ValueError, "finite and non-negative"):
+            self.ledger.append_payment(
+                "2026-06", "electricity", "not-a-number", "2026-07-10",
+            )
+
+        self.assertEqual(
+            Decimal("-100"), self.ledger.get("electricity").balance,
+        )
+
     def test_skip_can_be_reversed_and_credit_is_derived(self):
         with db.get_connection() as conn:
             conn.executemany(
@@ -103,6 +122,56 @@ class SQLiteAccountLedgerContractTests(unittest.TestCase):
             settlement.periods[-1].status,
         )
         self.assertEqual(Decimal("60"), settlement.balance)
+
+    def test_repeated_skip_is_rejected_without_changing_active_skip(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
+            conn.execute("""
+                INSERT INTO charges(
+                    period, service_key, calculated, billed, paid, status
+                ) VALUES ('2026-06', 'garbage', NULL, '40', '0', 0)
+            """)
+            conn.commit()
+        self.ledger.append_skip("2026-06", "garbage")
+
+        with self.assertRaisesRegex(ValueError, "Already skipped"):
+            self.ledger.append_skip("2026-06", "garbage")
+
+        settlement = self.ledger.get("garbage")
+        self.assertEqual(
+            SettlementStatus.SKIPPED, settlement.periods[0].status,
+        )
+        self.ledger.reverse_skip(
+            "2026-06", "garbage", "Помилковий пропуск",
+        )
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.ledger.reverse_skip(
+                "2026-06", "garbage", "Повторне скасування",
+            )
+
+        settlement = self.ledger.get("garbage")
+        self.assertEqual(
+            SettlementStatus.OUTSTANDING, settlement.periods[0].status,
+        )
+
+        self.ledger.append_skip("2026-06", "garbage")
+
+        settlement = self.ledger.get("garbage")
+        self.assertEqual(
+            SettlementStatus.SKIPPED, settlement.periods[0].status,
+        )
+        with db.get_connection() as conn:
+            self.assertEqual(
+                (2, 1),
+                (
+                    conn.execute(
+                        "SELECT COUNT(*) FROM charge_skips"
+                    ).fetchone()[0],
+                    conn.execute(
+                        "SELECT COUNT(*) FROM charge_skip_reversals"
+                    ).fetchone()[0],
+                ),
+            )
 
     def test_payment_reversal_is_scoped_and_cannot_be_repeated(self):
         with db.get_connection() as conn:
@@ -139,6 +208,12 @@ class SQLiteAccountLedgerContractTests(unittest.TestCase):
             Decimal("-100"), self.ledger.get("electricity").balance,
         )
 
+    def test_missing_payment_reversal_reason_uses_stable_contract_error(self):
+        with self.assertRaisesRegex(ValueError, "requires a reason"):
+            self.ledger.reverse_payment(
+                "2026-06", "electricity", 1, None,
+            )
+
     def test_balance_adjustment_reversal_is_scoped_to_account(self):
         with db.get_connection() as conn:
             conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
@@ -167,6 +242,22 @@ class SQLiteAccountLedgerContractTests(unittest.TestCase):
         self.assertEqual(
             Decimal("-100"), self.ledger.get("water").balance,
         )
+
+    def test_invalid_adjustment_inputs_use_stable_contract_errors(self):
+        for amount in (None, "not-a-number", "NaN", "Infinity", "0"):
+            with self.subTest(amount=amount), self.assertRaisesRegex(
+                ValueError, "finite and non-zero"
+            ):
+                self.ledger.append_adjustment(
+                    "water", "2026-06", amount, "Уточнення",
+                )
+        for reason in (None, 123, "  "):
+            with self.subTest(reason=reason), self.assertRaisesRegex(
+                ValueError, "requires a reason"
+            ):
+                self.ledger.append_adjustment(
+                    "water", "2026-06", "10", reason,
+                )
 
 
 if __name__ == "__main__":

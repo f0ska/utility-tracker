@@ -9,7 +9,11 @@
 - введення періоду, тарифи, рахунки, історія, деталі та Excel catalog-driven;
 - платежі, пропуски, коригування й скасування є immutable ledger facts;
 - Account Ledger є єдиним власником фінансових команд і settlement projection;
-- 170 тестів після поглиблення ledger module.
+- платіжні рахунки постачальника й оператора розподілу газу розділені, а
+  рахунок подання показників моделюється окремо;
+- Account Ledger підтримує повторні append-only цикли
+  `skip → reversal → skip`;
+- 179 тестів після contract hardening ledger module.
 
 ## Головне правило перед Qt
 
@@ -18,19 +22,14 @@ SQLite-запити та фінансові інваріанти не дублю
 
 ## Архітектурна черга перед Qt
 
-1. Розділити account-level баланс і service-local status/actions для послуг зі
-   спільним `account_key`; sibling-послуга не повинна отримувати чужий платіж,
-   пропуск або дію скасування.
-2. Завершити contract hardening Account Ledger:
-   scoped commands, rollback/idempotency, invalid input і snapshot tests.
-3. Прибрати мертві delete/reset mutation paths і перейменувати скасування
+1. Прибрати мертві delete/reset mutation paths і перейменувати скасування
    пропуску відповідно до доменної мови.
-4. Типізувати action, refresh, tone і row-role presentation protocol.
-5. Декомпозувати implementation `DesktopWorkflow`, зберігши одну зовнішню
+2. Типізувати action, refresh, tone і row-role presentation protocol.
+3. Декомпозувати implementation `DesktopWorkflow`, зберігши одну зовнішню
    interface відповідно до ADR-0001.
-6. Розділити GTK adapter за екранами й додати conformance tests:
+4. Розділити GTK adapter за екранами й додати conformance tests:
    усі actions підключені, усі sections рендеряться, refresh effects виконані.
-7. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
+5. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
 
 ## Qt parity checklist
 

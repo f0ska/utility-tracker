@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 15
+NORMALIZED_SCHEMA_VERSION = 16
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -286,20 +286,17 @@ def _create_schema(conn):
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS charge_skips (
+            id INTEGER PRIMARY KEY,
             period TEXT NOT NULL,
             service_key TEXT NOT NULL,
-            PRIMARY KEY(period, service_key),
             FOREIGN KEY(period, service_key)
                 REFERENCES charges(period, service_key) ON DELETE RESTRICT
         );
         CREATE TABLE IF NOT EXISTS charge_skip_reversals (
-            period TEXT NOT NULL,
-            service_key TEXT NOT NULL,
+            skip_id INTEGER PRIMARY KEY
+                REFERENCES charge_skips(id) ON DELETE RESTRICT,
             reason TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY(period, service_key),
-            FOREIGN KEY(period, service_key)
-                REFERENCES charge_skips(period, service_key) ON DELETE RESTRICT
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TRIGGER IF NOT EXISTS reject_account_payments_update
         BEFORE UPDATE ON account_payments
@@ -405,12 +402,90 @@ def _upgrade_schema(conn):
     )
     _add_column_if_missing(conn, "meter_channels", "show_unit", "INTEGER NOT NULL DEFAULT 0 CHECK (show_unit IN (0, 1))")
     _add_column_if_missing(conn, "tariff_components", "unit", "TEXT NOT NULL DEFAULT ''")
+    _upgrade_skip_events(conn)
 
 
 def _add_column_if_missing(conn, table, column, declaration):
     columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
     if column not in columns:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
+def _upgrade_skip_events(conn):
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(charge_skips)")
+    }
+    if "id" in columns:
+        _ensure_skip_event_guards(conn)
+        return
+    for trigger in (
+        "reject_charge_skips_update",
+        "reject_charge_skips_delete",
+        "reject_charge_skip_reversals_update",
+        "reject_charge_skip_reversals_delete",
+    ):
+        conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+    conn.execute("ALTER TABLE charge_skip_reversals RENAME TO legacy_skip_reversals")
+    conn.execute("ALTER TABLE charge_skips RENAME TO legacy_skips")
+    conn.execute("""
+        CREATE TABLE charge_skips (
+            id INTEGER PRIMARY KEY,
+            period TEXT NOT NULL,
+            service_key TEXT NOT NULL,
+            FOREIGN KEY(period, service_key)
+                REFERENCES charges(period, service_key) ON DELETE RESTRICT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE charge_skip_reversals (
+            skip_id INTEGER PRIMARY KEY
+                REFERENCES charge_skips(id) ON DELETE RESTRICT,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        INSERT INTO charge_skips(period, service_key)
+        SELECT period, service_key FROM legacy_skips
+    """)
+    conn.execute("""
+        INSERT INTO charge_skip_reversals(skip_id, reason, created_at)
+        SELECT skip.id, reversal.reason, reversal.created_at
+        FROM legacy_skip_reversals reversal
+        JOIN charge_skips skip
+          ON skip.period = reversal.period
+         AND skip.service_key = reversal.service_key
+    """)
+    conn.execute("DROP TABLE legacy_skip_reversals")
+    conn.execute("DROP TABLE legacy_skips")
+    _ensure_skip_event_guards(conn)
+
+
+def _ensure_skip_event_guards(conn):
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_charge_skips_charge
+        ON charge_skips(period, service_key, id)
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS reject_charge_skips_update
+        BEFORE UPDATE ON charge_skips
+        BEGIN SELECT RAISE(ABORT, 'skip history is immutable'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS reject_charge_skips_delete
+        BEFORE DELETE ON charge_skips
+        BEGIN SELECT RAISE(ABORT, 'skip history is immutable'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS reject_charge_skip_reversals_update
+        BEFORE UPDATE ON charge_skip_reversals
+        BEGIN SELECT RAISE(ABORT, 'skip reversal history is immutable'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS reject_charge_skip_reversals_delete
+        BEFORE DELETE ON charge_skip_reversals
+        BEGIN SELECT RAISE(ABORT, 'skip reversal history is immutable'); END
+    """)
 
 
 def _split_gas_distribution_payments(conn):
@@ -615,8 +690,15 @@ def _backfill_payment_ledger(conn):
         WHERE c.status = 1 AND c.paid IS NOT NULL
     """)
     conn.execute("""
-        INSERT OR IGNORE INTO charge_skips(period, service_key)
-        SELECT period, service_key FROM charges WHERE status = 2
+        INSERT INTO charge_skips(period, service_key)
+        SELECT charge.period, charge.service_key
+        FROM charges charge
+        WHERE charge.status = 2
+          AND NOT EXISTS (
+              SELECT 1 FROM charge_skips skip
+              WHERE skip.period = charge.period
+                AND skip.service_key = charge.service_key
+          )
     """)
 
 

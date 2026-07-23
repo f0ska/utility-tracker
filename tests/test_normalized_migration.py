@@ -124,8 +124,9 @@ class NormalizedMigrationTests(unittest.TestCase):
                 ) VALUES ('water', '2026-06', '10', 'Початкова переплата')
             """)
             conn.execute("""
-                INSERT INTO charge_skip_reversals(period, service_key, reason)
-                VALUES ('2026-06', 'water', 'Помилковий пропуск')
+                INSERT INTO charge_skip_reversals(skip_id, reason)
+                SELECT id, 'Помилковий пропуск' FROM charge_skips
+                WHERE period = '2026-06' AND service_key = 'water'
             """)
             conn.execute("""
                 INSERT INTO account_payment_reversals(payment_id, reason)
@@ -200,7 +201,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 BEFORE UPDATE ON account_payments
                 BEGIN SELECT RAISE(ABORT, 'payment history is immutable'); END
             """)
-            conn.execute("DELETE FROM schema_migrations WHERE version = 15")
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 15")
             conn.commit()
 
         db.init_db()
@@ -225,13 +226,137 @@ class NormalizedMigrationTests(unittest.TestCase):
                     account_key, period, amount, reason
                 ) VALUES ('gas', '2026-06', '10', 'Стара корекція')
             """)
-            conn.execute("DELETE FROM schema_migrations WHERE version = 15")
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 15")
             conn.commit()
 
         with self.assertRaisesRegex(
             RuntimeError, "active legacy gas balance adjustment"
         ):
             db.init_db()
+
+    def test_version_sixteen_preserves_reversed_skip_as_append_only_events(self):
+        db.init_db()
+        with db.get_connection() as conn:
+            for trigger in (
+                "reject_charge_skips_update",
+                "reject_charge_skips_delete",
+                "reject_charge_skip_reversals_update",
+                "reject_charge_skip_reversals_delete",
+            ):
+                conn.execute(f"DROP TRIGGER {trigger}")
+            conn.execute("DROP TABLE charge_skip_reversals")
+            conn.execute("DROP TABLE charge_skips")
+            conn.execute("""
+                CREATE TABLE charge_skips (
+                    period TEXT NOT NULL,
+                    service_key TEXT NOT NULL,
+                    PRIMARY KEY(period, service_key),
+                    FOREIGN KEY(period, service_key)
+                        REFERENCES charges(period, service_key)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE charge_skip_reversals (
+                    period TEXT NOT NULL,
+                    service_key TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY(period, service_key),
+                    FOREIGN KEY(period, service_key)
+                        REFERENCES charge_skips(period, service_key)
+                )
+            """)
+            for name, table, action, message in (
+                ("reject_charge_skips_update", "charge_skips", "UPDATE",
+                 "skip history is immutable"),
+                ("reject_charge_skips_delete", "charge_skips", "DELETE",
+                 "skip history is immutable"),
+                ("reject_charge_skip_reversals_update",
+                 "charge_skip_reversals", "UPDATE",
+                 "skip reversal history is immutable"),
+                ("reject_charge_skip_reversals_delete",
+                 "charge_skip_reversals", "DELETE",
+                 "skip reversal history is immutable"),
+            ):
+                conn.execute(f"""
+                    CREATE TRIGGER {name}
+                    BEFORE {action} ON {table}
+                    BEGIN SELECT RAISE(ABORT, '{message}'); END
+                """)
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
+            conn.execute("""
+                INSERT INTO charges(
+                    period, service_key, calculated, billed, paid, status
+                ) VALUES ('2026-06', 'garbage', NULL, '40', '0', 0)
+            """)
+            conn.execute("""
+                INSERT INTO charge_skips(period, service_key)
+                VALUES ('2026-06', 'garbage')
+            """)
+            conn.execute("""
+                INSERT INTO charge_skip_reversals(
+                    period, service_key, reason
+                ) VALUES ('2026-06', 'garbage', 'Помилковий пропуск')
+            """)
+            conn.execute("""
+                INSERT INTO account_balance_adjustments(
+                    account_key, period, amount, reason
+                ) VALUES ('gas', '2026-06', '10', 'Неоднозначна корекція')
+            """)
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 15")
+            conn.commit()
+
+        with self.assertRaisesRegex(
+            RuntimeError, "active legacy gas balance adjustment"
+        ):
+            db.init_db()
+
+        with db.get_connection() as conn:
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(charge_skips)")
+            }
+            self.assertNotIn("id", columns)
+            self.assertEqual(
+                1, conn.execute(
+                    "SELECT COUNT(*) FROM charge_skip_reversals"
+                ).fetchone()[0],
+            )
+            self.assertIsNone(conn.execute("""
+                SELECT 1 FROM schema_migrations WHERE version = 16
+            """).fetchone())
+            triggers = {
+                row["name"] for row in conn.execute("""
+                    SELECT name FROM sqlite_master
+                    WHERE type = 'trigger' AND name LIKE 'reject_charge_skip%'
+                """)
+            }
+            self.assertEqual(4, len(triggers))
+            conn.execute("""
+                INSERT INTO account_balance_adjustment_reversals(
+                    adjustment_id, reason
+                )
+                SELECT id, 'Визначено окремо'
+                FROM account_balance_adjustments
+                WHERE account_key = 'gas'
+            """)
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(charge_skips)")
+            }
+            self.assertIn("id", columns)
+            self.assertEqual(
+                1, conn.execute(
+                    "SELECT COUNT(*) FROM charge_skip_reversals"
+                ).fetchone()[0],
+            )
+        from adapters.sqlite_account_ledger import SQLiteAccountLedger
+        SQLiteAccountLedger().append_skip("2026-06", "garbage")
 
     def test_version_six_current_month_seed_is_repaired_for_default_entry(self):
         db.init_db()

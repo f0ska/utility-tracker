@@ -48,21 +48,6 @@ class SQLiteNormalizedPeriodWorkflow:
             f"Historical period inputs are immutable: {period}"
         )
 
-    def delete_period(self, period):
-        """Reject deletion of submitted historical periods."""
-        validate_period(period)
-        with self.connection_factory() as conn:
-            if not conn.execute(
-                "SELECT 1 FROM periods WHERE period = ?", (period,)
-            ).fetchone():
-                raise PeriodCalculationError(f"Unknown period: {period}")
-        raise PeriodCalculationError(f"Historical periods are immutable: {period}")
-
-    def can_delete_period(self, period):
-        """Historical periods are never deletable."""
-        validate_period(period)
-        return False
-
     @staticmethod
     def _validate_unique_inputs(utilities):
         service_keys = [item.service_key for item in utilities]

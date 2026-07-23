@@ -512,8 +512,7 @@ class UtilityTrackerApp(Gtk.Application):
             "billed": self.on_enter_billed_clicked,
             "pay": self.on_pay_clicked,
             "skip": self.on_skip_clicked,
-            "reset_payment": self.on_reset_payment_clicked,
-            "restore_charge": self.on_restore_charge_clicked,
+            "cancel_skip": self.on_cancel_skip_clicked,
             "cancel_payment": self.on_cancel_payment_clicked,
         }
         for action in utility.actions:
@@ -624,7 +623,6 @@ class UtilityTrackerApp(Gtk.Application):
             handlers = {
                 "details": lambda p: self.show_details_view(p, origin="history"),
                 "edit": self.show_readings_entry_dialog,
-                "delete": self.on_delete_reading_clicked,
             }
             for action in period_model.actions:
                 button = Gtk.Button(label=action.label)
@@ -885,68 +883,6 @@ class UtilityTrackerApp(Gtk.Application):
         cancel.connect("clicked", lambda _button: dialog.destroy())
         dialog.present()
 
-    def on_delete_reading_clicked(self, period):
-        try:
-            confirmation = self.workflows.delete_period_confirmation(period)
-        except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-        dialog = ModalWindow(
-            title=confirmation.title, transient_for=self.win, modal=True,
-        )
-        dialog.set_default_size(380, -1)
-        
-        content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
-        content.append(box)
-        
-        lbl = Gtk.Label(label=confirmation.message)
-        lbl.set_wrap(True)
-        lbl.set_halign(Gtk.Align.START)
-        box.append(lbl)
-        
-        # Left-aligned button container
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_halign(Gtk.Align.START)
-        btn_box.set_margin_top(4)
-        
-        btn_del = Gtk.Button(label=confirmation.confirm_label)
-        btn_del.add_css_class("btn-warning")
-        
-        btn_cancel = Gtk.Button(label="Скасувати")
-        btn_cancel.add_css_class("btn-secondary")
-        
-        btn_box.append(btn_del)
-        btn_box.append(btn_cancel)
-        box.append(btn_box)
-        
-        def do_delete(_button):
-            try:
-                result = self.workflows.confirm_delete_period(
-                    confirmation.token
-                )
-            except DesktopWorkflowError as error:
-                self.show_error_dialog("Помилка", str(error))
-                return
-            if "dashboard" in result.refresh:
-                self.refresh_dashboard()
-            if "history" in result.refresh:
-                self.refresh_history()
-            dialog.destroy()
-            
-        def do_cancel(_button):
-            self.workflows.cancel_confirmation(confirmation.token)
-            dialog.destroy()
-
-        btn_del.connect("clicked", do_delete)
-        btn_cancel.connect("clicked", do_cancel)
-        
-        dialog.present()
-
     def on_enter_billed_clicked(self, period, service):
         try:
             form = self.workflows.billed_form(period, service)
@@ -1125,20 +1061,9 @@ class UtilityTrackerApp(Gtk.Application):
         if "history" in result.refresh:
             self.refresh_history()
 
-    def on_reset_payment_clicked(self, period, service):
+    def on_cancel_skip_clicked(self, period, service):
         try:
-            result = self.workflows.reset_payment(period, service)
-        except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-        if "dashboard" in result.refresh:
-            self.refresh_dashboard()
-        if "history" in result.refresh:
-            self.refresh_history()
-
-    def on_restore_charge_clicked(self, period, service):
-        try:
-            result = self.workflows.restore_skipped_charge(period, service)
+            result = self.workflows.cancel_skip(period, service)
         except DesktopWorkflowError as error:
             self.show_error_dialog("Помилка", str(error))
             return

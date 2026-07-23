@@ -13,7 +13,7 @@
   рахунок подання показників моделюється окремо;
 - Account Ledger підтримує повторні append-only цикли
   `skip → reversal → skip`;
-- 179 тестів після contract hardening ledger module.
+- 173 тести після contract hardening і видалення мертвих mutation paths.
 
 ## Головне правило перед Qt
 
@@ -22,14 +22,12 @@ SQLite-запити та фінансові інваріанти не дублю
 
 ## Архітектурна черга перед Qt
 
-1. Прибрати мертві delete/reset mutation paths і перейменувати скасування
-   пропуску відповідно до доменної мови.
-2. Типізувати action, refresh, tone і row-role presentation protocol.
-3. Декомпозувати implementation `DesktopWorkflow`, зберігши одну зовнішню
+1. Типізувати action, refresh, tone і row-role presentation protocol.
+2. Декомпозувати implementation `DesktopWorkflow`, зберігши одну зовнішню
    interface відповідно до ADR-0001.
-4. Розділити GTK adapter за екранами й додати conformance tests:
+3. Розділити GTK adapter за екранами й додати conformance tests:
    усі actions підключені, усі sections рендеряться, refresh effects виконані.
-5. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
+4. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
 
 ## Qt parity checklist
 

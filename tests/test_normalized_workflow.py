@@ -189,28 +189,6 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(Decimal("10"), unchanged.readings[0].value)
 
-    def test_delete_period_rejects_immutable_archive(self):
-        self.catalog.save(UtilityDefinition(
-            key="heating", title="Heating", billing_mode=BillingMode.BILLED_ONLY,
-        ))
-        period = default_entry_period()
-        self.workflow.save(period, (
-            UtilityPeriodInput("electricity", readings=(
-                NamedValue("night", Decimal("10")),
-                NamedValue("day", Decimal("20")),
-            )),
-            UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("300"))),
-        ))
-
-        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
-            self.workflow.delete_period(period)
-
-        self.assertIn(period, NormalizedPeriodReader().list_periods())
-        with db.get_connection() as conn:
-            self.assertEqual(2, conn.execute(
-                "SELECT COUNT(*) FROM charges WHERE period = ?", (period,)
-            ).fetchone()[0])
-
     def test_write_transactions_acquire_writer_lock_up_front(self):
         statements = []
 
@@ -237,7 +215,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         )
         self.assertIn("BEGIN IMMEDIATE", statements)
 
-    def test_delete_rejects_period_with_later_meter_history(self):
+    def test_amend_rejects_period_with_later_meter_history(self):
         period = default_entry_period()
         year, month = map(int, period.split("-"))
         later = f"{year + (month == 12):04d}-{1 if month == 12 else month + 1:02d}"
@@ -253,10 +231,6 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         ),))
 
         with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
-            self.workflow.delete_period(period)
-        self.assertIn(period, NormalizedPeriodReader().list_periods())
-
-        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
             self.workflow.amend_period_inputs(period, (UtilityPeriodInput(
                 "electricity", readings=(NamedValue("night", Decimal("99")),),
             ),))
@@ -264,52 +238,6 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             period, "electricity"
         )
         self.assertEqual(Decimal("10"), unchanged.readings[0].value)
-
-    def test_delete_rejects_period_with_payment_ledger_history(self):
-        period = default_entry_period()
-        self.workflow.save(period, (UtilityPeriodInput(
-            "electricity", readings=(
-                NamedValue("night", Decimal("10")),
-                NamedValue("day", Decimal("20")),
-            ),
-        ),))
-        self.ledger.append_payment(
-            period, "electricity", Decimal("100"), "2026-07-22",
-        )
-
-        self.assertFalse(self.workflow.can_delete_period(period))
-        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
-            self.workflow.delete_period(period)
-
-    def test_legacy_backfilled_period_is_also_immutable(self):
-        period = default_entry_period()
-        with db.get_connection() as conn:
-            conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
-            conn.commit()
-        db.import_legacy_reading({
-            "period": period,
-            "elec_night_reading": 10,
-            "elec_day_reading": 20,
-        })
-        with db.get_connection() as conn:
-            conn.execute("""
-                INSERT INTO normalized_state(key, value) VALUES ('authoritative', '1')
-            """)
-            conn.commit()
-        self.workflow.save(period, (UtilityPeriodInput(
-            "electricity", readings=(
-                NamedValue("night", Decimal("10")),
-                NamedValue("day", Decimal("20")),
-            ),
-        ),))
-
-        with self.assertRaisesRegex(PeriodCalculationError, "immutable"):
-            self.workflow.delete_period(period)
-        self.assertIn(period, NormalizedPeriodReader().list_periods())
-        with db.get_connection() as conn:
-            self.assertIsNotNone(conn.execute(
-                "SELECT 1 FROM readings WHERE period = ?", (period,)
-            ).fetchone())
 
     def test_previous_reading_is_resolved_independently_per_channel(self):
         self.catalog.save(self._zoned_definition())

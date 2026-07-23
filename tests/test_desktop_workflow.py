@@ -255,7 +255,6 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             if group.service_key == "electricity"
         )
         self.assertFalse(electricity_group.can_edit)
-        self.assertFalse(electricity_group.can_delete)
 
         with self.assertRaises(ValidationError) as raised:
             self.workflow.submit_period(form.submission({
@@ -271,26 +270,6 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             ("details",),
             tuple(action.key for action in self.workflow.history().periods[-1].actions),
         )
-
-    def test_archive_delete_confirmation_is_unavailable(self):
-        form = self.workflow.period_form()
-        values = {
-            field.key: "10" for group in form.groups for field in group.fields
-        }
-        self.workflow.submit_period(form.submission(values))
-
-        with self.assertRaisesRegex(ConflictError, "Архівні"):
-            self.workflow.delete_period_confirmation("2026-06")
-        self.assertIn("2026-06", self.periods.list_periods())
-
-    def test_delete_confirmation_rejects_unknown_period(self):
-        with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):
-            self.workflow.delete_period_confirmation("2024-01")
-
-    def test_cancelled_delete_confirmation_cannot_be_reused(self):
-        period = self._save_complete_period()
-        with self.assertRaisesRegex(ConflictError, "Архівні"):
-            self.workflow.delete_period_confirmation(period)
 
     def test_billed_form_parses_raw_amount_and_refreshes_dashboard(self):
         period = self._save_complete_period()
@@ -453,7 +432,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 0, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
             )
 
-    def test_skip_is_immutable_and_reset_returns_conflict(self):
+    def test_skip_appends_an_immutable_fact_without_payment(self):
         period = self._save_complete_period()
 
         skipped = self.workflow.skip_payment(period, "electricity")
@@ -466,14 +445,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 0, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
             )
 
-        with self.assertRaisesRegex(ConflictError, "оновити оплату"):
-            self.workflow.reset_payment(period, "electricity")
-        with self.connections() as conn:
-            self.assertEqual(
-                1, conn.execute("SELECT COUNT(*) FROM charge_skips").fetchone()[0]
-            )
-
-    def test_skipped_charge_can_be_restored_and_covered_by_credit(self):
+    def test_skip_can_be_cancelled_and_charge_is_covered_by_credit(self):
         with self.connections() as conn:
             conn.executemany(
                 "INSERT INTO periods(period) VALUES (?)",
@@ -499,13 +471,13 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             item for item in self.workflow.dashboard().cards
             if item.service_key == "garbage"
         )
-        self.assertEqual(("restore_charge",), tuple(
+        self.assertEqual(("cancel_skip",), tuple(
             action.key for action in card.actions
         ))
 
-        result = self.workflow.restore_skipped_charge("2026-06", "garbage")
+        result = self.workflow.cancel_skip("2026-06", "garbage")
 
-        self.assertEqual("Переплату зараховано", result.notice)
+        self.assertEqual("Пропуск скасовано", result.notice)
         restored = next(
             item for item in self.workflow.dashboard().cards
             if item.service_key == "garbage"

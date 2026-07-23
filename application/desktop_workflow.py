@@ -55,7 +55,6 @@ class UtilityFieldGroup:
     title: str
     fields: tuple[DecimalField, ...]
     can_edit: bool
-    can_delete: bool
 
 
 @dataclass(frozen=True)
@@ -83,14 +82,6 @@ class MutationResult:
     notice: str
     refresh: frozenset[str]
     navigate_to: str | None = None
-
-
-@dataclass(frozen=True)
-class ConfirmationRequest:
-    token: str
-    title: str
-    message: str
-    confirm_label: str
 
 
 @dataclass(frozen=True)
@@ -598,7 +589,7 @@ class DesktopWorkflow:
             if fields:
                 groups.append(UtilityFieldGroup(
                     utility.service_key, utility.title, fields,
-                    utility.can_edit, utility.can_delete,
+                    utility.can_edit,
                 ))
         return PeriodForm(period, mode, False, tuple(groups))
 
@@ -686,30 +677,6 @@ class DesktopWorkflow:
             ) from error
         return MutationResult(
             "Показники збережено", frozenset({"dashboard", "history"})
-        )
-
-    def delete_period_confirmation(self, period):
-        details = self._period_reader.get_period_details(period)
-        if details is None:
-            raise NotFoundError(f"Період {period} не знайдено")
-        raise ConflictError("Архівні періоди не можна видаляти")
-
-    def confirm_delete_period(self, token):
-        operation = self._confirmations.pop(token, None)
-        if operation is None or operation[0] != "delete_period":
-            raise ConflictError("Підтвердження недійсне або вже використане")
-        period = operation[1]
-        try:
-            self._period_workflow.delete_period(period)
-        except PeriodCalculationError as error:
-            message = str(error)
-            if message.startswith("Unknown period:"):
-                raise NotFoundError(f"Період {period} не знайдено") from error
-            raise ConflictError(
-                "Період не можна видалити, оскільки існують пізніші показники"
-            ) from error
-        return MutationResult(
-            "Період видалено", frozenset({"dashboard", "history"})
         )
 
     def cancel_confirmation(self, token):
@@ -893,15 +860,7 @@ class DesktopWorkflow:
             frozenset({"dashboard", "history"}),
         )
 
-    def reset_payment(self, period, service_key):
-        self._record_payment(
-            period, service_key, Decimal("0"), PaymentStatus.UNPAID,
-        )
-        return MutationResult(
-            "Оплату скинуто", frozenset({"dashboard", "history"})
-        )
-
-    def restore_skipped_charge(self, period, service_key):
+    def cancel_skip(self, period, service_key):
         try:
             self._account_ledger.reverse_skip(
                 period, service_key, "Помилково позначено як пропущене",
@@ -909,7 +868,7 @@ class DesktopWorkflow:
         except ValueError as error:
             raise ConflictError("Не вдалося скасувати пропуск") from error
         return MutationResult(
-            "Переплату зараховано", frozenset({"dashboard", "history"})
+            "Пропуск скасовано", frozenset({"dashboard", "history"})
         )
 
     def _record_payment(self, period, service_key, amount, status):
@@ -1425,7 +1384,7 @@ def _dashboard_card(utility, settlement):
             actions = [DashboardAction("billed", "Нараховано", "secondary")]
         elif settlement.status is SettlementStatus.SKIPPED:
             actions = [DashboardAction(
-                "restore_charge", "Зарахувати переплату", "success",
+                "cancel_skip", "Скасувати пропуск", "warning",
             )]
         else:
             actions = []

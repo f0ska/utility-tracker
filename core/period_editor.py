@@ -26,7 +26,6 @@ class UtilityPeriodEditor:
     billed: Decimal | None = None
     billed_editable: bool = False
     can_edit: bool = True
-    can_delete: bool = False
     exists_in_period: bool = False
 
 

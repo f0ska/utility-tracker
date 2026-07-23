@@ -75,13 +75,12 @@ class SQLitePeriodEditor:
         can_edit = any(
             field.editable for field in readings + quantities
         )
-        can_delete = False
         return UtilityPeriodEditor(
             service_key=service["key"], title=service["title"], billing_mode=mode,
             readings=readings, quantities=quantities,
             billed=_decimal(charge["billed"]) if charge else None,
             billed_editable=mode is BillingMode.BILLED_ONLY,
-            can_edit=can_edit, can_delete=can_delete,
+            can_edit=can_edit,
             exists_in_period=exists_in_period,
         )
 

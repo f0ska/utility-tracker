@@ -13,11 +13,17 @@ from application.composition import (
     build_desktop_workflow,
 )
 from application.desktop_workflow import (
+    ActionKey,
+    ActionTone,
     ConflictError,
     DataRow,
     DataTable,
     NotFoundError,
+    RefreshTarget,
     RecalculationRequest,
+    ReminderTone,
+    RowRole,
+    StatusTone,
     ValidationError,
 )
 from adapters.normalized_periods import NormalizedPeriodReader
@@ -116,8 +122,14 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         self.assertEqual("Показники збережено", result.notice)
         self.assertEqual(
-            frozenset({"dashboard", "history"}), result.refresh
+            frozenset({
+                RefreshTarget.DASHBOARD, RefreshTarget.HISTORY,
+            }),
+            result.refresh,
         )
+        self.assertTrue(all(
+            isinstance(target, RefreshTarget) for target in result.refresh
+        ))
         details = self.periods.get_period_details("2026-06")
         electricity = next(
             item for item in details.utilities if item.service_key == "electricity"
@@ -267,7 +279,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         unchanged = self.periods.get_utility_details(period, "electricity")
         self.assertEqual(Decimal("10"), unchanged.readings[0].value)
         self.assertEqual(
-            ("details",),
+            (ActionKey.DETAILS,),
             tuple(action.key for action in self.workflow.history().periods[-1].actions),
         )
 
@@ -280,7 +292,12 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         result = self.workflow.submit_billed(form.submission("321,45"))
 
         self.assertEqual("Нарахування збережено", result.notice)
-        self.assertEqual(frozenset({"dashboard", "history"}), result.refresh)
+        self.assertEqual(
+            frozenset({
+                RefreshTarget.DASHBOARD, RefreshTarget.HISTORY,
+            }),
+            result.refresh,
+        )
         details = self.periods.get_utility_details(period, "electricity")
         self.assertEqual(Decimal("321.45"), details.billed)
 
@@ -387,8 +404,11 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             item for item in self.workflow.dashboard().cards
             if item.service_key == "electricity"
         )
-        self.assertEqual(("cancel_payment",), tuple(
+        self.assertEqual((ActionKey.CANCEL_PAYMENT,), tuple(
             action.key for action in card.actions
+        ))
+        self.assertTrue(all(
+            isinstance(action.tone, ActionTone) for action in card.actions
         ))
         cancellation = self.workflow.payment_cancellation_form(
             period, "electricity",
@@ -436,7 +456,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         period = self._save_complete_period()
 
         skipped = self.workflow.skip_payment(period, "electricity")
-        self.assertIn("dashboard", skipped.refresh)
+        self.assertIn(RefreshTarget.DASHBOARD, skipped.refresh)
         with self.connections() as conn:
             self.assertEqual(
                 1, conn.execute("SELECT COUNT(*) FROM charge_skips").fetchone()[0]
@@ -471,7 +491,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             item for item in self.workflow.dashboard().cards
             if item.service_key == "garbage"
         )
-        self.assertEqual(("cancel_skip",), tuple(
+        self.assertEqual((ActionKey.CANCEL_SKIP,), tuple(
             action.key for action in card.actions
         ))
 
@@ -583,7 +603,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             request.token, recalculate=True,
         )
         self.assertIn("перераховано", result.notice)
-        self.assertIn("history", result.refresh)
+        self.assertIn(RefreshTarget.HISTORY, result.refresh)
         with self.assertRaisesRegex(ConflictError, "недійсне"):
             self.workflow.resolve_tariff_recalculation(
                 request.token, recalculate=False,
@@ -732,7 +752,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         )
         self.assertEqual("Немає нарахування", electricity.status_label)
         self.assertEqual(
-            ("billed",),
+            (ActionKey.BILLED,),
             tuple(action.key for action in electricity.actions),
         )
         self.assertEqual(
@@ -793,7 +813,10 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         self.assertEqual("Частково сплачено", card.status_label)
         self.assertEqual(
-            ("billed", "pay", "cancel_payment"),
+            (
+                ActionKey.BILLED, ActionKey.PAY,
+                ActionKey.CANCEL_PAYMENT,
+            ),
             tuple(action.key for action in card.actions),
         )
 
@@ -861,14 +884,14 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual("Червень 2026", row.title)
         self.assertEqual("123.45 грн", row.paid_total_display)
         self.assertEqual(
-            ("details",),
+            (ActionKey.DETAILS,),
             tuple(action.key for action in row.actions),
         )
         electricity = next(
             item for item in row.services if item.title == "Електрика"
         )
         self.assertEqual("123.45 грн", electricity.status_text)
-        self.assertEqual("paid", electricity.tone)
+        self.assertIs(StatusTone.PAID, electricity.tone)
 
     def test_empty_history_has_presentation_ready_message(self):
         screen = self.workflow.history()
@@ -916,7 +939,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         self.assertEqual("Деталі рахунків: Червень 2026", screen.title)
         self.assertEqual("РАЗОМ", screen.summary.rows[-1].values[0])
-        self.assertEqual("total", screen.summary.rows[-1].role)
+        self.assertIs(RowRole.TOTAL, screen.summary.rows[-1].role)
         self.assertEqual(
             (
                 "Рахунок", "Зобов’язання", "Сплачено за період",
@@ -942,6 +965,47 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertIsNotNone(electricity.calculation)
         self.assertNotIn("Статус", dict(electricity.totals))
         self.assertNotIn("Сплачено", dict(electricity.totals))
+
+    def test_screen_models_use_closed_presentation_protocol_types(self):
+        period = self._save_complete_period()
+
+        dashboard = self.workflow.dashboard()
+        history = self.workflow.history()
+        details = self.workflow.details(period)
+
+        self.assertTrue(all(
+            isinstance(reminder.tone, ReminderTone)
+            for reminder in dashboard.reminders
+        ))
+        self.assertTrue(all(
+            isinstance(card.status_tone, StatusTone)
+            and all(
+                isinstance(action.key, ActionKey)
+                and isinstance(action.tone, ActionTone)
+                for action in card.actions
+            )
+            for card in dashboard.cards
+        ))
+        self.assertTrue(all(
+            all(isinstance(service.tone, StatusTone) for service in item.services)
+            and all(
+                isinstance(action.key, ActionKey)
+                and isinstance(action.tone, ActionTone)
+                for action in item.actions
+            )
+            for item in history.periods
+        ))
+        tables = (details.summary, details.settlements) + tuple(
+            table
+            for utility in details.utilities
+            for table in (utility.readings, utility.calculation)
+            if table is not None
+        )
+        self.assertTrue(all(
+            isinstance(row.role, RowRole)
+            for table in tables
+            for row in table.rows
+        ))
 
     def test_details_rejects_unknown_period(self):
         with self.assertRaisesRegex(NotFoundError, "Період 2024-01 не знайдено"):

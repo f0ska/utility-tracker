@@ -38,6 +38,47 @@ class PeriodFormMode(Enum):
     AMEND = "amend"
 
 
+class ActionKey(Enum):
+    BILLED = "billed"
+    PAY = "pay"
+    SKIP = "skip"
+    CANCEL_SKIP = "cancel_skip"
+    CANCEL_PAYMENT = "cancel_payment"
+    DETAILS = "details"
+
+
+class RefreshTarget(Enum):
+    ACCOUNTS = "accounts"
+    DASHBOARD = "dashboard"
+    DETAILS = "details"
+    HISTORY = "history"
+    TARIFFS = "tariffs"
+
+
+class ReminderTone(Enum):
+    INFO = "info"
+    WARNING = "warning"
+
+
+class ActionTone(Enum):
+    SECONDARY = "secondary"
+    SUCCESS = "success"
+    WARNING = "warning"
+
+
+class StatusTone(Enum):
+    NEUTRAL = "neutral"
+    PAID = "paid"
+    PREPAID = "prepaid"
+    UNPAID = "unpaid"
+    WARNING = "warning"
+
+
+class RowRole(Enum):
+    DATA = "data"
+    TOTAL = "total"
+
+
 @dataclass(frozen=True)
 class DecimalField:
     key: str
@@ -80,8 +121,7 @@ class PeriodForm:
 @dataclass(frozen=True)
 class MutationResult:
     notice: str
-    refresh: frozenset[str]
-    navigate_to: str | None = None
+    refresh: frozenset[RefreshTarget]
 
 
 @dataclass(frozen=True)
@@ -271,7 +311,7 @@ class AccountForm:
 class DashboardReminder:
     title: str
     message: str
-    tone: str
+    tone: ReminderTone
 
 
 @dataclass(frozen=True)
@@ -287,9 +327,9 @@ class DashboardAmount:
 
 @dataclass(frozen=True)
 class DashboardAction:
-    key: str
+    key: ActionKey
     label: str
-    tone: str
+    tone: ActionTone
 
 
 @dataclass(frozen=True)
@@ -300,7 +340,7 @@ class DashboardCard:
     account_number: str
     account_balance_display: str | None
     status_label: str
-    status_tone: str
+    status_tone: StatusTone
     amounts: tuple[DashboardAmount, ...]
     actions: tuple[DashboardAction, ...]
 
@@ -322,14 +362,14 @@ class DashboardScreen:
 class HistoryServiceSummary:
     title: str
     status_text: str
-    tone: str
+    tone: StatusTone
 
 
 @dataclass(frozen=True)
 class HistoryAction:
-    key: str
+    key: ActionKey
     label: str
-    tone: str
+    tone: ActionTone
     enabled: bool = True
     disabled_reason: str | None = None
 
@@ -354,7 +394,7 @@ class HistoryScreen:
 @dataclass(frozen=True)
 class DataRow:
     values: tuple[str, ...]
-    role: str = "data"
+    role: RowRole = RowRole.DATA
 
 
 @dataclass(frozen=True)
@@ -534,7 +574,10 @@ class DesktopWorkflow:
             raise ConflictError("Не вдалося скоригувати баланс") from error
         return MutationResult(
             "Баланс скориговано",
-            frozenset({"accounts", "dashboard", "history", "details"}),
+            frozenset({
+                RefreshTarget.ACCOUNTS, RefreshTarget.DASHBOARD,
+                RefreshTarget.HISTORY, RefreshTarget.DETAILS,
+            }),
         )
 
     def cancel_balance_adjustment(self, command):
@@ -555,7 +598,10 @@ class DesktopWorkflow:
             raise ConflictError("Не вдалося скасувати коригування") from error
         return MutationResult(
             "Коригування скасовано",
-            frozenset({"accounts", "dashboard", "history", "details"}),
+            frozenset({
+                RefreshTarget.ACCOUNTS, RefreshTarget.DASHBOARD,
+                RefreshTarget.HISTORY, RefreshTarget.DETAILS,
+            }),
         )
 
     def period_form(self, period=None):
@@ -676,7 +722,8 @@ class DesktopWorkflow:
                 "Не вдалося зберегти показники через конфлікт даних"
             ) from error
         return MutationResult(
-            "Показники збережено", frozenset({"dashboard", "history"})
+            "Показники збережено",
+            frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
         )
 
     def cancel_confirmation(self, token):
@@ -722,7 +769,8 @@ class DesktopWorkflow:
                 ) from error
             raise ConflictError("Не вдалося зберегти нарахування") from error
         return MutationResult(
-            "Нарахування збережено", frozenset({"dashboard", "history"})
+            "Нарахування збережено",
+            frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
         )
 
     def payment_form(self, period, service_key):
@@ -811,7 +859,8 @@ class DesktopWorkflow:
         except PeriodCalculationError as error:
             raise ConflictError("Обрана сума оплати недоступна") from error
         return MutationResult(
-            "Оплату збережено", frozenset({"dashboard", "history"})
+            "Оплату збережено",
+            frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
         )
 
     def payment_cancellation_form(self, period, service_key):
@@ -848,7 +897,11 @@ class DesktopWorkflow:
         except ValueError as error:
             raise ConflictError("Не вдалося скасувати оплату") from error
         return MutationResult(
-            "Оплату скасовано", frozenset({"dashboard", "history", "details"})
+            "Оплату скасовано",
+            frozenset({
+                RefreshTarget.DASHBOARD, RefreshTarget.HISTORY,
+                RefreshTarget.DETAILS,
+            }),
         )
 
     def skip_payment(self, period, service_key):
@@ -857,7 +910,7 @@ class DesktopWorkflow:
         )
         return MutationResult(
             "Позначено як аванс / пропущено",
-            frozenset({"dashboard", "history"}),
+            frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
         )
 
     def cancel_skip(self, period, service_key):
@@ -868,7 +921,8 @@ class DesktopWorkflow:
         except ValueError as error:
             raise ConflictError("Не вдалося скасувати пропуск") from error
         return MutationResult(
-            "Пропуск скасовано", frozenset({"dashboard", "history"})
+            "Пропуск скасовано",
+            frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
         )
 
     def _record_payment(self, period, service_key, amount, status):
@@ -935,7 +989,8 @@ class DesktopWorkflow:
                 ) from error
         if not changes:
             return MutationResult(
-                "Тарифи не змінилися", frozenset({"tariffs"})
+                "Тарифи не змінилися",
+                frozenset({RefreshTarget.TARIFFS}),
             )
         owners = {setting.owner for setting, _value in changes}
         if len(owners) != 1:
@@ -965,7 +1020,7 @@ class DesktopWorkflow:
             dict(command.baseline), recalculate=False,
         )
         return MutationResult(
-            "Тарифи збережено", frozenset({"tariffs"})
+            "Тарифи збережено", frozenset({RefreshTarget.TARIFFS})
         )
 
     def resolve_tariff_recalculation(self, token, recalculate):
@@ -981,7 +1036,11 @@ class DesktopWorkflow:
             if recalculate else "Тарифи збережено без перерахунку"
         )
         return MutationResult(
-            notice, frozenset({"tariffs", "dashboard", "history"})
+            notice,
+            frozenset({
+                RefreshTarget.TARIFFS, RefreshTarget.DASHBOARD,
+                RefreshTarget.HISTORY,
+            }),
         )
 
     def _apply_tariff_changes(
@@ -1055,7 +1114,8 @@ class DesktopWorkflow:
         )
         if not updates:
             return MutationResult(
-                "Особові рахунки не змінилися", frozenset({"accounts"})
+                "Особові рахунки не змінилися",
+                frozenset({RefreshTarget.ACCOUNTS}),
             )
         try:
             self._accounts.save(
@@ -1069,7 +1129,10 @@ class DesktopWorkflow:
             raise ConflictError("Не вдалося зберегти особові рахунки") from error
         return MutationResult(
             "Особові рахунки збережено",
-            frozenset({"accounts", "dashboard", "details"}),
+            frozenset({
+                RefreshTarget.ACCOUNTS, RefreshTarget.DASHBOARD,
+                RefreshTarget.DETAILS,
+            }),
         )
 
     def dashboard(self):
@@ -1104,8 +1167,8 @@ class DesktopWorkflow:
             DashboardReminder(
                 item.title,
                 item.message,
-                "warning" if item.kind is ReminderKind.READINGS_MISSING
-                else "info",
+                ReminderTone.WARNING if item.kind is ReminderKind.READINGS_MISSING
+                else ReminderTone.INFO,
             )
             for item in reminder_items
         )
@@ -1194,7 +1257,7 @@ class DesktopWorkflow:
                 "РАЗОМ", "", "",
                 _money_text(details.calculated_total),
                 _money_text(details.billed_total),
-            ), role="total"),)
+            ), role=RowRole.TOTAL),)
         return DetailsScreen(
             period=period,
             title=f"Деталі рахунків: {_period_name(period)}",
@@ -1346,45 +1409,53 @@ def _period_name(period):
 
 def _dashboard_card(utility, settlement):
     statuses = {
-        SettlementStatus.NO_OBLIGATION: ("Немає нарахування", "neutral"),
-        SettlementStatus.SETTLED: ("Сплачено", "paid"),
-        SettlementStatus.COVERED_BY_CREDIT: ("Покрито переплатою", "paid"),
-        SettlementStatus.SKIPPED: ("Пропущено", "prepaid"),
+        SettlementStatus.NO_OBLIGATION: ("Немає нарахування", StatusTone.NEUTRAL),
+        SettlementStatus.SETTLED: ("Сплачено", StatusTone.PAID),
+        SettlementStatus.COVERED_BY_CREDIT: (
+            "Покрито переплатою", StatusTone.PAID,
+        ),
+        SettlementStatus.SKIPPED: ("Пропущено", StatusTone.PREPAID),
     }
     paid_for_period = (
         settlement.amount > 0
         and settlement.recorded_payments >= settlement.amount
     )
     if paid_for_period:
-        status_label, status_tone = "За період сплачено", "paid"
+        status_label, status_tone = "За період сплачено", StatusTone.PAID
         actions = []
         if settlement.balance_as_of_period < 0:
-            actions.append(DashboardAction("pay", "Погасити борг", "success"))
+            actions.append(DashboardAction(
+                ActionKey.PAY, "Погасити борг", ActionTone.SUCCESS,
+            ))
         if settlement.recorded_payments > 0:
             actions.append(DashboardAction(
-                "cancel_payment", "Скасувати оплату", "warning",
+                ActionKey.CANCEL_PAYMENT, "Скасувати оплату", ActionTone.WARNING,
             ))
     elif settlement.status is SettlementStatus.OUTSTANDING:
         has_allocation = bool(settlement.payments or settlement.credit_applied)
         status_label = "Частково сплачено" if has_allocation else "Не сплачено"
-        status_tone = "warning" if has_allocation else "unpaid"
+        status_tone = StatusTone.WARNING if has_allocation else StatusTone.UNPAID
         actions = [
-            DashboardAction("billed", "Нараховано", "secondary"),
-            DashboardAction("pay", "Сплатити", "success"),
+            DashboardAction(ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY),
+            DashboardAction(ActionKey.PAY, "Сплатити", ActionTone.SUCCESS),
         ]
         if settlement.recorded_payments > 0:
             actions.append(DashboardAction(
-                "cancel_payment", "Скасувати оплату", "warning",
+                ActionKey.CANCEL_PAYMENT, "Скасувати оплату", ActionTone.WARNING,
             ))
         if not has_allocation:
-            actions.append(DashboardAction("skip", "Пропустити", "warning"))
+            actions.append(DashboardAction(
+                ActionKey.SKIP, "Пропустити", ActionTone.WARNING,
+            ))
     else:
         status_label, status_tone = statuses[settlement.status]
         if settlement.status is SettlementStatus.NO_OBLIGATION:
-            actions = [DashboardAction("billed", "Нараховано", "secondary")]
+            actions = [DashboardAction(
+                ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY,
+            )]
         elif settlement.status is SettlementStatus.SKIPPED:
             actions = [DashboardAction(
-                "cancel_skip", "Скасувати пропуск", "warning",
+                ActionKey.CANCEL_SKIP, "Скасувати пропуск", ActionTone.WARNING,
             )]
         else:
             actions = []
@@ -1448,7 +1519,7 @@ def _history_period(details, settlements):
             for account_key in account_groups
         ),
         actions=(
-            HistoryAction("details", "Детально", "secondary"),
+            HistoryAction(ActionKey.DETAILS, "Детально", ActionTone.SECONDARY),
         ),
     )
 
@@ -1457,20 +1528,24 @@ def _history_account(utilities, settlement):
     title = " + ".join(utility.title for utility in utilities)
     if settlement.status is SettlementStatus.SETTLED:
         return HistoryServiceSummary(
-            title, f"{settlement.amount:.2f} грн", "paid",
+            title, f"{settlement.amount:.2f} грн", StatusTone.PAID,
         )
     if settlement.status is SettlementStatus.COVERED_BY_CREDIT:
-        return HistoryServiceSummary(title, "Покрито переплатою", "paid")
+        return HistoryServiceSummary(
+            title, "Покрито переплатою", StatusTone.PAID,
+        )
     if settlement.status is SettlementStatus.SKIPPED:
-        return HistoryServiceSummary(title, "Пропущено", "prepaid")
+        return HistoryServiceSummary(title, "Пропущено", StatusTone.PREPAID)
     if settlement.status is SettlementStatus.NO_OBLIGATION:
-        return HistoryServiceSummary(title, "Немає нарахування", "neutral")
+        return HistoryServiceSummary(
+            title, "Немає нарахування", StatusTone.NEUTRAL,
+        )
     allocated = settlement.payments + settlement.credit_applied
     if allocated:
         return HistoryServiceSummary(
-            title, f"Частково: {allocated:.2f} грн", "warning",
+            title, f"Частково: {allocated:.2f} грн", StatusTone.WARNING,
         )
-    return HistoryServiceSummary(title, "Не сплачено", "unpaid")
+    return HistoryServiceSummary(title, "Не сплачено", StatusTone.UNPAID)
 
 
 def _summary_row(utility):

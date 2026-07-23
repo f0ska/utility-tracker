@@ -15,9 +15,13 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Gdk, GLib, Gio, Pango
 
 from application import (
+    ActionKey,
     DesktopApplication,
     DesktopWorkflowError,
+    RefreshTarget,
     RecalculationRequest,
+    ReminderTone,
+    RowRole,
     ValidationError,
     build_desktop_application,
 )
@@ -322,7 +326,8 @@ class UtilityTrackerApp(Gtk.Application):
         # 1. Reminders
         for reminder in screen.reminders:
             banner_class = (
-                "reminder-banner" if reminder.tone == "warning"
+                "reminder-banner"
+                if reminder.tone is ReminderTone.WARNING
                 else "reminder-banner-info"
             )
             banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -430,7 +435,7 @@ class UtilityTrackerApp(Gtk.Application):
         badge = Gtk.Label()
         badge.set_valign(Gtk.Align.CENTER)
         badge.set_label(utility.status_label)
-        badge.add_css_class(f"status-badge-{utility.status_tone}")
+        badge.add_css_class(f"status-badge-{utility.status_tone.value}")
         h_box.append(badge)
         
         card.append(h_box)
@@ -509,15 +514,15 @@ class UtilityTrackerApp(Gtk.Application):
         card.append(btn_box)
         
         handlers = {
-            "billed": self.on_enter_billed_clicked,
-            "pay": self.on_pay_clicked,
-            "skip": self.on_skip_clicked,
-            "cancel_skip": self.on_cancel_skip_clicked,
-            "cancel_payment": self.on_cancel_payment_clicked,
+            ActionKey.BILLED: self.on_enter_billed_clicked,
+            ActionKey.PAY: self.on_pay_clicked,
+            ActionKey.SKIP: self.on_skip_clicked,
+            ActionKey.CANCEL_SKIP: self.on_cancel_skip_clicked,
+            ActionKey.CANCEL_PAYMENT: self.on_cancel_payment_clicked,
         }
         for action in utility.actions:
             button = Gtk.Button(label=action.label)
-            button.add_css_class(f"btn-{action.tone}")
+            button.add_css_class(f"btn-{action.tone.value}")
             button.connect(
                 "clicked",
                 lambda _button, handler=handlers[action.key],
@@ -621,12 +626,13 @@ class UtilityTrackerApp(Gtk.Application):
             top_row.append(btn_box)
             
             handlers = {
-                "details": lambda p: self.show_details_view(p, origin="history"),
-                "edit": self.show_readings_entry_dialog,
+                ActionKey.DETAILS: (
+                    lambda p: self.show_details_view(p, origin="history")
+                ),
             }
             for action in period_model.actions:
                 button = Gtk.Button(label=action.label)
-                button.add_css_class(f"btn-{action.tone}")
+                button.add_css_class(f"btn-{action.tone.value}")
                 button.set_sensitive(action.enabled)
                 if action.disabled_reason:
                     button.set_tooltip_text(action.disabled_reason)
@@ -647,8 +653,9 @@ class UtilityTrackerApp(Gtk.Application):
                 lbl.set_halign(Gtk.Align.START)
                 title = GLib.markup_escape_text(summary.title)
                 status = GLib.markup_escape_text(summary.status_text)
+                color = HISTORY_TONE_COLORS[summary.tone.value]
                 lbl.set_markup(
-                    f"<span size='small' foreground='{HISTORY_TONE_COLORS[summary.tone]}'>"
+                    f"<span size='small' foreground='{color}'>"
                     f"<b>{title}:</b> {status}</span>"
                 )
                 box.append(lbl)
@@ -780,11 +787,11 @@ class UtilityTrackerApp(Gtk.Application):
                 return
             self.show_info_dialog("Успішно", result.notice)
             dialog.destroy()
-            if "tariffs" in result.refresh:
+            if RefreshTarget.TARIFFS in result.refresh:
                 self.refresh_tariffs()
-            if "dashboard" in result.refresh:
+            if RefreshTarget.DASHBOARD in result.refresh:
                 self.refresh_dashboard()
-            if "history" in result.refresh:
+            if RefreshTarget.HISTORY in result.refresh:
                 self.refresh_history()
 
         def cancel(_button):
@@ -873,9 +880,9 @@ class UtilityTrackerApp(Gtk.Application):
             except DesktopWorkflowError as error:
                 self.show_error_dialog("Помилка", str(error))
                 return
-            if "dashboard" in result.refresh:
+            if RefreshTarget.DASHBOARD in result.refresh:
                 self.refresh_dashboard()
-            if "history" in result.refresh:
+            if RefreshTarget.HISTORY in result.refresh:
                 self.refresh_history()
             dialog.destroy()
 
@@ -936,9 +943,9 @@ class UtilityTrackerApp(Gtk.Application):
             except DesktopWorkflowError as error:
                 self.show_error_dialog("Помилка", str(error))
                 return
-            if "dashboard" in result.refresh:
+            if RefreshTarget.DASHBOARD in result.refresh:
                 self.refresh_dashboard()
-            if "history" in result.refresh:
+            if RefreshTarget.HISTORY in result.refresh:
                 self.refresh_history()
             dialog.destroy()
                 
@@ -1038,9 +1045,9 @@ class UtilityTrackerApp(Gtk.Application):
                     custom_entry.grab_focus()
                 self.show_error_dialog("Помилка", str(error))
                 return
-            if "dashboard" in result.refresh:
+            if RefreshTarget.DASHBOARD in result.refresh:
                 self.refresh_dashboard()
-            if "history" in result.refresh:
+            if RefreshTarget.HISTORY in result.refresh:
                 self.refresh_history()
             dialog.destroy()
             
@@ -1056,9 +1063,9 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_error_dialog("Помилка", str(error))
             return
         self.show_info_dialog("Успішно", result.notice)
-        if "dashboard" in result.refresh:
+        if RefreshTarget.DASHBOARD in result.refresh:
             self.refresh_dashboard()
-        if "history" in result.refresh:
+        if RefreshTarget.HISTORY in result.refresh:
             self.refresh_history()
 
     def on_cancel_skip_clicked(self, period, service):
@@ -1068,9 +1075,9 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_error_dialog("Помилка", str(error))
             return
         self.show_info_dialog("Успішно", result.notice)
-        if "dashboard" in result.refresh:
+        if RefreshTarget.DASHBOARD in result.refresh:
             self.refresh_dashboard()
-        if "history" in result.refresh:
+        if RefreshTarget.HISTORY in result.refresh:
             self.refresh_history()
 
     def on_cancel_payment_clicked(self, period, service):
@@ -1368,11 +1375,14 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_error_dialog("Помилка", str(error))
             return
         self.show_info_dialog("Успішно", result.notice)
-        if "accounts" in result.refresh:
+        if RefreshTarget.ACCOUNTS in result.refresh:
             self.refresh_accounts()
-        if "dashboard" in result.refresh:
+        if RefreshTarget.DASHBOARD in result.refresh:
             self.refresh_dashboard()
-        if "details" in result.refresh and self.active_tab == "details":
+        if (
+            RefreshTarget.DETAILS in result.refresh
+            and self.active_tab == "details"
+        ):
             self.show_details_view(self.details_period, self.details_origin)
 
     def on_adjust_balance_clicked(self, account_key):
@@ -1591,7 +1601,10 @@ class UtilityTrackerApp(Gtk.Application):
             for row, row_model in enumerate(table.rows, start=1):
                 for column, value in enumerate(row_model.values):
                     grid.attach(
-                        make_cell(value, is_bold=row_model.role == "total"),
+                        make_cell(
+                            value,
+                            is_bold=row_model.role is RowRole.TOTAL,
+                        ),
                         column, row, 1, 1,
                     )
 

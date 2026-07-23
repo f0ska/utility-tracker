@@ -4,15 +4,27 @@ from application.composition import (
     build_desktop_workflow,
 )
 from application.desktop_workflow import (
+    ActionKey,
+    ActionTone,
     DesktopWorkflow,
     DesktopWorkflowError,
+    RefreshTarget,
     RecalculationRequest,
+    ReminderTone,
+    RowRole,
+    StatusTone,
     ValidationError,
 )
 __all__ = [
+    "ActionKey",
+    "ActionTone",
     "DesktopApplication", "DesktopWorkflow",
     "DesktopWorkflowError",
+    "RefreshTarget",
     "RecalculationRequest",
+    "ReminderTone",
+    "RowRole",
+    "StatusTone",
     "ValidationError",
     "build_desktop_application",
     "build_desktop_workflow",

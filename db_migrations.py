@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import re
 
 
-NORMALIZED_SCHEMA_VERSION = 14
+NORMALIZED_SCHEMA_VERSION = 15
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -55,11 +55,11 @@ QUANTITY_FIELDS = {
 }
 
 SERVICE_METADATA = {
-    "electricity": ("electricity", "Показники:", "Показники:"),
-    "gas": ("gas", "Показник:", "Показник:"),
-    "gas_dist": ("gas", "Обсяг:", "Обсяг:"),
-    "water": ("water", "Показник:", "Показник:"),
-    "garbage": ("garbage", "", "Фіксований тариф"),
+    "electricity": ("electricity", "electricity", "Показники:", "Показники:"),
+    "gas": ("gas", "gas_dist", "Показник:", "Показник:"),
+    "gas_dist": ("gas_dist", "gas_dist", "Обсяг:", "Обсяг:"),
+    "water": ("water", "water", "Показник:", "Показник:"),
+    "garbage": ("garbage", "garbage", "", "Фіксований тариф"),
 }
 
 SERVICE_CATALOG_MODES = {
@@ -182,6 +182,7 @@ def _create_schema(conn):
                 CHECK (obligation_basis IN ('calculated', 'billed')),
             account_number TEXT NOT NULL DEFAULT '',
             account_key TEXT NOT NULL DEFAULT '',
+            reading_account_key TEXT NOT NULL DEFAULT '',
             reading_caption TEXT NOT NULL DEFAULT '',
             empty_description TEXT NOT NULL DEFAULT '',
             sort_order INTEGER NOT NULL,
@@ -393,6 +394,9 @@ def _upgrade_schema(conn):
             END
         """)
     _add_column_if_missing(conn, "utility_services", "account_key", "TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(
+        conn, "utility_services", "reading_account_key", "TEXT NOT NULL DEFAULT ''"
+    )
     _add_column_if_missing(conn, "utility_services", "reading_caption", "TEXT NOT NULL DEFAULT ''")
     _add_column_if_missing(conn, "utility_services", "empty_description", "TEXT NOT NULL DEFAULT ''")
     _add_column_if_missing(
@@ -409,6 +413,40 @@ def _add_column_if_missing(conn, table, column, declaration):
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
 
 
+def _split_gas_distribution_payments(conn):
+    """One-time audited-by-schema-version correction of legacy classification.
+
+    Runtime ledger operations remain append-only. A schema migration may
+    reclassify these rows because source_service_key provides unambiguous
+    provenance; schema_migrations version 15 is the durable audit marker.
+    """
+    ambiguous_adjustment = conn.execute("""
+        SELECT aba.id
+        FROM account_balance_adjustments aba
+        LEFT JOIN account_balance_adjustment_reversals abar
+          ON abar.adjustment_id = aba.id
+        WHERE aba.account_key = 'gas' AND abar.adjustment_id IS NULL
+        LIMIT 1
+    """).fetchone()
+    if ambiguous_adjustment:
+        raise RuntimeError(
+            "cannot split gas accounts: active legacy gas balance adjustment "
+            "must be allocated to gas or gas_dist explicitly"
+        )
+    conn.execute("DROP TRIGGER IF EXISTS reject_account_payments_update")
+    conn.execute("""
+        UPDATE account_payments
+        SET account_key = 'gas_dist'
+        WHERE source_service_key = 'gas_dist'
+          AND account_key != 'gas_dist'
+    """)
+    conn.execute("""
+        CREATE TRIGGER reject_account_payments_update
+        BEFORE UPDATE ON account_payments
+        BEGIN SELECT RAISE(ABORT, 'payment history is immutable'); END
+    """)
+
+
 def _seed_catalog(conn):
     accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
     conn.executemany(
@@ -416,26 +454,33 @@ def _seed_catalog(conn):
            (key, title, billing_mode, account_number, sort_order)
            VALUES (?, ?, ?, ?, ?)""",
         [
-            (key, title, mode, accounts.get(key, "") or (accounts.get("gas", "") if key == "gas_dist" else ""), order)
+            (key, title, mode, accounts.get(key, ""), order)
             for key, title, mode, order in SERVICES
         ],
     )
-    if accounts.get("gas"):
-        conn.execute(
-            """UPDATE utility_services SET account_number = ?
-               WHERE key = 'gas_dist' AND account_number = ''""",
-            (accounts["gas"],),
-        )
     conn.execute(
         "UPDATE utility_services SET account_key = key WHERE account_key = ''"
     )
-    for key, (account_key, caption, empty_description) in SERVICE_METADATA.items():
+    conn.execute("""
+        UPDATE utility_services
+        SET reading_account_key = account_key
+        WHERE reading_account_key = ''
+    """)
+    for key, (
+        account_key, reading_account_key, caption, empty_description
+    ) in SERVICE_METADATA.items():
         conn.execute(
             """UPDATE utility_services
-               SET account_key = ?, reading_caption = ?, empty_description = ?
+               SET account_key = ?, reading_account_key = ?,
+                   reading_caption = ?, empty_description = ?,
+                   account_number = ?
                WHERE key = ?""",
-            (account_key, caption, empty_description, key),
+            (
+                account_key, reading_account_key, caption, empty_description,
+                accounts.get(account_key, ""), key,
+            ),
         )
+    _split_gas_distribution_payments(conn)
     for key, catalog_mode in SERVICE_CATALOG_MODES.items():
         conn.execute(
             "UPDATE utility_services SET catalog_mode = ? WHERE key = ?",

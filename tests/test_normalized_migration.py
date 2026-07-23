@@ -171,6 +171,67 @@ class NormalizedMigrationTests(unittest.TestCase):
             self.assertEqual("calculated", bases["electricity"])
             self.assertEqual("calculated", bases["water"])
             self.assertEqual("billed", bases["gas_dist"])
+            accounts = {
+                row["key"]: (row["account_key"], row["reading_account_key"])
+                for row in conn.execute(
+                    "SELECT key, account_key, reading_account_key FROM utility_services"
+                )
+            }
+            self.assertEqual(("gas", "gas_dist"), accounts["gas"])
+            self.assertEqual(("gas_dist", "gas_dist"), accounts["gas_dist"])
+
+    def test_gas_distribution_payment_is_migrated_to_its_own_account(self):
+        db.import_legacy_reading({
+            "period": "2026-06",
+            "gas_dist_paid": 130.58,
+            "gas_dist_paid_status": 1,
+        })
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            conn.execute("DROP TRIGGER reject_account_payments_update")
+            conn.execute("""
+                UPDATE account_payments SET account_key = 'gas'
+                WHERE source_service_key = 'gas_dist'
+            """)
+            conn.execute("""
+                CREATE TRIGGER reject_account_payments_update
+                BEFORE UPDATE ON account_payments
+                BEGIN SELECT RAISE(ABORT, 'payment history is immutable'); END
+            """)
+            conn.execute("DELETE FROM schema_migrations WHERE version = 15")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            payment = conn.execute("""
+                SELECT account_key FROM account_payments
+                WHERE source_service_key = 'gas_dist'
+            """).fetchone()
+            self.assertEqual("gas_dist", payment["account_key"])
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                conn.execute(
+                    "UPDATE account_payments SET account_key = 'gas'"
+                )
+
+    def test_gas_account_split_rejects_ambiguous_active_balance_adjustment(self):
+        db.init_db()
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
+            conn.execute("""
+                INSERT INTO account_balance_adjustments(
+                    account_key, period, amount, reason
+                ) VALUES ('gas', '2026-06', '10', 'Стара корекція')
+            """)
+            conn.execute("DELETE FROM schema_migrations WHERE version = 15")
+            conn.commit()
+
+        with self.assertRaisesRegex(
+            RuntimeError, "active legacy gas balance adjustment"
+        ):
+            db.init_db()
 
     def test_version_six_current_month_seed_is_repaired_for_default_entry(self):
         db.init_db()
@@ -294,7 +355,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             self.assertIsNotNone(conn.execute(
                 "SELECT 1 FROM schema_migrations WHERE version = 5"
             ).fetchone())
-            self.assertEqual("G-1", conn.execute(
+            self.assertEqual("", conn.execute(
                 "SELECT account_number FROM utility_services WHERE key = 'gas_dist'"
             ).fetchone()[0])
 
@@ -330,7 +391,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 SELECT unit FROM tariff_components
                 WHERE service_key = 'gas_dist' AND key = 'distribution'
             """).fetchone()
-            self.assertEqual(("gas", "Обсяг:", "Обсяг:"), tuple(gas_dist))
+            self.assertEqual(("gas_dist", "Обсяг:", "Обсяг:"), tuple(gas_dist))
             self.assertEqual("м³", quantity["unit"])
             self.assertEqual("heating", conn.execute(
                 "SELECT account_key FROM utility_services WHERE key = 'heating'"

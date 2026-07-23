@@ -1548,10 +1548,7 @@ def _utility_details_tab(utility):
         )
     return UtilityDetailsTab(
         title=utility.title,
-        account_text=(
-            f"Особовий рахунок: {utility.account_number}"
-            if utility.account_number else None
-        ),
+        account_text=_utility_account_text(utility),
         readings=readings,
         calculation=calculation,
         calculation_message=calculation_message,
@@ -1560,6 +1557,26 @@ def _utility_details_tab(utility):
             ("Нараховано", _money_text(utility.billed)),
         ),
     )
+
+
+def _utility_account_text(utility):
+    reading_account_key = getattr(utility, "reading_account_key", "")
+    reading_account_number = getattr(utility, "reading_account_number", "")
+    if reading_account_key and reading_account_key != utility.account_key:
+        lines = []
+        if utility.account_number:
+            lines.append(
+                f"Платіжний особовий рахунок: {utility.account_number}"
+            )
+        if reading_account_number:
+            lines.append(
+                "Особовий рахунок подання показників: "
+                f"{reading_account_number}"
+            )
+        return "\n".join(lines) or None
+    if utility.account_number:
+        return f"Особовий рахунок: {utility.account_number}"
+    return None
 
 
 def _settlement_status_text(settlement):

@@ -6,10 +6,16 @@ from presentation.quick_report import build_quick_report
 
 
 class Utility:
-    def __init__(self, key, title, account="", readings=(), channel_keys=()):
+    def __init__(
+        self, key, title, account="", readings=(), channel_keys=(),
+        reading_account="", reading_account_key="",
+    ):
         self.service_key = key
         self.title = title
         self.account_number = account
+        self.account_key = key
+        self.reading_account_number = reading_account
+        self.reading_account_key = reading_account_key or key
         self.readings = readings
         self.active_channel_keys = channel_keys
 
@@ -77,6 +83,32 @@ class QuickReportTests(unittest.TestCase):
         self.assertEqual(("Електрика", "Газ", "Водоканал"), tuple(
             card.title for card in cards
         ))
+
+    def test_gas_report_uses_distribution_reading_account(self):
+        details = Details((Utility(
+            "gas", "Газ", "SUPPLIER-1",
+            (reading("meter", "Показник", "321.2"),),
+            reading_account="DISTRIBUTION-2",
+            reading_account_key="gas_dist",
+        ),))
+
+        card = build_quick_report(details)[0]
+
+        self.assertEqual(
+            ("DISTRIBUTION-2", "321"),
+            tuple(item.text for item in card.items),
+        )
+
+    def test_gas_report_does_not_substitute_supplier_account_when_reading_account_is_blank(self):
+        details = Details((Utility(
+            "gas", "Газ", "SUPPLIER-1",
+            (reading("meter", "Показник", "321.2"),),
+            reading_account_key="gas_dist",
+        ),))
+
+        card = build_quick_report(details)[0]
+
+        self.assertEqual(("321",), tuple(item.text for item in card.items))
 
     def test_incomplete_two_zone_data_does_not_use_one_zone_template(self):
         details = Details((Utility(

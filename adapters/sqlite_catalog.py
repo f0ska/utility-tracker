@@ -41,9 +41,9 @@ class SQLiteUtilityCatalog:
                 conn.execute("""
                     INSERT INTO utility_services
                         (key, title, billing_mode, catalog_mode, obligation_basis,
-                         account_number, account_key,
+                         account_number, account_key, reading_account_key,
                          reading_caption, empty_description, sort_order, active)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(key) DO UPDATE SET
                         title = excluded.title,
                         billing_mode = excluded.billing_mode,
@@ -51,6 +51,7 @@ class SQLiteUtilityCatalog:
                         obligation_basis = excluded.obligation_basis,
                         account_number = excluded.account_number,
                         account_key = excluded.account_key,
+                        reading_account_key = excluded.reading_account_key,
                         reading_caption = excluded.reading_caption,
                         empty_description = excluded.empty_description,
                         sort_order = excluded.sort_order,
@@ -59,6 +60,7 @@ class SQLiteUtilityCatalog:
                     definition.key, definition.title, database_mode,
                     definition.billing_mode.value, obligation_basis,
                     definition.account_number, account_key,
+                    definition.reading_account_key,
                     definition.reading_caption, definition.empty_description,
                     definition.sort_order, int(definition.active),
                 ))
@@ -175,6 +177,7 @@ def load_utility_definition(conn, key):
         key=service["key"], title=service["title"], billing_mode=mode,
         account_number=account[0] if account else "",
         account_key=service["account_key"],
+        reading_account_key=service["reading_account_key"],
         reading_caption=service["reading_caption"],
         empty_description=service["empty_description"],
         sort_order=service["sort_order"], active=bool(service["active"]),

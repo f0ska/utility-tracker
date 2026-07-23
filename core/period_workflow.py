@@ -80,6 +80,8 @@ class UtilityBillDetails:
     billed: Decimal | None
     active_channel_keys: tuple[str, ...] = ()
     account_key: str = ""
+    reading_account_number: str = ""
+    reading_account_key: str = ""
 
 
 @dataclass(frozen=True)

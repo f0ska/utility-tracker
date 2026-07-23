@@ -18,6 +18,14 @@ def build_quick_report(details):
     cards = []
     by_key = {utility.service_key: utility for utility in details.utilities}
 
+    def reading_account(utility):
+        reading_key = getattr(utility, "reading_account_key", "")
+        payment_key = getattr(utility, "account_key", "")
+        reading_number = getattr(utility, "reading_account_number", "")
+        if reading_key and reading_key != payment_key:
+            return reading_number
+        return reading_number or utility.account_number
+
     electricity = by_key.get("electricity")
     if electricity:
         zone_labels = {
@@ -30,7 +38,7 @@ def build_quick_report(details):
         has_complete_readings = len(electricity.readings) == zone_count
         if zone_count in zone_labels and has_complete_readings:
             text = " ".join(part for part in (
-                electricity.account_number,
+                reading_account(electricity),
                 *(_whole(reading.value) for reading in electricity.readings),
             ) if part)
             cards.append(QuickReportCard(electricity.title, (
@@ -38,9 +46,9 @@ def build_quick_report(details):
             )))
         elif electricity.readings:
             items = []
-            if electricity.account_number:
+            if reading_account(electricity):
                 items.append(QuickReportItem(
-                    "Особовий рахунок:", electricity.account_number
+                    "Особовий рахунок:", reading_account(electricity)
                 ))
             items.extend(
                 QuickReportItem(f"{reading.title}:", _whole(reading.value))
@@ -58,8 +66,8 @@ def build_quick_report(details):
         if not utility:
             continue
         items = []
-        if utility.account_number:
-            items.append(QuickReportItem(account_label, utility.account_number))
+        if reading_account(utility):
+            items.append(QuickReportItem(account_label, reading_account(utility)))
         for reading in utility.readings:
             items.append(QuickReportItem(reading_label, _whole(reading.value)))
         if items:
@@ -73,8 +81,10 @@ def build_quick_report(details):
         if not active_channels and not utility.readings:
             continue
         items = []
-        if utility.account_number:
-            items.append(QuickReportItem("Особовий рахунок:", utility.account_number))
+        if reading_account(utility):
+            items.append(QuickReportItem(
+                "Особовий рахунок:", reading_account(utility)
+            ))
         items.extend(
             QuickReportItem(f"{reading.title}:", _decimal(reading.value))
             for reading in utility.readings

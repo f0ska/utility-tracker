@@ -27,3 +27,5 @@ class PeriodUtility:
     calculated: Decimal | None
     billed: Decimal | None
     billing_mode: BillingMode
+    reading_account_number: str = ""
+    reading_account_key: str = ""

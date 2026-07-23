@@ -207,6 +207,10 @@ class NormalizedPeriodReader:
             billed=_money(service["billed"]),
             active_channel_keys=active_channel_keys,
             account_key=service["account_key"],
+            reading_account_number=accounts.get(
+                service["reading_account_key"], ""
+            ),
+            reading_account_key=service["reading_account_key"],
         )
 
     def _project(self, conn, period, service, accounts):
@@ -250,6 +254,10 @@ class NormalizedPeriodReader:
             calculated=_money(service["calculated"]),
             billed=_money(service["billed"]),
             billing_mode=mode,
+            reading_account_number=accounts.get(
+                service["reading_account_key"], ""
+            ),
+            reading_account_key=service["reading_account_key"],
         )
 
 

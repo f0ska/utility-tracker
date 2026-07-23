@@ -137,16 +137,16 @@ class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
             conn.executemany("""
                 INSERT INTO account_payments(
                     account_key, period, amount, source_service_key
-                ) VALUES ('gas', '2025-12', ?, ?)
+                ) VALUES (?, '2025-12', ?, ?)
             """, (
-                ("845.20", "gas"),
-                ("130.58", "gas_dist"),
+                ("gas", "845.20", "gas"),
+                ("gas_dist", "130.58", "gas_dist"),
             ))
             conn.commit()
 
         result = self.ledger.get("gas")
 
-        self.assertEqual(Decimal("950.14"), result.periods[0].amount)
+        self.assertEqual(Decimal("845.20"), result.periods[0].amount)
         self.assertEqual(SettlementStatus.SETTLED, result.periods[0].status)
         self.assertEqual(Decimal("0"), result.balance)
 

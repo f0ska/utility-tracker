@@ -843,11 +843,11 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             conn.executemany("""
                 INSERT INTO account_payments(
                     account_key, period, amount, paid_date, source_service_key
-                ) VALUES ('gas', ?, ?, '2026-07-10', ?)
+                ) VALUES (?, ?, ?, '2026-07-10', ?)
             """, (
-                ("2026-05", "50", "gas"),
-                ("2026-06", "40", "gas"),
-                ("2026-06", "20", "gas_dist"),
+                ("gas", "2026-05", "50", "gas"),
+                ("gas", "2026-06", "40", "gas"),
+                ("gas_dist", "2026-06", "20", "gas_dist"),
             ))
             conn.commit()
 
@@ -859,10 +859,10 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             ["За період сплачено", "За період сплачено"],
             [card.status_label for card in gas_cards],
         )
-        self.assertTrue(all(
-            card.account_balance_display == "Борг рахунку: 50.00 грн"
-            for card in gas_cards
-        ))
+        self.assertEqual(
+            ["Борг рахунку: 50.00 грн", None],
+            [card.account_balance_display for card in gas_cards],
+        )
 
         form = self.workflow.payment_form("2026-06", "gas")
         outstanding = next(
@@ -904,7 +904,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual((), screen.periods)
         self.assertEqual("Історія порожня.", screen.empty_message)
 
-    def test_history_groups_services_that_share_one_account(self):
+    def test_history_keeps_gas_companies_as_separate_accounts(self):
         with self.connections() as conn:
             conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
             conn.executemany("""
@@ -912,20 +912,24 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                     (period, service_key, calculated, paid, status)
                 VALUES ('2026-06', ?, ?, '0', 0)
             """, (("gas", "100"), ("gas_dist", "20")))
-            conn.execute("""
+            conn.executemany("""
                 INSERT INTO account_payments(account_key, period, amount, paid_date)
-                VALUES ('gas', '2026-06', '120', '2026-07-10')
-            """)
+                VALUES (?, '2026-06', ?, '2026-07-10')
+            """, (("gas", "100"), ("gas_dist", "20")))
             conn.commit()
 
         row = self.workflow.history().periods[0]
 
         self.assertEqual("120.00 грн", row.paid_total_display)
-        self.assertEqual(1, len(row.services))
+        self.assertEqual(2, len(row.services))
         self.assertEqual(
-            "Газ (Споживання) + Газ (Розподіл)", row.services[0].title
+            ("Газ (Споживання)", "Газ (Розподіл)"),
+            tuple(service.title for service in row.services),
         )
-        self.assertEqual("120.00 грн", row.services[0].status_text)
+        self.assertEqual(
+            ("100.00 грн", "20.00 грн"),
+            tuple(service.status_text for service in row.services),
+        )
 
     def test_details_projects_summary_readings_lines_and_totals(self):
         period = self._save_complete_period()

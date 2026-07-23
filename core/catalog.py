@@ -42,6 +42,7 @@ class UtilityDefinition:
     billing_mode: BillingMode
     account_number: str = ""
     account_key: str = ""
+    reading_account_key: str = ""
     reading_caption: str = ""
     empty_description: str = ""
     sort_order: int = 0
@@ -52,3 +53,5 @@ class UtilityDefinition:
     def __post_init__(self):
         if not self.account_key:
             object.__setattr__(self, "account_key", self.key)
+        if not self.reading_account_key:
+            object.__setattr__(self, "reading_account_key", self.account_key)

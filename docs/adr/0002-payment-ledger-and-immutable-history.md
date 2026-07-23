@@ -34,3 +34,10 @@ A mistaken payment, skip or balance adjustment is corrected by an immutable
 full reversal that references the original fact. A corrected value is then
 recorded as a new fact. Credit coverage is a derived allocation state and is
 never directly reversed.
+
+The Account Ledger module is the sole owner of payment, skip, balance
+adjustment and reversal commands, as well as settlement projections. Period
+storage owns readings, calculated charges and provider amounts. Financial
+commands identify a charge by period and service key; the ledger resolves its
+frozen account identity inside the same transaction. Account-wide balance
+adjustments identify the account directly.

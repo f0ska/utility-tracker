@@ -5,17 +5,17 @@ from decimal import Decimal
 from pathlib import Path
 
 import db
-from adapters.account_settlement import SQLiteAccountSettlementReader
+from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from core.settlement import SettlementStatus
 
 
-class SQLiteAccountSettlementReaderTests(unittest.TestCase):
+class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
     def setUp(self):
         self.original_path = db.DB_PATH
         self.temp_dir = tempfile.TemporaryDirectory()
         db.DB_PATH = Path(self.temp_dir.name) / "settlement.sqlite3"
         db.init_db()
-        self.reader = SQLiteAccountSettlementReader()
+        self.ledger = SQLiteAccountLedger()
 
     def tearDown(self):
         db.DB_PATH = self.original_path
@@ -46,7 +46,7 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
             """)
             conn.commit()
 
-        result = self.reader.get("gas")
+        result = self.ledger.get("gas")
 
         june, july = result.periods
         self.assertEqual(Decimal("80"), june.amount)
@@ -66,7 +66,7 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
             """)
             conn.commit()
 
-        result = self.reader.get("electricity")
+        result = self.ledger.get("electricity")
 
         self.assertEqual(Decimal("-100"), result.balance)
         self.assertEqual(SettlementStatus.OUTSTANDING, result.periods[0].status)
@@ -85,7 +85,7 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
             """)
             conn.commit()
 
-        result = self.reader.get("water")
+        result = self.ledger.get("water")
 
         self.assertEqual(SettlementStatus.SKIPPED, result.periods[0].status)
         self.assertEqual(Decimal("0"), result.balance)
@@ -107,8 +107,8 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
             """)
             conn.commit()
 
-        self.assertTrue(self.reader.has_outstanding_before("2026-07"))
-        self.assertFalse(self.reader.has_outstanding_before("2026-06"))
+        self.assertTrue(self.ledger.has_outstanding_before("2026-07"))
+        self.assertFalse(self.ledger.has_outstanding_before("2026-06"))
 
     def test_reads_charges_and_payments_in_one_snapshot(self):
         statements = []
@@ -119,7 +119,7 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
             connection.set_trace_callback(statements.append)
             return connection
 
-        SQLiteAccountSettlementReader(connections).get("electricity")
+        SQLiteAccountLedger(connections).get("electricity")
 
         self.assertIn("BEGIN", statements)
 
@@ -144,7 +144,7 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
             ))
             conn.commit()
 
-        result = self.reader.get("gas")
+        result = self.ledger.get("gas")
 
         self.assertEqual(Decimal("950.14"), result.periods[0].amount)
         self.assertEqual(SettlementStatus.SETTLED, result.periods[0].status)
@@ -160,7 +160,7 @@ class SQLiteAccountSettlementReaderTests(unittest.TestCase):
             """)
             conn.commit()
 
-        result = self.reader.get("electricity")
+        result = self.ledger.get("electricity")
 
         self.assertEqual(Decimal("100"), result.periods[0].amount)
         self.assertEqual(SettlementStatus.OUTSTANDING, result.periods[0].status)

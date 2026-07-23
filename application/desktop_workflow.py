@@ -10,7 +10,6 @@ from core.period_workflow import (
     BilledUpdate,
     CalculationDetailsStatus,
     NamedValue,
-    PaymentUpdate,
     PeriodCalculationError,
     UtilityPeriodInput,
 )
@@ -467,7 +466,7 @@ class DesktopWorkflow:
     def __init__(
         self, period_reader, period_editor, period_workflow,
         tariff_settings, tariff_workflow, quantity_defaults, accounts,
-        settlement_reader, account_ledger, export_builder, clock,
+        account_ledger, export_builder, clock,
     ):
         self._period_reader = period_reader
         self._period_editor = period_editor
@@ -476,14 +475,13 @@ class DesktopWorkflow:
         self._tariff_workflow = tariff_workflow
         self._quantity_defaults = quantity_defaults
         self._accounts = accounts
-        self._settlement_reader = settlement_reader
         self._account_ledger = account_ledger
         self._export_builder = export_builder
         self._clock = clock
         self._confirmations = {}
 
     def account_settlement(self, account_key):
-        return self._settlement_reader.get(account_key)
+        return self._account_ledger.get(account_key)
 
     def balance_adjustment_form(self, account_key):
         account = next(
@@ -492,7 +490,7 @@ class DesktopWorkflow:
         )
         if account is None:
             raise NotFoundError(f"Особовий рахунок не знайдено: {account_key}")
-        settlement = self._settlement_reader.get(account_key)
+        settlement = self._account_ledger.get(account_key)
         effective_period = (
             settlement.periods[0].period if settlement.periods
             else _previous_period(self._clock())
@@ -560,7 +558,7 @@ class DesktopWorkflow:
             )
         try:
             self._account_ledger.reverse_adjustment(
-                command.adjustment_id, reason,
+                command.account_key, command.adjustment_id, reason,
             )
         except ValueError as error:
             raise ConflictError("Не вдалося скасувати коригування") from error
@@ -766,7 +764,7 @@ class DesktopWorkflow:
             raise NotFoundError(f"Платіж не знайдено: {period}/{service_key}")
         calculated = details.calculated
         billed = details.billed
-        account = self._settlement_reader.get(
+        account = self._account_ledger.get(
             details.account_key or details.service_key
         )
         outstanding = -account.balance if account.balance < 0 else None
@@ -876,7 +874,10 @@ class DesktopWorkflow:
                 (FieldProblem("payment_cancellation.reason", "Обов’язкове поле"),),
             )
         try:
-            self._account_ledger.reverse_payment(command.payment_id, reason)
+            self._account_ledger.reverse_payment(
+                command.period, command.service_key,
+                command.payment_id, reason,
+            )
         except ValueError as error:
             raise ConflictError("Не вдалося скасувати оплату") from error
         return MutationResult(
@@ -902,10 +903,10 @@ class DesktopWorkflow:
 
     def restore_skipped_charge(self, period, service_key):
         try:
-            self._period_workflow.restore_skipped_charge(
+            self._account_ledger.reverse_skip(
                 period, service_key, "Помилково позначено як пропущене",
             )
-        except PeriodCalculationError as error:
+        except ValueError as error:
             raise ConflictError("Не вдалося скасувати пропуск") from error
         return MutationResult(
             "Переплату зараховано", frozenset({"dashboard", "history"})
@@ -917,13 +918,17 @@ class DesktopWorkflow:
             if status is PaymentStatus.PAID else None
         )
         try:
-            self._period_workflow.update_charges(
-                period,
-                payments=(PaymentUpdate(
-                    service_key, amount, status, paid_date,
-                ),),
-            )
-        except PeriodCalculationError as error:
+            if status is PaymentStatus.PAID:
+                self._account_ledger.append_payment(
+                    period, service_key, amount, paid_date,
+                )
+            elif status is PaymentStatus.PREPAID:
+                self._account_ledger.append_skip(period, service_key)
+            else:
+                raise ValueError(
+                    f"Unsupported financial mutation: {status.name}"
+                )
+        except ValueError as error:
             if str(error).startswith("Unknown utility charge:"):
                 raise NotFoundError(
                     f"Платіж не знайдено: {period}/{service_key}"
@@ -1120,13 +1125,13 @@ class DesktopWorkflow:
         )
         utilities = self._period_reader.get_utilities(period) if details else ()
         settlements = {
-            account_key: self._settlement_reader.get(account_key)
+            account_key: self._account_ledger.get(account_key)
             for account_key in {utility.account_key for utility in utilities}
         }
         reminder_items = list(self._period_reader.get_reminders(now))
         if (
             now.day >= 15
-            and self._settlement_reader.has_outstanding_before(current_period)
+            and self._account_ledger.has_outstanding_before(current_period)
         ):
             reminder_items.append(Reminder(
                 kind=ReminderKind.PAYMENT_DUE,
@@ -1184,7 +1189,7 @@ class DesktopWorkflow:
             for details in periods for utility in details.utilities
         }
         settlements = {
-            account_key: self._settlement_reader.get(account_key)
+            account_key: self._account_ledger.get(account_key)
             for account_key in account_keys
         }
         return HistoryScreen(
@@ -1213,7 +1218,7 @@ class DesktopWorkflow:
         settlement_rows = []
         for account_key, account_utilities in account_groups.items():
             settlement = next(
-                item for item in self._settlement_reader.get(account_key).periods
+                item for item in self._account_ledger.get(account_key).periods
                 if item.period == period
             )
             settlement_rows.append(DataRow((
@@ -1320,7 +1325,7 @@ class DesktopWorkflow:
             for account_key, utilities in account_groups.items():
                 if account_key not in settlement_cache:
                     settlement_cache[account_key] = (
-                        self._settlement_reader.get(account_key)
+                        self._account_ledger.get(account_key)
                     )
                 account = settlement_cache[account_key]
                 period_settlement = next(

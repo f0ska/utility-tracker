@@ -5,9 +5,9 @@ from pathlib import Path
 
 import db
 from adapters.normalized_periods import NormalizedPeriodReader
-from adapters.account_settlement import SQLiteAccountSettlementReader
 from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
+from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
 from core.catalog import (
     ChargeKind,
@@ -17,11 +17,10 @@ from core.catalog import (
 )
 from core.period_workflow import (
     BilledUpdate,
-    PaymentUpdate,
     PeriodCalculationError,
     UtilityPeriodInput,
 )
-from core.services import BillingMode, PaymentStatus
+from core.services import BillingMode
 from core.settlement import SettlementStatus
 from core.tariff_workflow import RateUpdate
 
@@ -34,6 +33,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         db.init_db()
         self.catalog = SQLiteUtilityCatalog()
         self.periods = SQLiteNormalizedPeriodWorkflow()
+        self.ledger = SQLiteAccountLedger()
         self.tariffs = SQLiteNormalizedTariffWorkflow()
         self.catalog.save(UtilityDefinition(
             key="hoa", title="ОСББ", billing_mode=BillingMode.FIXED,
@@ -54,9 +54,9 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
             "2026-06",
             billed_updates=(BilledUpdate("hoa", Decimal("105")),),
         )
-        self.periods.record_payments("2026-07", (PaymentUpdate(
-            "hoa", Decimal("100"), PaymentStatus.PAID, "2026-07-15"
-        ),))
+        self.ledger.append_payment(
+            "2026-07", "hoa", Decimal("100"), "2026-07-15",
+        )
 
         self.tariffs.apply((RateUpdate(
             "hoa", "monthly", "2026-01", Decimal("120")
@@ -68,7 +68,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         self.assertEqual(Decimal("120.00"), june.calculated)
         self.assertEqual(Decimal("105"), june.billed)
         self.assertEqual(Decimal("120.00"), july.calculated)
-        settlement = SQLiteAccountSettlementReader().get("hoa")
+        settlement = self.ledger.get("hoa")
         self.assertEqual(SettlementStatus.OUTSTANDING, settlement.periods[-1].status)
         self.assertEqual(Decimal("-125.00"), settlement.balance)
 

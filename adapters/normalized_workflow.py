@@ -9,7 +9,6 @@ from core.period_workflow import (
     calculate_utility_period,
     validate_period,
 )
-from core.services import PaymentStatus
 from db_migrations import decimal_text
 
 
@@ -86,42 +85,14 @@ class SQLiteNormalizedPeriodWorkflow:
             conn, period, UtilityPeriodInput(service_key)
         )
 
-    def record_payments(self, period, payments):
-        self.update_charges(period, payments=payments)
-
     def record_billed(self, period, billed_updates):
         self.update_charges(period, billed_updates=billed_updates)
 
-    def restore_skipped_charge(self, period, service_key, reason):
-        validate_period(period)
-        with self.connection_factory() as conn:
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                cursor = conn.execute("""
-                    INSERT INTO charge_skip_reversals(period, service_key, reason)
-                    SELECT period, service_key, ? FROM charge_skips
-                    WHERE period = ? AND service_key = ?
-                      AND NOT EXISTS (
-                          SELECT 1 FROM charge_skip_reversals
-                          WHERE period = ? AND service_key = ?
-                      )
-                """, (reason, period, service_key, period, service_key))
-                if cursor.rowcount != 1:
-                    raise PeriodCalculationError(
-                        f"Skipped charge not found: {period}/{service_key}"
-                    )
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-
-    def update_charges(self, period, billed_updates=(), payments=()):
-        """Atomically update company bills and payment state for existing charges."""
+    def update_charges(self, period, billed_updates=()):
+        """Atomically update provider amounts for existing charges."""
         validate_period(period)
         billed_updates = tuple(billed_updates)
-        payments = tuple(payments)
         _validate_unique_services(billed_updates, "Billed utilities")
-        _validate_unique_services(payments, "Payment utilities")
         with self.connection_factory() as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -131,66 +102,10 @@ class SQLiteNormalizedPeriodWorkflow:
                         conn, period, update.service_key,
                         "billed = ?", (decimal_text(update.amount),),
                     )
-                for payment in payments:
-                    payment.validate()
-                    self._sync_ledger_fact(conn, period, payment)
                 conn.commit()
             except Exception:
                 conn.rollback()
                 raise
-
-    @staticmethod
-    def _sync_ledger_fact(conn, period, payment):
-        service = conn.execute("""
-            SELECT us.account_key
-            FROM charges c
-            JOIN utility_services us ON us.key = c.service_key
-            WHERE c.period = ? AND c.service_key = ?
-        """, (period, payment.service_key)).fetchone()
-        if not service:
-            raise PeriodCalculationError(
-                f"Unknown utility charge: {period}/{payment.service_key}"
-            )
-        identity = (period, payment.service_key)
-        has_payment = conn.execute("""
-            SELECT 1 FROM account_payments payment
-            LEFT JOIN account_payment_reversals reversal
-              ON reversal.payment_id = payment.id
-            WHERE reversal.payment_id IS NULL AND (
-                source_period = ? AND source_service_key = ?
-                OR (period = ? AND source_service_key = ?)
-            )
-            LIMIT 1
-        """, (*identity, *identity)).fetchone()
-        has_skip = conn.execute("""
-            SELECT 1 FROM charge_skips skip
-            WHERE skip.period = ? AND skip.service_key = ?
-              AND NOT EXISTS (
-                  SELECT 1 FROM charge_skip_reversals reversal
-                  WHERE reversal.period = skip.period
-                    AND reversal.service_key = skip.service_key
-              )
-            LIMIT 1
-        """, identity).fetchone()
-        if has_skip or payment.status is not PaymentStatus.PAID and has_payment:
-            raise PeriodCalculationError(
-                f"Financial history is immutable: {period}/{payment.service_key}"
-            )
-        if payment.status is PaymentStatus.PAID:
-            conn.execute("""
-                INSERT INTO account_payments
-                    (account_key, period, amount, paid_date,
-                     source_period, source_service_key)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (
-                service["account_key"], period, decimal_text(payment.amount),
-                payment.paid_date, None, payment.service_key,
-            ))
-        elif payment.status is PaymentStatus.PREPAID:
-            conn.execute(
-                "INSERT INTO charge_skips(period, service_key) VALUES (?, ?)",
-                identity,
-            )
 
     @staticmethod
     def _update_existing_charge(conn, period, service_key, assignments, values):

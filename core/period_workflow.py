@@ -1,6 +1,5 @@
 import re
 from dataclasses import dataclass
-from datetime import date
 from decimal import Decimal
 from enum import Enum
 
@@ -13,7 +12,7 @@ from core.billing import (
     calculate_bill,
 )
 from core.catalog import ChargeKind, UtilityDefinition
-from core.services import BillingMode, PaymentStatus
+from core.services import BillingMode
 
 
 @dataclass(frozen=True)
@@ -89,32 +88,6 @@ class PeriodBillDetails:
     utilities: tuple[UtilityBillDetails, ...]
     calculated_total: Decimal
     billed_total: Decimal | None
-
-
-@dataclass(frozen=True)
-class PaymentUpdate:
-    service_key: str
-    amount: Decimal
-    status: PaymentStatus
-    paid_date: str | None = None
-
-    def validate(self):
-        if not isinstance(self.status, PaymentStatus):
-            raise PeriodCalculationError("Payment status must be a PaymentStatus")
-        if not self.amount.is_finite() or self.amount < 0:
-            raise PeriodCalculationError("Payment amount must be finite and non-negative")
-        if self.status is PaymentStatus.PAID:
-            if self.paid_date is None:
-                raise PeriodCalculationError("Paid utility requires a payment date")
-        elif self.paid_date is not None:
-            raise PeriodCalculationError("Only a paid utility may have a payment date")
-        if self.status is not PaymentStatus.PAID and self.amount != 0:
-            raise PeriodCalculationError("Unpaid or prepaid utility must have zero paid amount")
-        if self.paid_date is not None:
-            try:
-                date.fromisoformat(self.paid_date)
-            except ValueError as error:
-                raise PeriodCalculationError("Payment date must use YYYY-MM-DD") from error
 
 
 @dataclass(frozen=True)

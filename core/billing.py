@@ -4,9 +4,10 @@ from typing import Iterable
 
 
 MONEY_QUANTUM = Decimal("0.01")
+DecimalInput = Decimal | float | int | str
 
 
-def _decimal(value) -> Decimal:
+def _decimal(value: DecimalInput) -> Decimal:
     if isinstance(value, Decimal):
         return value
     return Decimal(str(value))
@@ -17,9 +18,9 @@ class MeteredCharge:
     """A tariff applied to consumption between two meter readings."""
 
     name: str
-    current: Decimal | float | int | None
-    previous: Decimal | float | int | None
-    rate: Decimal | float | int
+    current: DecimalInput | None
+    previous: DecimalInput | None
+    rate: DecimalInput
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,7 @@ class FixedCharge:
     """A fixed monetary charge, such as a subscription or HOA fee."""
 
     name: str
-    amount: Decimal | float | int
+    amount: DecimalInput
 
 
 @dataclass(frozen=True)
@@ -35,8 +36,8 @@ class UsageCharge:
     """A charge based on an explicit quantity, such as area or residents."""
 
     name: str
-    quantity: Decimal | float | int
-    rate: Decimal | float | int
+    quantity: DecimalInput
+    rate: DecimalInput
 
 
 @dataclass(frozen=True)

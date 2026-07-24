@@ -1,0 +1,4 @@
+-r requirements.txt
+
+basedpyright==1.39.9
+

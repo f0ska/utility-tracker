@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
+from typing import Sequence
 
 
 class SettlementStatus(Enum):
@@ -60,7 +61,11 @@ class AccountPeriodSettlementView:
     status: SettlementStatus
 
 
-def settle_account(charges, payments, adjustments=()):
+def settle_account(
+    charges: Sequence[AccountCharge],
+    payments: Sequence[AccountPayment],
+    adjustments: Sequence[AccountAdjustment] = (),
+) -> AccountSettlement:
     """Settle one account chronologically, carrying credit into later periods."""
     payment_by_period = {}
     for payment in payments:
@@ -84,7 +89,7 @@ def settle_account(charges, payments, adjustments=()):
     )
     negative_index = 0
 
-    allocations = []
+    allocations: list[tuple[Decimal, Decimal, Decimal]] = []
     for charge in ordered_charges:
         while (
             negative_index < len(negative_adjustments)

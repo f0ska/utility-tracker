@@ -26,6 +26,24 @@ pip install -r requirements.txt
 
 On Linux, GTK/PyGObject is usually installed through the system package manager.
 
+For development tools:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+Run the test suite and static type checker:
+
+```bash
+python -m unittest discover -s tests
+basedpyright
+```
+
+The initial type-checking scope covers framework-neutral code and tests.
+The GTK adapter is temporarily excluded until PyGObject typing is configured.
+Existing test typing debt is recorded in the shared basedpyright baseline, so
+new diagnostics still fail the check.
+
 ## Run
 
 ```bash

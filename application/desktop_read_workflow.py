@@ -330,13 +330,17 @@ def _history_period(details, settlements):
     account_groups = {}
     for utility in details.utilities:
         account_groups.setdefault(utility.account_key or utility.service_key, []).append(utility)
-    period_settlements = {
-        account_key: next((
+    period_settlements = {}
+    for account_key in account_groups:
+        settlement = next((
             item for item in settlements[account_key].periods
             if item.period == details.period
         ), None)
-        for account_key in account_groups
-    }
+        if settlement is None:
+            raise RuntimeError(
+                f"Missing settlement for account {account_key!r} in {details.period}"
+            )
+        period_settlements[account_key] = settlement
     return HistoryPeriod(
         period=details.period, title=_period_name(details.period),
         paid_total_display=(

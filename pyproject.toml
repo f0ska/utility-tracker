@@ -1,0 +1,21 @@
+[tool.basedpyright]
+include = [
+    "core",
+    "adapters",
+    "application",
+    "presentation",
+    "tests",
+    "app_logging.py",
+    "constants.py",
+    "db.py",
+    "db_migrations.py",
+    "paths.py",
+]
+exclude = [
+    "app.py",
+    "ui",
+]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+reportMissingTypeStubs = false
+reportMissingModuleSource = false

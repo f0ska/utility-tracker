@@ -13,7 +13,9 @@
   рахунок подання показників моделюється окремо;
 - Account Ledger підтримує повторні append-only цикли
   `skip → reversal → skip`;
-- 175 тестів після декомпозиції desktop workflow implementation.
+- 175 тестів після декомпозиції desktop workflow implementation;
+- `basedpyright` перевіряє framework-neutral production-код і тести в режимі
+  `standard`; наявний борг тестової типізації зафіксовано baseline-ом.
 
 ## Головне правило перед Qt
 
@@ -24,7 +26,8 @@ SQLite-запити та фінансові інваріанти не дублю
 
 1. Розділити GTK adapter за екранами й додати conformance tests:
    усі actions підключені, усі sections рендеряться, refresh effects виконані.
-2. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
+2. Поступово прибрати basedpyright baseline та оцінити доцільність `strict`.
+3. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
 
 ## Qt parity checklist
 
@@ -50,6 +53,7 @@ GTK лишається контрольним adapter до функціонал�
 ## Gate для кожного етапу
 
 - `python -m unittest discover -s tests -q`;
+- `basedpyright` без нових diagnostics;
 - compile check і `git diff --check`;
 - migration/rollback tests пропорційно schema changes;
 - contract tests через публічну interface module;

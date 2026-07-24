@@ -23,6 +23,7 @@ def build_periods_workbook(periods, settlements, start_period, end_period):
 
     workbook = openpyxl.Workbook()
     summary = workbook.active
+    assert summary is not None
     summary.title = "Періоди"
     _title(summary, "Зведена таблиця комунальних послуг", start_period, end_period)
     _table(summary, 4, ["Період", "Розраховано", "Нараховано"], [

@@ -11,7 +11,7 @@ class RateUpdate:
     effective_from: str
     value: Decimal | None
 
-    def validate(self):
+    def validate(self) -> None:
         validate_period(self.effective_from)
         if self.value is not None and (
             not self.value.is_finite() or self.value < 0

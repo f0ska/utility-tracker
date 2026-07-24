@@ -56,13 +56,14 @@ basedpyright
 ruff check .
 ```
 
-The initial type-checking scope covers framework-neutral code and tests.
+The type-checking scope covers framework-neutral code and tests.
 Most of the legacy GTK adapter remains temporarily excluded until PyGObject
 typing is configured; newly extracted framework-neutral, Dashboard, History,
 Tariffs, Accounts, Details, Period Form, Billing Forms, Ledger Forms, Reporting
 Forms and Shell Effects modules are checked.
 The basedpyright check has no diagnostic baseline, so every diagnostic fails
-the check.
+the check. The repository remains in `standard` mode while strict checking is
+enabled for the already-clean core modules listed in `pyproject.toml`.
 Ruff enforces Python correctness checks and consistently organized imports.
 The GTK conformance suite is a separate required gate because GTK widgets need
 a virtual display and must not be silently skipped.

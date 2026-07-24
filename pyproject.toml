@@ -32,6 +32,16 @@ exclude = [
 ]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
+strict = [
+    "core/account_ledger.py",
+    "core/accounts.py",
+    "core/catalog.py",
+    "core/defaults.py",
+    "core/period_editor.py",
+    "core/reminders.py",
+    "core/services.py",
+    "core/tariff_workflow.py",
+]
 reportMissingTypeStubs = false
 reportMissingModuleSource = false
 

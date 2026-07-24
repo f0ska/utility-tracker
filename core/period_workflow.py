@@ -233,6 +233,6 @@ def _values(items, label):
     return result
 
 
-def validate_period(period):
+def validate_period(period: str | None) -> None:
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period or ""):
         raise PeriodCalculationError("Period must use YYYY-MM")

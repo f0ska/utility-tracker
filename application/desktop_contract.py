@@ -237,7 +237,12 @@ class BalanceAdjustmentForm:
 
     def submission(self, kind, amount, reason, effective_period=None):
         return SubmitBalanceAdjustment(
-            self.account_key, effective_period or self.effective_period,
+            self.account_key,
+            (
+                self.effective_period
+                if effective_period is None
+                else effective_period
+            ),
             kind, amount, reason,
         )
 
@@ -483,4 +488,3 @@ class NotFoundError(DesktopWorkflowError):
 
 class ConflictError(DesktopWorkflowError):
     pass
-

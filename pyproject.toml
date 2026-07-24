@@ -16,6 +16,7 @@ include = [
     "ui/dashboard_actions.py",
     "ui/details.py",
     "ui/history.py",
+    "ui/ledger_forms.py",
     "ui/period_form.py",
     "ui/refresh.py",
     "ui/tariffs.py",
@@ -63,6 +64,7 @@ known-first-party = [
 "ui/dashboard.py" = ["E402"]
 "ui/details.py" = ["E402"]
 "ui/history.py" = ["E402"]
+"ui/ledger_forms.py" = ["E402"]
 "ui/period_form.py" = ["E402"]
 "ui/tariffs.py" = ["E402"]
 # GTK must be version-selected before importing gi.repository in the test.
@@ -71,5 +73,6 @@ known-first-party = [
 "tests/gtk_dashboard_conformance.py" = ["E402"]
 "tests/gtk_details_conformance.py" = ["E402"]
 "tests/gtk_history_conformance.py" = ["E402"]
+"tests/gtk_ledger_forms_conformance.py" = ["E402"]
 "tests/gtk_period_form_conformance.py" = ["E402"]
 "tests/gtk_tariffs_conformance.py" = ["E402"]

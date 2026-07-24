@@ -34,6 +34,11 @@ from ui.dashboard_actions import apply_dashboard_action
 from ui.details import GtkDetails
 from ui.dialogs import ModalWindow
 from ui.history import GtkHistory
+from ui.ledger_forms import (
+    GtkBalanceAdjustmentCancellationForm,
+    GtkBalanceAdjustmentForm,
+    GtkPaymentCancellationForm,
+)
 from ui.period_form import GtkPeriodForm
 from ui.refresh import apply_refreshes
 from ui.styles import CSS_STYLE
@@ -590,58 +595,27 @@ class UtilityTrackerApp(Gtk.Application):
             modal=True,
         )
         dialog.set_default_size(430, -1)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
-        dialog.get_content_area().append(box)
 
-        payment_buttons = {}
-        first = None
-        for payment in form.payments:
-            label = f"{payment.amount:.2f} грн"
-            if payment.paid_date:
-                label += f" — {payment.paid_date}"
-            button = Gtk.CheckButton(label=label)
-            if first is None:
-                first = button
-                button.set_active(True)
-            else:
-                button.set_group(first)
-            payment_buttons[payment.id] = button
-            box.append(button)
+        cancellation_form = None
 
-        reason = Gtk.Entry()
-        reason.set_placeholder_text("Причина скасування")
-        box.append(reason)
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        confirm = Gtk.Button(label="Скасувати оплату")
-        confirm.add_css_class("btn-warning")
-        close = Gtk.Button(label="Назад")
-        close.add_css_class("btn-secondary")
-        buttons.append(confirm)
-        buttons.append(close)
-        box.append(buttons)
-
-        def submit(_button):
-            payment_id = next(
-                key for key, button in payment_buttons.items()
-                if button.get_active()
-            )
+        def submit(command):
             try:
-                result = self.workflows.cancel_payment(
-                    form.submission(payment_id, reason.get_text())
-                )
+                result = self.workflows.cancel_payment(command)
             except DesktopWorkflowError as error:
+                if isinstance(error, ValidationError):
+                    cancellation_form.focus_reason()
                 self.show_error_dialog("Помилка", str(error))
                 return
             self.show_info_dialog("Успішно", result.notice)
             self._apply_refreshes(result.refresh)
             dialog.destroy()
 
-        confirm.connect("clicked", submit)
-        close.connect("clicked", lambda _button: dialog.destroy())
+        cancellation_form = GtkPaymentCancellationForm(
+            form,
+            submit,
+            dialog.destroy,
+        )
+        dialog.get_content_area().append(cancellation_form.widget)
         dialog.present()
 
     def show_report_modal(self, period):
@@ -836,120 +810,67 @@ class UtilityTrackerApp(Gtk.Application):
             modal=True,
         )
         dialog.set_default_size(460, -1)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
-        dialog.get_content_area().append(box)
 
-        balance = Gtk.Label(label=f"Поточний баланс: {form.current_balance:.2f} грн")
-        balance.set_halign(Gtk.Align.START)
-        box.append(balance)
+        adjustment_form = None
 
-        period = Gtk.Entry()
-        period.set_text(form.effective_period)
-        period.set_placeholder_text("Період РРРР-ММ")
-        box.append(period)
-
-        credit = Gtk.CheckButton(label="Переплата")
-        debt = Gtk.CheckButton(label="Борг")
-        debt.set_group(credit)
-        credit.set_active(True)
-        box.append(credit)
-        box.append(debt)
-
-        amount = Gtk.Entry()
-        amount.set_placeholder_text("Сума, грн")
-        box.append(amount)
-        reason = Gtk.Entry()
-        reason.set_placeholder_text("Причина коригування")
-        box.append(reason)
-
-        if form.adjustments:
-            history_title = Gtk.Label(label="Активні коригування:")
-            history_title.set_halign(Gtk.Align.START)
-            history_title.add_css_class("card-title")
-            box.append(history_title)
-            for adjustment in form.adjustments:
-                row = Gtk.Box(
-                    orientation=Gtk.Orientation.HORIZONTAL, spacing=6,
-                )
-                label = Gtk.Label(label=(
-                    f"{adjustment.period}: {adjustment.amount:+.2f} грн — "
-                    f"{adjustment.reason}"
-                ))
-                label.set_hexpand(True)
-                label.set_halign(Gtk.Align.START)
-                row.append(label)
-                cancel_adjustment = Gtk.Button(label="Скасувати")
-                cancel_adjustment.add_css_class("btn-warning")
-                cancel_adjustment.connect(
-                    "clicked",
-                    lambda _button, adjustment_id=adjustment.id:
-                        self.on_cancel_balance_adjustment_clicked(
-                            account_key, adjustment_id, dialog,
-                        ),
-                )
-                row.append(cancel_adjustment)
-                box.append(row)
-
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        save = Gtk.Button(label="Зберегти коригування")
-        save.add_css_class("btn-primary")
-        cancel = Gtk.Button(label="Скасувати")
-        cancel.add_css_class("btn-secondary")
-        buttons.append(save)
-        buttons.append(cancel)
-        box.append(buttons)
-
-        def submit(_button):
+        def submit(command):
             try:
-                result = self.workflows.submit_balance_adjustment(
-                    form.submission(
-                        "credit" if credit.get_active() else "debt",
-                        amount.get_text(), reason.get_text(), period.get_text(),
-                    )
-                )
+                result = self.workflows.submit_balance_adjustment(command)
             except DesktopWorkflowError as error:
+                if isinstance(error, ValidationError):
+                    for problem in error.fields:
+                        if adjustment_form.focus_field(problem.field):
+                            break
                 self.show_error_dialog("Помилка", str(error))
                 return
             self.show_info_dialog("Успішно", result.notice)
             self._apply_refreshes(result.refresh)
             dialog.destroy()
 
-        save.connect("clicked", submit)
-        cancel.connect("clicked", lambda _button: dialog.destroy())
+        adjustment_form = GtkBalanceAdjustmentForm(
+            form,
+            submit,
+            dialog.destroy,
+            lambda adjustment_id:
+                self.on_cancel_balance_adjustment_clicked(
+                    account_key,
+                    adjustment_id,
+                    dialog,
+                ),
+        )
+        dialog.get_content_area().append(adjustment_form.widget)
         dialog.present()
 
     def on_cancel_balance_adjustment_clicked(
         self, account_key, adjustment_id, parent_dialog,
     ):
-        form = self.workflows.balance_adjustment_form(account_key)
+        try:
+            form = self.workflows.balance_adjustment_form(account_key)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        if adjustment_id not in {
+            adjustment.id for adjustment in form.adjustments
+        }:
+            self.show_error_dialog(
+                "Помилка",
+                "Коригування вже недоступне",
+            )
+            return
         dialog = ModalWindow(
             title="Скасувати коригування балансу",
-            transient_for=self.win,
+            transient_for=parent_dialog,
             modal=True,
         )
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
-        dialog.get_content_area().append(box)
-        reason = Gtk.Entry()
-        reason.set_placeholder_text("Причина скасування")
-        box.append(reason)
-        confirm = Gtk.Button(label="Скасувати коригування")
-        confirm.add_css_class("btn-warning")
-        box.append(confirm)
 
-        def submit(_button):
+        cancellation_form = None
+
+        def submit(command):
             try:
-                result = self.workflows.cancel_balance_adjustment(
-                    form.cancellation(adjustment_id, reason.get_text())
-                )
+                result = self.workflows.cancel_balance_adjustment(command)
             except DesktopWorkflowError as error:
+                if isinstance(error, ValidationError):
+                    cancellation_form.focus_reason()
                 self.show_error_dialog("Помилка", str(error))
                 return
             self.show_info_dialog("Успішно", result.notice)
@@ -957,7 +878,12 @@ class UtilityTrackerApp(Gtk.Application):
             dialog.destroy()
             parent_dialog.destroy()
 
-        confirm.connect("clicked", submit)
+        cancellation_form = GtkBalanceAdjustmentCancellationForm(
+            form,
+            adjustment_id,
+            submit,
+        )
+        dialog.get_content_area().append(cancellation_form.widget)
         dialog.present()
 
     def build_details_view(self):

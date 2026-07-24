@@ -29,7 +29,9 @@
   fixed period snapshot, raw submission та validation focus;
 - Billed і Payment Forms виділено з raw monetary input, payment-choice
   invariants, custom amount state та validation focus;
-- 180 framework-neutral тестів і 34 GTK conformance-тести;
+- Payment Cancellation і Balance Adjustment Forms виділено з immutable IDs,
+  raw reasons/amounts, reversal callbacks та field-aware focus;
+- 181 framework-neutral тест і 43 GTK conformance-тести;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; наявний борг тестової типізації зафіксовано baseline-ом.
 
@@ -71,7 +73,7 @@ GTK лишається контрольним adapter до функціонал�
 - `python -m unittest discover -s tests -q`;
 - `xvfb-run -a python -m unittest tests.gtk_dashboard_conformance
   tests.gtk_billing_forms_conformance tests.gtk_details_conformance
-  tests.gtk_history_conformance
+  tests.gtk_history_conformance tests.gtk_ledger_forms_conformance
   tests.gtk_period_form_conformance tests.gtk_tariffs_conformance
   tests.gtk_accounts_conformance -q`;
 - `basedpyright` без нових diagnostics;

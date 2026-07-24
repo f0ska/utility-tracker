@@ -567,6 +567,19 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             Decimal("-56.20"), self.workflow.account_settlement("water").balance
         )
 
+    def test_balance_adjustment_does_not_replace_an_explicitly_blank_period(self):
+        form = self.workflow.balance_adjustment_form("water")
+
+        with self.assertRaises(ValidationError) as raised:
+            self.workflow.submit_balance_adjustment(
+                form.submission("credit", "10", "Корекція", ""),
+            )
+
+        self.assertEqual(
+            "balance_adjustment.period",
+            raised.exception.fields[0].field,
+        )
+
     def test_tariff_form_saves_raw_rate_change(self):
         form = self.workflow.tariff_form()
         field = next(

@@ -47,6 +47,7 @@ xvfb-run -a python -m unittest \
   tests.gtk_dashboard_conformance \
   tests.gtk_details_conformance \
   tests.gtk_history_conformance \
+  tests.gtk_ledger_forms_conformance \
   tests.gtk_period_form_conformance \
   tests.gtk_tariffs_conformance -q
 basedpyright
@@ -56,7 +57,8 @@ ruff check .
 The initial type-checking scope covers framework-neutral code and tests.
 Most of the legacy GTK adapter remains temporarily excluded until PyGObject
 typing is configured; newly extracted framework-neutral, Dashboard, History,
-Tariffs, Accounts, Details, Period Form and Billing Forms modules are checked.
+Tariffs, Accounts, Details, Period Form, Billing Forms and Ledger Forms modules
+are checked.
 Existing test typing debt is recorded in the shared basedpyright baseline, so
 new diagnostics still fail the check.
 Ruff enforces Python correctness checks and consistently organized imports.

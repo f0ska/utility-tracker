@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -23,15 +24,20 @@ class TariffSetting:
     value: Decimal | None
 
     @property
-    def owner(self):
+    def owner(self) -> TariffSettingOwner:
         if self.kind is TariffSettingKind.QUANTITY_DEFAULT:
             return TariffSettingOwner.QUANTITY_DEFAULT
         return TariffSettingOwner.NORMALIZED_RATE
 
 
-def collect_tariff_setting_changes(entries):
+TariffSettingChange = tuple[TariffSetting, Decimal | None]
+
+
+def collect_tariff_setting_changes(
+    entries: Iterable[tuple[TariffSetting, str]],
+) -> tuple[TariffSettingChange, ...]:
     """Return owner-aware changes from ``(setting, raw_text)`` pairs."""
-    changes = []
+    changes: list[TariffSettingChange] = []
     for setting, raw_text in entries:
         text = raw_text.strip()
         if not text:

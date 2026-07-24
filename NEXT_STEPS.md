@@ -40,7 +40,7 @@
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; diagnostic baseline повністю видалено (73 → 0).
 - глобальний `strict` поки створює непропорційний шум на неанотованих
-  SQLite/GTK seams; 10 чистих core-модулів закріплено як strict islands;
+  SQLite/GTK seams; 11 чистих core-модулів закріплено як strict islands;
 
 ## Головне правило перед Qt
 

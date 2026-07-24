@@ -1,6 +1,6 @@
 # Наступні кроки
 
-Оновлено 2026-07-23 на гілці `refactor/normalized-period-entry`.
+Оновлено 2026-07-24 на гілці `feature/qt-dashboard-details`.
 
 Поточний стан:
 
@@ -60,6 +60,9 @@ adapters залежать від вужчих локальних interfaces.
 появи фактичного дублювання між GTK і Qt.
 
 ## Qt parity checklist
+
+Детальний порядок, gates і definition of done:
+[`QT_INTEGRATION_PLAN.md`](QT_INTEGRATION_PLAN.md).
 
 Рекомендований порядок tracer slices:
 

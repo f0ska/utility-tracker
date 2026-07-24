@@ -41,9 +41,9 @@ from ui.ledger_forms import (
 )
 from ui.period_form import GtkPeriodForm
 from ui.refresh import apply_refreshes
+from ui.reporting_forms import GtkExportForm, GtkQuickReport
 from ui.styles import CSS_STYLE
 from ui.tariffs import GtkTariffs
-from ui.widgets import create_string_dropdown
 
 
 class UtilityTrackerApp(Gtk.Application):
@@ -630,85 +630,11 @@ class UtilityTrackerApp(Gtk.Application):
         )
         dialog.set_default_size(550, 690)
         
-        content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        box.set_margin_start(20)
-        box.set_margin_end(20)
-        box.set_margin_top(20)
-        box.set_margin_bottom(20)
-        content.append(box)
-        
-        title = Gtk.Label(label=screen.title)
-        title.add_css_class("dashboard-section-title")
-        title.set_halign(Gtk.Align.START)
-        box.append(title)
-        
-        # Scrollable container for cards
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_vexpand(True)
-        box.append(scroll)
-        
-        list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        scroll.set_child(list_box)
-        
-        # Helper to create a unified service card in the modal
-        def create_service_card(card_title_text):
-            card_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            card_box.add_css_class("card")
-            
-            lbl_title = Gtk.Label(label=card_title_text)
-            lbl_title.add_css_class("card-title")
-            lbl_title.set_halign(Gtk.Align.START)
-            card_box.append(lbl_title)
-            
-            list_box.append(card_box)
-            return card_box
-
-        # Helper to add copyable item rows inside a service card
-        def add_copy_item(card_box, label_text, display_text, copy_data):
-            item_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            item_box.set_margin_bottom(6)
-            
-            if label_text:
-                lbl_label = Gtk.Label(label=label_text)
-                lbl_label.add_css_class("value-label")
-                lbl_label.set_halign(Gtk.Align.START)
-                item_box.append(lbl_label)
-                
-            h_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            h_box.set_valign(Gtk.Align.CENTER)
-            item_box.append(h_box)
-            
-            lbl_text = Gtk.Label(label=display_text)
-            lbl_text.set_hexpand(True)
-            lbl_text.set_halign(Gtk.Align.START)
-            lbl_text.set_selectable(True)
-            h_box.append(lbl_text)
-            
-            btn_copy = Gtk.Button(label=screen.copy_label)
-            btn_copy.add_css_class("btn-secondary")
-            btn_copy.set_valign(Gtk.Align.CENTER)
-            
-            def do_copy(btn):
-                clipboard = self.win.get_clipboard()
-                clipboard.set(str(copy_data))
-                # Micro-animation
-                btn.set_label(screen.copied_label)
-                GLib.timeout_add(
-                    1500,
-                    lambda: btn.set_label(screen.copy_label) or False,
-                )
-                
-            btn_copy.connect("clicked", do_copy)
-            h_box.append(btn_copy)
-            
-            card_box.append(item_box)
-
-        for report_card in screen.cards:
-            card = create_service_card(report_card.title)
-            for item in report_card.items:
-                add_copy_item(card, item.label, item.text, item.text)
+        report = GtkQuickReport(
+            screen,
+            lambda text: self.win.get_clipboard().set(text),
+        )
+        dialog.get_content_area().append(report.widget)
 
         dialog.present()
 
@@ -742,10 +668,14 @@ class UtilityTrackerApp(Gtk.Application):
         
         dialog.present()
 
-    def show_error_dialog(self, title, msg):
+    def show_error_dialog(self, title, msg, transient_for=None):
         LOGGER.error("%s: %s", title, msg)
         self.refresh_log_banner()
-        dialog = ModalWindow(title=title, transient_for=self.win, modal=True)
+        dialog = ModalWindow(
+            title=title,
+            transient_for=transient_for or self.win,
+            modal=True,
+        )
         content = dialog.get_content_area()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
         box.set_margin_start(15)
@@ -926,82 +856,21 @@ class UtilityTrackerApp(Gtk.Application):
         )
         dialog.set_default_size(350, -1)
         
-        content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
-        content.append(box)
-        
-        lbl_msg = Gtk.Label(label=form.prompt)
-        lbl_msg.set_halign(Gtk.Align.START)
-        box.append(lbl_msg)
-        
-        grid = Gtk.Grid()
-        grid.set_row_spacing(8)
-        grid.set_column_spacing(10)
-        box.append(grid)
-        
-        lbl_start = Gtk.Label(label="Початковий місяць:")
-        lbl_start.set_halign(Gtk.Align.START)
-        grid.attach(lbl_start, 0, 0, 1, 1)
-        
-        combo_start = create_string_dropdown(form.periods)
-        grid.attach(combo_start, 1, 0, 1, 1)
-        
-        lbl_end = Gtk.Label(label="Кінцевий місяць:")
-        lbl_end.set_halign(Gtk.Align.START)
-        grid.attach(lbl_end, 0, 1, 1, 1)
-        
-        combo_end = create_string_dropdown(form.periods)
-        grid.attach(combo_end, 1, 1, 1, 1)
-        
-        # Set defaults: last 12 months range
-        default_start_idx = form.periods.index(form.default_start)
-        default_end_idx = form.periods.index(form.default_end)
-        combo_start.set_selected(default_start_idx)
-        combo_end.set_selected(default_end_idx)
-        
-        lbl_format = Gtk.Label(
-            label=form.format_text
-        )
-        lbl_format.set_halign(Gtk.Align.START)
-        lbl_format.add_css_class("value-label")
-        box.append(lbl_format)
-        
-        # Action buttons
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_halign(Gtk.Align.START)
-        btn_box.set_margin_top(4)
-        box.append(btn_box)
-        
-        btn_export = Gtk.Button(label=form.export_label)
-        btn_export.add_css_class("btn-primary")
-        btn_box.append(btn_export)
-        
-        btn_cancel = Gtk.Button(label="Скасувати")
-        btn_cancel.add_css_class("btn-secondary")
-        btn_box.append(btn_cancel)
-        
-        def do_export(b):
-            start_item = combo_start.get_selected_item()
-            end_item = combo_end.get_selected_item()
-            start_p = start_item.get_string() if start_item else None
-            end_p = end_item.get_string() if end_item else None
-            
+        def submit(command):
             try:
-                artifact = self.workflows.build_export(
-                    form.submission(start_p, end_p)
-                )
+                artifact = self.workflows.build_export(command)
             except DesktopWorkflowError as error:
-                self.show_error_dialog("Помилка", str(error))
+                self.show_error_dialog(
+                    "Помилка",
+                    str(error),
+                    transient_for=dialog,
+                )
                 return
             dialog.destroy()
             self.run_export_file_chooser(artifact)
-            
-        btn_export.connect("clicked", do_export)
-        btn_cancel.connect("clicked", lambda x: dialog.destroy())
+
+        export_form = GtkExportForm(form, submit, dialog.destroy)
+        dialog.get_content_area().append(export_form.widget)
         
         dialog.present()
 

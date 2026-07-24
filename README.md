@@ -49,6 +49,7 @@ xvfb-run -a python -m unittest \
   tests.gtk_history_conformance \
   tests.gtk_ledger_forms_conformance \
   tests.gtk_period_form_conformance \
+  tests.gtk_reporting_forms_conformance \
   tests.gtk_tariffs_conformance -q
 basedpyright
 ruff check .

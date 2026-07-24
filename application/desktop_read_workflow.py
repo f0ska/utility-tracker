@@ -1,0 +1,472 @@
+from decimal import Decimal
+
+from application.desktop_contract import (
+    ActionKey,
+    ActionTone,
+    ConflictError,
+    DashboardAction,
+    DashboardAmount,
+    DashboardCard,
+    DashboardReminder,
+    DashboardScreen,
+    DataRow,
+    DataTable,
+    DetailsScreen,
+    ExportArtifact,
+    ExportForm,
+    FieldProblem,
+    HistoryAction,
+    HistoryPeriod,
+    HistoryScreen,
+    HistoryServiceSummary,
+    NotFoundError,
+    QuickReportScreen,
+    ReminderTone,
+    RowRole,
+    StatusTone,
+    UtilityDetailsTab,
+    ValidationError,
+)
+from constants import UKR_MONTHS
+from core.period_workflow import CalculationDetailsStatus
+from core.reminders import Reminder, ReminderKind
+from core.settlement import AccountPeriodSettlementView, SettlementStatus
+from presentation.quick_report import build_quick_report
+
+
+class DesktopReadWorkflow:
+    """Read-side projections and exports for the desktop application."""
+
+    def __init__(self, period_reader, account_ledger, export_builder, clock):
+        self._period_reader = period_reader
+        self._account_ledger = account_ledger
+        self._export_builder = export_builder
+        self._clock = clock
+
+    def dashboard(self):
+        now = self._clock()
+        current_period = now.strftime("%Y-%m")
+        periods = self._period_reader.list_periods()
+        period = current_period if current_period in periods else (
+            periods[0] if periods else current_period
+        )
+        details = self._period_reader.get_period_details(period) if periods else None
+        utilities = self._period_reader.get_utilities(period) if details else ()
+        settlements = {
+            account_key: self._account_ledger.get(account_key)
+            for account_key in {utility.account_key for utility in utilities}
+        }
+        reminder_items = list(self._period_reader.get_reminders(now))
+        if now.day >= 15 and self._account_ledger.has_outstanding_before(current_period):
+            reminder_items.append(Reminder(
+                kind=ReminderKind.PAYMENT_DUE,
+                title="Наближається термін оплати (до 20 числа)!",
+                message=(
+                    "У вас є неоплачені комунальні послуги "
+                    "за попередні періоди."
+                ),
+            ))
+        reminders = tuple(
+            DashboardReminder(
+                item.title, item.message,
+                ReminderTone.WARNING if item.kind is ReminderKind.READINGS_MISSING
+                else ReminderTone.INFO,
+            )
+            for item in reminder_items
+        )
+        return DashboardScreen(
+            period=period,
+            title=f"Поточний стан на {_period_name(period)}",
+            reminders=reminders,
+            cards=tuple(
+                _dashboard_card(
+                    utility,
+                    next((
+                        item for item in settlements[utility.account_key].periods
+                        if item.period == period
+                    ), None),
+                )
+                for utility in utilities
+            ),
+            show_quick_report=bool(
+                details and any(utility.readings for utility in details.utilities)
+            ),
+            show_details=details is not None,
+            empty_message=(
+                None if details else "Немає даних за цей період. Скористайтеся "
+                "кнопкою «+ Показники» в бічній панелі ліворуч!"
+            ),
+            selection_policy="one_per_service",
+            selection_summary_label="Обрано до оплати",
+        )
+
+    def history(self):
+        periods = self._period_reader.list_period_details()
+        account_keys = {
+            utility.account_key or utility.service_key
+            for details in periods for utility in details.utilities
+        }
+        settlements = {
+            account_key: self._account_ledger.get(account_key)
+            for account_key in account_keys
+        }
+        return HistoryScreen(
+            title="Історія платежів та показників",
+            periods=tuple(_history_period(details, settlements) for details in periods),
+            empty_message=None if periods else "Історія порожня.",
+            export_label="Експорт",
+        )
+
+    def details(self, period):
+        details = self._period_reader.get_period_details(period)
+        if details is None:
+            raise NotFoundError(f"Період {period} не знайдено")
+        utilities = tuple(_utility_details_tab(utility) for utility in details.utilities)
+        account_groups = {}
+        for utility in details.utilities:
+            account_groups.setdefault(
+                utility.account_key or utility.service_key, [],
+            ).append(utility)
+        settlement_rows = []
+        for account_key, account_utilities in account_groups.items():
+            settlement = next(
+                item for item in self._account_ledger.get(account_key).periods
+                if item.period == period
+            )
+            settlement_rows.append(DataRow((
+                " + ".join(utility.title for utility in account_utilities),
+                _money_text(settlement.amount),
+                _money_text(settlement.recorded_payments),
+                _money_text(settlement.credit_applied),
+                _balance_text(settlement.balance_as_of_period),
+                _settlement_status_text(settlement),
+            )))
+        summary_rows = tuple(
+            DataRow(_summary_row(utility)) for utility in details.utilities
+        ) + (DataRow((
+            "РАЗОМ", "", "", _money_text(details.calculated_total),
+            _money_text(details.billed_total),
+        ), role=RowRole.TOTAL),)
+        return DetailsScreen(
+            period=period,
+            title=f"Деталі рахунків: {_period_name(period)}",
+            summary=DataTable((
+                "Послуга", "Показники", "Тарифні позиції", "Розраховано",
+                "Нараховано",
+            ), summary_rows),
+            settlements=DataTable((
+                "Рахунок", "Зобов’язання", "Сплачено за період",
+                "Зараховано з переплати", "Баланс після періоду", "Статус",
+            ), tuple(settlement_rows)),
+            utilities=utilities,
+            back_label="← Назад",
+        )
+
+    def quick_report(self, period):
+        details = self._period_reader.get_period_details(period)
+        if details is None:
+            raise NotFoundError(f"Період {period} не знайдено")
+        return QuickReportScreen(
+            period=period,
+            window_title="Звіт для месенджерів",
+            title="Передача показників в один клік",
+            cards=build_quick_report(details),
+            copy_label="Копіювати",
+            copied_label="Скопійовано! ✓",
+        )
+
+    def export_form(self):
+        periods = tuple(sorted(self._period_reader.list_periods()))
+        if not periods:
+            raise NotFoundError("Немає записів для експорту")
+        return ExportForm(
+            title="Налаштування експорту",
+            prompt="Виберіть діапазон періодів для експорту:",
+            periods=periods,
+            default_start=periods[max(0, len(periods) - 12)],
+            default_end=periods[-1],
+            format_text="Формат файлу: універсальний Excel v2 (.xlsx)",
+            export_label="Експортувати",
+        )
+
+    def build_export(self, command):
+        problems = tuple(
+            FieldProblem(field, "Оберіть доступний період")
+            for field, value in (
+                ("export.start_period", command.start_period),
+                ("export.end_period", command.end_period),
+            ) if not isinstance(value, str) or not value
+        )
+        if problems:
+            raise ValidationError("Оберіть діапазон експорту", problems)
+        if command.start_period > command.end_period:
+            raise ValidationError(
+                "Початковий місяць не може бути пізнішим за кінцевий",
+                (FieldProblem("export.start_period", "Оберіть місяць не пізніше кінцевого"),),
+            )
+        available = set(self._period_reader.list_periods())
+        unknown = {
+            period for period in (command.start_period, command.end_period)
+            if period not in available
+        }
+        if unknown:
+            raise ValidationError("Обраний період недоступний для експорту")
+        periods = self._period_reader.list_period_details(
+            command.start_period, command.end_period,
+        )
+        if not periods:
+            raise NotFoundError("Не знайдено даних у вибраному діапазоні")
+        settlements = []
+        settlement_cache = {}
+        for details in periods:
+            account_groups = {}
+            for utility in details.utilities:
+                account_groups.setdefault(
+                    utility.account_key or utility.service_key, [],
+                ).append(utility)
+            for account_key, utilities in account_groups.items():
+                if account_key not in settlement_cache:
+                    settlement_cache[account_key] = self._account_ledger.get(
+                        account_key,
+                    )
+                account = settlement_cache[account_key]
+                period_settlement = next(
+                    item for item in account.periods if item.period == details.period
+                )
+                settlements.append(AccountPeriodSettlementView(
+                    period=details.period,
+                    account_key=account_key,
+                    title=" + ".join(utility.title for utility in utilities),
+                    account_number=utilities[0].account_number,
+                    amount=period_settlement.amount,
+                    recorded_payments=period_settlement.recorded_payments,
+                    credit_applied=period_settlement.credit_applied,
+                    balance=period_settlement.balance_as_of_period,
+                    status=period_settlement.status,
+                ))
+        try:
+            workbook = self._export_builder(
+                periods, tuple(settlements), command.start_period, command.end_period,
+            )
+        except Exception as error:
+            raise ConflictError("Не вдалося сформувати Excel-звіт") from error
+        return ExportArtifact(
+            workbook=workbook,
+            suggested_filename=(
+                f"Комуналка_експорт_{command.start_period}_to_"
+                f"{command.end_period}.xlsx"
+            ),
+        )
+
+
+def _period_name(period):
+    try:
+        year, month = map(int, period.split("-"))
+        return f"{UKR_MONTHS[month]} {year}"
+    except (ValueError, KeyError):
+        return period
+
+
+def _dashboard_card(utility, settlement):
+    statuses = {
+        SettlementStatus.NO_OBLIGATION: ("Немає нарахування", StatusTone.NEUTRAL),
+        SettlementStatus.SETTLED: ("Сплачено", StatusTone.PAID),
+        SettlementStatus.COVERED_BY_CREDIT: ("Покрито переплатою", StatusTone.PAID),
+        SettlementStatus.SKIPPED: ("Пропущено", StatusTone.PREPAID),
+    }
+    paid_for_period = settlement.amount > 0 and settlement.recorded_payments >= settlement.amount
+    if paid_for_period:
+        status_label, status_tone = "За період сплачено", StatusTone.PAID
+        actions = []
+        if settlement.balance_as_of_period < 0:
+            actions.append(DashboardAction(ActionKey.PAY, "Погасити борг", ActionTone.SUCCESS))
+        if settlement.recorded_payments > 0:
+            actions.append(DashboardAction(ActionKey.CANCEL_PAYMENT, "Скасувати оплату", ActionTone.WARNING))
+    elif settlement.status is SettlementStatus.OUTSTANDING:
+        has_allocation = bool(settlement.payments or settlement.credit_applied)
+        status_label = "Частково сплачено" if has_allocation else "Не сплачено"
+        status_tone = StatusTone.WARNING if has_allocation else StatusTone.UNPAID
+        actions = [
+            DashboardAction(ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY),
+            DashboardAction(ActionKey.PAY, "Сплатити", ActionTone.SUCCESS),
+        ]
+        if settlement.recorded_payments > 0:
+            actions.append(DashboardAction(ActionKey.CANCEL_PAYMENT, "Скасувати оплату", ActionTone.WARNING))
+        if not has_allocation:
+            actions.append(DashboardAction(ActionKey.SKIP, "Пропустити", ActionTone.WARNING))
+    else:
+        status_label, status_tone = statuses[settlement.status]
+        if settlement.status is SettlementStatus.NO_OBLIGATION:
+            actions = [DashboardAction(ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY)]
+        elif settlement.status is SettlementStatus.SKIPPED:
+            actions = [DashboardAction(ActionKey.CANCEL_SKIP, "Скасувати пропуск", ActionTone.WARNING)]
+        else:
+            actions = []
+    return DashboardCard(
+        service_key=utility.key, title=utility.title, description=utility.description,
+        account_number=utility.account_number,
+        account_balance_display=(
+            f"Борг рахунку: {-settlement.balance_as_of_period:.2f} грн"
+            if settlement.balance_as_of_period < 0 else
+            f"Переплата рахунку: {settlement.balance_as_of_period:.2f} грн"
+            if settlement.balance_as_of_period > 0 else None
+        ),
+        status_label=status_label, status_tone=status_tone,
+        amounts=(
+            _dashboard_amount("calculated", "Розраховано програмою", utility.calculated, utility.key),
+            _dashboard_amount("billed", "Нараховано компанією", utility.billed, utility.key),
+        ), actions=tuple(actions),
+    )
+
+
+def _dashboard_amount(key, label, value, selection_group):
+    return DashboardAmount(
+        key, label, value, f"{value:.2f} грн" if value is not None else "-- грн",
+        value is not None, value is not None, selection_group,
+    )
+
+
+def _history_period(details, settlements):
+    account_groups = {}
+    for utility in details.utilities:
+        account_groups.setdefault(utility.account_key or utility.service_key, []).append(utility)
+    period_settlements = {
+        account_key: next((
+            item for item in settlements[account_key].periods
+            if item.period == details.period
+        ), None)
+        for account_key in account_groups
+    }
+    return HistoryPeriod(
+        period=details.period, title=_period_name(details.period),
+        paid_total_display=(
+            f"{sum((item.recorded_payments for item in period_settlements.values()), Decimal('0')):.2f} грн"
+        ),
+        services=tuple(
+            _history_account(account_groups[account_key], period_settlements[account_key])
+            for account_key in account_groups
+        ),
+        actions=(HistoryAction(ActionKey.DETAILS, "Детально", ActionTone.SECONDARY),),
+    )
+
+
+def _history_account(utilities, settlement):
+    title = " + ".join(utility.title for utility in utilities)
+    if settlement.status is SettlementStatus.SETTLED:
+        return HistoryServiceSummary(title, f"{settlement.amount:.2f} грн", StatusTone.PAID)
+    if settlement.status is SettlementStatus.COVERED_BY_CREDIT:
+        return HistoryServiceSummary(title, "Покрито переплатою", StatusTone.PAID)
+    if settlement.status is SettlementStatus.SKIPPED:
+        return HistoryServiceSummary(title, "Пропущено", StatusTone.PREPAID)
+    if settlement.status is SettlementStatus.NO_OBLIGATION:
+        return HistoryServiceSummary(title, "Немає нарахування", StatusTone.NEUTRAL)
+    allocated = settlement.payments + settlement.credit_applied
+    if allocated:
+        return HistoryServiceSummary(title, f"Частково: {allocated:.2f} грн", StatusTone.WARNING)
+    return HistoryServiceSummary(title, "Не сплачено", StatusTone.UNPAID)
+
+
+def _summary_row(utility):
+    return (utility.title, _readings_text(utility), _rates_text(utility), _money_text(utility.calculated), _money_text(utility.billed))
+
+
+def _utility_details_tab(utility):
+    readings = None
+    if utility.readings:
+        readings = DataTable(("Показник", "Поточний", "Попередній", "Різниця"), tuple(DataRow(_reading_row(reading)) for reading in utility.readings))
+    calculation = None
+    calculation_message = None
+    if utility.calculation_details is CalculationDetailsStatus.SNAPSHOT:
+        calculation = DataTable(("Складова", "Кількість / споживання", "Тариф", "Сума"), tuple(DataRow(_calculation_row(line)) for line in utility.lines))
+    elif utility.calculation_details is CalculationDetailsStatus.NOT_APPLICABLE:
+        calculation_message = "Сума вводиться з рахунку; програмний розрахунок не виконується."
+    else:
+        calculation_message = "Історична деталізація цього розрахунку не зберігалася."
+    return UtilityDetailsTab(
+        title=utility.title, account_text=_utility_account_text(utility), readings=readings,
+        calculation=calculation, calculation_message=calculation_message,
+        totals=(("Розраховано", _money_text(utility.calculated)), ("Нараховано", _money_text(utility.billed))),
+    )
+
+
+def _utility_account_text(utility):
+    reading_account_key = getattr(utility, "reading_account_key", "")
+    reading_account_number = getattr(utility, "reading_account_number", "")
+    if reading_account_key and reading_account_key != utility.account_key:
+        lines = []
+        if utility.account_number:
+            lines.append(f"Платіжний особовий рахунок: {utility.account_number}")
+        if reading_account_number:
+            lines.append("Особовий рахунок подання показників: " + reading_account_number)
+        return "\n".join(lines) or None
+    if utility.account_number:
+        return f"Особовий рахунок: {utility.account_number}"
+    return None
+
+
+def _settlement_status_text(settlement):
+    if settlement.status is SettlementStatus.OUTSTANDING:
+        return "Частково сплачено" if settlement.payments or settlement.credit_applied else "Не сплачено"
+    return {
+        SettlementStatus.NO_OBLIGATION: "Немає нарахування",
+        SettlementStatus.SETTLED: "Сплачено",
+        SettlementStatus.COVERED_BY_CREDIT: "Покрито переплатою",
+        SettlementStatus.SKIPPED: "Пропущено",
+    }[settlement.status]
+
+
+def _reading_row(reading):
+    unit = f" {reading.unit}" if reading.unit else ""
+    current = f"{_decimal_text(reading.value)}{unit}"
+    if reading.previous is None:
+        previous = difference = "—"
+    else:
+        previous = f"{_decimal_text(reading.previous)}{unit}"
+        difference = f"{_decimal_text(reading.value - reading.previous)}{unit}"
+    return reading.title, current, previous, difference
+
+
+def _calculation_row(line):
+    quantity = _decimal_text(line.quantity)
+    if line.quantity is not None and line.unit:
+        quantity += f" {line.unit}"
+    rate = f"{_decimal_text(line.rate)} грн"
+    if line.unit:
+        rate += f"/{line.unit}"
+    return line.title, quantity, rate, _money_text(line.amount)
+
+
+def _readings_text(utility):
+    if not utility.readings:
+        return "—"
+    return "\n".join(
+        f"{reading.title}: {_decimal_text(reading.value)} {reading.unit}".rstrip()
+        for reading in utility.readings
+    )
+
+
+def _rates_text(utility):
+    if utility.calculation_details is CalculationDetailsStatus.NOT_APPLICABLE:
+        return "За рахунком"
+    if utility.calculation_details is CalculationDetailsStatus.UNAVAILABLE_LEGACY:
+        return "Історична деталізація недоступна"
+    return "\n".join(
+        f"{line.title}: {_decimal_text(line.rate)}" + (f" грн/{line.unit}" if line.unit else " грн")
+        for line in utility.lines
+    )
+
+
+def _money_text(value):
+    return "—" if value is None else f"{value:.2f} грн"
+
+
+def _balance_text(value):
+    if value < 0:
+        return f"Борг: {-value:.2f} грн"
+    if value > 0:
+        return f"Переплата: {value:.2f} грн"
+    return "0.00 грн"
+
+
+def _decimal_text(value):
+    return "—" if value is None else format(value.normalize(), "f")

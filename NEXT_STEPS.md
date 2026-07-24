@@ -13,7 +13,7 @@
   рахунок подання показників моделюється окремо;
 - Account Ledger підтримує повторні append-only цикли
   `skip → reversal → skip`;
-- 174 тести після contract hardening та типізації presentation protocol.
+- 175 тестів після декомпозиції desktop workflow implementation.
 
 ## Головне правило перед Qt
 
@@ -22,11 +22,9 @@ SQLite-запити та фінансові інваріанти не дублю
 
 ## Архітектурна черга перед Qt
 
-1. Декомпозувати implementation `DesktopWorkflow`, зберігши одну зовнішню
-   interface відповідно до ADR-0001.
-2. Розділити GTK adapter за екранами й додати conformance tests:
+1. Розділити GTK adapter за екранами й додати conformance tests:
    усі actions підключені, усі sections рендеряться, refresh effects виконані.
-3. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
+2. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
 
 ## Qt parity checklist
 

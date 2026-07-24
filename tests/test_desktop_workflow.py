@@ -7,6 +7,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import db
+from application import (
+    ActionKey as ExportedActionKey,
+    DesktopWorkflow as ExportedDesktopWorkflow,
+)
 from application.composition import (
     DesktopApplication,
     build_desktop_application,
@@ -25,6 +29,10 @@ from application.desktop_workflow import (
     RowRole,
     StatusTone,
     ValidationError,
+)
+from application.desktop_contract import (
+    ActionKey as ContractActionKey,
+    ConflictError as ContractConflictError,
 )
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
@@ -71,6 +79,12 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
     def tearDown(self):
         db.DB_PATH = self.original_path
         self.temp_dir.cleanup()
+
+    def test_desktop_facade_preserves_contract_reexports(self):
+        self.assertIs(ActionKey, ContractActionKey)
+        self.assertIs(ConflictError, ContractConflictError)
+        self.assertIs(ActionKey, ExportedActionKey)
+        self.assertIs(type(self.workflow), ExportedDesktopWorkflow)
 
     def test_new_period_form_is_complete_and_excludes_billed_only_utilities(self):
         form = self.workflow.period_form()

@@ -38,7 +38,7 @@
   extension та workbook-save policy перевіряються через interface;
 - 181 framework-neutral тест і 57 GTK conformance-тестів;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
-  `standard`; baseline тестової типізації зменшено з 73 до 24 diagnostics.
+  `standard`; diagnostic baseline повністю видалено (73 → 0).
 
 ## Головне правило перед Qt
 
@@ -49,7 +49,7 @@ SQLite-запити та фінансові інваріанти не дублю
 
 1. Розділити GTK adapter за екранами й додати conformance tests:
    усі actions підключені, усі sections рендеряться, refresh effects виконані.
-2. Поступово прибрати basedpyright baseline та оцінити доцільність `strict`.
+2. Оцінити доцільність `strict` і підсилювати типізацію пакетами.
 3. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
 
 ## Qt parity checklist

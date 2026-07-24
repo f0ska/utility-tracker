@@ -6,6 +6,8 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import openpyxl
+
 import db
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
@@ -35,6 +37,7 @@ from application.desktop_workflow import (
     ConflictError,
     DataRow,
     DataTable,
+    MutationResult,
     NotFoundError,
     RecalculationRequest,
     RefreshTarget,
@@ -148,6 +151,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             isinstance(target, RefreshTarget) for target in result.refresh
         ))
         details = self.periods.get_period_details("2026-06")
+        assert details is not None
         electricity = next(
             item for item in details.utilities if item.service_key == "electricity"
         )
@@ -215,6 +219,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             self.workflow.submit_period(amend.submission(amended_values))
 
         details = self.periods.get_utility_details("2026-06", "electricity")
+        assert details is not None
         self.assertEqual(Decimal("10"), details.readings[0].value)
         self.assertEqual(Decimal("321.45"), details.billed)
 
@@ -252,6 +257,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 )),),
             )
         unchanged = self.periods.get_utility_details(period, "electricity")
+        assert unchanged is not None
         self.assertEqual(Decimal("10"), unchanged.readings[0].value)
 
     def test_amend_unknown_period_has_presentation_error(self):
@@ -294,6 +300,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             "electricity.reading.night", raised.exception.fields[0].field
         )
         unchanged = self.periods.get_utility_details(period, "electricity")
+        assert unchanged is not None
         self.assertEqual(Decimal("10"), unchanged.readings[0].value)
         self.assertEqual(
             (ActionKey.DETAILS,),
@@ -316,6 +323,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             result.refresh,
         )
         details = self.periods.get_utility_details(period, "electricity")
+        assert details is not None
         self.assertEqual(Decimal("321.45"), details.billed)
 
     def test_billed_form_reports_invalid_amount_field(self):
@@ -594,6 +602,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         result = self.workflow.submit_tariffs(form.submission(values))
 
+        assert isinstance(result, MutationResult)
         self.assertEqual("Тарифи збережено", result.notice)
         refreshed = self.workflow.tariff_form()
         changed = next(item for item in refreshed.fields if item.key == field.key)
@@ -624,11 +633,12 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             item for item in form.fields
             if item.key == "tariff.rate.electricity.day"
         )
+        assert rate.initial is not None
         values[rate.key] = str(rate.initial + Decimal("1"))
 
         request = self.workflow.submit_tariffs(form.submission(values))
 
-        self.assertIsInstance(request, RecalculationRequest)
+        assert isinstance(request, RecalculationRequest)
         result = self.workflow.resolve_tariff_recalculation(
             request.token, recalculate=True,
         )
@@ -650,8 +660,10 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             item for item in form.fields
             if item.key == "tariff.rate.electricity.day"
         )
+        assert rate.initial is not None
         values[rate.key] = str(rate.initial + Decimal("1"))
         request = self.workflow.submit_tariffs(form.submission(values))
+        assert isinstance(request, RecalculationRequest)
         SQLiteNormalizedTariffWorkflow(self.connections).apply((RateUpdate(
             "electricity", "day", form.effective_period, Decimal("8.88"),
         ),))
@@ -691,6 +703,8 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             item for item in form.fields
             if item.key == "tariff.quantity_default.gas_dist.distribution"
         )
+        assert rate.initial is not None
+        assert quantity.initial is not None
 
         with self.assertRaisesRegex(ConflictError, "різних типів"):
             self.workflow.submit_tariffs(form.submission({
@@ -719,6 +733,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             account_form.submission({})
         )
 
+        assert isinstance(tariff_result, MutationResult)
         self.assertIn("не змінилися", tariff_result.notice)
         self.assertIn("не змінилися", account_result.notice)
 
@@ -799,6 +814,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual("2026-07", screen.period)
         self.assertFalse(screen.show_details)
         self.assertEqual((), screen.cards)
+        assert screen.empty_message is not None
         self.assertIn("Немає даних", screen.empty_message)
 
     def test_dashboard_payment_reminder_uses_ledger_debt(self):
@@ -987,6 +1003,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         electricity = next(
             tab for tab in screen.utilities if tab.title == "Електрика"
         )
+        assert electricity.readings is not None
         self.assertEqual(
             ("Показник", "Поточний", "Попередній", "Різниця"),
             electricity.readings.headers,
@@ -1062,9 +1079,11 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         electricity = next(
             item for item in screen.utilities if item.title == "Електрика"
         )
+        assert electricity.readings is not None
         self.assertEqual("10 кВт·год", electricity.readings.rows[0].values[2])
         self.assertEqual("5 кВт·год", electricity.readings.rows[0].values[3])
         heating = next(item for item in screen.utilities if item.title == "Опалення")
+        assert heating.calculation_message is not None
         self.assertIn("рахунку", heating.calculation_message)
         summary = next(
             row.values for row in screen.summary.rows
@@ -1104,6 +1123,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             f"Комуналка_експорт_{period}_to_{period}.xlsx",
             artifact.suggested_filename,
         )
+        assert isinstance(artifact.workbook, openpyxl.Workbook)
         self.assertIn("Періоди", artifact.workbook.sheetnames)
         self.assertIn("Розрахунки", artifact.workbook.sheetnames)
 
@@ -1118,7 +1138,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual("export.start_period", raised.exception.fields[0].field)
 
         with self.assertRaises(ValidationError) as missing:
-            self.workflow.build_export(form.submission(None, period))
+            self.workflow.build_export(form.submission("", period))
         self.assertEqual("export.start_period", missing.exception.fields[0].field)
 
     def test_export_builder_failure_is_mapped_to_typed_conflict(self):

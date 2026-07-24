@@ -61,8 +61,8 @@ Most of the legacy GTK adapter remains temporarily excluded until PyGObject
 typing is configured; newly extracted framework-neutral, Dashboard, History,
 Tariffs, Accounts, Details, Period Form, Billing Forms, Ledger Forms, Reporting
 Forms and Shell Effects modules are checked.
-Existing test typing debt is recorded in the shared basedpyright baseline, so
-new diagnostics still fail the check.
+The basedpyright check has no diagnostic baseline, so every diagnostic fails
+the check.
 Ruff enforces Python correctness checks and consistently organized imports.
 The GTK conformance suite is a separate required gate because GTK widgets need
 a virtual display and must not be silently skipped.

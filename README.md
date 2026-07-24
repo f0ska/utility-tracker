@@ -25,6 +25,11 @@ pip install -r requirements.txt
 ```
 
 On Linux, GTK/PyGObject is usually installed through the system package manager.
+Xvfb is also required to run the GTK conformance suite:
+
+```bash
+sudo apt install xvfb
+```
 
 For development tools:
 
@@ -36,15 +41,20 @@ Run the test suite and static type checker:
 
 ```bash
 python -m unittest discover -s tests
+xvfb-run -a python -m unittest tests.gtk_dashboard_conformance -q
 basedpyright
 ruff check .
 ```
 
 The initial type-checking scope covers framework-neutral code and tests.
-The GTK adapter is temporarily excluded until PyGObject typing is configured.
+Most of the legacy GTK adapter remains temporarily excluded until PyGObject
+typing is configured; newly extracted framework-neutral and Dashboard modules
+are checked.
 Existing test typing debt is recorded in the shared basedpyright baseline, so
 new diagnostics still fail the check.
 Ruff enforces Python correctness checks and consistently organized imports.
+The GTK conformance suite is a separate required gate because GTK widgets need
+a virtual display and must not be silently skipped.
 
 ## Run
 

@@ -1,6 +1,7 @@
 import unittest
 
-from application import RefreshTarget
+from application import ActionKey, RefreshTarget
+from ui.dashboard_actions import apply_dashboard_action
 from ui.refresh import apply_refreshes
 from ui.styles import HISTORY_TONE_COLORS
 
@@ -26,6 +27,26 @@ class RecordingRefreshHost:
 
     def show_details_view(self, period, origin="dashboard"):
         self.calls.append(("details", period, origin))
+
+
+class RecordingDashboardActionHost:
+    def __init__(self):
+        self.calls = []
+
+    def on_enter_billed_clicked(self, period, service_key):
+        self.calls.append((ActionKey.BILLED, period, service_key))
+
+    def on_pay_clicked(self, period, service_key):
+        self.calls.append((ActionKey.PAY, period, service_key))
+
+    def on_skip_clicked(self, period, service_key):
+        self.calls.append((ActionKey.SKIP, period, service_key))
+
+    def on_cancel_skip_clicked(self, period, service_key):
+        self.calls.append((ActionKey.CANCEL_SKIP, period, service_key))
+
+    def on_cancel_payment_clicked(self, period, service_key):
+        self.calls.append((ActionKey.CANCEL_PAYMENT, period, service_key))
 
 
 class GtkPresentationContractTests(unittest.TestCase):
@@ -63,6 +84,34 @@ class GtkPresentationContractTests(unittest.TestCase):
         apply_refreshes(host, {RefreshTarget.DETAILS})
 
         self.assertEqual([], host.calls)
+
+    def test_dashboard_shell_routes_every_supported_action(self):
+        host = RecordingDashboardActionHost()
+        supported = (
+            ActionKey.BILLED,
+            ActionKey.PAY,
+            ActionKey.SKIP,
+            ActionKey.CANCEL_SKIP,
+            ActionKey.CANCEL_PAYMENT,
+        )
+
+        for key in supported:
+            apply_dashboard_action(host, key, "2026-06", "gas")
+
+        self.assertEqual([
+            (key, "2026-06", "gas") for key in supported
+        ], host.calls)
+
+    def test_dashboard_shell_rejects_actions_owned_by_other_screens(self):
+        host = RecordingDashboardActionHost()
+
+        with self.assertRaisesRegex(ValueError, "Unsupported dashboard action"):
+            apply_dashboard_action(
+                host,
+                ActionKey.DETAILS,
+                "2026-06",
+                "gas",
+            )
 
 
 if __name__ == "__main__":

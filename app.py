@@ -25,12 +25,13 @@ from application import (
     DesktopApplication,
     DesktopWorkflowError,
     RecalculationRequest,
-    ReminderTone,
     RowRole,
     ValidationError,
     build_desktop_application,
 )
 from core.payments import PaymentAmountChoice
+from ui.dashboard import GtkDashboard
+from ui.dashboard_actions import apply_dashboard_action
 from ui.dialogs import ModalWindow
 from ui.refresh import apply_refreshes
 from ui.styles import CSS_STYLE, HISTORY_TONE_COLORS
@@ -314,255 +315,24 @@ class UtilityTrackerApp(Gtk.Application):
     # DASHBOARD VIEW
     # ==========================================
     def build_dashboard_view(self):
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        
-        self.dash_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.dash_box.add_css_class("dashboard-container")
-        scroll.set_child(self.dash_box)
-        
-        self.stack.add_named(scroll, "dashboard")
+        self.dashboard = GtkDashboard(self.workflows, self)
+        self.stack.add_named(self.dashboard.widget, "dashboard")
 
     def refresh_dashboard(self):
-        # Clear container
-        self._clear_container(self.dash_box)
-        self.dashboard_selected_amounts = {}
-        self.dashboard_selected_checks = {}
-            
-        screen = self.workflows.dashboard()
-        self.dashboard_selection_summary_label = screen.selection_summary_label
-        
-        # 1. Reminders
-        for reminder in screen.reminders:
-            banner_class = (
-                "reminder-banner"
-                if reminder.tone is ReminderTone.WARNING
-                else "reminder-banner-info"
-            )
-            banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-            banner.add_css_class(banner_class)
-            
-            title = Gtk.Label(label=reminder.title)
-            title.set_halign(Gtk.Align.START)
-            title.add_css_class("banner-title")
-            banner.append(title)
-            
-            msg = Gtk.Label(label=reminder.message)
-            msg.set_halign(Gtk.Align.START)
-            banner.append(msg)
-            
-            self.dash_box.append(banner)
-
-        # Reconciliation total, shown only while at least one amount is selected.
-        self.dashboard_total_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.dashboard_total_box.add_css_class("selection-total")
-        self.dashboard_total_box.set_halign(Gtk.Align.FILL)
-        self.dashboard_total_label = Gtk.Label()
-        self.dashboard_total_label.set_halign(Gtk.Align.START)
-        self.dashboard_total_label.set_hexpand(True)
-        self.dashboard_total_box.append(self.dashboard_total_label)
-        self.dashboard_total_box.set_visible(False)
-        self.dash_box.append(self.dashboard_total_box)
-            
-        # 2. Main title for state
-        title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        title_box.set_valign(Gtk.Align.CENTER)
-        
-        lbl_period = Gtk.Label(label=screen.title)
-        lbl_period.set_halign(Gtk.Align.START)
-        lbl_period.set_valign(Gtk.Align.CENTER)
-        lbl_period.add_css_class("dashboard-section-title")
-        lbl_period.set_hexpand(True)
-        title_box.append(lbl_period)
-        
-        # Add share/report button
-        if screen.show_quick_report:
-            btn_share = Gtk.Button(label="Швидкий звіт")
-            btn_share.add_css_class("btn-secondary")
-            btn_share.set_valign(Gtk.Align.CENTER)
-            btn_share.connect(
-                "clicked", lambda _button, p=screen.period: self.show_report_modal(p)
-            )
-            title_box.append(btn_share)
-
-        if screen.show_details:
-            btn_details = Gtk.Button(label="Детально")
-            btn_details.add_css_class("btn-secondary")
-            btn_details.set_valign(Gtk.Align.CENTER)
-            btn_details.set_margin_start(6)
-            btn_details.connect(
-                "clicked", lambda _button, p=screen.period:
-                    self.show_details_view(p, origin="dashboard")
-            )
-            title_box.append(btn_details)
-            
-        self.dash_box.append(title_box)
-        
-        # Add spacer after title box for nice spacing before grid
-        title_spacer = Gtk.Box()
-        title_spacer.set_size_request(-1, 8)
-        self.dash_box.append(title_spacer)
-        
-        if screen.empty_message:
-            no_data = Gtk.Label(label=screen.empty_message)
-            no_data.set_margin_top(40)
-            self.dash_box.append(no_data)
-            return
-            
-        # 3. Service Cards Grid (2 columns)
-        grid = Gtk.Grid()
-        grid.set_row_spacing(10)
-        grid.set_column_spacing(10)
-        grid.set_row_homogeneous(True)
-        grid.set_column_homogeneous(True)
-        self.dash_box.append(grid)
-        
-        for index, card in enumerate(screen.cards):
-            self.append_service_card(
-                grid, index % 2, index // 2, screen.period, card
-            )
-
-
-    def append_service_card(self, grid, col, row, period, utility):
-        service_key = utility.service_key
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        card.add_css_class("card")
-        
-        # Header (Title + Status Badge)
-        h_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        h_box.add_css_class("card-header")
-        h_box.set_valign(Gtk.Align.CENTER)
-        
-        lbl_title = Gtk.Label(label=utility.title)
-        lbl_title.add_css_class("card-title")
-        lbl_title.set_hexpand(True)
-        lbl_title.set_halign(Gtk.Align.START)
-        lbl_title.set_valign(Gtk.Align.CENTER)
-        h_box.append(lbl_title)
-        
-        # Badge
-        badge = Gtk.Label()
-        badge.set_valign(Gtk.Align.CENTER)
-        badge.set_label(utility.status_label)
-        badge.add_css_class(f"status-badge-{utility.status_tone.value}")
-        h_box.append(badge)
-        
-        card.append(h_box)
-        
-        # Content
-        lbl_desc = Gtk.Label(label=utility.description)
-        lbl_desc.set_halign(Gtk.Align.START)
-        card.append(lbl_desc)
-        
-        # Account Number
-        if utility.account_number:
-            lbl_acc = Gtk.Label(label=f"Особовий рахунок: {utility.account_number}")
-            lbl_acc.add_css_class("value-label")
-            lbl_acc.set_halign(Gtk.Align.START)
-            card.append(lbl_acc)
-        if utility.account_balance_display:
-            lbl_balance = Gtk.Label(label=utility.account_balance_display)
-            lbl_balance.add_css_class("value-label")
-            lbl_balance.set_halign(Gtk.Align.START)
-            card.append(lbl_balance)
-        
-        amount_checks = []
-
-        def append_amount_row(amount_model):
-            amount = amount_model.value
-            amount_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            amount_box.add_css_class("amount-row")
-            if amount is None:
-                amount_box.add_css_class("amount-row-unavailable")
-
-            check = Gtk.CheckButton()
-            check.set_tooltip_text("Додати суму до підсумку")
-            check.set_sensitive(amount_model.selectable)
-            amount_checks.append(check)
-            amount_box.append(check)
-
-            title_label = Gtk.Label(label=f"{amount_model.label}:")
-            title_label.add_css_class("value-label")
-            amount_box.append(title_label)
-
-            value_label = Gtk.Label(label=f" {amount_model.display}")
-            value_label.add_css_class("bold-value")
-            value_label.set_hexpand(True)
-            value_label.set_halign(Gtk.Align.START)
-            amount_box.append(value_label)
-
-            copy_button = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
-            copy_button.add_css_class("copy-amount-button")
-            copy_button.set_tooltip_text("Копіювати суму")
-            copy_button.set_sensitive(amount_model.copyable)
-            if amount_model.copyable:
-                copy_button.connect("clicked", lambda _button, value=amount: self.copy_amount(value))
-                check.connect(
-                    "toggled",
-                    lambda button, value=amount: self.on_dashboard_amount_toggled(
-                        button, service_key, value, amount_checks
-                    ),
-                )
-                row_click = Gtk.GestureClick()
-                row_click.connect(
-                    "released",
-                    lambda _gesture, _presses, _x, _y: check.set_active(
-                        not check.get_active()
-                    ),
-                )
-                amount_box.add_controller(row_click)
-            amount_box.append(copy_button)
-            card.append(amount_box)
-
-        for amount in utility.amounts:
-            append_amount_row(amount)
-        
-        # Buttons Box
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_margin_top(10)
-        card.append(btn_box)
-        
-        handlers = {
-            ActionKey.BILLED: self.on_enter_billed_clicked,
-            ActionKey.PAY: self.on_pay_clicked,
-            ActionKey.SKIP: self.on_skip_clicked,
-            ActionKey.CANCEL_SKIP: self.on_cancel_skip_clicked,
-            ActionKey.CANCEL_PAYMENT: self.on_cancel_payment_clicked,
-        }
-        for action in utility.actions:
-            button = Gtk.Button(label=action.label)
-            button.add_css_class(f"btn-{action.tone.value}")
-            button.connect(
-                "clicked",
-                lambda _button, handler=handlers[action.key],
-                    p=period, s=service_key: handler(p, s),
-            )
-            btn_box.append(button)
-            
-        grid.attach(card, col, row, 1, 1)
+        self.dashboard.refresh()
 
     def copy_amount(self, amount):
         clipboard = Gdk.Display.get_default().get_clipboard()
         clipboard.set(f"{amount:.2f}")
 
-    def on_dashboard_amount_toggled(self, check, service_key, amount, card_checks):
-        if check.get_active():
-            for other_check in card_checks:
-                if other_check is not check and other_check.get_active():
-                    other_check.set_active(False)
-            self.dashboard_selected_checks[service_key] = check
-            self.dashboard_selected_amounts[service_key] = amount
-        elif self.dashboard_selected_checks.get(service_key) is check:
-            self.dashboard_selected_checks.pop(service_key, None)
-            self.dashboard_selected_amounts.pop(service_key, None)
+    def open_quick_report(self, period):
+        self.show_report_modal(period)
 
-        total = sum(self.dashboard_selected_amounts.values())
-        count = len(self.dashboard_selected_amounts)
-        self.dashboard_total_label.set_markup(
-            f"<b>{self.dashboard_selection_summary_label}: "
-            f"{total:.2f} грн</b>  ({count})"
-        )
-        self.dashboard_total_box.set_visible(count > 0)
+    def open_dashboard_details(self, period):
+        self.show_details_view(period, origin="dashboard")
+
+    def perform_dashboard_action(self, key, period, service_key):
+        apply_dashboard_action(self, key, period, service_key)
 
     # ==========================================
     # HISTORY VIEW

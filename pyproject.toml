@@ -10,6 +10,8 @@ include = [
     "db.py",
     "db_migrations.py",
     "paths.py",
+    "ui/dashboard.py",
+    "ui/dashboard_actions.py",
     "ui/refresh.py",
 ]
 exclude = [
@@ -49,3 +51,7 @@ known-first-party = [
 "app.py" = ["E402"]
 # This compatibility facade intentionally re-exports the desktop contract.
 "application/desktop_workflow.py" = ["F403", "F405"]
+# GTK must be version-selected before importing gi.repository.
+"ui/dashboard.py" = ["E402"]
+# GTK must be version-selected before importing gi.repository in the test.
+"tests/gtk_dashboard_conformance.py" = ["E402"]

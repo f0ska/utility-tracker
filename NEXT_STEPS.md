@@ -15,7 +15,9 @@
   `skip → reversal → skip`;
 - GTK shell застосовує всі workflow `RefreshTarget` через один перевірений
   router, включно з умовним оновленням відкритих деталей;
-- 178 тестів після декомпозиції desktop workflow implementation;
+- Dashboard виділено в окремий GTK-модуль з interface `widget`/`refresh` і
+  callback seam; widget/signal conformance перевіряється під Xvfb;
+- 180 framework-neutral тестів і 5 GTK conformance-тестів;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; наявний борг тестової типізації зафіксовано baseline-ом.
 
@@ -55,6 +57,7 @@ GTK лишається контрольним adapter до функціонал�
 ## Gate для кожного етапу
 
 - `python -m unittest discover -s tests -q`;
+- `xvfb-run -a python -m unittest tests.gtk_dashboard_conformance -q`;
 - `basedpyright` без нових diagnostics;
 - `ruff check .`;
 - compile check і `git diff --check`;

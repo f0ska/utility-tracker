@@ -94,6 +94,7 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
         self.catalog.save(electricity(2))
 
         loaded = self.catalog.get("custom_electricity")
+        assert loaded is not None
         self.assertEqual(["zone_1", "zone_2"], [item.key for item in loaded.channels])
         with db.get_connection() as conn:
             zone_three = conn.execute("""
@@ -132,6 +133,7 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
 
     def test_legacy_owned_services_are_read_only_during_transition(self):
         electricity = self.catalog.get("electricity")
+        assert electricity is not None
 
         with self.assertRaisesRegex(ValueError, "Legacy-owned utility"):
             self.catalog.save(electricity)
@@ -167,7 +169,9 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
             billing_mode=BillingMode.METERED,
         )
         self.catalog.save(definition)
-        self.assertEqual(BillingMode.METERED, self.catalog.get("meter_later").billing_mode)
+        loaded = self.catalog.get("meter_later")
+        assert loaded is not None
+        self.assertEqual(BillingMode.METERED, loaded.billing_mode)
 
     def test_invalid_tariff_values_are_rejected(self):
         for rate in (
@@ -290,7 +294,9 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "account identity"):
             self.catalog.save(changed)
 
-        self.assertEqual("building", self.catalog.get("heating").account_key)
+        loaded = self.catalog.get("heating")
+        assert loaded is not None
+        self.assertEqual("building", loaded.account_key)
 
 
 if __name__ == "__main__":

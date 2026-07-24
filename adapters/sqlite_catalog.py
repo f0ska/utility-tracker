@@ -21,7 +21,7 @@ class SQLiteUtilityCatalog:
     def __init__(self, connection_factory=db.get_connection):
         self.connection_factory = connection_factory
 
-    def save(self, definition):
+    def save(self, definition: UtilityDefinition) -> None:
         _validate(definition)
         if definition.key in LEGACY_SERVICE_KEYS:
             raise ValueError(
@@ -135,18 +135,26 @@ class SQLiteUtilityCatalog:
                 conn.rollback()
                 raise
 
-    def get(self, key):
+    def get(self, key: str) -> UtilityDefinition | None:
         with self.connection_factory() as conn:
             return load_utility_definition(conn, key)
 
-    def list(self):
+    def list(self) -> tuple[UtilityDefinition, ...]:
         with self.connection_factory() as conn:
             keys = [
                 row["key"] for row in conn.execute(
                     "SELECT key FROM utility_services ORDER BY sort_order"
                 )
             ]
-            return tuple(load_utility_definition(conn, key) for key in keys)
+            definitions = []
+            for key in keys:
+                definition = load_utility_definition(conn, key)
+                if definition is None:
+                    raise RuntimeError(
+                        f"Catalog definition disappeared while listing: {key}"
+                    )
+                definitions.append(definition)
+            return tuple(definitions)
 
 
 def load_utility_definition(conn, key):

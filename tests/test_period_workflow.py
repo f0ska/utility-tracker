@@ -54,6 +54,7 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
 
         result = calculate_utility_period("2026-07", definition, period_input, previous)
 
+        assert result is not None
         self.assertEqual(Decimal("329.20"), result.total)
         self.assertEqual(["day", "night", "peak", "subscription"], [line.name for line in result.lines])
 
@@ -96,6 +97,7 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
         )
 
         may = calculate_utility_period("2026-05", definition, UtilityPeriodInput("hoa"))
+        assert may is not None
         self.assertEqual(Decimal("100.00"), may.total)
         with self.assertRaisesRegex(PeriodCalculationError, "unavailable"):
             calculate_utility_period("2026-07", definition, UtilityPeriodInput("hoa"))
@@ -115,6 +117,7 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
             "2026-07", definition,
             UtilityPeriodInput("hoa", quantities=(NamedValue("area", Decimal("48.5")),)),
         )
+        assert result is not None
         self.assertEqual(Decimal("606.25"), result.total)
 
     def test_billed_only_utility_has_no_program_calculation(self):

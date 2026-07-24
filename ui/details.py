@@ -1,0 +1,194 @@
+# pyright: reportMissingImports=false
+
+from typing import Protocol
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, Pango
+
+from application.desktop_contract import DetailsScreen, RowRole
+
+
+class DetailsCallbacks(Protocol):
+    def close_details(self) -> None: ...
+
+
+class GtkDetails:
+    """GTK adapter for normalized period details."""
+
+    def __init__(self, callbacks: DetailsCallbacks):
+        self._callbacks = callbacks
+        self._root = Gtk.ScrolledWindow()
+        self._root.set_policy(
+            Gtk.PolicyType.NEVER,
+            Gtk.PolicyType.AUTOMATIC,
+        )
+        self._box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=15,
+        )
+        self._box.add_css_class("dashboard-container")
+        self._root.set_child(self._box)
+
+    @property
+    def widget(self):
+        return self._root
+
+    def show(self, screen: DetailsScreen):
+        content = self._build_content(screen)
+        self._clear_container(self._box)
+        for child in content:
+            self._box.append(child)
+
+    def _build_content(self, screen):
+        header = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=15,
+        )
+        header.add_css_class("details-header-box")
+        back = Gtk.Button(label=screen.back_label)
+        back.add_css_class("btn-secondary")
+        back.connect(
+            "clicked",
+            lambda _button: self._callbacks.close_details(),
+        )
+        header.append(back)
+
+        title = Gtk.Label(label=screen.title)
+        title.add_css_class("dashboard-section-title")
+        title.set_hexpand(True)
+        title.set_halign(Gtk.Align.START)
+        header.append(title)
+
+        notebook = Gtk.Notebook()
+        notebook.set_scrollable(True)
+        notebook.append_page(
+            self._summary_tab(screen),
+            Gtk.Label(label="Зведена"),
+        )
+        for utility in screen.utilities:
+            notebook.append_page(
+                self._utility_tab(utility),
+                Gtk.Label(label=utility.title),
+            )
+        return header, notebook
+
+    def _summary_tab(self, screen):
+        summary = self._tab_box()
+        title = Gtk.Label(label="Зведена таблиця рахунків")
+        title.add_css_class("details-tab-title")
+        title.set_halign(Gtk.Align.START)
+        summary.append(title)
+        self._append_table(summary, screen.summary)
+
+        settlements_title = Gtk.Label(label="Оплати та баланс")
+        settlements_title.add_css_class("details-tab-title")
+        settlements_title.set_halign(Gtk.Align.START)
+        settlements_title.set_margin_top(12)
+        summary.append(settlements_title)
+        self._append_table(summary, screen.settlements)
+        return summary
+
+    def _utility_tab(self, utility):
+        tab = self._tab_box()
+        title = Gtk.Label(label=utility.title)
+        title.add_css_class("details-tab-title")
+        title.set_halign(Gtk.Align.START)
+        tab.append(title)
+
+        if utility.account_text:
+            account = Gtk.Label(label=utility.account_text)
+            account.add_css_class("value-label")
+            account.set_halign(Gtk.Align.START)
+            tab.append(account)
+        if utility.readings:
+            self._append_table(tab, utility.readings)
+        if utility.calculation:
+            self._append_table(tab, utility.calculation)
+        elif utility.calculation_message:
+            info = Gtk.Label(label=utility.calculation_message)
+            info.set_halign(Gtk.Align.START)
+            info.set_wrap(True)
+            info.add_css_class("value-label")
+            tab.append(info)
+
+        totals = Gtk.Grid()
+        totals.add_css_class("details-grid")
+        totals.set_row_spacing(2)
+        totals.set_column_spacing(2)
+        tab.append(totals)
+        for row, (label, value) in enumerate(utility.totals):
+            totals.attach(
+                self._make_cell(label, is_bold=True),
+                0,
+                row,
+                1,
+                1,
+            )
+            totals.attach(self._make_cell(value), 1, row, 1, 1)
+        return tab
+
+    def _append_table(self, container, table):
+        grid = Gtk.Grid()
+        grid.add_css_class("details-grid")
+        grid.set_row_spacing(2)
+        grid.set_column_spacing(2)
+        container.append(grid)
+        for column, heading in enumerate(table.headers):
+            grid.attach(
+                self._make_cell(heading, is_header=True),
+                column,
+                0,
+                1,
+                1,
+            )
+        for row, row_model in enumerate(table.rows, start=1):
+            for column, value in enumerate(row_model.values):
+                grid.attach(
+                    self._make_cell(
+                        value,
+                        is_bold=row_model.role is RowRole.TOTAL,
+                    ),
+                    column,
+                    row,
+                    1,
+                    1,
+                )
+
+    @staticmethod
+    def _make_cell(text, is_header=False, is_bold=False):
+        label = Gtk.Label(label=str(text))
+        label.set_halign(Gtk.Align.START)
+        label.set_xalign(0)
+        label.set_valign(Gtk.Align.CENTER)
+        label.set_hexpand(True)
+        label.set_wrap(True)
+        label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        if is_header:
+            label.add_css_class("details-grid-header")
+        elif is_bold:
+            label.add_css_class("details-grid-cell-bold")
+        else:
+            label.add_css_class("details-grid-cell")
+        return label
+
+    @staticmethod
+    def _tab_box():
+        tab = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+        )
+        tab.set_margin_start(10)
+        tab.set_margin_end(10)
+        tab.set_margin_top(15)
+        tab.set_margin_bottom(10)
+        return tab
+
+    @staticmethod
+    def _clear_container(box):
+        child = box.get_first_child()
+        while child:
+            next_child = child.get_next_sibling()
+            box.remove(child)
+            child = next_child

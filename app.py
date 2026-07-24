@@ -24,7 +24,6 @@ from application import (
     DesktopApplication,
     DesktopWorkflowError,
     RecalculationRequest,
-    RowRole,
     ValidationError,
     build_desktop_application,
 )
@@ -32,6 +31,7 @@ from core.payments import PaymentAmountChoice
 from ui.accounts import GtkAccounts
 from ui.dashboard import GtkDashboard
 from ui.dashboard_actions import apply_dashboard_action
+from ui.details import GtkDetails
 from ui.dialogs import ModalWindow
 from ui.history import GtkHistory
 from ui.refresh import apply_refreshes
@@ -1083,24 +1083,10 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def build_details_view(self):
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        
-        self.details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        self.details_box.add_css_class("dashboard-container")
-        scroll.set_child(self.details_box)
-        
-        self.stack.add_named(scroll, "details")
+        self.details = GtkDetails(self)
+        self.stack.add_named(self.details.widget, "details")
+
     def show_details_view(self, period, origin="dashboard"):
-        self.details_period = period
-        self.details_origin = origin
-        self.active_tab = "details"
-        self.stack.set_visible_child_name("details")
-
-        for button in (self.btn_dash, self.btn_hist, self.btn_tariffs, self.btn_accs):
-            button.remove_css_class("sidebar-button-active")
-        self._clear_container(self.details_box)
-
         try:
             screen = self.workflows.details(period)
         except DesktopWorkflowError as error:
@@ -1108,119 +1094,21 @@ class UtilityTrackerApp(Gtk.Application):
             self.switch_tab(origin)
             return
 
-        header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=15)
-        header_box.add_css_class("details-header-box")
-        btn_back = Gtk.Button(label=screen.back_label)
-        btn_back.add_css_class("btn-secondary")
-        btn_back.connect(
-            "clicked", lambda _button: self.switch_tab(self.details_origin)
-        )
-        header_box.append(btn_back)
+        self.details.show(screen)
+        self.details_period = screen.period
+        self.details_origin = origin
+        self.active_tab = "details"
+        self.stack.set_visible_child_name("details")
+        for button in (
+            self.btn_dash,
+            self.btn_hist,
+            self.btn_tariffs,
+            self.btn_accs,
+        ):
+            button.remove_css_class("sidebar-button-active")
 
-        lbl_title = Gtk.Label(label=screen.title)
-        lbl_title.add_css_class("dashboard-section-title")
-        lbl_title.set_hexpand(True)
-        lbl_title.set_halign(Gtk.Align.START)
-        header_box.append(lbl_title)
-        self.details_box.append(header_box)
-
-        notebook = Gtk.Notebook()
-        notebook.set_scrollable(True)
-        self.details_box.append(notebook)
-
-        def make_cell(text, is_header=False, is_bold=False):
-            label = Gtk.Label(label=str(text))
-            label.set_halign(Gtk.Align.START)
-            label.set_xalign(0)
-            label.set_valign(Gtk.Align.CENTER)
-            label.set_hexpand(True)
-            label.set_wrap(True)
-            label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            if is_header:
-                label.add_css_class("details-grid-header")
-            elif is_bold:
-                label.add_css_class("details-grid-cell-bold")
-            else:
-                label.add_css_class("details-grid-cell")
-            return label
-
-        def append_table(container, table):
-            grid = Gtk.Grid()
-            grid.add_css_class("details-grid")
-            grid.set_row_spacing(2)
-            grid.set_column_spacing(2)
-            container.append(grid)
-            for column, heading in enumerate(table.headers):
-                grid.attach(
-                    make_cell(heading, is_header=True), column, 0, 1, 1
-                )
-            for row, row_model in enumerate(table.rows, start=1):
-                for column, value in enumerate(row_model.values):
-                    grid.attach(
-                        make_cell(
-                            value,
-                            is_bold=row_model.role is RowRole.TOTAL,
-                        ),
-                        column, row, 1, 1,
-                    )
-
-        summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        summary.set_margin_start(10)
-        summary.set_margin_end(10)
-        summary.set_margin_top(15)
-        summary.set_margin_bottom(10)
-        summary_title = Gtk.Label(label="Зведена таблиця рахунків")
-        summary_title.add_css_class("details-tab-title")
-        summary_title.set_halign(Gtk.Align.START)
-        summary.append(summary_title)
-        append_table(summary, screen.summary)
-
-        settlements_title = Gtk.Label(label="Оплати та баланс")
-        settlements_title.add_css_class("details-tab-title")
-        settlements_title.set_halign(Gtk.Align.START)
-        settlements_title.set_margin_top(12)
-        summary.append(settlements_title)
-        append_table(summary, screen.settlements)
-        notebook.append_page(summary, Gtk.Label(label="Зведена"))
-
-        for utility in screen.utilities:
-            tab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            tab.set_margin_start(10)
-            tab.set_margin_end(10)
-            tab.set_margin_top(15)
-            tab.set_margin_bottom(10)
-
-            title = Gtk.Label(label=utility.title)
-            title.add_css_class("details-tab-title")
-            title.set_halign(Gtk.Align.START)
-            tab.append(title)
-
-            if utility.account_text:
-                account = Gtk.Label(label=utility.account_text)
-                account.add_css_class("value-label")
-                account.set_halign(Gtk.Align.START)
-                tab.append(account)
-            if utility.readings:
-                append_table(tab, utility.readings)
-            if utility.calculation:
-                append_table(tab, utility.calculation)
-            elif utility.calculation_message:
-                info = Gtk.Label(label=utility.calculation_message)
-                info.set_halign(Gtk.Align.START)
-                info.set_wrap(True)
-                info.add_css_class("value-label")
-                tab.append(info)
-
-            totals = Gtk.Grid()
-            totals.add_css_class("details-grid")
-            totals.set_row_spacing(2)
-            totals.set_column_spacing(2)
-            tab.append(totals)
-            for row, (label, value) in enumerate(utility.totals):
-                totals.attach(make_cell(label, is_bold=True), 0, row, 1, 1)
-                totals.attach(make_cell(value), 1, row, 1, 1)
-
-            notebook.append_page(tab, Gtk.Label(label=utility.title))
+    def close_details(self):
+        self.switch_tab(self.details_origin)
 
     def on_export_clicked(self, btn):
         try:

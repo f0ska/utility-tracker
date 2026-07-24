@@ -35,6 +35,7 @@ typeCheckingMode = "standard"
 strict = [
     "core/account_ledger.py",
     "core/accounts.py",
+    "core/billing.py",
     "core/catalog.py",
     "core/defaults.py",
     "core/period_editor.py",

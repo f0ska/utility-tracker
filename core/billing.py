@@ -79,7 +79,7 @@ def calculate_bill(plan: BillingPlan) -> BillCalculation:
     monetary line uses commercial half-up rounding before the total is summed,
     so displayed lines always reconcile with the bill total.
     """
-    results = []
+    results: list[ChargeResult] = []
 
     for charge in plan.metered:
         if charge.current is None or charge.previous is None:

@@ -104,7 +104,6 @@ class SubmitPeriod:
 class PeriodForm:
     period: str
     mode: PeriodFormMode
-    period_editable: bool
     groups: tuple[UtilityFieldGroup, ...]
 
     def submission(self, values: Mapping[str, str]) -> SubmitPeriod:
@@ -484,5 +483,4 @@ class NotFoundError(DesktopWorkflowError):
 
 class ConflictError(DesktopWorkflowError):
     pass
-
 

@@ -34,6 +34,7 @@ from ui.dashboard_actions import apply_dashboard_action
 from ui.details import GtkDetails
 from ui.dialogs import ModalWindow
 from ui.history import GtkHistory
+from ui.period_form import GtkPeriodForm
 from ui.refresh import apply_refreshes
 from ui.styles import CSS_STYLE
 from ui.tariffs import GtkTariffs
@@ -454,71 +455,36 @@ class UtilityTrackerApp(Gtk.Application):
 
     def show_readings_entry_dialog(self, period=None):
         title = "Редагування показників" if period else "Зареєструвати показники"
+        try:
+            form = self.workflows.period_form(period)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+
         dialog = ModalWindow(title=title, transient_for=self.win, modal=True)
         dialog.set_default_size(450, -1)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        dialog.get_content_area().append(box)
 
-        form = self.workflows.period_form(period)
-        period_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        period_row.append(Gtk.Label(label="Період (РРРР-ММ):"))
-        period_entry = Gtk.Entry()
-        period_entry.set_text(form.period)
-        period_entry.set_sensitive(form.period_editable)
-        period_row.append(period_entry)
-        box.append(period_row)
+        period_form = None
 
-        entries = {}
-        for group in form.groups:
-            heading = Gtk.Label(label=group.title)
-            heading.set_halign(Gtk.Align.START)
-            heading.add_css_class("heading")
-            box.append(heading)
-            for field in group.fields:
-                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-                unit = f" ({field.unit})" if field.unit else ""
-                label = Gtk.Label(label=f"{field.label}{unit}:")
-                label.set_hexpand(True)
-                label.set_halign(Gtk.Align.START)
-                entry = Gtk.Entry()
-                entry.set_sensitive(field.editable)
-                if field.lock_reason:
-                    entry.set_tooltip_text(field.lock_reason)
-                if field.initial is not None:
-                    entry.set_text(str(field.initial))
-                row.append(label)
-                row.append(entry)
-                box.append(row)
-                entries[field.key] = entry
-
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        buttons.set_halign(Gtk.Align.START)
-        buttons.set_margin_top(4)
-        save = Gtk.Button(label="Зберегти")
-        save.add_css_class("btn-primary")
-        cancel = Gtk.Button(label="Скасувати")
-        cancel.add_css_class("btn-secondary")
-        buttons.append(save)
-        buttons.append(cancel)
-        box.append(buttons)
-
-        def do_save(_button):
+        def submit(command):
             try:
-                result = self.workflows.submit_period(form.submission({
-                    key: entry.get_text() for key, entry in entries.items()
-                }))
+                result = self.workflows.submit_period(command)
             except DesktopWorkflowError as error:
+                if isinstance(error, ValidationError):
+                    for problem in error.fields:
+                        if period_form.focus_field(problem.field):
+                            break
                 self.show_error_dialog("Помилка", str(error))
                 return
             self._apply_refreshes(result.refresh)
             dialog.destroy()
 
-        save.connect("clicked", do_save)
-        cancel.connect("clicked", lambda _button: dialog.destroy())
+        period_form = GtkPeriodForm(
+            form,
+            submit,
+            dialog.destroy,
+        )
+        dialog.get_content_area().append(period_form.widget)
         dialog.present()
 
     def on_enter_billed_clicked(self, period, service):

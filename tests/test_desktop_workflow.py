@@ -95,7 +95,6 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         self.assertEqual("2026-06", form.period)
         self.assertEqual("create", form.mode.value)
-        self.assertFalse(form.period_editable)
         self.assertNotIn("garbage", [group.service_key for group in form.groups])
         self.assertEqual(
             [

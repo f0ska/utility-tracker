@@ -57,7 +57,7 @@ class DesktopPeriodWorkflow:
                 groups.append(UtilityFieldGroup(
                     utility.service_key, utility.title, fields, utility.can_edit,
                 ))
-        return PeriodForm(period, mode, False, tuple(groups))
+        return PeriodForm(period, mode, tuple(groups))
 
     def submit_period(self, command):
         form = self.period_form(

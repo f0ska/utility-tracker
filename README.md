@@ -42,6 +42,7 @@ Run the test suite and static type checker:
 ```bash
 python -m unittest discover -s tests
 xvfb-run -a python -m unittest \
+  tests.gtk_accounts_conformance \
   tests.gtk_dashboard_conformance \
   tests.gtk_history_conformance \
   tests.gtk_tariffs_conformance -q
@@ -51,8 +52,8 @@ ruff check .
 
 The initial type-checking scope covers framework-neutral code and tests.
 Most of the legacy GTK adapter remains temporarily excluded until PyGObject
-typing is configured; newly extracted framework-neutral, Dashboard, History
-and Tariffs modules are checked.
+typing is configured; newly extracted framework-neutral, Dashboard, History,
+Tariffs and Accounts modules are checked.
 Existing test typing debt is recorded in the shared basedpyright baseline, so
 new diagnostics still fail the check.
 Ruff enforces Python correctness checks and consistently organized imports.

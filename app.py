@@ -29,6 +29,7 @@ from application import (
     build_desktop_application,
 )
 from core.payments import PaymentAmountChoice
+from ui.accounts import GtkAccounts
 from ui.dashboard import GtkDashboard
 from ui.dashboard_actions import apply_dashboard_action
 from ui.dialogs import ModalWindow
@@ -922,77 +923,27 @@ class UtilityTrackerApp(Gtk.Application):
     # ACCOUNTS VIEW
     # ==========================================
     def build_accounts_view(self):
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        
-        self.accounts_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        self.accounts_box.add_css_class("dashboard-container")
-        scroll.set_child(self.accounts_box)
-        
-        self.stack.add_named(scroll, "accounts")
+        self.accounts = GtkAccounts(self.workflows, self)
+        self.stack.add_named(self.accounts.widget, "accounts")
 
     def refresh_accounts(self):
-        # Clear container
-        self._clear_container(self.accounts_box)
-            
-        title = Gtk.Label(label="Особові рахунки")
-        title.add_css_class("card-title")
-        title.set_halign(Gtk.Align.START)
-        self.accounts_box.append(title)
-        
-        self.account_form = self.workflows.account_form()
-        
-        grid = Gtk.Grid()
-        grid.set_row_spacing(10)
-        grid.set_column_spacing(15)
-        self.accounts_box.append(grid)
-        
-        self.account_entries = {}
-        
-        for idx, field in enumerate(self.account_form.fields):
-            lbl = Gtk.Label(label=f"{field.label} (Особовий рахунок):")
-            lbl.set_halign(Gtk.Align.START)
-            grid.attach(lbl, 0, idx, 1, 1)
-            
-            entry = Gtk.Entry()
-            entry.set_text(field.initial)
-            entry.set_hexpand(True) # Automatically expand to the full width
-            grid.attach(entry, 1, idx, 1, 1)
+        self.accounts.refresh()
 
-            adjust_button = Gtk.Button(label="Скоригувати баланс")
-            adjust_button.add_css_class("btn-secondary")
-            adjust_button.connect(
-                "clicked",
-                lambda _button, account_key=field.account_key:
-                    self.on_adjust_balance_clicked(account_key),
-            )
-            grid.attach(adjust_button, 2, idx, 1, 1)
-            
-            self.account_entries[field.key] = entry
-            
-        btn_save = Gtk.Button(label="Зберегти рахунки")
-        btn_save.add_css_class("btn-primary")
-        btn_save.connect("clicked", self.on_save_accounts_clicked)
-        self.accounts_box.append(btn_save)
-
-    def on_save_accounts_clicked(self, btn):
+    def submit_account_form(self, command):
         try:
-            result = self.workflows.submit_accounts(
-                self.account_form.submission({
-                    key: entry.get_text()
-                    for key, entry in self.account_entries.items()
-                })
-            )
+            result = self.workflows.submit_accounts(command)
         except DesktopWorkflowError as error:
             if isinstance(error, ValidationError):
                 for problem in error.fields:
-                    if problem.field in self.account_entries:
-                        self.account_entries[problem.field].grab_focus()
+                    if self.accounts.focus_field(problem.field):
                         break
             self.show_error_dialog("Помилка", str(error))
             return
         self.show_info_dialog("Успішно", result.notice)
         self._apply_refreshes(result.refresh)
+
+    def open_balance_adjustment(self, account_key):
+        self.on_adjust_balance_clicked(account_key)
 
     def on_adjust_balance_clicked(self, account_key):
         try:

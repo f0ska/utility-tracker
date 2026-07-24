@@ -21,7 +21,9 @@
   actions і всі status tones перевіряються під Xvfb;
 - Tariffs form виділено без перенесення recalculation policy з shell;
   submission baseline, raw values і validation focus перевіряються під Xvfb;
-- 180 framework-neutral тестів і 13 GTK conformance-тестів;
+- Accounts form виділено з точними account-key callbacks для balance
+  adjustments, raw submission та validation focus;
+- 180 framework-neutral тестів і 17 GTK conformance-тестів;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; наявний борг тестової типізації зафіксовано baseline-ом.
 
@@ -62,7 +64,8 @@ GTK лишається контрольним adapter до функціонал�
 
 - `python -m unittest discover -s tests -q`;
 - `xvfb-run -a python -m unittest tests.gtk_dashboard_conformance
-  tests.gtk_history_conformance tests.gtk_tariffs_conformance -q`;
+  tests.gtk_history_conformance tests.gtk_tariffs_conformance
+  tests.gtk_accounts_conformance -q`;
 - `basedpyright` без нових diagnostics;
 - `ruff check .`;
 - compile check і `git diff --check`;

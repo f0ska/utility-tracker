@@ -6,7 +6,12 @@ from pathlib import Path
 import db
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
 from adapters.tariff_settings import SQLiteTariffSettingsReader
-from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition, UtilityDefinition
+from core.catalog import (
+    ChargeKind,
+    TariffComponentDefinition,
+    TariffRateDefinition,
+    UtilityDefinition,
+)
 from core.services import BillingMode
 from core.tariff_settings import (
     TariffSetting,

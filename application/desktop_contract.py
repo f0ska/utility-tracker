@@ -7,7 +7,6 @@ from typing import Mapping, Protocol
 from core.payments import PaymentAmountChoice
 from presentation.quick_report import QuickReportCard
 
-
 __all__ = [
     "PeriodFormMode", "ActionKey", "RefreshTarget", "ReminderTone",
     "ActionTone", "StatusTone", "RowRole", "DecimalField",

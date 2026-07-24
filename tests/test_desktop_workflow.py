@@ -7,14 +7,27 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import db
+from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
+from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
+from adapters.sqlite_accounts import SQLiteAccounts
+from adapters.sqlite_catalog import SQLiteUtilityCatalog
 from application import (
     ActionKey as ExportedActionKey,
+)
+from application import (
     DesktopWorkflow as ExportedDesktopWorkflow,
 )
 from application.composition import (
     DesktopApplication,
     build_desktop_application,
     build_desktop_workflow,
+)
+from application.desktop_contract import (
+    ActionKey as ContractActionKey,
+)
+from application.desktop_contract import (
+    ConflictError as ContractConflictError,
 )
 from application.desktop_workflow import (
     ActionKey,
@@ -23,34 +36,25 @@ from application.desktop_workflow import (
     DataRow,
     DataTable,
     NotFoundError,
-    RefreshTarget,
     RecalculationRequest,
+    RefreshTarget,
     ReminderTone,
     RowRole,
     StatusTone,
     ValidationError,
 )
-from application.desktop_contract import (
-    ActionKey as ContractActionKey,
-    ConflictError as ContractConflictError,
-)
-from adapters.normalized_periods import NormalizedPeriodReader
-from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
-from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
-from adapters.sqlite_accounts import SQLiteAccounts
-from adapters.sqlite_catalog import SQLiteUtilityCatalog
 from core.accounts import AccountUpdate
 from core.catalog import UtilityDefinition
-from core.services import BillingMode, PaymentStatus
 from core.payments import PaymentAmountChoice
-from core.settlement import SettlementStatus
-from core.tariff_workflow import RateUpdate
 from core.period_workflow import (
     AmountUpdate,
     NamedValue,
     PeriodCalculationError,
     UtilityPeriodInput,
 )
+from core.services import BillingMode, PaymentStatus
+from core.settlement import SettlementStatus
+from core.tariff_workflow import RateUpdate
 
 
 class DesktopWorkflowPeriodTests(unittest.TestCase):

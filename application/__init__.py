@@ -8,13 +8,14 @@ from application.desktop_workflow import (
     ActionTone,
     DesktopWorkflow,
     DesktopWorkflowError,
-    RefreshTarget,
     RecalculationRequest,
+    RefreshTarget,
     ReminderTone,
     RowRole,
     StatusTone,
     ValidationError,
 )
+
 __all__ = [
     "ActionKey",
     "ActionTone",

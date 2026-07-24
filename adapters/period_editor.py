@@ -1,7 +1,6 @@
 from decimal import Decimal
 
 import db
-from core.catalog import ChargeKind
 from core.period_editor import PeriodEditor, PeriodField, UtilityPeriodEditor
 from core.period_workflow import validate_period
 from core.services import BillingMode

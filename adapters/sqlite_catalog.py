@@ -12,7 +12,6 @@ from core.catalog import (
 from core.services import BillingMode
 from db_migrations import SERVICES, decimal_text
 
-
 LEGACY_SERVICE_KEYS = frozenset(service[0] for service in SERVICES)
 
 

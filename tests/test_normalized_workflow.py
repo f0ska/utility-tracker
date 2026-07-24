@@ -17,8 +17,8 @@ from core.catalog import (
     UtilityDefinition,
 )
 from core.period_workflow import (
-    BilledUpdate,
     AmountUpdate,
+    BilledUpdate,
     CalculationDetailsStatus,
     NamedValue,
     PeriodCalculationError,

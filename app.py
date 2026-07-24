@@ -1,8 +1,14 @@
-import sys
-import os
 import logging
+import os
+import sys
 
-from app_logging import APP_LOGGER_NAME, get_log_path, get_log_status, mark_logs_seen, setup_logging
+from app_logging import (
+    APP_LOGGER_NAME,
+    get_log_path,
+    get_log_status,
+    mark_logs_seen,
+    setup_logging,
+)
 from paths import APP_ID, icon_source_path, linux_icon_dir, project_path
 
 setup_logging()
@@ -12,14 +18,14 @@ LOGGER = logging.getLogger(APP_LOGGER_NAME)
 import gi
 
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gtk, Gdk, GLib, Gio, Pango
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from application import (
     ActionKey,
     DesktopApplication,
     DesktopWorkflowError,
-    RefreshTarget,
     RecalculationRequest,
+    RefreshTarget,
     ReminderTone,
     RowRole,
     ValidationError,
@@ -57,7 +63,7 @@ class UtilityTrackerApp(Gtk.Application):
             if os.path.exists(src_path):
                 shutil.copy2(src_path, os.path.join(dest_dir, f"{APP_ID}.svg"))
                 shutil.copy2(src_path, os.path.join(dest_dir, "icon.svg"))
-        except Exception as e:
+        except Exception:
             LOGGER.warning("Could not install system icon", exc_info=True)
 
     def do_activate(self):
@@ -77,7 +83,7 @@ class UtilityTrackerApp(Gtk.Application):
                     break
             else:
                 self.win.set_icon_name(APP_ID)
-        except Exception as e:
+        except Exception:
             LOGGER.warning("Could not set window icon", exc_info=True)
         
         # Load CSS

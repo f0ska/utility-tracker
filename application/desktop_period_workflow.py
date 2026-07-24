@@ -1,11 +1,20 @@
 from application.desktop_contract import (
-    DecimalField, FieldProblem, MutationResult, NotFoundError, PeriodForm,
-    PeriodFormMode, RefreshTarget, UtilityFieldGroup, ValidationError,
     ConflictError,
+    DecimalField,
+    FieldProblem,
+    MutationResult,
+    NotFoundError,
+    PeriodForm,
+    PeriodFormMode,
+    RefreshTarget,
+    UtilityFieldGroup,
+    ValidationError,
 )
 from application.desktop_support import parse_decimal, previous_period
 from core.period_workflow import (
-    NamedValue, PeriodCalculationError, UtilityPeriodInput,
+    NamedValue,
+    PeriodCalculationError,
+    UtilityPeriodInput,
 )
 from core.services import BillingMode
 

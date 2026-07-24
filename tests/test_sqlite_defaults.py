@@ -4,8 +4,8 @@ from decimal import Decimal
 from pathlib import Path
 
 import db
-from adapters.sqlite_defaults import SQLiteQuantityDefaults
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
+from adapters.sqlite_defaults import SQLiteQuantityDefaults
 from core.catalog import ChargeKind, TariffComponentDefinition, UtilityDefinition
 from core.defaults import QuantityDefaultUpdate
 from core.period_workflow import PeriodCalculationError

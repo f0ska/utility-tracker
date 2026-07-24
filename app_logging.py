@@ -6,7 +6,6 @@ from logging.handlers import RotatingFileHandler
 
 from paths import log_path
 
-
 APP_LOGGER_NAME = "utilitytracker"
 _STATUS_HANDLER = None
 

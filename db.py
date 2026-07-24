@@ -1,8 +1,8 @@
 import sqlite3
 from contextlib import contextmanager
 
-from paths import database_path
 from db_migrations import migrate_normalized_schema
+from paths import database_path
 
 DB_PATH = database_path()
 
@@ -207,9 +207,6 @@ def _save_reading(conn, reading_data):
             reading_data[status_field] = 0
 
     cursor = conn.cursor()
-    existing_record = cursor.execute(
-        "SELECT * FROM readings WHERE period = ?", (reading_data["period"],)
-    ).fetchone()
     writable_columns = READINGS_COLUMNS - {"id", "created_at"}
     fields = [field for field in reading_data if field in writable_columns]
     if "period" not in fields:

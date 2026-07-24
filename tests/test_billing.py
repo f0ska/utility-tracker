@@ -1,7 +1,13 @@
 import unittest
 from decimal import Decimal
 
-from core.billing import BillingPlan, FixedCharge, MeteredCharge, UsageCharge, calculate_bill
+from core.billing import (
+    BillingPlan,
+    FixedCharge,
+    MeteredCharge,
+    UsageCharge,
+    calculate_bill,
+)
 
 
 class BillingCalculationTests(unittest.TestCase):

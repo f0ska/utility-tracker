@@ -5,7 +5,6 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 from core.settlement import SettlementStatus
 
-
 STATUS_TEXT = {
     SettlementStatus.NO_OBLIGATION: "Немає нарахування",
     SettlementStatus.OUTSTANDING: "Не сплачено",

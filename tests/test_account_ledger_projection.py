@@ -1,6 +1,6 @@
+import sqlite3
 import tempfile
 import unittest
-import sqlite3
 from decimal import Decimal
 from pathlib import Path
 

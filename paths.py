@@ -2,7 +2,6 @@ import os
 import sys
 import tempfile
 
-
 APP_ID = "io.github.f0ska.utilitytracker"
 APP_DIR_NAME = "utilitytracker"
 

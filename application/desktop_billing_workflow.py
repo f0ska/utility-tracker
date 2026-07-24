@@ -1,10 +1,21 @@
 from decimal import Decimal
 
 from application.desktop_contract import (
-    BalanceAdjustmentForm, BalanceAdjustmentItem, BalanceAdjustmentKind,
-    BilledForm, ConflictError, DecimalField, FieldProblem, MutationResult,
-    NotFoundError, PaymentCancellationForm, PaymentCancellationItem,
-    PaymentChoiceOption, PaymentForm, RefreshTarget, ValidationError,
+    BalanceAdjustmentForm,
+    BalanceAdjustmentItem,
+    BalanceAdjustmentKind,
+    BilledForm,
+    ConflictError,
+    DecimalField,
+    FieldProblem,
+    MutationResult,
+    NotFoundError,
+    PaymentCancellationForm,
+    PaymentCancellationItem,
+    PaymentChoiceOption,
+    PaymentForm,
+    RefreshTarget,
+    ValidationError,
 )
 from application.desktop_support import parse_decimal, previous_period
 from core.payments import PaymentAmountChoice, PaymentOptions, choose_payment_amount

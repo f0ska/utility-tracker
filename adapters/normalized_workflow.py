@@ -3,8 +3,8 @@ from decimal import Decimal
 import db
 from adapters.sqlite_catalog import load_utility_definition
 from core.period_workflow import (
-    PeriodCalculationError,
     NamedValue,
+    PeriodCalculationError,
     UtilityPeriodInput,
     calculate_utility_period,
     validate_period,

@@ -1,7 +1,6 @@
-from decimal import Decimal
-from datetime import datetime, timedelta
 import re
-
+from datetime import datetime, timedelta
+from decimal import Decimal
 
 NORMALIZED_SCHEMA_VERSION = 16
 

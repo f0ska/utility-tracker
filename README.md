@@ -37,12 +37,14 @@ Run the test suite and static type checker:
 ```bash
 python -m unittest discover -s tests
 basedpyright
+ruff check .
 ```
 
 The initial type-checking scope covers framework-neutral code and tests.
 The GTK adapter is temporarily excluded until PyGObject typing is configured.
 Existing test typing debt is recorded in the shared basedpyright baseline, so
 new diagnostics still fail the check.
+Ruff enforces Python correctness checks and consistently organized imports.
 
 ## Run
 

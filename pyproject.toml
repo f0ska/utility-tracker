@@ -19,3 +19,29 @@ pythonVersion = "3.12"
 typeCheckingMode = "standard"
 reportMissingTypeStubs = false
 reportMissingModuleSource = false
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "adapters",
+    "app_logging",
+    "application",
+    "constants",
+    "core",
+    "db",
+    "db_migrations",
+    "paths",
+    "presentation",
+    "ui",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# GTK must be version-selected before importing gi.repository and UI modules.
+"app.py" = ["E402"]
+# This compatibility facade intentionally re-exports the desktop contract.
+"application/desktop_workflow.py" = ["F403", "F405"]

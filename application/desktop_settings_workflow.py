@@ -2,8 +2,16 @@ from dataclasses import replace
 from secrets import token_urlsafe
 
 from application.desktop_contract import (
-    AccountForm, ConflictError, DecimalField, FieldProblem, MutationResult,
-    RecalculationRequest, RefreshTarget, TariffForm, TextField, ValidationError,
+    AccountForm,
+    ConflictError,
+    DecimalField,
+    FieldProblem,
+    MutationResult,
+    RecalculationRequest,
+    RefreshTarget,
+    TariffForm,
+    TextField,
+    ValidationError,
 )
 from core.accounts import AccountUpdate
 from core.defaults import QuantityDefaultUpdate

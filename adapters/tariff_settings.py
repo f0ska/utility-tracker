@@ -1,8 +1,8 @@
 from decimal import Decimal
 
 import db
-from core.tariff_settings import TariffSetting, TariffSettingKind
 from core.period_workflow import validate_period
+from core.tariff_settings import TariffSetting, TariffSettingKind
 
 
 class SQLiteTariffSettingsReader:

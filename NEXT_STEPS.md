@@ -54,6 +54,7 @@ GTK лишається контрольним adapter до функціонал�
 
 - `python -m unittest discover -s tests -q`;
 - `basedpyright` без нових diagnostics;
+- `ruff check .`;
 - compile check і `git diff --check`;
 - migration/rollback tests пропорційно schema changes;
 - contract tests через публічну interface module;

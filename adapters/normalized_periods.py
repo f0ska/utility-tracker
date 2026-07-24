@@ -1,5 +1,5 @@
-from decimal import Decimal
 from datetime import datetime
+from decimal import Decimal
 
 import db
 from core.catalog import ChargeKind
@@ -11,8 +11,8 @@ from core.period_workflow import (
     UtilityBillDetails,
     validate_period,
 )
-from core.services import BillingMode, PeriodUtility
 from core.reminders import Reminder, ReminderKind
+from core.services import BillingMode, PeriodUtility
 
 
 class NormalizedPeriodReader:

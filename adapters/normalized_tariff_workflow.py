@@ -1,5 +1,6 @@
-import db
 from decimal import Decimal
+
+import db
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from core.period_workflow import PeriodCalculationError
 from db_migrations import decimal_text

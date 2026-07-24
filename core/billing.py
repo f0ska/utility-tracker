@@ -1,7 +1,6 @@
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Iterable
-
 
 MONEY_QUANTUM = Decimal("0.01")
 DecimalInput = Decimal | float | int | str

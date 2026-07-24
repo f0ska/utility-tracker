@@ -19,7 +19,11 @@ class PaymentOptions:
     outstanding: Decimal | None = None
 
 
-def choose_payment_amount(options, choice, custom_amount=None):
+def choose_payment_amount(
+    options: PaymentOptions,
+    choice: PaymentAmountChoice,
+    custom_amount: Decimal | None = None,
+) -> Decimal:
     if choice is PaymentAmountChoice.OUTSTANDING:
         amount = options.outstanding
     elif choice is PaymentAmountChoice.CALCULATED:

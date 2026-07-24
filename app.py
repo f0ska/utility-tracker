@@ -25,7 +25,6 @@ from application import (
     DesktopApplication,
     DesktopWorkflowError,
     RecalculationRequest,
-    RefreshTarget,
     ReminderTone,
     RowRole,
     ValidationError,
@@ -33,6 +32,7 @@ from application import (
 )
 from core.payments import PaymentAmountChoice
 from ui.dialogs import ModalWindow
+from ui.refresh import apply_refreshes
 from ui.styles import CSS_STYLE, HISTORY_TONE_COLORS
 from ui.widgets import create_string_dropdown
 
@@ -109,6 +109,9 @@ class UtilityTrackerApp(Gtk.Application):
             next_child = child.get_next_sibling()
             box.remove(child)
             child = next_child
+
+    def _apply_refreshes(self, targets):
+        apply_refreshes(self, targets)
 
     def build_ui(self):
         # Main layout: Sidebar + Content Stack
@@ -743,7 +746,7 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_recalc_prompt_dialog(result)
         else:
             self.show_info_dialog("Інформація", result.notice)
-            self.refresh_tariffs()
+            self._apply_refreshes(result.refresh)
 
     def show_recalc_prompt_dialog(self, request):
         dialog = ModalWindow(
@@ -793,12 +796,7 @@ class UtilityTrackerApp(Gtk.Application):
                 return
             self.show_info_dialog("Успішно", result.notice)
             dialog.destroy()
-            if RefreshTarget.TARIFFS in result.refresh:
-                self.refresh_tariffs()
-            if RefreshTarget.DASHBOARD in result.refresh:
-                self.refresh_dashboard()
-            if RefreshTarget.HISTORY in result.refresh:
-                self.refresh_history()
+            self._apply_refreshes(result.refresh)
 
         def cancel(_button):
             self.workflows.cancel_confirmation(request.token)
@@ -886,10 +884,7 @@ class UtilityTrackerApp(Gtk.Application):
             except DesktopWorkflowError as error:
                 self.show_error_dialog("Помилка", str(error))
                 return
-            if RefreshTarget.DASHBOARD in result.refresh:
-                self.refresh_dashboard()
-            if RefreshTarget.HISTORY in result.refresh:
-                self.refresh_history()
+            self._apply_refreshes(result.refresh)
             dialog.destroy()
 
         save.connect("clicked", do_save)
@@ -949,10 +944,7 @@ class UtilityTrackerApp(Gtk.Application):
             except DesktopWorkflowError as error:
                 self.show_error_dialog("Помилка", str(error))
                 return
-            if RefreshTarget.DASHBOARD in result.refresh:
-                self.refresh_dashboard()
-            if RefreshTarget.HISTORY in result.refresh:
-                self.refresh_history()
+            self._apply_refreshes(result.refresh)
             dialog.destroy()
                 
         btn_save.connect("clicked", do_save)
@@ -1051,10 +1043,7 @@ class UtilityTrackerApp(Gtk.Application):
                     custom_entry.grab_focus()
                 self.show_error_dialog("Помилка", str(error))
                 return
-            if RefreshTarget.DASHBOARD in result.refresh:
-                self.refresh_dashboard()
-            if RefreshTarget.HISTORY in result.refresh:
-                self.refresh_history()
+            self._apply_refreshes(result.refresh)
             dialog.destroy()
             
         btn_submit.connect("clicked", do_submit)
@@ -1069,10 +1058,7 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_error_dialog("Помилка", str(error))
             return
         self.show_info_dialog("Успішно", result.notice)
-        if RefreshTarget.DASHBOARD in result.refresh:
-            self.refresh_dashboard()
-        if RefreshTarget.HISTORY in result.refresh:
-            self.refresh_history()
+        self._apply_refreshes(result.refresh)
 
     def on_cancel_skip_clicked(self, period, service):
         try:
@@ -1081,10 +1067,7 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_error_dialog("Помилка", str(error))
             return
         self.show_info_dialog("Успішно", result.notice)
-        if RefreshTarget.DASHBOARD in result.refresh:
-            self.refresh_dashboard()
-        if RefreshTarget.HISTORY in result.refresh:
-            self.refresh_history()
+        self._apply_refreshes(result.refresh)
 
     def on_cancel_payment_clicked(self, period, service):
         try:
@@ -1146,8 +1129,7 @@ class UtilityTrackerApp(Gtk.Application):
                 self.show_error_dialog("Помилка", str(error))
                 return
             self.show_info_dialog("Успішно", result.notice)
-            self.refresh_dashboard()
-            self.refresh_history()
+            self._apply_refreshes(result.refresh)
             dialog.destroy()
 
         confirm.connect("clicked", submit)
@@ -1381,15 +1363,7 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_error_dialog("Помилка", str(error))
             return
         self.show_info_dialog("Успішно", result.notice)
-        if RefreshTarget.ACCOUNTS in result.refresh:
-            self.refresh_accounts()
-        if RefreshTarget.DASHBOARD in result.refresh:
-            self.refresh_dashboard()
-        if (
-            RefreshTarget.DETAILS in result.refresh
-            and self.active_tab == "details"
-        ):
-            self.show_details_view(self.details_period, self.details_origin)
+        self._apply_refreshes(result.refresh)
 
     def on_adjust_balance_clicked(self, account_key):
         try:
@@ -1483,9 +1457,7 @@ class UtilityTrackerApp(Gtk.Application):
                 self.show_error_dialog("Помилка", str(error))
                 return
             self.show_info_dialog("Успішно", result.notice)
-            self.refresh_accounts()
-            self.refresh_dashboard()
-            self.refresh_history()
+            self._apply_refreshes(result.refresh)
             dialog.destroy()
 
         save.connect("clicked", submit)
@@ -1523,9 +1495,7 @@ class UtilityTrackerApp(Gtk.Application):
                 self.show_error_dialog("Помилка", str(error))
                 return
             self.show_info_dialog("Успішно", result.notice)
-            self.refresh_accounts()
-            self.refresh_dashboard()
-            self.refresh_history()
+            self._apply_refreshes(result.refresh)
             dialog.destroy()
             parent_dialog.destroy()
 

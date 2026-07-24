@@ -10,10 +10,14 @@ include = [
     "db.py",
     "db_migrations.py",
     "paths.py",
+    "ui/refresh.py",
 ]
 exclude = [
     "app.py",
-    "ui",
+    "ui/dialogs.py",
+    "ui/formatting.py",
+    "ui/styles.py",
+    "ui/widgets.py",
 ]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"

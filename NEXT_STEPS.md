@@ -13,7 +13,9 @@
   рахунок подання показників моделюється окремо;
 - Account Ledger підтримує повторні append-only цикли
   `skip → reversal → skip`;
-- 175 тестів після декомпозиції desktop workflow implementation;
+- GTK shell застосовує всі workflow `RefreshTarget` через один перевірений
+  router, включно з умовним оновленням відкритих деталей;
+- 178 тестів після декомпозиції desktop workflow implementation;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; наявний борг тестової типізації зафіксовано baseline-ом.
 

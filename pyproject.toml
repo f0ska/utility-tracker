@@ -11,6 +11,7 @@ include = [
     "db_migrations.py",
     "paths.py",
     "ui/accounts.py",
+    "ui/billing_forms.py",
     "ui/dashboard.py",
     "ui/dashboard_actions.py",
     "ui/details.py",
@@ -58,6 +59,7 @@ known-first-party = [
 "application/desktop_workflow.py" = ["F403", "F405"]
 # GTK must be version-selected before importing gi.repository.
 "ui/accounts.py" = ["E402"]
+"ui/billing_forms.py" = ["E402"]
 "ui/dashboard.py" = ["E402"]
 "ui/details.py" = ["E402"]
 "ui/history.py" = ["E402"]
@@ -65,6 +67,7 @@ known-first-party = [
 "ui/tariffs.py" = ["E402"]
 # GTK must be version-selected before importing gi.repository in the test.
 "tests/gtk_accounts_conformance.py" = ["E402"]
+"tests/gtk_billing_forms_conformance.py" = ["E402"]
 "tests/gtk_dashboard_conformance.py" = ["E402"]
 "tests/gtk_details_conformance.py" = ["E402"]
 "tests/gtk_history_conformance.py" = ["E402"]

@@ -27,7 +27,9 @@
   callback; table roles та повторний render перевіряються під Xvfb;
 - Period Form виділено з dynamic utility groups, readonly/lock metadata,
   fixed period snapshot, raw submission та validation focus;
-- 180 framework-neutral тестів і 26 GTK conformance-тестів;
+- Billed і Payment Forms виділено з raw monetary input, payment-choice
+  invariants, custom amount state та validation focus;
+- 180 framework-neutral тестів і 34 GTK conformance-тести;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; наявний борг тестової типізації зафіксовано baseline-ом.
 
@@ -68,7 +70,8 @@ GTK лишається контрольним adapter до функціонал�
 
 - `python -m unittest discover -s tests -q`;
 - `xvfb-run -a python -m unittest tests.gtk_dashboard_conformance
-  tests.gtk_details_conformance tests.gtk_history_conformance
+  tests.gtk_billing_forms_conformance tests.gtk_details_conformance
+  tests.gtk_history_conformance
   tests.gtk_period_form_conformance tests.gtk_tariffs_conformance
   tests.gtk_accounts_conformance -q`;
 - `basedpyright` без нових diagnostics;

@@ -27,8 +27,8 @@ from application import (
     ValidationError,
     build_desktop_application,
 )
-from core.payments import PaymentAmountChoice
 from ui.accounts import GtkAccounts
+from ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from ui.dashboard import GtkDashboard
 from ui.dashboard_actions import apply_dashboard_action
 from ui.details import GtkDetails
@@ -499,53 +499,26 @@ class UtilityTrackerApp(Gtk.Application):
             modal=True,
         )
         dialog.set_default_size(350, -1)
-        
-        content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
-        content.append(box)
-        
-        unit = f" ({form.amount.unit})" if form.amount.unit else ""
-        lbl = Gtk.Label(label=f"{form.amount.label}{unit}:")
-        box.append(lbl)
-        
-        entry = Gtk.Entry()
-        if form.amount.initial is not None:
-            entry.set_text(str(form.amount.initial))
-        box.append(entry)
-        
-        # Left-aligned button container
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_halign(Gtk.Align.START)
-        btn_box.set_margin_top(4)
-        
-        btn_save = Gtk.Button(label="Зберегти")
-        btn_save.add_css_class("btn-primary")
-        
-        btn_cancel = Gtk.Button(label="Скасувати")
-        btn_cancel.add_css_class("btn-secondary")
-        
-        btn_box.append(btn_save)
-        btn_box.append(btn_cancel)
-        box.append(btn_box)
-        
-        def do_save(_button):
+
+        billed_form = None
+
+        def submit(command):
             try:
-                result = self.workflows.submit_billed(
-                    form.submission(entry.get_text())
-                )
+                result = self.workflows.submit_billed(command)
             except DesktopWorkflowError as error:
+                if isinstance(error, ValidationError):
+                    billed_form.focus_amount()
                 self.show_error_dialog("Помилка", str(error))
                 return
             self._apply_refreshes(result.refresh)
             dialog.destroy()
-                
-        btn_save.connect("clicked", do_save)
-        btn_cancel.connect("clicked", lambda _button: dialog.destroy())
-        
+
+        billed_form = GtkBilledForm(
+            form,
+            submit,
+            dialog.destroy,
+        )
+        dialog.get_content_area().append(billed_form.widget)
         dialog.present()
 
     def on_pay_clicked(self, period, service):
@@ -561,90 +534,29 @@ class UtilityTrackerApp(Gtk.Application):
             modal=True,
         )
         dialog.set_default_size(400, -1)
-        
-        content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
-        content.append(box)
-        
-        lbl = Gtk.Label(label="Виберіть суму для оплати:")
-        lbl.add_css_class("card-title")
-        box.append(lbl)
-        
-        # Radio buttons (simulated with standard check buttons as group)
-        option_buttons = {}
-        first_button = None
-        for option in form.options:
-            button = Gtk.CheckButton(label=option.label)
-            if first_button is None:
-                first_button = button
-            else:
-                button.set_group(first_button)
-            button.set_sensitive(option.available)
-            button.set_active(option.selected)
-            box.append(button)
-            option_buttons[option.choice] = button
-        
-        custom_entry = Gtk.Entry()
-        custom_entry.set_placeholder_text("Введіть суму...")
-        custom_entry.set_sensitive(False)
-        box.append(custom_entry)
-        
-        # Enable entry only when custom is selected
-        def on_rad_toggled(btn):
-            selected = next(
-                option for option in form.options
-                if option_buttons[option.choice].get_active()
-            )
-            custom_entry.set_sensitive(
-                selected.enables_custom_amount
-            )
-        option_buttons[PaymentAmountChoice.CUSTOM].connect(
-            "toggled", on_rad_toggled,
-        )
-        on_rad_toggled(None)
-        
-        # Left-aligned button container
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_halign(Gtk.Align.START)
-        btn_box.set_margin_top(4)
-        
-        btn_submit = Gtk.Button(label="Підтвердити оплату")
-        btn_submit.add_css_class("btn-primary")
-        
-        btn_cancel = Gtk.Button(label="Скасувати")
-        btn_cancel.add_css_class("btn-secondary")
-        
-        btn_box.append(btn_submit)
-        btn_box.append(btn_cancel)
-        box.append(btn_box)
-        
-        def do_submit(_button):
-            choice = next(
-                choice for choice, button in option_buttons.items()
-                if button.get_active()
-            )
+
+        payment_form = None
+
+        def submit(command):
             try:
-                result = self.workflows.submit_payment(
-                    form.submission(choice, custom_entry.get_text())
-                )
+                result = self.workflows.submit_payment(command)
             except DesktopWorkflowError as error:
                 if isinstance(error, ValidationError) and any(
                     problem.field == form.custom_amount.key
                     for problem in error.fields
                 ):
-                    custom_entry.grab_focus()
+                    payment_form.focus_custom_amount()
                 self.show_error_dialog("Помилка", str(error))
                 return
             self._apply_refreshes(result.refresh)
             dialog.destroy()
-            
-        btn_submit.connect("clicked", do_submit)
-        btn_cancel.connect("clicked", lambda _button: dialog.destroy())
-        
+
+        payment_form = GtkPaymentForm(
+            form,
+            submit,
+            dialog.destroy,
+        )
+        dialog.get_content_area().append(payment_form.widget)
         dialog.present()
 
     def on_skip_clicked(self, period, service):

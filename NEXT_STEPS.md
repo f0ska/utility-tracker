@@ -17,7 +17,9 @@
   router, включно з умовним оновленням відкритих деталей;
 - Dashboard виділено в окремий GTK-модуль з interface `widget`/`refresh` і
   callback seam; widget/signal conformance перевіряється під Xvfb;
-- 180 framework-neutral тестів і 5 GTK conformance-тестів;
+- History також виділено в GTK-модуль; details/export callbacks, disabled
+  actions і всі status tones перевіряються під Xvfb;
+- 180 framework-neutral тестів і 9 GTK conformance-тестів;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; наявний борг тестової типізації зафіксовано baseline-ом.
 
@@ -57,7 +59,8 @@ GTK лишається контрольним adapter до функціонал�
 ## Gate для кожного етапу
 
 - `python -m unittest discover -s tests -q`;
-- `xvfb-run -a python -m unittest tests.gtk_dashboard_conformance -q`;
+- `xvfb-run -a python -m unittest tests.gtk_dashboard_conformance
+  tests.gtk_history_conformance -q`;
 - `basedpyright` без нових diagnostics;
 - `ruff check .`;
 - compile check і `git diff --check`;

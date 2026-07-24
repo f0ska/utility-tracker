@@ -12,6 +12,7 @@ include = [
     "paths.py",
     "ui/dashboard.py",
     "ui/dashboard_actions.py",
+    "ui/history.py",
     "ui/refresh.py",
 ]
 exclude = [
@@ -53,5 +54,7 @@ known-first-party = [
 "application/desktop_workflow.py" = ["F403", "F405"]
 # GTK must be version-selected before importing gi.repository.
 "ui/dashboard.py" = ["E402"]
+"ui/history.py" = ["E402"]
 # GTK must be version-selected before importing gi.repository in the test.
 "tests/gtk_dashboard_conformance.py" = ["E402"]
+"tests/gtk_history_conformance.py" = ["E402"]

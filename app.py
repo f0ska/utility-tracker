@@ -21,7 +21,6 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from application import (
-    ActionKey,
     DesktopApplication,
     DesktopWorkflowError,
     RecalculationRequest,
@@ -33,8 +32,9 @@ from core.payments import PaymentAmountChoice
 from ui.dashboard import GtkDashboard
 from ui.dashboard_actions import apply_dashboard_action
 from ui.dialogs import ModalWindow
+from ui.history import GtkHistory
 from ui.refresh import apply_refreshes
-from ui.styles import CSS_STYLE, HISTORY_TONE_COLORS
+from ui.styles import CSS_STYLE
 from ui.widgets import create_string_dropdown
 
 
@@ -338,111 +338,17 @@ class UtilityTrackerApp(Gtk.Application):
     # HISTORY VIEW
     # ==========================================
     def build_history_view(self):
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        
-        self.hist_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        self.hist_box.add_css_class("dashboard-container")
-        scroll.set_child(self.hist_box)
-        
-        self.stack.add_named(scroll, "history")
+        self.history = GtkHistory(self.workflows, self)
+        self.stack.add_named(self.history.widget, "history")
 
     def refresh_history(self):
-        # Clear container
-        self._clear_container(self.hist_box)
-            
-        header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        
-        screen = self.workflows.history()
-        title = Gtk.Label(label=screen.title)
-        title.add_css_class("card-title")
-        title.set_halign(Gtk.Align.START)
-        title.set_hexpand(True)
-        header_box.append(title)
-        
-        btn_export = Gtk.Button(label=screen.export_label)
-        btn_export.add_css_class("btn-secondary")
-        btn_export.set_valign(Gtk.Align.CENTER)
-        btn_export.connect("clicked", self.on_export_clicked)
-        header_box.append(btn_export)
-        
-        self.hist_box.append(header_box)
-        
-        if screen.empty_message:
-            no_data = Gtk.Label(label=screen.empty_message)
-            self.hist_box.append(no_data)
-            return
+        self.history.refresh()
 
-        for period_model in screen.periods:
-            period = period_model.period
+    def open_history_details(self, period):
+        self.show_details_view(period, origin="history")
 
-            # Main card container (vertical box for structured rows)
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            card.add_css_class("card")
-            
-            # 1. Top row: Period, Total Money Summary, and Buttons
-            top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-            top_row.set_valign(Gtk.Align.CENTER)
-            card.append(top_row)
-            
-            lbl_p = Gtk.Label(label=period_model.title)
-            lbl_p.add_css_class("card-title")
-            lbl_p.set_hexpand(True)
-            lbl_p.set_halign(Gtk.Align.START)
-            top_row.append(lbl_p)
-            
-            lbl_totals = Gtk.Label()
-            paid_total = GLib.markup_escape_text(period_model.paid_total_display)
-            lbl_totals.set_markup(
-                f"<span size='medium'>Сплачено: "
-                f"<span foreground='#15803d'><b>{paid_total}</b></span></span>"
-            )
-            lbl_totals.set_margin_end(15)
-            lbl_totals.set_valign(Gtk.Align.CENTER)
-            top_row.append(lbl_totals)
-            
-            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            top_row.append(btn_box)
-            
-            handlers = {
-                ActionKey.DETAILS: (
-                    lambda p: self.show_details_view(p, origin="history")
-                ),
-            }
-            for action in period_model.actions:
-                button = Gtk.Button(label=action.label)
-                button.add_css_class(f"btn-{action.tone.value}")
-                button.set_sensitive(action.enabled)
-                if action.disabled_reason:
-                    button.set_tooltip_text(action.disabled_reason)
-                button.connect(
-                    "clicked",
-                    lambda _button, handler=handlers[action.key], p=period:
-                        handler(p),
-                )
-                btn_box.append(button)
-            
-            # 2. Bottom row: Individual service paid details
-            bottom_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=15)
-            bottom_row.set_margin_top(4)
-            card.append(bottom_row)
-            
-            def add_service_summary(box, summary):
-                lbl = Gtk.Label()
-                lbl.set_halign(Gtk.Align.START)
-                title = GLib.markup_escape_text(summary.title)
-                status = GLib.markup_escape_text(summary.status_text)
-                color = HISTORY_TONE_COLORS[summary.tone.value]
-                lbl.set_markup(
-                    f"<span size='small' foreground='{color}'>"
-                    f"<b>{title}:</b> {status}</span>"
-                )
-                box.append(lbl)
-
-            for summary in period_model.services:
-                add_service_summary(bottom_row, summary)
-            
-            self.hist_box.append(card)
+    def open_history_export(self):
+        self.on_export_clicked(None)
 
     # ==========================================
     # TARIFFS VIEW

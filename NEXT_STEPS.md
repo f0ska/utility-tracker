@@ -36,11 +36,11 @@
 - GTK clipboard і export delivery effects локалізовано в одному модулі;
   chooser cancellation відрізняється від backend failure, а local-path,
   extension та workbook-save policy перевіряються через interface;
-- 182 framework-neutral тести і 57 GTK conformance-тестів;
+- 183 framework-neutral тести і 57 GTK conformance-тестів;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; diagnostic baseline повністю видалено (73 → 0).
 - глобальний `strict` поки створює непропорційний шум на неанотованих
-  SQLite/GTK seams; 12 чистих core-модулів закріплено як strict islands;
+  SQLite/GTK seams; 13 чистих core-модулів закріплено як strict islands;
 
 ## Головне правило перед Qt
 

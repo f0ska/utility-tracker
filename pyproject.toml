@@ -40,6 +40,7 @@ strict = [
     "core/defaults.py",
     "core/period_editor.py",
     "core/payments.py",
+    "core/period_workflow.py",
     "core/reminders.py",
     "core/services.py",
     "core/settlement.py",

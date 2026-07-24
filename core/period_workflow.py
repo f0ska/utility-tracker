@@ -1,7 +1,9 @@
 import re
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
+from typing import cast
 
 from core.billing import (
     BillCalculation,
@@ -11,7 +13,7 @@ from core.billing import (
     UsageCharge,
     calculate_bill,
 )
-from core.catalog import ChargeKind, UtilityDefinition
+from core.catalog import ChargeKind, TariffRateDefinition, UtilityDefinition
 from core.services import BillingMode
 
 
@@ -97,7 +99,7 @@ class BilledUpdate:
     service_key: str
     amount: Decimal | None
 
-    def validate(self):
+    def validate(self) -> None:
         if self.amount is not None and (
             not self.amount.is_finite() or self.amount < 0
         ):
@@ -114,10 +116,13 @@ class IncompleteMeterReadingsError(PeriodCalculationError):
     pass
 
 
-def validate_complete_meter_readings(channel_keys, readings):
+def validate_complete_meter_readings(
+    channel_keys: Mapping[str, str] | Iterable[str],
+    readings: Iterable[NamedValue],
+) -> None:
     """Require all configured channels when any channel has a reading."""
-    if isinstance(channel_keys, dict):
-        channel_labels = channel_keys
+    if isinstance(channel_keys, Mapping):
+        channel_labels = cast(Mapping[str, str], channel_keys)
     else:
         channel_labels = {key: key for key in channel_keys}
     channel_keys = tuple(channel_labels)
@@ -176,9 +181,9 @@ def calculate_utility_period(
             f"Unknown quantity components: {', '.join(sorted(unknown_quantities))}"
         )
 
-    metered = []
-    usage = []
-    fixed = []
+    metered: list[MeteredCharge] = []
+    usage: list[UsageCharge] = []
+    fixed: list[FixedCharge] = []
     for component in definition.components:
         rate = _effective_rate(component.key, component.rates, period)
         if component.kind is ChargeKind.METERED:
@@ -193,18 +198,23 @@ def calculate_utility_period(
                 rate,
             ))
         elif component.kind is ChargeKind.QUANTITY:
-            if component.key not in quantities or quantities[component.key] is None:
+            quantity = quantities.get(component.key)
+            if quantity is None:
                 raise PeriodCalculationError(
                     f"Quantity is required for component: {component.key}"
                 )
-            usage.append(UsageCharge(component.key, quantities[component.key], rate))
+            usage.append(UsageCharge(component.key, quantity, rate))
         else:
             fixed.append(FixedCharge(component.key, rate))
 
     return calculate_bill(BillingPlan.from_lines(metered, usage, fixed))
 
 
-def _effective_rate(component_key, rates, period):
+def _effective_rate(
+    component_key: str,
+    rates: Sequence[TariffRateDefinition],
+    period: str,
+) -> Decimal:
     applicable = [rate for rate in rates if rate.effective_from <= period]
     if not applicable:
         raise PeriodCalculationError(
@@ -218,8 +228,11 @@ def _effective_rate(component_key, rates, period):
     return selected.value
 
 
-def _values(items, label):
-    result = {}
+def _values(
+    items: Iterable[NamedValue],
+    label: str,
+) -> dict[str, Decimal | None]:
+    result: dict[str, Decimal | None] = {}
     for item in items:
         if item.key in result:
             raise PeriodCalculationError(f"Duplicate {label}: {item.key}")

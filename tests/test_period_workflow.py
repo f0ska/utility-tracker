@@ -10,10 +10,12 @@ from core.catalog import (
 )
 from core.period_workflow import (
     AmountUpdate,
+    IncompleteMeterReadingsError,
     NamedValue,
     PeriodCalculationError,
     UtilityPeriodInput,
     calculate_utility_period,
+    validate_complete_meter_readings,
 )
 from core.services import BillingMode
 
@@ -80,6 +82,16 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
                 UtilityPeriodInput("electricity", readings=(
                     NamedValue("night", Decimal("120")),
                 )),
+            )
+
+    def test_complete_reading_validation_accepts_iterable_channel_keys(self):
+        with self.assertRaisesRegex(
+            IncompleteMeterReadingsError,
+            "night",
+        ):
+            validate_complete_meter_readings(
+                ("day", "night"),
+                (NamedValue("day", Decimal("250")),),
             )
 
     def test_uses_latest_effective_rate_and_respects_null_gap(self):

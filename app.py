@@ -35,6 +35,7 @@ from ui.dialogs import ModalWindow
 from ui.history import GtkHistory
 from ui.refresh import apply_refreshes
 from ui.styles import CSS_STYLE
+from ui.tariffs import GtkTariffs
 from ui.widgets import create_string_dropdown
 
 
@@ -354,67 +355,19 @@ class UtilityTrackerApp(Gtk.Application):
     # TARIFFS VIEW
     # ==========================================
     def build_tariffs_view(self):
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        
-        self.tariffs_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        self.tariffs_box.add_css_class("dashboard-container")
-        scroll.set_child(self.tariffs_box)
-        
-        self.stack.add_named(scroll, "tariffs")
+        self.tariffs = GtkTariffs(self.workflows, self)
+        self.stack.add_named(self.tariffs.widget, "tariffs")
 
     def refresh_tariffs(self):
-        # Clear container
-        self._clear_container(self.tariffs_box)
-            
-        title = Gtk.Label(label="Налаштування тарифів")
-        title.add_css_class("card-title")
-        title.set_halign(Gtk.Align.START)
-        self.tariffs_box.append(title)
-        
-        self.tariff_form = self.workflows.tariff_form()
-        
-        # Grid of inputs
-        grid = Gtk.Grid()
-        grid.set_row_spacing(10)
-        grid.set_column_spacing(15)
-        self.tariffs_box.append(grid)
-        
-        self.tariff_entries = {}
-        
-        for idx, field in enumerate(self.tariff_form.fields):
-            label_text = field.label
-            if field.unit:
-                label_text += f" ({field.unit})"
-            label_text += ":"
-            lbl = Gtk.Label(label=label_text)
-            lbl.set_halign(Gtk.Align.START)
-            grid.attach(lbl, 0, idx, 1, 1)
-            
-            entry = Gtk.Entry()
-            entry.set_text("" if field.initial is None else str(field.initial))
-            grid.attach(entry, 1, idx, 1, 1)
+        self.tariffs.refresh()
 
-            self.tariff_entries[field.key] = entry
-            
-        btn_save = Gtk.Button(label="Зберегти тарифи")
-        btn_save.add_css_class("btn-primary")
-        btn_save.connect("clicked", self.on_save_tariffs_clicked)
-        self.tariffs_box.append(btn_save)
-
-    def on_save_tariffs_clicked(self, btn):
+    def submit_tariff_form(self, command):
         try:
-            result = self.workflows.submit_tariffs(
-                self.tariff_form.submission({
-                    key: entry.get_text()
-                    for key, entry in self.tariff_entries.items()
-                })
-            )
+            result = self.workflows.submit_tariffs(command)
         except DesktopWorkflowError as error:
             if isinstance(error, ValidationError):
                 for problem in error.fields:
-                    if problem.field in self.tariff_entries:
-                        self.tariff_entries[problem.field].grab_focus()
+                    if self.tariffs.focus_field(problem.field):
                         break
             self.show_error_dialog("Помилка", str(error))
             return

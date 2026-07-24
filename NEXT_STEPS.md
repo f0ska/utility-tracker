@@ -33,10 +33,12 @@
   raw reasons/amounts, reversal callbacks та field-aware focus;
 - Quick Report і Export Form виділено з точним clipboard payload, period-range
   submission та fail-fast інваріантами export defaults;
+- DesktopWorkflow seam закріплено чотирма typed capability contracts
+  (`read`, `period`, `billing`, `settings`) і composite лише для composition;
 - GTK clipboard і export delivery effects локалізовано в одному модулі;
   chooser cancellation відрізняється від backend failure, а local-path,
   extension та workbook-save policy перевіряються через interface;
-- 183 framework-neutral тести і 57 GTK conformance-тестів;
+- 184 framework-neutral тести і 57 GTK conformance-тестів;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; diagnostic baseline повністю видалено (73 → 0).
 - глобальний `strict` поки створює непропорційний шум на неанотованих
@@ -47,12 +49,15 @@
 Qt має бути другим UI adapter до тієї самої desktop interface. Бізнес-правила,
 SQLite-запити та фінансові інваріанти не дублюються у Qt.
 
-## Архітектурна черга перед Qt
+## Qt-readiness verdict
 
-1. Розділити GTK adapter за екранами й додати conformance tests:
-   усі actions підключені, усі sections рендеряться, refresh effects виконані.
-2. Розширювати strict islands від core до application/adapters пакетами.
-3. Провести фінальний Qt-readiness review і зафіксувати parity checklist.
+Критичних архітектурних блокерів немає. Qt можна починати з tracer slice
+`dashboard + details`: shell отримує typed `DesktopReadWorkflows`, а screen
+adapters залежать від вужчих локальних interfaces.
+
+Спільний adapter parity harness створюється разом із першим Qt slice, коли seam
+матиме два реальні adapters. Shell orchestration поглиблюється лише після
+появи фактичного дублювання між GTK і Qt.
 
 ## Qt parity checklist
 

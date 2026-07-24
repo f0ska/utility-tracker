@@ -12,22 +12,23 @@ from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from adapters.sqlite_accounts import SQLiteAccounts
 from adapters.sqlite_defaults import SQLiteQuantityDefaults
 from adapters.tariff_settings import SQLiteTariffSettingsReader
+from application.desktop_interfaces import DesktopWorkflows
 from application.desktop_workflow import DesktopWorkflow
 
 
 @dataclass(frozen=True)
 class DesktopApplication:
-    workflows: DesktopWorkflow
+    workflows: DesktopWorkflows
 
 
-def kyiv_clock():
+def kyiv_clock() -> datetime:
     return datetime.now(ZoneInfo("Europe/Kyiv"))
 
 
 def build_desktop_workflow(
     connection_factory=None, clock=kyiv_clock,
     export_builder=build_periods_workbook,
-):
+) -> DesktopWorkflow:
     if connection_factory is None:
         db.init_db()
         connection_factory = db.get_connection
@@ -45,7 +46,10 @@ def build_desktop_workflow(
     )
 
 
-def build_desktop_application(connection_factory=None, clock=kyiv_clock):
+def build_desktop_application(
+    connection_factory=None,
+    clock=kyiv_clock,
+) -> DesktopApplication:
     if connection_factory is None:
         db.init_db()
         connection_factory = db.get_connection

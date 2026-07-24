@@ -3,6 +3,13 @@ from application.composition import (
     build_desktop_application,
     build_desktop_workflow,
 )
+from application.desktop_interfaces import (
+    DesktopBillingWorkflows,
+    DesktopPeriodWorkflows,
+    DesktopReadWorkflows,
+    DesktopSettingsWorkflows,
+    DesktopWorkflows,
+)
 from application.desktop_workflow import (
     ActionKey,
     ActionTone,
@@ -20,6 +27,11 @@ __all__ = [
     "ActionKey",
     "ActionTone",
     "DesktopApplication", "DesktopWorkflow",
+    "DesktopBillingWorkflows",
+    "DesktopPeriodWorkflows",
+    "DesktopReadWorkflows",
+    "DesktopSettingsWorkflows",
+    "DesktopWorkflows",
     "DesktopWorkflowError",
     "RefreshTarget",
     "RecalculationRequest",

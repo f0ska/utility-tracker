@@ -64,6 +64,10 @@ Forms and Shell Effects modules are checked.
 The basedpyright check has no diagnostic baseline, so every diagnostic fails
 the check. The repository remains in `standard` mode while strict checking is
 enabled for the already-clean core modules listed in `pyproject.toml`.
+The composition root exposes typed desktop capability contracts from
+`application.desktop_interfaces`; the concrete `DesktopWorkflow` satisfies
+their composite interface structurally. Screen adapters keep narrower local
+interfaces and Qt should follow the same pattern.
 Ruff enforces Python correctness checks and consistently organized imports.
 The GTK conformance suite is a separate required gate because GTK widgets need
 a virtual display and must not be silently skipped.

@@ -33,6 +33,7 @@ exclude = [
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 strict = [
+    "application/desktop_interfaces.py",
     "core/account_ledger.py",
     "core/accounts.py",
     "core/billing.py",

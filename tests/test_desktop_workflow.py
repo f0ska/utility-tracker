@@ -18,6 +18,13 @@ from application import (
     ActionKey as ExportedActionKey,
 )
 from application import (
+    DesktopBillingWorkflows,
+    DesktopPeriodWorkflows,
+    DesktopReadWorkflows,
+    DesktopSettingsWorkflows,
+    DesktopWorkflows,
+)
+from application import (
     DesktopWorkflow as ExportedDesktopWorkflow,
 )
 from application.composition import (
@@ -92,6 +99,18 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertIs(ConflictError, ContractConflictError)
         self.assertIs(ActionKey, ExportedActionKey)
         self.assertIs(type(self.workflow), ExportedDesktopWorkflow)
+
+    def test_concrete_workflow_satisfies_all_public_capabilities(self):
+        read: DesktopReadWorkflows = self.workflow
+        period: DesktopPeriodWorkflows = self.workflow
+        billing: DesktopBillingWorkflows = self.workflow
+        settings: DesktopSettingsWorkflows = self.workflow
+        composite: DesktopWorkflows = self.workflow
+
+        self.assertTrue(all(
+            workflow is self.workflow
+            for workflow in (read, period, billing, settings, composite)
+        ))
 
     def test_new_period_form_is_complete_and_excludes_billed_only_utilities(self):
         form = self.workflow.period_form()

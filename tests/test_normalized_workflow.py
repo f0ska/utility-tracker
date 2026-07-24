@@ -68,8 +68,10 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
                 billed=AmountUpdate(Decimal("131.50")),
             ),
         ))[0]
+        assert result is not None
         self.assertEqual(Decimal("130.00"), result.total)
         details = NormalizedPeriodReader().get_utility_details("2026-07", "hot_water")
+        assert details is not None
         lines = details.lines
         self.assertEqual(CalculationDetailsStatus.SNAPSHOT, details.calculation_details)
         self.assertEqual(Decimal("104"), details.readings[0].value)
@@ -90,9 +92,11 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
 
         projected = NormalizedPeriodReader().get_utilities("2026-07")[-1]
         self.assertEqual(Decimal("131.50"), projected.billed)
-        edited_lines = NormalizedPeriodReader().get_utility_details(
+        edited_details = NormalizedPeriodReader().get_utility_details(
             "2026-07", "hot_water"
-        ).lines
+        )
+        assert edited_details is not None
+        edited_lines = edited_details.lines
         self.assertEqual(Decimal("4"), edited_lines[0].quantity)
         self.assertEqual(Decimal("100.00"), edited_lines[0].amount)
 
@@ -106,10 +110,12 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             ),
         ),))[0]
 
+        assert result is not None
         self.assertEqual(Decimal("0.00"), result.total)
         details = NormalizedPeriodReader().get_utility_details(
             effective_period, "electricity"
         )
+        assert details is not None
         self.assertEqual(
             [Decimal("100.123456789"), Decimal("200.987654321")],
             [item.value for item in details.readings],
@@ -137,6 +143,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             "2026-07", (UtilityPeriodInput("hoa"),)
         )[0]
 
+        assert result is not None
         self.assertEqual(Decimal("85.00"), result.total)
         with db.get_connection() as conn:
             stored = conn.execute("""
@@ -163,10 +170,11 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
                 UtilityPeriodInput("heating", billed=AmountUpdate(Decimal("20"))),
                 UtilityPeriodInput("missing"),
             ))
-        self.assertEqual(
-            Decimal("10"),
-            NormalizedPeriodReader().get_utility_details("2026-06", "heating").billed,
+        details = NormalizedPeriodReader().get_utility_details(
+            "2026-06", "heating"
         )
+        assert details is not None
+        self.assertEqual(Decimal("10"), details.billed)
 
     def test_save_cannot_overwrite_an_existing_archive_period(self):
         self.workflow.save("2026-06", (UtilityPeriodInput(
@@ -187,6 +195,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         unchanged = NormalizedPeriodReader().get_utility_details(
             "2026-06", "electricity"
         )
+        assert unchanged is not None
         self.assertEqual(Decimal("10"), unchanged.readings[0].value)
 
     def test_write_transactions_acquire_writer_lock_up_front(self):
@@ -237,6 +246,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         unchanged = NormalizedPeriodReader().get_utility_details(
             period, "electricity"
         )
+        assert unchanged is not None
         self.assertEqual(Decimal("10"), unchanged.readings[0].value)
 
     def test_previous_reading_is_resolved_independently_per_channel(self):
@@ -268,6 +278,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
             ),
         ),))[0]
 
+        assert result is not None
         self.assertEqual(Decimal("5.00"), result.total)
 
     def test_batch_rolls_back_when_one_utility_has_no_tariff(self):
@@ -298,6 +309,7 @@ class SQLiteNormalizedPeriodWorkflowTests(unittest.TestCase):
         ))
 
         details = NormalizedPeriodReader().get_utility_details("2026-07", "heating")
+        assert details is not None
         self.assertEqual((), details.lines)
         self.assertEqual(
             CalculationDetailsStatus.NOT_APPLICABLE,

@@ -91,6 +91,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
             "2026-06", "electricity"
         )
 
+        assert details is not None
         self.assertEqual("2026-06", details.period)
         self.assertEqual("electricity", details.service_key)
         self.assertEqual("Електрика", details.title)
@@ -109,6 +110,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
     def test_period_details_collect_utilities_and_totals(self):
         details = NormalizedPeriodReader().get_period_details("2026-06")
 
+        assert details is not None
         self.assertEqual("2026-06", details.period)
         self.assertEqual(
             ["electricity", "gas", "gas_dist", "water", "garbage"],

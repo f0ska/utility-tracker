@@ -38,7 +38,7 @@
   extension та workbook-save policy перевіряються через interface;
 - 181 framework-neutral тест і 57 GTK conformance-тестів;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
-  `standard`; baseline тестової типізації зменшено з 73 до 65 diagnostics.
+  `standard`; baseline тестової типізації зменшено з 73 до 24 diagnostics.
 
 ## Головне правило перед Qt
 

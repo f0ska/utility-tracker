@@ -65,6 +65,8 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         reader = NormalizedPeriodReader()
         june = reader.get_utility_details("2026-06", "hoa")
         july = reader.get_utility_details("2026-07", "hoa")
+        assert june is not None
+        assert july is not None
         self.assertEqual(Decimal("120.00"), june.calculated)
         self.assertEqual(Decimal("105"), june.billed)
         self.assertEqual(Decimal("120.00"), july.calculated)
@@ -83,6 +85,8 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
 
         details = NormalizedPeriodReader().get_utility_details("2026-06", "hoa")
         definition = self.catalog.get("hoa")
+        assert details is not None
+        assert definition is not None
         self.assertEqual(Decimal("100.00"), details.calculated)
         self.assertEqual(Decimal("100"), definition.components[0].rates[0].value)
 
@@ -92,6 +96,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         ),))
 
         electricity = self.catalog.get("electricity")
+        assert electricity is not None
         day = next(item for item in electricity.components if item.key == "day")
         self.assertEqual(Decimal("5"), day.rates[-1].value)
         with db.get_connection() as conn:
@@ -104,8 +109,10 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
             db.import_legacy_reading({
                 "period": "2026-06", "elec_day_tariff": 1.23,
             })
+        electricity = self.catalog.get("electricity")
+        assert electricity is not None
         day_after_legacy_write = next(
-            item for item in self.catalog.get("electricity").components
+            item for item in electricity.components
             if item.key == "day"
         )
         self.assertEqual(Decimal("5"), day_after_legacy_write.rates[-1].value)
@@ -116,12 +123,16 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
 
         with self.assertRaisesRegex(PeriodCalculationError, "unavailable"):
             self.tariffs.apply((gap,), recalculate_charges=True)
+        definition = self.catalog.get("hoa")
+        assert definition is not None
         self.assertEqual(
-            Decimal("100"), self.catalog.get("hoa").components[0].rates[0].value
+            Decimal("100"), definition.components[0].rates[0].value
         )
 
         self.tariffs.apply((gap,), recalculate_charges=False)
-        self.assertIsNone(self.catalog.get("hoa").components[0].rates[0].value)
+        definition = self.catalog.get("hoa")
+        assert definition is not None
+        self.assertIsNone(definition.components[0].rates[0].value)
 
 
 if __name__ == "__main__":

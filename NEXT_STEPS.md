@@ -33,7 +33,10 @@
   raw reasons/amounts, reversal callbacks та field-aware focus;
 - Quick Report і Export Form виділено з точним clipboard payload, period-range
   submission та fail-fast інваріантами export defaults;
-- 181 framework-neutral тест і 49 GTK conformance-тестів;
+- GTK clipboard і export delivery effects локалізовано в одному модулі;
+  chooser cancellation відрізняється від backend failure, а local-path,
+  extension та workbook-save policy перевіряються через interface;
+- 181 framework-neutral тест і 57 GTK conformance-тестів;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; наявний борг тестової типізації зафіксовано baseline-ом.
 
@@ -77,6 +80,7 @@ GTK лишається контрольним adapter до функціонал�
   tests.gtk_billing_forms_conformance tests.gtk_details_conformance
   tests.gtk_history_conformance tests.gtk_ledger_forms_conformance
   tests.gtk_period_form_conformance tests.gtk_reporting_forms_conformance
+  tests.gtk_shell_effects_conformance
   tests.gtk_tariffs_conformance
   tests.gtk_accounts_conformance -q`;
 - `basedpyright` без нових diagnostics;

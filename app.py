@@ -42,6 +42,7 @@ from ui.ledger_forms import (
 from ui.period_form import GtkPeriodForm
 from ui.refresh import apply_refreshes
 from ui.reporting_forms import GtkExportForm, GtkQuickReport
+from ui.shell_effects import GtkShellEffects
 from ui.styles import CSS_STYLE
 from ui.tariffs import GtkTariffs
 
@@ -54,6 +55,10 @@ class UtilityTrackerApp(Gtk.Application):
         if not isinstance(desktop, DesktopApplication):
             raise TypeError("desktop must be a DesktopApplication")
         self.workflows = desktop.workflows
+        self.effects = GtkShellEffects(
+            self.show_info_dialog,
+            self.show_error_dialog,
+        )
         self.install_system_icon()
         self.active_tab = "dashboard"
         self.details_period = None
@@ -330,8 +335,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.dashboard.refresh()
 
     def copy_amount(self, amount):
-        clipboard = Gdk.Display.get_default().get_clipboard()
-        clipboard.set(f"{amount:.2f}")
+        self.effects.copy(f"{amount:.2f}")
 
     def open_quick_report(self, period):
         self.show_report_modal(period)
@@ -632,7 +636,7 @@ class UtilityTrackerApp(Gtk.Application):
         
         report = GtkQuickReport(
             screen,
-            lambda text: self.win.get_clipboard().set(text),
+            self.effects.copy,
         )
         dialog.get_content_area().append(report.widget)
 
@@ -867,61 +871,12 @@ class UtilityTrackerApp(Gtk.Application):
                 )
                 return
             dialog.destroy()
-            self.run_export_file_chooser(artifact)
+            self.effects.save_export(self.win, artifact)
 
         export_form = GtkExportForm(form, submit, dialog.destroy)
         dialog.get_content_area().append(export_form.widget)
         
         dialog.present()
-
-    def run_export_file_chooser(self, artifact):
-        """Opens a native Save file dialog using the modern Gtk.FileDialog API
-        (replaces the deprecated Gtk.FileChooserDialog).
-        """
-        file_dialog = Gtk.FileDialog()
-        file_dialog.set_title("Зберегти звіт Excel")
-
-        # Add .xlsx filter
-        filters = Gio.ListStore.new(Gtk.FileFilter)
-        xlsx_filter = Gtk.FileFilter()
-        xlsx_filter.set_name("Excel файли (*.xlsx)")
-        xlsx_filter.add_suffix("xlsx")
-        filters.append(xlsx_filter)
-        file_dialog.set_filters(filters)
-
-        # Suggest filename
-        file_dialog.set_initial_name(artifact.suggested_filename)
-
-        def on_save_done(dialog, result):
-            try:
-                gfile = dialog.save_finish(result)
-                if gfile:
-                    file_path = gfile.get_path()
-                    if not file_path:
-                        self.show_error_dialog(
-                            "Помилка експорту",
-                            "Підтримується збереження лише в локальний файл.",
-                        )
-                        return
-                    if not file_path.lower().endswith(".xlsx"):
-                        file_path += ".xlsx"
-                    self.export_to_excel(artifact, file_path)
-            except GLib.Error:
-                pass  # User cancelled
-
-        file_dialog.save(self.win, None, on_save_done)
-
-
-    def export_to_excel(self, artifact, filepath):
-        try:
-            artifact.workbook.save(filepath)
-            self.show_info_dialog(
-                "Успішно", f"Звіт успішно експортовано в файл:\n{filepath}"
-            )
-        except Exception as error:
-            self.show_error_dialog(
-                "Помилка експорту", f"Не вдалося виконати експорт:\n{error}"
-            )
 
 if __name__ == "__main__":
     GLib.set_prgname(APP_ID)

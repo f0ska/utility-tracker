@@ -107,8 +107,26 @@ class AccountSettlementTests(unittest.TestCase):
         self.assertEqual(
             SettlementStatus.SETTLED, result.periods[1].status
         )
+        self.assertEqual(Decimal("205.10"), result.periods[1].payments)
         self.assertEqual(Decimal("56.20"), result.periods[1].credit_applied)
         self.assertEqual(Decimal("0.00"), result.balance)
+
+    def test_opening_debt_consumes_payment_before_same_period_credit(self):
+        result = settle_account(
+            charges=(AccountCharge("2026-01", Decimal("100")),),
+            payments=(AccountPayment("2026-01", Decimal("80")),),
+            adjustments=(
+                AccountAdjustment("2026-01", Decimal("50")),
+                AccountAdjustment("2026-01", Decimal("-30")),
+            ),
+        )
+
+        january = result.periods[0]
+        self.assertEqual(SettlementStatus.SETTLED, january.status)
+        self.assertEqual(Decimal("50"), january.payments)
+        self.assertEqual(Decimal("50"), january.credit_applied)
+        self.assertEqual(Decimal("80"), january.recorded_payments)
+        self.assertEqual(Decimal("0"), result.balance)
 
     def test_opening_debt_is_settled_before_period_charge(self):
         result = settle_account(

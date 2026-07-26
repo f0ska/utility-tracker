@@ -274,12 +274,49 @@ Qt widget helpers. Кожен adapter має власний driver у своєм
 
 1. Пройти ручний acceptance checklist на копії реальної локальної БД.
 2. Перевірити export, clipboard, dialogs і desktop icon.
-3. Визначити стандартний entrypoint.
-4. Оновити installer/desktop entry.
-5. Вирішити, чи GTK лишається fallback adapter або видаляється окремим
-   наступним change.
-6. Додати packaging/distribution plan; не змішувати його з UI parity.
-7. Лише тепер дозволити Qt використовувати production DB як стандартний шлях.
+3. Зберегти два явні entrypoint: `app.py` для GTK і `qt_app.py` для Qt.
+4. Лише тепер дозволити Qt використовувати production DB як стандартний шлях.
+5. Застосовувати startup lock/detection до обох entrypoint, щоб вони не писали
+   в одну БД одночасно.
+6. Оновити desktop entry для Qt, не видаляючи GTK adapter.
+
+GTK і Qt після перемикання лишаються паралельними UI-адаптерами. GTK є
+Linux/source-варіантом і контрольним adapter, Qt — основою для пакетованих
+кросплатформних збірок.
+
+## Етап 8 — Пакування й доставка
+
+Пакування виконується окремо від UI parity:
+
+1. Додати GitHub Actions matrix із native runners `ubuntu-latest` і
+   `windows-latest`; не використовувати крос-компіляцію.
+2. Збирати Windows-версію через PyInstaller у режимі `onedir` і публікувати
+   portable ZIP, який зберігає `.exe`, Qt DLL, platform plugins і ресурси.
+3. Збирати Linux-версію Qt як AppImage.
+4. Включати іконку, Qt platform plugins, міграції/ресурси та ліцензійні
+   повідомлення до обох артефактів.
+5. На кожному runner виконувати packaged smoke test перед upload.
+6. Для звичайних комітів публікувати workflow artifacts, а для version tags —
+   ті самі перевірені файли в GitHub Release.
+
+GTK окремо не пакується: він запускається з source на Linux за наявності
+системних Python/GTK-залежностей. Клонування репозиторію саме по собі не
+встановлює ці залежності.
+
+## Після parity — first-run onboarding
+
+Нову інсталяцію не слід неявно наповнювати побутовими дефолтами. Міграції
+створюють схему, а first-run wizard пропонує явні версіоновані пресети послуг:
+
+- вибір потрібних послуг галочками;
+- конфігурацію лічильників, зонності й тарифних компонентів;
+- особові рахунки та стартові показники;
+- підсумкове підтвердження перед створенням конфігурації.
+
+Onboarding і подальше додавання/вимкнення послуг мають використовувати один
+framework-neutral configuration workflow. Існуючим інсталяціям із
+конфігурацією wizard не показується. Це доменне розширення виконується після
+Qt parity, щоб не створювати тимчасовий GTK-only UI.
 
 ## Ризики й запобіжники
 
@@ -292,6 +329,8 @@ Qt widget helpers. Кожен adapter має власний driver у своєм
 | Qt preview змінює production DB | canonical path/inode rejection, SQLite backup і restore drill |
 | GTK і Qt одночасно пишуть у DB | enforceable startup lock/detection до runtime switch |
 | LGPL obligations губляться при пакуванні | notices і distribution/relinkability review у bootstrap |
+| Артефакт працює лише на CI runner | packaged smoke test на кожній цільовій ОС |
+| PyInstaller one-file ламає Qt plugins або провокує false positives | почати з `onedir` у portable ZIP |
 | Headless plugin відсутній у CI/OS | offscreen smoke test до першого screen |
 | GTK regression під час Qt роботи | повний GTK gate для кожного slice |
 | Незавершений Qt випадково стає default | окремий experimental entrypoint |

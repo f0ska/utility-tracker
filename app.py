@@ -18,6 +18,7 @@ LOGGER = logging.getLogger(APP_LOGGER_NAME)
 import gi
 
 gi.require_version('Gtk', '4.0')
+gi.require_version('Gdk', '4.0')
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from application import (

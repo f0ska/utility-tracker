@@ -302,8 +302,10 @@ Linux/source-варіантом і контрольним adapter, Qt — осн
 3. Збирати Linux-версію Qt як AppImage.
 4. Включати іконку, Qt platform plugins, міграції/ресурси та ліцензійні
    повідомлення до обох артефактів.
-5. На кожному runner виконувати packaged smoke test перед upload.
-6. Для звичайних комітів публікувати workflow artifacts, а для version tags —
+5. Перевірити AppImage на чистій Linux-системі без host-залежності від
+   `libxcb-cursor0`, яка потрібна XCB plugin під час запуску з source.
+6. На кожному runner виконувати packaged smoke test перед upload.
+7. Для звичайних комітів публікувати workflow artifacts, а для version tags —
    ті самі перевірені файли в GitHub Release.
 
 GTK окремо не пакується: він запускається з source на Linux за наявності

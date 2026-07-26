@@ -81,6 +81,12 @@ python3 app.py
 The experimental Qt adapter has a separate dependency set and, until runtime
 parity, only accepts an existing isolated copy of the database:
 
+On Linux Mint/Ubuntu, install the native XCB cursor dependency used by Qt:
+
+```bash
+sudo apt install libxcb-cursor0
+```
+
 ```bash
 pip install -r requirements-qt.txt
 python3 qt_app.py --database /path/to/preview.sqlite3

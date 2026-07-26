@@ -16,6 +16,9 @@ packaged build:
 - do not add terms that forbid reverse engineering for debugging modifications
   to the LGPL-covered components;
 - record every bundled Qt library and plugin in the release manifest;
+- verify the Linux artifact on a clean system without relying on a
+  host-installed `libxcb-cursor0`; source installs on Linux Mint/Ubuntu require
+  that package for Qt's XCB platform plugin;
 - review the final PyInstaller/AppImage layout rather than assuming that using
   the wheel alone satisfies distribution obligations.
 

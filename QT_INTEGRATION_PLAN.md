@@ -141,6 +141,8 @@ dialog/effect або mutation, а потрібний refresh повертаєт�
 
 ## Етап 0 — Bootstrap PySide6
 
+Статус: завершено 2026-07-26 на `PySide6-Essentials==6.11.1`.
+
 Окремий малий коміт:
 
 1. Додати окремий `requirements-qt.txt` з точною перевіреною версією

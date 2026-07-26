@@ -78,6 +78,16 @@ a virtual display and must not be silently skipped.
 python3 app.py
 ```
 
+The experimental Qt adapter has a separate dependency set and, until runtime
+parity, only accepts an existing isolated copy of the database:
+
+```bash
+pip install -r requirements-qt.txt
+python3 qt_app.py --database /path/to/preview.sqlite3
+```
+
+The production database path and aliases to the same inode are rejected.
+
 ## Install Desktop Shortcut
 
 ```bash

@@ -10,6 +10,8 @@ include = [
     "db.py",
     "db_migrations.py",
     "paths.py",
+    "qt_app.py",
+    "qt_ui",
     "ui/accounts.py",
     "ui/billing_forms.py",
     "ui/dashboard.py",
@@ -22,6 +24,7 @@ include = [
     "ui/reporting_forms.py",
     "ui/shell_effects.py",
     "ui/tariffs.py",
+    "tests/qt_bootstrap_conformance.py",
 ]
 exclude = [
     "app.py",

@@ -4,6 +4,9 @@
 
 Поточний стан:
 
+- Qt bootstrap завершено: окремий `qt_app.py`, зафіксований
+  `PySide6-Essentials==6.11.1`, обов'язкова ізольована preview-БД,
+  production path/inode rejection і 5 offscreen conformance-тестів;
 - normalized storage є runtime authority;
 - GTK працює через framework-neutral `DesktopWorkflow`;
 - введення періоду, тарифи, рахунки, історія, деталі та Excel catalog-driven;

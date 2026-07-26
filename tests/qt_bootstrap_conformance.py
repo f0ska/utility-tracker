@@ -10,7 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from paths import APP_ID
-from qt_app import main, preview_database_path
+from qt_app import preview_database_path
 from qt_ui.bootstrap import create_qt_application
 
 
@@ -59,20 +59,3 @@ class QtBootstrapConformanceTests(unittest.TestCase):
                 preview.resolve(),
                 preview_database_path(str(preview), production),
             )
-
-    def test_entrypoint_starts_and_stops_without_showing_business_screen(self):
-        with tempfile.TemporaryDirectory() as directory:
-            production = Path(directory) / "production.sqlite3"
-            preview = Path(directory) / "preview.sqlite3"
-            production.touch()
-            preview.touch()
-
-            original_production = os.environ.get("XDG_DATA_HOME")
-            os.environ["XDG_DATA_HOME"] = directory
-            try:
-                self.assertEqual(0, main(["--database", str(preview)]))
-            finally:
-                if original_production is None:
-                    os.environ.pop("XDG_DATA_HOME", None)
-                else:
-                    os.environ["XDG_DATA_HOME"] = original_production

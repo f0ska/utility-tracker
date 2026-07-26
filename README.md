@@ -87,6 +87,8 @@ python3 qt_app.py --database /path/to/preview.sqlite3
 ```
 
 The production database path and aliases to the same inode are rejected.
+The Qt preview currently implements Dashboard and Details. Future report and
+write actions remain explicit preview placeholders.
 
 ## Install Desktop Shortcut
 

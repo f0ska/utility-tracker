@@ -1,12 +1,16 @@
 import argparse
 import os
+import sqlite3
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtGui import QIcon
 
-from paths import database_path
+from application import build_desktop_application
+from paths import database_path, icon_source_path
 from qt_ui.bootstrap import create_qt_application
+from qt_ui.shell import QtShell
 
 
 def preview_database_path(
@@ -40,15 +44,33 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def connection_factory(database: Path):
+    @contextmanager
+    def connections():
+        connection = sqlite3.connect(database)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield connection
+        finally:
+            connection.close()
+
+    return connections
+
+
 def main(arguments: list[str] | None = None) -> int:
-    parsed = build_parser().parse_args(arguments)
+    parser = build_parser()
+    parsed = parser.parse_args(arguments)
     try:
-        preview_database_path(parsed.database)
+        preview_path = preview_database_path(parsed.database)
     except ValueError as error:
-        build_parser().error(str(error))
+        parser.error(str(error))
 
     application = create_qt_application([sys.argv[0]])
-    QTimer.singleShot(0, application.quit)
+    application.setWindowIcon(QIcon(icon_source_path()))
+    desktop = build_desktop_application(connection_factory(preview_path))
+    shell = QtShell(desktop.workflows)
+    shell.show()
     return application.exec()
 
 

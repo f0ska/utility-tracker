@@ -159,6 +159,11 @@ dialog/effect або mutation, а потрібний refresh повертаєт�
 
 ## Етап 1 — Dashboard + Details tracer
 
+Статус: завершено 2026-07-26. Dashboard і Details мають спільні з GTK
+observable parity cases; навігація Dashboard → Details → Back підключена до
+реального `DesktopReadWorkflows`, а майбутні write/report actions показують
+явне Qt preview-повідомлення.
+
 ### 1.1 Qt shell skeleton
 
 - `QMainWindow`;

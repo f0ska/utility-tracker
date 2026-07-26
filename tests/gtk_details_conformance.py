@@ -9,22 +9,11 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
-from application.desktop_contract import (
-    DataRow,
-    DataTable,
-    DetailsScreen,
-    RowRole,
-    UtilityDetailsTab,
+from tests.parity.details_cases import (
+    RecordingDetailsCallbacks,
+    maximal_details_screen,
 )
 from ui.details import GtkDetails
-
-
-class RecordingDetailsCallbacks:
-    def __init__(self):
-        self.calls = []
-
-    def close_details(self):
-        self.calls.append(("close",))
 
 
 def descendants(widget):
@@ -50,62 +39,6 @@ def buttons(widget, label):
     ]
 
 
-def details_screen(title="Деталі за Червень & <2026>"):
-    summary = DataTable(
-        ("Послуга", "Сума"),
-        (
-            DataRow(("Газ", "100.00 грн")),
-            DataRow(("Разом", "100.00 грн"), RowRole.TOTAL),
-        ),
-    )
-    settlements = DataTable(
-        ("Рахунок", "Сплачено", "Баланс"),
-        (
-            DataRow(("Газ", "80.00 грн", "-20.00 грн")),
-        ),
-    )
-    readings = DataTable(
-        ("Канал", "Поточний", "Спожито"),
-        (
-            DataRow(("День", "10450", "10")),
-        ),
-    )
-    calculation = DataTable(
-        ("Складова", "Тариф", "Сума"),
-        (
-            DataRow(("Енергія", "4.32", "43.20 грн")),
-        ),
-    )
-    return DetailsScreen(
-        period="2026-06",
-        title=title,
-        summary=summary,
-        settlements=settlements,
-        utilities=(
-            UtilityDetailsTab(
-                title="Електрика",
-                account_text="Особовий рахунок: ELEC-1",
-                readings=readings,
-                calculation=calculation,
-                calculation_message=None,
-                totals=(
-                    ("Розраховано", "43.20 грн"),
-                    ("Сплачено", "40.00 грн"),
-                ),
-            ),
-            UtilityDetailsTab(
-                title="Сміття",
-                account_text=None,
-                readings=None,
-                calculation=None,
-                calculation_message="Нараховується компанією",
-                totals=(("Нараховано", "50.00 грн"),),
-            ),
-        ),
-        back_label="Назад",
-    )
-
-
 class GtkDetailsConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -114,7 +47,7 @@ class GtkDetailsConformanceTests(unittest.TestCase):
     def setUp(self):
         self.callbacks = RecordingDetailsCallbacks()
         self.details = GtkDetails(self.callbacks)
-        self.details.show(details_screen())
+        self.details.show(maximal_details_screen())
 
     def test_screen_renders_summary_settlements_and_utility_tabs(self):
         text = {label.get_text() for label in labels(self.details.widget)}
@@ -174,7 +107,7 @@ class GtkDetailsConformanceTests(unittest.TestCase):
         self.assertEqual([("close",)], self.callbacks.calls)
 
     def test_show_replaces_stale_screen_without_duplicate_tabs(self):
-        self.details.show(details_screen(title="Оновлені деталі"))
+        self.details.show(maximal_details_screen(title="Оновлені деталі"))
 
         text = {label.get_text() for label in labels(self.details.widget)}
         self.assertIn("Оновлені деталі", text)
@@ -186,7 +119,7 @@ class GtkDetailsConformanceTests(unittest.TestCase):
         self.assertEqual(1, len(notebooks))
 
     def test_failed_render_preserves_the_previous_screen(self):
-        screen = details_screen(title="Некоректні деталі")
+        screen = maximal_details_screen(title="Некоректні деталі")
         malformed = replace(
             screen.utilities[0],
             totals=(cast(Any, ("broken",)),),

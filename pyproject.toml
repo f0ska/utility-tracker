@@ -24,7 +24,11 @@ include = [
     "ui/reporting_forms.py",
     "ui/shell_effects.py",
     "ui/tariffs.py",
+    "tests/parity",
     "tests/qt_bootstrap_conformance.py",
+    "tests/qt_dashboard_conformance.py",
+    "tests/qt_details_conformance.py",
+    "tests/qt_shell_conformance.py",
 ]
 exclude = [
     "app.py",

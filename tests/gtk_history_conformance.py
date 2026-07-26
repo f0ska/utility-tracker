@@ -13,29 +13,15 @@ from application.desktop_contract import (
     HistoryAction,
     HistoryPeriod,
     HistoryScreen,
-    HistoryServiceSummary,
     StatusTone,
 )
+from tests.parity.history_cases import (
+    RecordingHistoryCallbacks,
+    StubHistoryWorkflow,
+    empty_history_screen,
+    maximal_history_screen,
+)
 from ui.history import GtkHistory
-
-
-class StubHistoryWorkflow:
-    def __init__(self, screen):
-        self.screen = screen
-
-    def history(self):
-        return self.screen
-
-
-class RecordingHistoryCallbacks:
-    def __init__(self):
-        self.calls = []
-
-    def open_history_details(self, period):
-        self.calls.append(("details", period))
-
-    def open_history_export(self):
-        self.calls.append(("export",))
 
 
 def descendants(widget):
@@ -66,59 +52,13 @@ def buttons(widget, label=None):
     return matches
 
 
-def maximal_screen():
-    summaries = tuple(
-        HistoryServiceSummary(
-            f"Послуга <{tone.value}>",
-            f"Статус & {tone.value}",
-            tone,
-        )
-        for tone in StatusTone
-    )
-    return HistoryScreen(
-        title="Історія платежів",
-        periods=(
-            HistoryPeriod(
-                period="2026-06",
-                title="Червень 2026",
-                paid_total_display="<123.45> & грн",
-                services=summaries,
-                actions=(
-                    HistoryAction(
-                        ActionKey.DETAILS,
-                        "Детально",
-                        ActionTone.SECONDARY,
-                    ),
-                ),
-            ),
-            HistoryPeriod(
-                period="2026-05",
-                title="Травень 2026",
-                paid_total_display="0.00 грн",
-                services=(),
-                actions=(
-                    HistoryAction(
-                        ActionKey.DETAILS,
-                        "Недоступно",
-                        ActionTone.WARNING,
-                        enabled=False,
-                        disabled_reason="Немає деталей",
-                    ),
-                ),
-            ),
-        ),
-        empty_message=None,
-        export_label="Експорт",
-    )
-
-
 class GtkHistoryConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         Gtk.init()
 
     def setUp(self):
-        self.workflow = StubHistoryWorkflow(maximal_screen())
+        self.workflow = StubHistoryWorkflow(maximal_history_screen())
         self.callbacks = RecordingHistoryCallbacks()
         self.history = GtkHistory(self.workflow, self.callbacks)
         self.history.refresh()
@@ -166,12 +106,7 @@ class GtkHistoryConformanceTests(unittest.TestCase):
         ], self.callbacks.calls)
 
     def test_refresh_replaces_stale_periods_with_empty_message(self):
-        self.workflow.screen = HistoryScreen(
-            title="Історія платежів",
-            periods=(),
-            empty_message="Історія порожня",
-            export_label="Експорт",
-        )
+        self.workflow.screen = empty_history_screen()
 
         self.history.refresh()
 
@@ -180,7 +115,7 @@ class GtkHistoryConformanceTests(unittest.TestCase):
         self.assertNotIn("Червень 2026", text)
 
     def test_action_owned_by_another_screen_fails_during_render(self):
-        screen = maximal_screen()
+        screen = maximal_history_screen()
         period = screen.periods[0]
         invalid_period = HistoryPeriod(
             period=period.period,

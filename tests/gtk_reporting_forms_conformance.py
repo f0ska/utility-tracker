@@ -7,8 +7,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import ExportForm, QuickReportScreen
-from presentation.quick_report import QuickReportCard, QuickReportItem
+from application.desktop_contract import QuickReportScreen
+from tests.parity.reporting_cases import export_form, quick_report_screen
 from ui.reporting_forms import GtkExportForm, GtkQuickReport
 
 
@@ -40,51 +40,6 @@ def dropdowns(widget):
         child for child in descendants(widget)
         if isinstance(child, Gtk.DropDown)
     ]
-
-
-def quick_report_screen():
-    return QuickReportScreen(
-        period="2026-06",
-        window_title="Швидкий звіт",
-        title="Показники за Червень 2026",
-        cards=(
-            QuickReportCard(
-                "Електрика",
-                (
-                    QuickReportItem(
-                        "Реквізити + показники:",
-                        "10000000000001 4210 10450",
-                    ),
-                ),
-            ),
-            QuickReportCard(
-                "Газ & вода <без markup>",
-                (
-                    QuickReportItem(
-                        "Особовий рахунок:",
-                        "1000000002",
-                    ),
-                    QuickReportItem("", "1836"),
-                ),
-            ),
-        ),
-        copy_label="Копіювати",
-        copied_label="Скопійовано",
-    )
-
-
-def export_form(**overrides):
-    values = {
-        "title": "Експорт",
-        "prompt": "Оберіть період:",
-        "periods": ("2026-04", "2026-05", "2026-06"),
-        "default_start": "2026-04",
-        "default_end": "2026-06",
-        "format_text": "Формат: Excel (.xlsx)",
-        "export_label": "Експортувати",
-    }
-    values.update(overrides)
-    return ExportForm(**values)
 
 
 class GtkReportingFormsConformanceTests(unittest.TestCase):

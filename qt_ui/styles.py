@@ -44,6 +44,25 @@ QLabel[tone="warning"] {
     background: #fef3c7;
     color: #b45309;
 }
+QLabel[tone="neutral"] {
+    color: #64748b;
+}
+QLabel[role="history-summary"][tone="paid"] {
+    background: transparent;
+    color: #15803d;
+}
+QLabel[role="history-summary"][tone="prepaid"] {
+    background: transparent;
+    color: #3b82f6;
+}
+QLabel[role="history-summary"][tone="unpaid"] {
+    background: transparent;
+    color: #ef4444;
+}
+QLabel[role="history-summary"][tone="warning"] {
+    background: transparent;
+    color: #b45309;
+}
 QPushButton, QToolButton {
     background: #f4f4f5;
     border: 1px solid #d4d4d8;
@@ -60,5 +79,9 @@ QPushButton[tone="success"] {
 QPushButton[tone="warning"] {
     background: #fef3c7;
     color: #92400e;
+}
+QPushButton:disabled {
+    color: #a1a1aa;
+    background: #fafafa;
 }
 """

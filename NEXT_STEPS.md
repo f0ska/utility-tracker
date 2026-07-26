@@ -4,10 +4,12 @@
 
 Поточний стан:
 
-- Qt bootstrap і перший `dashboard + details` tracer завершено: окремий
+- Qt bootstrap, `dashboard + details` і `history + export` tracer slices
+  завершено: окремий
   `qt_app.py`, `PySide6-Essentials==6.11.1`, обов'язкова ізольована preview-БД,
-  production path/inode rejection, Qt shell, реальна details-навігація,
-  спільні з GTK parity cases і 15 offscreen conformance-тестів;
+  production path/inode rejection, Qt shell, навігація з правильним
+  details-origin, швидкий звіт, clipboard, атомарний Excel export,
+  спільні з GTK parity cases і 28 offscreen conformance-тестів;
 - normalized storage є runtime authority;
 - GTK працює через framework-neutral `DesktopWorkflow`;
 - введення періоду, тарифи, рахунки, історія, деталі та Excel catalog-driven;
@@ -70,11 +72,10 @@ adapters залежать від вужчих локальних interfaces.
 
 Порядок наступних tracer slices:
 
-1. history та export;
-2. period entry;
-3. provider amounts і payment actions;
-4. tariffs та accounts;
-5. balance corrections і immutable reversals.
+1. period entry;
+2. provider amounts і payment actions;
+3. tariffs та accounts;
+4. balance corrections і immutable reversals.
 
 GTK лишається контрольним adapter до функціонального parity.
 

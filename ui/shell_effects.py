@@ -1,9 +1,6 @@
 # pyright: reportMissingImports=false
 
-import os
-import tempfile
 from collections.abc import Callable
-from pathlib import Path
 
 import gi
 
@@ -11,6 +8,10 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from application.desktop_contract import ExportArtifact
+from application.export_delivery import (
+    normalize_xlsx_path,
+    save_export_atomically,
+)
 
 
 class GtkShellEffects:
@@ -86,11 +87,10 @@ class GtkShellEffects:
                 "Підтримується збереження лише в локальний файл.",
             )
             return
-        if not path.lower().endswith(".xlsx"):
-            path += ".xlsx"
+        path = normalize_xlsx_path(path)
 
         try:
-            self._save_atomically(artifact, path)
+            save_export_atomically(artifact, path)
         except Exception as error:
             self._on_error(
                 "Помилка експорту",
@@ -101,22 +101,6 @@ class GtkShellEffects:
             "Успішно",
             f"Звіт успішно експортовано в файл:\n{path}",
         )
-
-    @staticmethod
-    def _save_atomically(artifact: ExportArtifact, destination: str) -> None:
-        target = Path(destination)
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f".{target.stem}-",
-            suffix=".xlsx",
-            dir=target.parent,
-        )
-        os.close(descriptor)
-        temporary = Path(temporary_name)
-        try:
-            artifact.workbook.save(temporary)
-            os.replace(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
 
     @staticmethod
     def _is_cancelled(error: GLib.Error) -> bool:

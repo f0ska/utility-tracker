@@ -3,7 +3,6 @@ from typing import Protocol
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -15,10 +14,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import ActionKey, DesktopWorkflowError
+from application.desktop_contract import (
+    ActionKey,
+    DesktopWorkflowError,
+    ExportArtifact,
+    SubmitExport,
+)
 from application.desktop_interfaces import DesktopReadWorkflows
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
+from qt_ui.effects import QtShellEffects
+from qt_ui.history import QtHistory
+from qt_ui.reporting_forms import QtExportForm, QtQuickReport
 from qt_ui.styles import QT_STYLE
 
 
@@ -26,6 +33,16 @@ class ShellDialogs(Protocol):
     def show_info(self, parent: QWidget, title: str, message: str) -> None: ...
 
     def show_error(self, parent: QWidget, title: str, message: str) -> None: ...
+
+
+class ShellEffects(Protocol):
+    def copy(self, text: str) -> None: ...
+
+    def save_export(
+        self,
+        parent: QWidget,
+        artifact: ExportArtifact,
+    ) -> None: ...
 
 
 class QtMessageDialogs:
@@ -47,17 +64,21 @@ class QtMessageDialogs:
 
 
 class QtShell(QMainWindow):
-    """Qt shell orchestrating read-only tracer screens."""
+    """Qt shell orchestrating read-only screens and reporting effects."""
 
     def __init__(
         self,
         workflows: DesktopReadWorkflows,
         dialogs: ShellDialogs | None = None,
+        effects: ShellEffects | None = None,
     ):
         super().__init__()
         self._workflows = workflows
         self._dialogs = dialogs or QtMessageDialogs()
+        self._effects = effects or QtShellEffects(self._dialogs)
         self._route = "dashboard"
+        self._details_origin = "dashboard"
+        self._dialogs_in_use: list[QWidget] = []
         self.setWindowTitle("UtilityTracker")
         self.setMinimumSize(900, 640)
         self.resize(1200, 800)
@@ -71,8 +92,10 @@ class QtShell(QMainWindow):
 
         self._stack = QStackedWidget()
         self.dashboard = QtDashboard(workflows, self)
+        self.history = QtHistory(workflows, self)
         self.details = QtDetails(self)
         self._dashboard_index = self._stack.addWidget(self.dashboard.widget)
+        self._history_index = self._stack.addWidget(self.history.widget)
         self._details_index = self._stack.addWidget(self.details.widget)
         root_layout.addWidget(self._stack, 1)
         self.setCentralWidget(root)
@@ -98,7 +121,13 @@ class QtShell(QMainWindow):
             lambda _checked=False: self.show_dashboard()
         )
         layout.addWidget(dashboard)
-        for label in ("Історія", "Тарифи", "Рахунки"):
+        history = QPushButton("Історія")
+        history.setObjectName("route-history")
+        history.clicked.connect(
+            lambda _checked=False: self.show_history()
+        )
+        layout.addWidget(history)
+        for label in ("Тарифи", "Рахунки"):
             placeholder = QPushButton(label)
             placeholder.setEnabled(False)
             placeholder.setToolTip("Ще не реалізовано в Qt preview")
@@ -124,25 +153,75 @@ class QtShell(QMainWindow):
         self._stack.setCurrentIndex(self._dashboard_index)
         self.refresh_dashboard()
 
+    def show_history(self) -> None:
+        try:
+            self.history.refresh()
+        except DesktopWorkflowError as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._route = "history"
+        self._stack.setCurrentIndex(self._history_index)
+
     def open_dashboard_details(self, period: str) -> None:
+        self._open_details(period, "dashboard")
+
+    def open_history_details(self, period: str) -> None:
+        self._open_details(period, "history")
+
+    def _open_details(self, period: str, origin: str) -> None:
         try:
             screen = self._workflows.details(period)
             self.details.show(screen)
         except DesktopWorkflowError as error:
             self._dialogs.show_error(self, "Помилка", str(error))
             return
+        self._details_origin = origin
         self._route = "details"
         self._stack.setCurrentIndex(self._details_index)
 
     def close_details(self) -> None:
-        self.show_dashboard()
+        if self._details_origin == "history":
+            self.show_history()
+        else:
+            self.show_dashboard()
 
     def open_quick_report(self, period: str) -> None:
-        self._dialogs.show_info(
-            self,
-            "Qt preview",
-            f"Швидкий звіт за {period} буде додано в наступному Qt slice.",
+        try:
+            screen = self._workflows.quick_report(period)
+            dialog = QtQuickReport(screen, self._effects.copy, self)
+        except DesktopWorkflowError as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._show_dialog(dialog)
+
+    def open_history_export(self) -> None:
+        try:
+            form = self._workflows.export_form()
+            dialog = QtExportForm(form, self._submit_export, self)
+        except (DesktopWorkflowError, ValueError) as error:
+            self._dialogs.show_error(self, "Помилка експорту", str(error))
+            return
+        self._show_dialog(dialog)
+
+    def _submit_export(self, command: SubmitExport) -> None:
+        try:
+            artifact = self._workflows.build_export(command)
+        except DesktopWorkflowError as error:
+            self._dialogs.show_error(self, "Помилка експорту", str(error))
+            return
+        self._effects.save_export(self, artifact)
+
+    def _show_dialog(self, dialog: QWidget) -> None:
+        self._dialogs_in_use.append(dialog)
+        dialog.destroyed.connect(
+            lambda _object=None, selected=dialog:
+                self._forget_dialog(selected)
         )
+        dialog.show()
+
+    def _forget_dialog(self, dialog: QWidget) -> None:
+        if dialog in self._dialogs_in_use:
+            self._dialogs_in_use.remove(dialog)
 
     def perform_dashboard_action(
         self,
@@ -158,5 +237,4 @@ class QtShell(QMainWindow):
         )
 
     def copy_amount(self, amount: Decimal) -> None:
-        clipboard = QApplication.clipboard()
-        clipboard.setText(f"{amount:.2f}")
+        self._effects.copy(f"{amount:.2f}")

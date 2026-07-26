@@ -220,6 +220,11 @@ Qt widget helpers. Кожен adapter має власний driver у своєм
 
 ## Етап 2 — History + Export
 
+Статус: завершено 2026-07-26. History і reporting forms використовують
+спільні з GTK observable parity cases; details повертається до history,
+clipboard зберігає точний payload, а GTK/Qt export delivery ділить одну
+framework-neutral реалізацію нормалізації `.xlsx` та атомарного save.
+
 - history periods, status tones, disabled actions;
 - details navigation із history;
 - `qt_ui/reporting_forms.py` для quick report та export form;

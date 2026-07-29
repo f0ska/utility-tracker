@@ -5,12 +5,13 @@
 Поточний стан:
 
 - Qt bootstrap, `dashboard + details`, `history + export`, `period entry`,
-  `provider amounts + payments` і `tariffs + accounts` tracer slices
+  `provider amounts + payments`, `tariffs + accounts` і
+  `balance corrections + reversals` tracer slices
   завершено: окремий
   `qt_app.py`, `PySide6-Essentials==6.11.1`, обов'язкова ізольована preview-БД,
   production path/inode rejection, Qt shell, навігація з правильним
   details-origin, швидкий звіт, clipboard, атомарний Excel export,
-  спільні з GTK parity cases і 49 offscreen conformance-тестів;
+  спільні з GTK parity cases і 53 offscreen conformance-тести;
 - перед першим Qt write workflow додано атомарну SQLite preview-підготовку
   через backup API, `integrity_check`, restore drill та process-lifetime
   writer lock за inode для обох entrypoint;
@@ -74,9 +75,8 @@ adapters залежать від вужчих локальних interfaces.
 Детальний порядок, gates і definition of done:
 [`QT_INTEGRATION_PLAN.md`](QT_INTEGRATION_PLAN.md).
 
-Порядок наступних tracer slices:
-
-1. balance corrections і immutable reversals.
+Наступний етап: ручний acceptance на узгодженій preview-копії, після чого
+runtime switch і packaging gates.
 
 GTK лишається контрольним adapter до функціонального parity.
 

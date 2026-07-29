@@ -293,6 +293,12 @@ Recalculation prompt володіє token resolve/cancel lifecycle, а sidebar r
 
 ## Етап 6 — Balance corrections + Reversals
 
+Статус: завершено 2026-07-29. Credit/debt form, active adjustment history і
+окремий immutable reversal dialog мають спільні з GTK observable cases.
+Account key, adjustment ID та raw period/amount/reasons доходять до
+`DesktopBillingWorkflows`; validation focus і повний refresh set
+`accounts → dashboard → history → tariffs → details` оркеструються Qt shell.
+
 - credit/debt adjustment;
 - active adjustments;
 - full immutable reversal;

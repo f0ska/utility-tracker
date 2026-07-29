@@ -103,8 +103,9 @@ also hold a process-lifetime writer lock keyed by the database inode.
 The Qt preview currently implements Dashboard, Details, History, reporting,
 export, create/amend period entry, provider amounts, payments, skips, and
 immutable payment reversals. Tariff and account settings are also live,
-including tariff recalculation confirmation. Balance-adjustment actions remain
-explicit preview placeholders.
+including tariff recalculation confirmation. Balance adjustments and their
+immutable reversals are live as well; Qt still requires an isolated preview
+database until the runtime-switch acceptance gate is complete.
 
 ## Install Desktop Shortcut
 

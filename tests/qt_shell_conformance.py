@@ -31,7 +31,10 @@ from tests.parity.dashboard_cases import (
 )
 from tests.parity.details_cases import maximal_details_screen
 from tests.parity.history_cases import maximal_history_screen
-from tests.parity.ledger_form_cases import payment_cancellation_form
+from tests.parity.ledger_form_cases import (
+    balance_adjustment_form,
+    payment_cancellation_form,
+)
 from tests.parity.period_form_cases import period_form
 from tests.parity.reporting_cases import export_form, quick_report_screen
 from tests.parity.settings_form_cases import account_form, tariff_form
@@ -121,6 +124,32 @@ class StubReadWorkflow(StubDashboardWorkflow):
     def cancel_payment(self, command):
         self.billing_calls.append(("cancel_payment", command))
         return self._billing_result("Оплату скасовано")
+
+    def balance_adjustment_form(self, account_key):
+        self.billing_calls.append(("adjustment_form", account_key))
+        return balance_adjustment_form()
+
+    def submit_balance_adjustment(self, command):
+        self.billing_calls.append(("submit_adjustment", command))
+        return MutationResult(
+            "Баланс скориговано",
+            frozenset({
+                RefreshTarget.ACCOUNTS,
+                RefreshTarget.DASHBOARD,
+                RefreshTarget.HISTORY,
+            }),
+        )
+
+    def cancel_balance_adjustment(self, command):
+        self.billing_calls.append(("cancel_adjustment", command))
+        return MutationResult(
+            "Коригування скасовано",
+            frozenset({
+                RefreshTarget.ACCOUNTS,
+                RefreshTarget.DASHBOARD,
+                RefreshTarget.HISTORY,
+            }),
+        )
 
     def tariff_form(self):
         return tariff_form()
@@ -417,12 +446,68 @@ class QtShellConformanceTests(unittest.TestCase):
             ["submit_tariffs", "submit_accounts"],
             [call[0] for call in self.workflow.settings_calls],
         )
-        self.assertEqual(
-            ("info", "Qt preview",
-             "Коригування балансу для gas_supply "
-             "ще не доступне в Qt preview."),
-            self.dialogs.calls[-1],
+        self.assertIn(
+            ("adjustment_form", "gas_supply"),
+            self.workflow.billing_calls,
         )
+
+    def test_balance_adjustment_and_reversal_are_real(self):
+        self.shell.open_balance_adjustment("waste")
+        self.application.processEvents()
+        adjustment = [
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog) and widget.isVisible()
+        ][0]
+        amount = adjustment.findChild(
+            QLineEdit, "balance_adjustment.amount"
+        )
+        reason = adjustment.findChild(
+            QLineEdit, "balance_adjustment.reason"
+        )
+        assert amount is not None and reason is not None
+        amount.setText("10")
+        reason.setText("Корекція")
+        submit = adjustment.findChild(QPushButton, "adjustment-submit")
+        assert submit is not None
+        submit.click()
+        self.assertIn(
+            "submit_adjustment",
+            [call[0] for call in self.workflow.billing_calls],
+        )
+
+        self.shell.open_balance_adjustment("waste")
+        self.application.processEvents()
+        parent = [
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog) and widget.isVisible()
+        ][0]
+        reverse = next(
+            button for button in parent.findChildren(QPushButton)
+            if button.property("adjustmentId") == 21
+        )
+        reverse.click()
+        self.application.processEvents()
+        cancellation = [
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog)
+            and widget.isVisible()
+            and widget is not parent
+        ][0]
+        reason = cancellation.findChild(
+            QLineEdit, "balance_adjustment.cancellation_reason"
+        )
+        assert reason is not None
+        reason.setText("Дублікат")
+        submit = cancellation.findChild(
+            QPushButton, "adjustment-cancellation-submit"
+        )
+        assert submit is not None
+        submit.click()
+        self.assertIn(
+            "cancel_adjustment",
+            [call[0] for call in self.workflow.billing_calls],
+        )
+        self.assertFalse(parent.isVisible())
 
     def test_tariff_recalculation_resolves_exact_token(self):
         self.workflow.tariff_response = RecalculationRequest(

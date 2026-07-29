@@ -1,7 +1,6 @@
 # pyright: reportMissingImports=false
 
 import unittest
-from decimal import Decimal
 
 import gi
 
@@ -10,10 +9,12 @@ from gi.repository import GLib, Gtk
 
 from application.desktop_contract import (
     BalanceAdjustmentForm,
-    BalanceAdjustmentItem,
     PaymentCancellationForm,
 )
-from tests.parity.ledger_form_cases import payment_cancellation_form
+from tests.parity.ledger_form_cases import (
+    balance_adjustment_form,
+    payment_cancellation_form,
+)
 from ui.ledger_forms import (
     GtkBalanceAdjustmentCancellationForm,
     GtkBalanceAdjustmentForm,
@@ -56,29 +57,6 @@ def checks(widget):
         child for child in descendants(widget)
         if isinstance(child, Gtk.CheckButton)
     ]
-
-
-def balance_adjustment_form():
-    return BalanceAdjustmentForm(
-        account_key="waste",
-        account_title="Вивіз сміття",
-        current_balance=Decimal("56.20"),
-        effective_period="2026-06",
-        adjustments=(
-            BalanceAdjustmentItem(
-                21,
-                "2026-01",
-                Decimal("100.00"),
-                "Початкова переплата",
-            ),
-            BalanceAdjustmentItem(
-                22,
-                "2026-02",
-                Decimal("-20.00"),
-                "Уточнення боргу",
-            ),
-        ),
-    )
 
 
 class GtkPaymentCancellationConformanceTests(unittest.TestCase):

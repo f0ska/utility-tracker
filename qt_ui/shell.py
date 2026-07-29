@@ -23,6 +23,8 @@ from application.desktop_contract import (
     RecalculationRequest,
     RefreshTarget,
     SubmitAccounts,
+    SubmitBalanceAdjustment,
+    SubmitBalanceAdjustmentCancellation,
     SubmitBilled,
     SubmitExport,
     SubmitPayment,
@@ -43,7 +45,11 @@ from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
 from qt_ui.effects import QtShellEffects
 from qt_ui.history import QtHistory
-from qt_ui.ledger_forms import QtPaymentCancellationForm
+from qt_ui.ledger_forms import (
+    QtBalanceAdjustmentCancellationForm,
+    QtBalanceAdjustmentForm,
+    QtPaymentCancellationForm,
+)
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.reporting_forms import QtExportForm, QtQuickReport
 from qt_ui.styles import QT_STYLE
@@ -109,6 +115,7 @@ class QtShell(QMainWindow):
         self._effects = effects or QtShellEffects(self._dialogs)
         self._route = "dashboard"
         self._details_origin = "dashboard"
+        self._details_period: str | None = None
         self._dialogs_in_use: list[QWidget] = []
         self.setWindowTitle("UtilityTracker")
         self.setMinimumSize(900, 640)
@@ -242,6 +249,7 @@ class QtShell(QMainWindow):
             self._dialogs.show_error(self, "Помилка", str(error))
             return
         self._details_origin = origin
+        self._details_period = period
         self._route = "details"
         self._stack.setCurrentIndex(self._details_index)
 
@@ -305,6 +313,11 @@ class QtShell(QMainWindow):
         targets: frozenset[RefreshTarget],
     ) -> None:
         requested = set(targets)
+        if RefreshTarget.ACCOUNTS in requested:
+            try:
+                self.accounts.refresh()
+            except (DesktopWorkflowError, ValueError) as error:
+                self._dialogs.show_error(self, "Помилка", str(error))
         if RefreshTarget.DASHBOARD in requested:
             self.refresh_dashboard()
         if RefreshTarget.HISTORY in requested:
@@ -317,11 +330,12 @@ class QtShell(QMainWindow):
                 self.tariffs.refresh()
             except (DesktopWorkflowError, ValueError) as error:
                 self._dialogs.show_error(self, "Помилка", str(error))
-        if RefreshTarget.ACCOUNTS in requested:
-            try:
-                self.accounts.refresh()
-            except (DesktopWorkflowError, ValueError) as error:
-                self._dialogs.show_error(self, "Помилка", str(error))
+        if (
+            RefreshTarget.DETAILS in requested
+            and self._route == "details"
+            and self._details_period is not None
+        ):
+            self._open_details(self._details_period, self._details_origin)
 
     def _submit_export(self, command: SubmitExport) -> None:
         try:
@@ -552,9 +566,85 @@ class QtShell(QMainWindow):
         self._apply_refreshes(result.refresh)
 
     def open_balance_adjustment(self, account_key: str) -> None:
-        self._dialogs.show_info(
-            self,
-            "Qt preview",
-            f"Коригування балансу для {account_key} "
-            "ще не доступне в Qt preview.",
-        )
+        try:
+            form = self._workflows.balance_adjustment_form(account_key)
+            dialog: QtBalanceAdjustmentForm
+            dialog = QtBalanceAdjustmentForm(
+                form,
+                lambda command: self._submit_balance_adjustment(
+                    dialog,
+                    command,
+                ),
+                lambda adjustment_id:
+                    self._open_balance_adjustment_cancellation(
+                        dialog,
+                        account_key,
+                        adjustment_id,
+                    ),
+                self,
+            )
+        except (DesktopWorkflowError, ValueError) as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._show_dialog(dialog)
+
+    def _submit_balance_adjustment(
+        self,
+        dialog: QtBalanceAdjustmentForm,
+        command: SubmitBalanceAdjustment,
+    ) -> None:
+        try:
+            result = self._workflows.submit_balance_adjustment(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                for problem in error.fields:
+                    if dialog.focus_field(problem.field):
+                        break
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._dialogs.show_info(self, "Успішно", result.notice)
+        self._apply_refreshes(result.refresh)
+        dialog.accept()
+
+    def _open_balance_adjustment_cancellation(
+        self,
+        parent_dialog: QtBalanceAdjustmentForm,
+        account_key: str,
+        adjustment_id: int,
+    ) -> None:
+        try:
+            form = self._workflows.balance_adjustment_form(account_key)
+            dialog: QtBalanceAdjustmentCancellationForm
+            dialog = QtBalanceAdjustmentCancellationForm(
+                form,
+                adjustment_id,
+                lambda command:
+                    self._submit_balance_adjustment_cancellation(
+                        dialog,
+                        parent_dialog,
+                        command,
+                    ),
+                parent_dialog,
+            )
+        except (DesktopWorkflowError, ValueError) as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._show_dialog(dialog)
+
+    def _submit_balance_adjustment_cancellation(
+        self,
+        dialog: QtBalanceAdjustmentCancellationForm,
+        parent_dialog: QtBalanceAdjustmentForm,
+        command: SubmitBalanceAdjustmentCancellation,
+    ) -> None:
+        try:
+            result = self._workflows.cancel_balance_adjustment(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                dialog.focus_reason()
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._dialogs.show_info(self, "Успішно", result.notice)
+        self._apply_refreshes(result.refresh)
+        dialog.accept()
+        parent_dialog.accept()

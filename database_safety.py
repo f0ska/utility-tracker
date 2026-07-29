@@ -1,0 +1,143 @@
+import hashlib
+import json
+import os
+import sqlite3
+from pathlib import Path
+from types import TracebackType
+
+from paths import user_state_dir
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows packaging gate
+    fcntl = None
+
+
+class DatabaseWriterLockError(RuntimeError):
+    pass
+
+
+class DatabaseWriterLock:
+    """Process-lifetime advisory lock for one writable database inode."""
+
+    def __init__(
+        self,
+        database: str | os.PathLike[str],
+        lock_directory: str | os.PathLike[str] | None = None,
+    ):
+        self._database = Path(database).resolve()
+        self._lock_directory = Path(
+            lock_directory
+            if lock_directory is not None
+            else Path(user_state_dir()) / "locks"
+        )
+        self._handle = None
+
+    @property
+    def lock_path(self) -> Path:
+        identity = self._database_identity()
+        digest = hashlib.sha256(identity.encode()).hexdigest()[:24]
+        return self._lock_directory / f"database-{digest}.lock"
+
+    def acquire(self) -> None:
+        if self._handle is not None:
+            return
+        if fcntl is None:
+            raise DatabaseWriterLockError(
+                "Database writer locking is not supported on this platform"
+            )
+        self._lock_directory.mkdir(parents=True, exist_ok=True)
+        handle = self.lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            handle.close()
+            raise DatabaseWriterLockError(
+                "Database is already open by another UtilityTracker process"
+            ) from error
+        handle.seek(0)
+        handle.truncate()
+        json.dump(
+            {"pid": os.getpid(), "database": str(self._database)},
+            handle,
+        )
+        handle.flush()
+        self._handle = handle
+
+    def release(self) -> None:
+        handle = self._handle
+        if handle is None:
+            return
+        self._handle = None
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+    def _database_identity(self) -> str:
+        try:
+            stat = self._database.stat()
+        except FileNotFoundError:
+            return f"path:{self._database}"
+        return f"inode:{stat.st_dev}:{stat.st_ino}"
+
+    def __enter__(self) -> "DatabaseWriterLock":
+        self.acquire()
+        return self
+
+    def __exit__(
+        self,
+        exception_type: type[BaseException] | None,
+        exception: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        del exception_type, exception, traceback
+        self.release()
+
+
+def create_verified_database_backup(
+    source: str | os.PathLike[str],
+    destination: str | os.PathLike[str],
+) -> Path:
+    """Create an atomic SQLite backup and prove it can be restored."""
+    source_path = Path(source).expanduser().resolve()
+    destination_path = Path(destination).expanduser().resolve()
+    if not source_path.is_file():
+        raise ValueError("Backup source must be an existing database file")
+    if destination_path.exists():
+        raise ValueError("Preview database destination already exists")
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+
+    temporary = destination_path.with_name(f".{destination_path.name}.tmp")
+    restore = destination_path.with_name(f".{destination_path.name}.restore")
+    if temporary.exists() or restore.exists():
+        raise ValueError("Preview backup temporary path already exists")
+    try:
+        with (
+            sqlite3.connect(f"file:{source_path}?mode=ro", uri=True) as source_db,
+            sqlite3.connect(temporary) as backup_db,
+        ):
+            source_db.backup(backup_db)
+            _verify_database(backup_db)
+        with (
+            sqlite3.connect(temporary) as backup_db,
+            sqlite3.connect(restore) as restored_db,
+        ):
+            backup_db.backup(restored_db)
+            _verify_database(restored_db)
+        try:
+            os.link(temporary, destination_path)
+        except FileExistsError as error:
+            raise ValueError(
+                "Preview database destination already exists"
+            ) from error
+        temporary.unlink()
+    finally:
+        temporary.unlink(missing_ok=True)
+        restore.unlink(missing_ok=True)
+    return destination_path
+
+
+def _verify_database(connection: sqlite3.Connection) -> None:
+    result = connection.execute("PRAGMA integrity_check").fetchone()
+    if result is None or result[0] != "ok":
+        raise ValueError("SQLite backup failed integrity verification")

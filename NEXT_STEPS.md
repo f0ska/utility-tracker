@@ -4,12 +4,16 @@
 
 Поточний стан:
 
-- Qt bootstrap, `dashboard + details` і `history + export` tracer slices
+- Qt bootstrap, `dashboard + details`, `history + export` і `period entry`
+  tracer slices
   завершено: окремий
   `qt_app.py`, `PySide6-Essentials==6.11.1`, обов'язкова ізольована preview-БД,
   production path/inode rejection, Qt shell, навігація з правильним
   details-origin, швидкий звіт, clipboard, атомарний Excel export,
-  спільні з GTK parity cases і 28 offscreen conformance-тестів;
+  спільні з GTK parity cases і 34 offscreen conformance-тести;
+- перед першим Qt write workflow додано атомарну SQLite preview-підготовку
+  через backup API, `integrity_check`, restore drill та process-lifetime
+  writer lock за inode для обох entrypoint;
 - normalized storage є runtime authority;
 - GTK працює через framework-neutral `DesktopWorkflow`;
 - введення періоду, тарифи, рахунки, історія, деталі та Excel catalog-driven;
@@ -44,7 +48,7 @@
 - GTK clipboard і export delivery effects локалізовано в одному модулі;
   chooser cancellation відрізняється від backend failure, а local-path,
   extension та workbook-save policy перевіряються через interface;
-- 184 framework-neutral тести і 57 GTK conformance-тестів;
+- 187 framework-neutral тестів і 58 GTK conformance-тестів;
 - `basedpyright` перевіряє framework-neutral production-код і тести в режимі
   `standard`; diagnostic baseline повністю видалено (73 → 0).
 - глобальний `strict` поки створює непропорційний шум на неанотованих
@@ -72,10 +76,9 @@ adapters залежать від вужчих локальних interfaces.
 
 Порядок наступних tracer slices:
 
-1. period entry;
-2. provider amounts і payment actions;
-3. tariffs та accounts;
-4. balance corrections і immutable reversals.
+1. provider amounts і payment actions;
+2. tariffs та accounts;
+3. balance corrections і immutable reversals.
 
 GTK лишається контрольним adapter до функціонального parity.
 
@@ -97,6 +100,7 @@ startup lock/detection не дозволяє їм писати в неї одн�
 
 ## Заплановані доменні розширення
 
+- кілька домоволодінь: додавання та перемикання активного домоволодіння;
 - електрика: вибір 1/2/3 зон;
 - гаряча вода: лічильник, тарифи та можлива абонплата;
 - ОСББ/ЖЕК: fixed або quantity-by-area складові;

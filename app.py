@@ -28,6 +28,8 @@ from application import (
     ValidationError,
     build_desktop_application,
 )
+from database_safety import DatabaseWriterLock, DatabaseWriterLockError
+from paths import database_path
 from ui.accounts import GtkAccounts
 from ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from ui.dashboard import GtkDashboard
@@ -882,5 +884,11 @@ class UtilityTrackerApp(Gtk.Application):
 if __name__ == "__main__":
     GLib.set_prgname(APP_ID)
     GLib.set_application_name('UtilityTracker')
-    app = UtilityTrackerApp()
-    sys.exit(app.run(sys.argv))
+    try:
+        with DatabaseWriterLock(database_path()):
+            app = UtilityTrackerApp()
+            sys.exit(app.run(sys.argv))
+    except DatabaseWriterLockError as error:
+        LOGGER.error("%s", error)
+        print(str(error), file=sys.stderr)
+        raise SystemExit(2) from error

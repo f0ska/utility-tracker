@@ -18,13 +18,20 @@ from application.desktop_contract import (
     ActionKey,
     DesktopWorkflowError,
     ExportArtifact,
+    RefreshTarget,
     SubmitExport,
+    SubmitPeriod,
+    ValidationError,
 )
-from application.desktop_interfaces import DesktopReadWorkflows
+from application.desktop_interfaces import (
+    DesktopPeriodWorkflows,
+    DesktopReadWorkflows,
+)
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
 from qt_ui.effects import QtShellEffects
 from qt_ui.history import QtHistory
+from qt_ui.period_form import QtPeriodForm
 from qt_ui.reporting_forms import QtExportForm, QtQuickReport
 from qt_ui.styles import QT_STYLE
 
@@ -43,6 +50,14 @@ class ShellEffects(Protocol):
         parent: QWidget,
         artifact: ExportArtifact,
     ) -> None: ...
+
+
+class ShellWorkflows(
+    DesktopReadWorkflows,
+    DesktopPeriodWorkflows,
+    Protocol,
+):
+    pass
 
 
 class QtMessageDialogs:
@@ -68,7 +83,7 @@ class QtShell(QMainWindow):
 
     def __init__(
         self,
-        workflows: DesktopReadWorkflows,
+        workflows: ShellWorkflows,
         dialogs: ShellDialogs | None = None,
         effects: ShellEffects | None = None,
     ):
@@ -133,6 +148,12 @@ class QtShell(QMainWindow):
             placeholder.setToolTip("Ще не реалізовано в Qt preview")
             layout.addWidget(placeholder)
         layout.addStretch(1)
+        readings = QPushButton("Показники")
+        readings.setObjectName("open-period-form")
+        readings.clicked.connect(
+            lambda _checked=False: self.open_period_form()
+        )
+        layout.addWidget(readings)
         preview = QLabel("Qt preview")
         preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview.setSizePolicy(
@@ -202,6 +223,50 @@ class QtShell(QMainWindow):
             self._dialogs.show_error(self, "Помилка експорту", str(error))
             return
         self._show_dialog(dialog)
+
+    def open_period_form(self, period: str | None = None) -> None:
+        try:
+            form = self._workflows.period_form(period)
+            dialog: QtPeriodForm
+            dialog = QtPeriodForm(
+                form,
+                lambda command: self._submit_period(dialog, command),
+                self,
+            )
+        except (DesktopWorkflowError, ValueError) as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._show_dialog(dialog)
+
+    def _submit_period(
+        self,
+        dialog: QtPeriodForm,
+        command: SubmitPeriod,
+    ) -> None:
+        try:
+            result = self._workflows.submit_period(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                for problem in error.fields:
+                    if dialog.focus_field(problem.field):
+                        break
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._apply_refreshes(result.refresh)
+        dialog.accept()
+
+    def _apply_refreshes(
+        self,
+        targets: frozenset[RefreshTarget],
+    ) -> None:
+        requested = set(targets)
+        if RefreshTarget.DASHBOARD in requested:
+            self.refresh_dashboard()
+        if RefreshTarget.HISTORY in requested:
+            try:
+                self.history.refresh()
+            except DesktopWorkflowError as error:
+                self._dialogs.show_error(self, "Помилка", str(error))
 
     def _submit_export(self, command: SubmitExport) -> None:
         try:

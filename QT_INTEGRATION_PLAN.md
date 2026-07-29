@@ -100,7 +100,7 @@ xvfb-run -a python -m unittest \
   tests.gtk_tariffs_conformance -q
 basedpyright
 ruff check .
-python -m compileall -q app.py qt_app.py core adapters application \
+python -m compileall -q app.py qt_app.py database_safety.py core adapters application \
   presentation ui qt_ui tests
 git diff --check
 ```
@@ -236,6 +236,13 @@ framework-neutral реалізацію нормалізації `.xlsx` та а�
 - `.xlsx` normalization та atomic save parity.
 
 ## Етап 3 — Period entry
+
+Статус: завершено 2026-07-29. GTK і Qt мають спільні observable form cases;
+Qt create/amend submission доходить до `DesktopPeriodWorkflows`, validation
+фокусує перше доступне проблемне поле, а dashboard/history refresh
+застосовуються один раз. Перед увімкненням запису додано SQLite backup API з
+`integrity_check` і restore drill, production path/inode rejection та
+process-lifetime writer lock за inode для GTK і Qt.
 
 Перед першим write-enabled Qt workflow:
 

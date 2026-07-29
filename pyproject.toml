@@ -9,6 +9,7 @@ include = [
     "constants.py",
     "db.py",
     "db_migrations.py",
+    "database_safety.py",
     "paths.py",
     "qt_app.py",
     "qt_ui",

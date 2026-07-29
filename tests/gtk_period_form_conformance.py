@@ -1,19 +1,14 @@
 # pyright: reportMissingImports=false
 
 import unittest
-from decimal import Decimal
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import (
-    DecimalField,
-    PeriodForm,
-    PeriodFormMode,
-    UtilityFieldGroup,
-)
+from application.desktop_contract import PeriodForm, PeriodFormMode, UtilityFieldGroup
+from tests.parity.period_form_cases import period_form
 from ui.period_form import GtkPeriodForm
 
 
@@ -45,54 +40,6 @@ def buttons(widget, label):
         if isinstance(child, Gtk.Button)
         and child.get_label() == label
     ]
-
-
-def period_form():
-    return PeriodForm(
-        period="2026-06",
-        mode=PeriodFormMode.AMEND,
-        groups=(
-            UtilityFieldGroup(
-                service_key="electricity",
-                title="Електрика",
-                fields=(
-                    DecimalField(
-                        "electricity.reading.night",
-                        "Ніч",
-                        "кВт·год",
-                        Decimal("4210"),
-                        True,
-                        True,
-                    ),
-                    DecimalField(
-                        "electricity.reading.day",
-                        "День",
-                        "кВт·год",
-                        Decimal("10450"),
-                        True,
-                        False,
-                        "Період уже оплачено",
-                    ),
-                ),
-                can_edit=True,
-            ),
-            UtilityFieldGroup(
-                service_key="gas_dist",
-                title="Газ (Розподіл)",
-                fields=(
-                    DecimalField(
-                        "gas_dist.quantity.distribution",
-                        "Розподіл",
-                        "м³",
-                        None,
-                        True,
-                        True,
-                    ),
-                ),
-                can_edit=True,
-            ),
-        ),
-    )
 
 
 class GtkPeriodFormConformanceTests(unittest.TestCase):

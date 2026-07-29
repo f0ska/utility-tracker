@@ -12,15 +12,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_interfaces import DesktopReadWorkflows
+from application.desktop_contract import (
+    FieldProblem,
+    MutationResult,
+    PeriodFormMode,
+    RefreshTarget,
+    ValidationError,
+)
 from qt_ui.bootstrap import create_qt_application
-from qt_ui.shell import QtShell
+from qt_ui.shell import QtShell, ShellWorkflows
 from tests.parity.dashboard_cases import (
     StubDashboardWorkflow,
     maximal_dashboard_screen,
 )
 from tests.parity.details_cases import maximal_details_screen
 from tests.parity.history_cases import maximal_history_screen
+from tests.parity.period_form_cases import period_form
 from tests.parity.reporting_cases import export_form, quick_report_screen
 
 
@@ -28,6 +35,14 @@ class StubReadWorkflow(StubDashboardWorkflow):
     def __init__(self):
         super().__init__(maximal_dashboard_screen())
         self.details_periods: list[str] = []
+        self.period_form_periods: list[str | None] = []
+        self.period_submissions = []
+        self.dashboard_calls = 0
+        self.period_error: ValidationError | None = None
+
+    def dashboard(self):
+        self.dashboard_calls += 1
+        return super().dashboard()
 
     def details(self, period: str):
         self.details_periods.append(period)
@@ -42,6 +57,22 @@ class StubReadWorkflow(StubDashboardWorkflow):
 
     def export_form(self):
         return export_form()
+
+    def period_form(self, period: str | None = None):
+        self.period_form_periods.append(period)
+        return period_form(
+            PeriodFormMode.AMEND if period else PeriodFormMode.CREATE,
+            period or "2026-07",
+        )
+
+    def submit_period(self, command):
+        if self.period_error is not None:
+            raise self.period_error
+        self.period_submissions.append(command)
+        return MutationResult(
+            "Показники збережено",
+            frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
+        )
 
 
 class RecordingDialogs:
@@ -76,7 +107,7 @@ class QtShellConformanceTests(unittest.TestCase):
         self.workflow = StubReadWorkflow()
         self.dialogs = RecordingDialogs()
         self.shell = QtShell(
-            cast(DesktopReadWorkflows, self.workflow),
+            cast(ShellWorkflows, self.workflow),
             self.dialogs,
         )
         self.shell.show()
@@ -151,6 +182,54 @@ class QtShellConformanceTests(unittest.TestCase):
             if isinstance(widget, QDialog) and widget.isVisible()
         ]
         self.assertEqual(1, len(dialogs))
+
+    def test_period_form_submits_and_applies_refreshes(self):
+        readings = self.shell.findChild(QPushButton, "open-period-form")
+        assert readings is not None
+        readings.click()
+        self.application.processEvents()
+        self.assertEqual([None], self.workflow.period_form_periods)
+        dialog = [
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog) and widget.isVisible()
+        ][0]
+        submit = dialog.findChild(QPushButton, "period-submit")
+        assert submit is not None
+        submit.click()
+        self.application.processEvents()
+
+        self.assertEqual(1, len(self.workflow.period_submissions))
+        self.assertEqual(2, self.workflow.dashboard_calls)
+        self.assertFalse(dialog.isVisible())
+
+    def test_period_validation_keeps_dialog_open_and_focuses_field(self):
+        self.workflow.period_error = ValidationError(
+            "Некоректне значення",
+            (FieldProblem(
+                "gas_dist.quantity.distribution",
+                "Обов’язкове поле",
+            ),),
+        )
+        self.shell.open_period_form("2026-06")
+        self.application.processEvents()
+        dialog = [
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog) and widget.isVisible()
+        ][0]
+        submit = dialog.findChild(QPushButton, "period-submit")
+        assert submit is not None
+        submit.click()
+        self.application.processEvents()
+
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(
+            ("error", "Помилка", "Некоректне значення"),
+            self.dialogs.calls[-1],
+        )
+        self.assertEqual(
+            "gas_dist.quantity.distribution",
+            dialog.focusWidget().objectName(),
+        )
 
 
 if __name__ == "__main__":

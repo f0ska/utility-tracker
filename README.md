@@ -79,7 +79,8 @@ python3 app.py
 ```
 
 The experimental Qt adapter has a separate dependency set and, until runtime
-parity, only accepts an existing isolated copy of the database:
+parity, only accepts an isolated copy of the database. Create a consistent
+preview with the built-in backup and restore verification:
 
 On Linux Mint/Ubuntu, install the native XCB cursor dependency used by Qt:
 
@@ -89,12 +90,19 @@ sudo apt install libxcb-cursor0
 
 ```bash
 pip install -r requirements-qt.txt
+python3 qt_app.py \
+  --database /path/to/new-preview.sqlite3 \
+  --prepare-preview-from /path/to/source.sqlite3
 python3 qt_app.py --database /path/to/preview.sqlite3
 ```
 
-The production database path and aliases to the same inode are rejected.
-The Qt preview currently implements Dashboard and Details. Future report and
-write actions remain explicit preview placeholders.
+Preparation refuses to overwrite an existing destination. The production
+database path and aliases to the same inode are rejected at runtime. GTK and Qt
+also hold a process-lifetime writer lock keyed by the database inode.
+
+The Qt preview currently implements Dashboard, Details, History, reporting,
+export, and create/amend period entry. Billing and settings actions remain
+explicit preview placeholders.
 
 ## Install Desktop Shortcut
 

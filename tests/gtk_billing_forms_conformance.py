@@ -1,7 +1,6 @@
 # pyright: reportMissingImports=false
 
 import unittest
-from decimal import Decimal
 
 import gi
 
@@ -9,12 +8,11 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 from application.desktop_contract import (
-    BilledForm,
-    DecimalField,
     PaymentChoiceOption,
     PaymentForm,
 )
 from core.payments import PaymentAmountChoice
+from tests.parity.billing_form_cases import billed_form, payment_form
 from ui.billing_forms import GtkBilledForm, GtkPaymentForm
 
 
@@ -48,56 +46,6 @@ def checks(widget):
     ]
 
 
-def payment_form():
-    return PaymentForm(
-        period="2026-06",
-        service_key="gas",
-        utility_title="Газ",
-        options=(
-            PaymentChoiceOption(
-                PaymentAmountChoice.OUTSTANDING,
-                "Залишок боргу",
-                None,
-                False,
-                False,
-                False,
-            ),
-            PaymentChoiceOption(
-                PaymentAmountChoice.CALCULATED,
-                "Розрахована",
-                Decimal("295.30"),
-                True,
-                True,
-                False,
-            ),
-            PaymentChoiceOption(
-                PaymentAmountChoice.BILLED,
-                "Нарахована",
-                Decimal("280.00"),
-                True,
-                False,
-                False,
-            ),
-            PaymentChoiceOption(
-                PaymentAmountChoice.CUSTOM,
-                "Інша сума",
-                None,
-                True,
-                False,
-                True,
-            ),
-        ),
-        custom_amount=DecimalField(
-            "payment.custom_amount",
-            "Інша сума",
-            "грн",
-            None,
-            True,
-            True,
-        ),
-    )
-
-
 class GtkBilledFormConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -106,19 +54,7 @@ class GtkBilledFormConformanceTests(unittest.TestCase):
     def setUp(self):
         self.submissions = []
         self.cancel_count = 0
-        form = BilledForm(
-            "2026-06",
-            "water",
-            "Водоканал",
-            DecimalField(
-                "billed.amount",
-                "Сума, нарахована компанією",
-                "грн",
-                Decimal("210.75"),
-                True,
-                True,
-            ),
-        )
+        form = billed_form()
         self.billed = GtkBilledForm(
             form,
             self.submissions.append,
@@ -167,20 +103,7 @@ class GtkBilledFormConformanceTests(unittest.TestCase):
 
     def test_locked_billed_amount_disables_submission(self):
         locked = GtkBilledForm(
-            BilledForm(
-                "2026-06",
-                "water",
-                "Водоканал",
-                DecimalField(
-                    "billed.amount",
-                    "Нараховано",
-                    "грн",
-                    Decimal("10"),
-                    True,
-                    False,
-                    "Заблоковано",
-                ),
-            ),
+            billed_form(False),
             self.submissions.append,
             self._cancel,
         )

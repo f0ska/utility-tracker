@@ -262,6 +262,12 @@ process-lifetime writer lock за inode для GTK і Qt.
 
 ## Етап 4 — Provider amounts + Payments
 
+Статус: завершено 2026-07-29. Billed, payment і payment-cancellation forms
+мають спільні з GTK observable cases; raw amounts/reasons та immutable payment
+IDs доходять до `DesktopBillingWorkflows`. Dashboard actions `billed`, `pay`,
+`skip`, `cancel_skip` і `cancel_payment` підключені end-to-end, validation
+фокусує amount/custom/reason, а mutation refresh застосовується один раз.
+
 - billed amount form;
 - payment amount choices;
 - outstanding/calculated/billed/custom rules;

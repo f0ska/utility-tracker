@@ -8,11 +8,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QLineEdit,
     QPushButton,
     QWidget,
 )
 
 from application.desktop_contract import (
+    ActionKey,
     FieldProblem,
     MutationResult,
     PeriodFormMode,
@@ -21,12 +23,14 @@ from application.desktop_contract import (
 )
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.shell import QtShell, ShellWorkflows
+from tests.parity.billing_form_cases import billed_form, payment_form
 from tests.parity.dashboard_cases import (
     StubDashboardWorkflow,
     maximal_dashboard_screen,
 )
 from tests.parity.details_cases import maximal_details_screen
 from tests.parity.history_cases import maximal_history_screen
+from tests.parity.ledger_form_cases import payment_cancellation_form
 from tests.parity.period_form_cases import period_form
 from tests.parity.reporting_cases import export_form, quick_report_screen
 
@@ -39,6 +43,7 @@ class StubReadWorkflow(StubDashboardWorkflow):
         self.period_submissions = []
         self.dashboard_calls = 0
         self.period_error: ValidationError | None = None
+        self.billing_calls = []
 
     def dashboard(self):
         self.dashboard_calls += 1
@@ -71,6 +76,47 @@ class StubReadWorkflow(StubDashboardWorkflow):
         self.period_submissions.append(command)
         return MutationResult(
             "Показники збережено",
+            frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
+        )
+
+    def billed_form(self, period, service_key):
+        self.billing_calls.append(("billed_form", period, service_key))
+        return billed_form()
+
+    def submit_billed(self, command):
+        self.billing_calls.append(("submit_billed", command))
+        return self._billing_result("Нарахування збережено")
+
+    def payment_form(self, period, service_key):
+        self.billing_calls.append(("payment_form", period, service_key))
+        return payment_form()
+
+    def submit_payment(self, command):
+        self.billing_calls.append(("submit_payment", command))
+        return self._billing_result("Оплату збережено")
+
+    def skip_payment(self, period, service_key):
+        self.billing_calls.append(("skip", period, service_key))
+        return self._billing_result("Пропущено")
+
+    def cancel_skip(self, period, service_key):
+        self.billing_calls.append(("cancel_skip", period, service_key))
+        return self._billing_result("Пропуск скасовано")
+
+    def payment_cancellation_form(self, period, service_key):
+        self.billing_calls.append(
+            ("payment_cancellation_form", period, service_key)
+        )
+        return payment_cancellation_form()
+
+    def cancel_payment(self, command):
+        self.billing_calls.append(("cancel_payment", command))
+        return self._billing_result("Оплату скасовано")
+
+    @staticmethod
+    def _billing_result(notice):
+        return MutationResult(
+            notice,
             frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
         )
 
@@ -229,6 +275,80 @@ class QtShellConformanceTests(unittest.TestCase):
         self.assertEqual(
             "gas_dist.quantity.distribution",
             dialog.focusWidget().objectName(),
+        )
+
+    def test_billed_and_payment_dashboard_actions_open_real_forms(self):
+        self.shell.perform_dashboard_action(
+            ActionKey.BILLED, "2026-06", "water"
+        )
+        self.application.processEvents()
+        billed = [
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog) and widget.isVisible()
+        ][0]
+        submit = billed.findChild(QPushButton, "billed-submit")
+        assert submit is not None
+        submit.click()
+
+        self.shell.perform_dashboard_action(
+            ActionKey.PAY, "2026-06", "gas"
+        )
+        self.application.processEvents()
+        payment = [
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog) and widget.isVisible()
+        ][0]
+        submit = payment.findChild(QPushButton, "payment-submit")
+        assert submit is not None
+        submit.click()
+
+        self.assertEqual(
+            ["billed_form", "submit_billed", "payment_form", "submit_payment"],
+            [call[0] for call in self.workflow.billing_calls],
+        )
+
+    def test_skip_cancel_skip_and_payment_cancellation_are_real(self):
+        self.shell.perform_dashboard_action(
+            ActionKey.SKIP, "2026-06", "gas"
+        )
+        self.shell.perform_dashboard_action(
+            ActionKey.CANCEL_SKIP, "2026-06", "gas"
+        )
+        self.shell.perform_dashboard_action(
+            ActionKey.CANCEL_PAYMENT, "2026-06", "gas"
+        )
+        self.application.processEvents()
+        cancellation = [
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog) and widget.isVisible()
+        ][0]
+        reason = cancellation.findChild(
+            QLineEdit, "payment_cancellation.reason"
+        )
+        assert reason is not None
+        reason.setText("Помилка")
+        submit = cancellation.findChild(
+            QPushButton, "payment-cancellation-submit"
+        )
+        assert submit is not None
+        submit.click()
+
+        self.assertEqual(
+            [
+                "skip",
+                "cancel_skip",
+                "payment_cancellation_form",
+                "cancel_payment",
+            ],
+            [call[0] for call in self.workflow.billing_calls],
+        )
+        self.assertEqual(
+            ["Пропущено", "Пропуск скасовано", "Оплату скасовано"],
+            [
+                message
+                for kind, title, message in self.dialogs.calls
+                if kind == "info" and title == "Успішно"
+            ],
         )
 
 

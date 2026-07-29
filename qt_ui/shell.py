@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Protocol
 
@@ -18,19 +19,26 @@ from application.desktop_contract import (
     ActionKey,
     DesktopWorkflowError,
     ExportArtifact,
+    MutationResult,
     RefreshTarget,
+    SubmitBilled,
     SubmitExport,
+    SubmitPayment,
+    SubmitPaymentCancellation,
     SubmitPeriod,
     ValidationError,
 )
 from application.desktop_interfaces import (
+    DesktopBillingWorkflows,
     DesktopPeriodWorkflows,
     DesktopReadWorkflows,
 )
+from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
 from qt_ui.effects import QtShellEffects
 from qt_ui.history import QtHistory
+from qt_ui.ledger_forms import QtPaymentCancellationForm
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.reporting_forms import QtExportForm, QtQuickReport
 from qt_ui.styles import QT_STYLE
@@ -55,6 +63,7 @@ class ShellEffects(Protocol):
 class ShellWorkflows(
     DesktopReadWorkflows,
     DesktopPeriodWorkflows,
+    DesktopBillingWorkflows,
     Protocol,
 ):
     pass
@@ -79,7 +88,7 @@ class QtMessageDialogs:
 
 
 class QtShell(QMainWindow):
-    """Qt shell orchestrating read-only screens and reporting effects."""
+    """Qt shell orchestrating read, reporting, period, and billing workflows."""
 
     def __init__(
         self,
@@ -294,12 +303,143 @@ class QtShell(QMainWindow):
         period: str,
         service_key: str,
     ) -> None:
-        self._dialogs.show_info(
-            self,
-            "Qt preview",
-            f"Дія «{key.value}» для {service_key} за {period} "
-            "ще не доступна в Qt preview.",
+        handlers = {
+            ActionKey.BILLED: self.open_billed_form,
+            ActionKey.PAY: self.open_payment_form,
+            ActionKey.SKIP: self.skip_payment,
+            ActionKey.CANCEL_SKIP: self.cancel_skip,
+            ActionKey.CANCEL_PAYMENT: self.open_payment_cancellation,
+        }
+        try:
+            handler = handlers[key]
+        except KeyError as error:
+            raise ValueError(
+                f"Unsupported dashboard action: {key!r}"
+            ) from error
+        handler(period, service_key)
+
+    def open_billed_form(self, period: str, service_key: str) -> None:
+        try:
+            form = self._workflows.billed_form(period, service_key)
+            dialog: QtBilledForm
+            dialog = QtBilledForm(
+                form,
+                lambda command: self._submit_billed(dialog, command),
+                self,
+            )
+        except (DesktopWorkflowError, ValueError) as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._show_dialog(dialog)
+
+    def _submit_billed(
+        self,
+        dialog: QtBilledForm,
+        command: SubmitBilled,
+    ) -> None:
+        try:
+            result = self._workflows.submit_billed(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                dialog.focus_amount()
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._apply_refreshes(result.refresh)
+        dialog.accept()
+
+    def open_payment_form(self, period: str, service_key: str) -> None:
+        try:
+            form = self._workflows.payment_form(period, service_key)
+            dialog: QtPaymentForm
+            dialog = QtPaymentForm(
+                form,
+                lambda command: self._submit_payment(dialog, command),
+                self,
+            )
+        except (DesktopWorkflowError, ValueError) as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._show_dialog(dialog)
+
+    def _submit_payment(
+        self,
+        dialog: QtPaymentForm,
+        command: SubmitPayment,
+    ) -> None:
+        try:
+            result = self._workflows.submit_payment(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError) and any(
+                problem.field == "payment.custom_amount"
+                for problem in error.fields
+            ):
+                dialog.focus_custom_amount()
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._apply_refreshes(result.refresh)
+        dialog.accept()
+
+    def skip_payment(self, period: str, service_key: str) -> None:
+        self._run_immediate_billing_action(
+            lambda: self._workflows.skip_payment(period, service_key)
         )
+
+    def cancel_skip(self, period: str, service_key: str) -> None:
+        self._run_immediate_billing_action(
+            lambda: self._workflows.cancel_skip(period, service_key)
+        )
+
+    def _run_immediate_billing_action(
+        self,
+        action: Callable[[], MutationResult],
+    ) -> None:
+        try:
+            result = action()
+        except DesktopWorkflowError as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._dialogs.show_info(self, "Успішно", result.notice)
+        self._apply_refreshes(result.refresh)
+
+    def open_payment_cancellation(
+        self,
+        period: str,
+        service_key: str,
+    ) -> None:
+        try:
+            form = self._workflows.payment_cancellation_form(
+                period,
+                service_key,
+            )
+            dialog: QtPaymentCancellationForm
+            dialog = QtPaymentCancellationForm(
+                form,
+                lambda command: self._submit_payment_cancellation(
+                    dialog,
+                    command,
+                ),
+                self,
+            )
+        except (DesktopWorkflowError, ValueError) as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._show_dialog(dialog)
+
+    def _submit_payment_cancellation(
+        self,
+        dialog: QtPaymentCancellationForm,
+        command: SubmitPaymentCancellation,
+    ) -> None:
+        try:
+            result = self._workflows.cancel_payment(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                dialog.focus_reason()
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._dialogs.show_info(self, "Успішно", result.notice)
+        self._apply_refreshes(result.refresh)
+        dialog.accept()
 
     def copy_amount(self, amount: Decimal) -> None:
         self._effects.copy(f"{amount:.2f}")

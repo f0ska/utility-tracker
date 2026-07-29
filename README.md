@@ -101,7 +101,8 @@ database path and aliases to the same inode are rejected at runtime. GTK and Qt
 also hold a process-lifetime writer lock keyed by the database inode.
 
 The Qt preview currently implements Dashboard, Details, History, reporting,
-export, and create/amend period entry. Billing and settings actions remain
+export, create/amend period entry, provider amounts, payments, skips, and
+immutable payment reversals. Settings and balance-adjustment actions remain
 explicit preview placeholders.
 
 ## Install Desktop Shortcut

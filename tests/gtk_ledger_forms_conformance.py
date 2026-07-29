@@ -12,8 +12,8 @@ from application.desktop_contract import (
     BalanceAdjustmentForm,
     BalanceAdjustmentItem,
     PaymentCancellationForm,
-    PaymentCancellationItem,
 )
+from tests.parity.ledger_form_cases import payment_cancellation_form
 from ui.ledger_forms import (
     GtkBalanceAdjustmentCancellationForm,
     GtkBalanceAdjustmentForm,
@@ -56,26 +56,6 @@ def checks(widget):
         child for child in descendants(widget)
         if isinstance(child, Gtk.CheckButton)
     ]
-
-
-def payment_cancellation_form():
-    return PaymentCancellationForm(
-        "2026-06",
-        "gas",
-        "Газ",
-        (
-            PaymentCancellationItem(
-                11,
-                Decimal("100.00"),
-                "2026-06-10",
-            ),
-            PaymentCancellationItem(
-                12,
-                Decimal("50.25"),
-                None,
-            ),
-        ),
-    )
 
 
 def balance_adjustment_form():

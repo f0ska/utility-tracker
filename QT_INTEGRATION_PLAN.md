@@ -279,6 +279,12 @@ IDs доходять до `DesktopBillingWorkflows`. Dashboard actions `billed`,
 
 ## Етап 5 — Tariffs + Accounts
 
+Статус: завершено 2026-07-29. Tariff і account screens мають спільні з GTK
+observable cases, зберігають exact baseline/raw values і field-aware focus.
+Recalculation prompt володіє token resolve/cancel lifecycle, а sidebar routes
+підключені до `DesktopSettingsWorkflows`. Balance-adjustment callback уже
+передає точний account key, а write dialog лишається явним preview до етапу 6.
+
 - tariff form і recalculation confirmation token lifecycle;
 - stale confirmation/error paths;
 - account form;

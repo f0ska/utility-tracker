@@ -4,13 +4,13 @@
 
 Поточний стан:
 
-- Qt bootstrap, `dashboard + details`, `history + export`, `period entry`
-  і `provider amounts + payments` tracer slices
+- Qt bootstrap, `dashboard + details`, `history + export`, `period entry`,
+  `provider amounts + payments` і `tariffs + accounts` tracer slices
   завершено: окремий
   `qt_app.py`, `PySide6-Essentials==6.11.1`, обов'язкова ізольована preview-БД,
   production path/inode rejection, Qt shell, навігація з правильним
   details-origin, швидкий звіт, clipboard, атомарний Excel export,
-  спільні з GTK parity cases і 42 offscreen conformance-тести;
+  спільні з GTK parity cases і 49 offscreen conformance-тестів;
 - перед першим Qt write workflow додано атомарну SQLite preview-підготовку
   через backup API, `integrity_check`, restore drill та process-lifetime
   writer lock за inode для обох entrypoint;
@@ -76,8 +76,7 @@ adapters залежать від вужчих локальних interfaces.
 
 Порядок наступних tracer slices:
 
-1. tariffs та accounts;
-2. balance corrections і immutable reversals.
+1. balance corrections і immutable reversals.
 
 GTK лишається контрольним adapter до функціонального parity.
 

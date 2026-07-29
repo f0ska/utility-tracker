@@ -8,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 from application.desktop_contract import AccountForm, TextField
+from tests.parity.settings_form_cases import account_form
 from ui.accounts import GtkAccounts
 
 
@@ -59,23 +60,6 @@ def buttons(widget, label):
         if isinstance(child, Gtk.Button)
         and child.get_label() == label
     ]
-
-
-def account_form():
-    return AccountForm((
-        TextField(
-            "account.gas_supply",
-            "Газ (Споживання)",
-            "SUPPLY-123",
-            "gas_supply",
-        ),
-        TextField(
-            "account.gas_distribution",
-            "Газ (Розподіл)",
-            "DIST-456",
-            "gas_distribution",
-        ),
-    ))
 
 
 class GtkAccountsConformanceTests(unittest.TestCase):

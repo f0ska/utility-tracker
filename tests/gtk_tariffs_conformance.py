@@ -8,7 +8,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import DecimalField, TariffForm
+from application.desktop_contract import TariffForm
+from tests.parity.settings_form_cases import tariff_form
 from ui.tariffs import GtkTariffs
 
 
@@ -56,39 +57,6 @@ def buttons(widget, label):
         if isinstance(child, Gtk.Button)
         and child.get_label() == label
     ]
-
-
-def tariff_form():
-    return TariffForm(
-        "2026-07",
-        (
-            DecimalField(
-                "gas.rate",
-                "Газ",
-                "грн/м³",
-                Decimal("7.95689"),
-                True,
-                True,
-            ),
-            DecimalField(
-                "hoa.area",
-                "Площа",
-                "м²",
-                None,
-                False,
-                True,
-            ),
-            DecimalField(
-                "legacy.locked",
-                "Старий тариф",
-                "грн",
-                Decimal("3.00"),
-                True,
-                False,
-                "Поле заблоковане",
-            ),
-        ),
-    )
 
 
 class GtkTariffsConformanceTests(unittest.TestCase):

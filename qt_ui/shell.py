@@ -20,19 +20,24 @@ from application.desktop_contract import (
     DesktopWorkflowError,
     ExportArtifact,
     MutationResult,
+    RecalculationRequest,
     RefreshTarget,
+    SubmitAccounts,
     SubmitBilled,
     SubmitExport,
     SubmitPayment,
     SubmitPaymentCancellation,
     SubmitPeriod,
+    SubmitTariffs,
     ValidationError,
 )
 from application.desktop_interfaces import (
     DesktopBillingWorkflows,
     DesktopPeriodWorkflows,
     DesktopReadWorkflows,
+    DesktopSettingsWorkflows,
 )
+from qt_ui.accounts import QtAccounts
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
@@ -42,6 +47,7 @@ from qt_ui.ledger_forms import QtPaymentCancellationForm
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.reporting_forms import QtExportForm, QtQuickReport
 from qt_ui.styles import QT_STYLE
+from qt_ui.tariffs import QtRecalculationPrompt, QtTariffs
 
 
 class ShellDialogs(Protocol):
@@ -64,6 +70,7 @@ class ShellWorkflows(
     DesktopReadWorkflows,
     DesktopPeriodWorkflows,
     DesktopBillingWorkflows,
+    DesktopSettingsWorkflows,
     Protocol,
 ):
     pass
@@ -118,9 +125,13 @@ class QtShell(QMainWindow):
         self.dashboard = QtDashboard(workflows, self)
         self.history = QtHistory(workflows, self)
         self.details = QtDetails(self)
+        self.tariffs = QtTariffs(workflows, self)
+        self.accounts = QtAccounts(workflows, self)
         self._dashboard_index = self._stack.addWidget(self.dashboard.widget)
         self._history_index = self._stack.addWidget(self.history.widget)
         self._details_index = self._stack.addWidget(self.details.widget)
+        self._tariffs_index = self._stack.addWidget(self.tariffs.widget)
+        self._accounts_index = self._stack.addWidget(self.accounts.widget)
         root_layout.addWidget(self._stack, 1)
         self.setCentralWidget(root)
         self.refresh_dashboard()
@@ -151,11 +162,18 @@ class QtShell(QMainWindow):
             lambda _checked=False: self.show_history()
         )
         layout.addWidget(history)
-        for label in ("Тарифи", "Рахунки"):
-            placeholder = QPushButton(label)
-            placeholder.setEnabled(False)
-            placeholder.setToolTip("Ще не реалізовано в Qt preview")
-            layout.addWidget(placeholder)
+        tariffs = QPushButton("Тарифи")
+        tariffs.setObjectName("route-tariffs")
+        tariffs.clicked.connect(
+            lambda _checked=False: self.show_tariffs()
+        )
+        layout.addWidget(tariffs)
+        accounts = QPushButton("Рахунки")
+        accounts.setObjectName("route-accounts")
+        accounts.clicked.connect(
+            lambda _checked=False: self.show_accounts()
+        )
+        layout.addWidget(accounts)
         layout.addStretch(1)
         readings = QPushButton("Показники")
         readings.setObjectName("open-period-form")
@@ -191,6 +209,24 @@ class QtShell(QMainWindow):
             return
         self._route = "history"
         self._stack.setCurrentIndex(self._history_index)
+
+    def show_tariffs(self) -> None:
+        try:
+            self.tariffs.refresh()
+        except (DesktopWorkflowError, ValueError) as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._route = "tariffs"
+        self._stack.setCurrentIndex(self._tariffs_index)
+
+    def show_accounts(self) -> None:
+        try:
+            self.accounts.refresh()
+        except (DesktopWorkflowError, ValueError) as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._route = "accounts"
+        self._stack.setCurrentIndex(self._accounts_index)
 
     def open_dashboard_details(self, period: str) -> None:
         self._open_details(period, "dashboard")
@@ -275,6 +311,16 @@ class QtShell(QMainWindow):
             try:
                 self.history.refresh()
             except DesktopWorkflowError as error:
+                self._dialogs.show_error(self, "Помилка", str(error))
+        if RefreshTarget.TARIFFS in requested:
+            try:
+                self.tariffs.refresh()
+            except (DesktopWorkflowError, ValueError) as error:
+                self._dialogs.show_error(self, "Помилка", str(error))
+        if RefreshTarget.ACCOUNTS in requested:
+            try:
+                self.accounts.refresh()
+            except (DesktopWorkflowError, ValueError) as error:
                 self._dialogs.show_error(self, "Помилка", str(error))
 
     def _submit_export(self, command: SubmitExport) -> None:
@@ -443,3 +489,72 @@ class QtShell(QMainWindow):
 
     def copy_amount(self, amount: Decimal) -> None:
         self._effects.copy(f"{amount:.2f}")
+
+    def submit_tariff_form(self, command: SubmitTariffs) -> None:
+        try:
+            result = self._workflows.submit_tariffs(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                for problem in error.fields:
+                    if self.tariffs.focus_field(problem.field):
+                        break
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        if isinstance(result, RecalculationRequest):
+            self._open_recalculation_prompt(result)
+            return
+        self._dialogs.show_info(self, "Інформація", result.notice)
+        self._apply_refreshes(result.refresh)
+
+    def _open_recalculation_prompt(
+        self,
+        request: RecalculationRequest,
+    ) -> None:
+        dialog = QtRecalculationPrompt(
+            request,
+            lambda recalculate: self._resolve_recalculation(
+                request.token,
+                recalculate,
+            ),
+            lambda: self._workflows.cancel_confirmation(request.token),
+            self,
+        )
+        self._show_dialog(dialog)
+
+    def _resolve_recalculation(
+        self,
+        token: str,
+        recalculate: bool,
+    ) -> bool:
+        try:
+            result = self._workflows.resolve_tariff_recalculation(
+                token,
+                recalculate,
+            )
+        except DesktopWorkflowError as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return False
+        self._dialogs.show_info(self, "Успішно", result.notice)
+        self._apply_refreshes(result.refresh)
+        return True
+
+    def submit_account_form(self, command: SubmitAccounts) -> None:
+        try:
+            result = self._workflows.submit_accounts(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                for problem in error.fields:
+                    if self.accounts.focus_field(problem.field):
+                        break
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._dialogs.show_info(self, "Інформація", result.notice)
+        self._apply_refreshes(result.refresh)
+
+    def open_balance_adjustment(self, account_key: str) -> None:
+        self._dialogs.show_info(
+            self,
+            "Qt preview",
+            f"Коригування балансу для {account_key} "
+            "ще не доступне в Qt preview.",
+        )

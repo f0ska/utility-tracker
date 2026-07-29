@@ -18,6 +18,7 @@ from application.desktop_contract import (
     FieldProblem,
     MutationResult,
     PeriodFormMode,
+    RecalculationRequest,
     RefreshTarget,
     ValidationError,
 )
@@ -33,6 +34,7 @@ from tests.parity.history_cases import maximal_history_screen
 from tests.parity.ledger_form_cases import payment_cancellation_form
 from tests.parity.period_form_cases import period_form
 from tests.parity.reporting_cases import export_form, quick_report_screen
+from tests.parity.settings_form_cases import account_form, tariff_form
 
 
 class StubReadWorkflow(StubDashboardWorkflow):
@@ -44,6 +46,13 @@ class StubReadWorkflow(StubDashboardWorkflow):
         self.dashboard_calls = 0
         self.period_error: ValidationError | None = None
         self.billing_calls = []
+        self.settings_calls = []
+        self.tariff_response: MutationResult | RecalculationRequest = (
+            self._settings_result(
+            "Тарифи збережено",
+            RefreshTarget.TARIFFS,
+            )
+        )
 
     def dashboard(self):
         self.dashboard_calls += 1
@@ -113,12 +122,43 @@ class StubReadWorkflow(StubDashboardWorkflow):
         self.billing_calls.append(("cancel_payment", command))
         return self._billing_result("Оплату скасовано")
 
+    def tariff_form(self):
+        return tariff_form()
+
+    def submit_tariffs(self, command):
+        self.settings_calls.append(("submit_tariffs", command))
+        return self.tariff_response
+
+    def resolve_tariff_recalculation(self, token, recalculate):
+        self.settings_calls.append(("resolve", token, recalculate))
+        return self._settings_result(
+            "Тарифи перераховано",
+            RefreshTarget.TARIFFS,
+        )
+
+    def cancel_confirmation(self, token):
+        self.settings_calls.append(("cancel_confirmation", token))
+
+    def account_form(self):
+        return account_form()
+
+    def submit_accounts(self, command):
+        self.settings_calls.append(("submit_accounts", command))
+        return self._settings_result(
+            "Рахунки збережено",
+            RefreshTarget.ACCOUNTS,
+        )
+
     @staticmethod
     def _billing_result(notice):
         return MutationResult(
             notice,
             frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
         )
+
+    @staticmethod
+    def _settings_result(notice, target):
+        return MutationResult(notice, frozenset({target}))
 
 
 class RecordingDialogs:
@@ -350,6 +390,66 @@ class QtShellConformanceTests(unittest.TestCase):
                 if kind == "info" and title == "Успішно"
             ],
         )
+
+    def test_tariffs_accounts_routes_and_submissions_are_real(self):
+        tariffs = self.shell.findChild(QPushButton, "route-tariffs")
+        assert tariffs is not None
+        tariffs.click()
+        self.assertEqual("tariffs", self.shell.current_route)
+        submit = self.shell.findChild(QPushButton, "tariffs-submit")
+        assert submit is not None
+        submit.click()
+
+        accounts = self.shell.findChild(QPushButton, "route-accounts")
+        assert accounts is not None
+        accounts.click()
+        self.assertEqual("accounts", self.shell.current_route)
+        submit = self.shell.findChild(QPushButton, "accounts-submit")
+        assert submit is not None
+        submit.click()
+        adjustment = next(
+            button for button in self.shell.findChildren(QPushButton)
+            if button.text() == "Скоригувати баланс"
+        )
+        adjustment.click()
+
+        self.assertEqual(
+            ["submit_tariffs", "submit_accounts"],
+            [call[0] for call in self.workflow.settings_calls],
+        )
+        self.assertEqual(
+            ("info", "Qt preview",
+             "Коригування балансу для gas_supply "
+             "ще не доступне в Qt preview."),
+            self.dialogs.calls[-1],
+        )
+
+    def test_tariff_recalculation_resolves_exact_token(self):
+        self.workflow.tariff_response = RecalculationRequest(
+            "token-123",
+            "Зміна тарифів",
+            "Перерахувати?",
+            "Так, перерахувати",
+            "Ні, тільки зберегти",
+        )
+        self.shell.show_tariffs()
+        submit = self.shell.findChild(QPushButton, "tariffs-submit")
+        assert submit is not None
+        submit.click()
+        self.application.processEvents()
+        prompt = [
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog) and widget.isVisible()
+        ][0]
+        recalculate = prompt.findChild(QPushButton, "recalculate")
+        assert recalculate is not None
+        recalculate.click()
+
+        self.assertIn(
+            ("resolve", "token-123", True),
+            self.workflow.settings_calls,
+        )
+        self.assertFalse(prompt.isVisible())
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import db
+from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from db_migrations import default_entry_period, migrate_normalized_schema
 
 
@@ -82,6 +83,66 @@ class NormalizedMigrationTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM schema_migrations WHERE version = 5"
             ).fetchone()[0])
             self.assertEqual(10, conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0])
+
+    def test_version_eighteen_backfills_current_garbage_charge(self):
+        db.init_db()
+        with db.get_connection() as conn:
+            conn.executemany("INSERT INTO periods(period) VALUES (?)", (
+                ("2026-06",), ("2026-07",),
+            ))
+            conn.executemany("""
+                INSERT INTO charges(
+                    period, service_key, calculated, billed, paid, status
+                ) VALUES (?, 'electricity', '10', NULL, '0', 0)
+            """, (("2026-06",), ("2026-07",)))
+            conn.execute("""
+                UPDATE utility_services
+                SET billing_mode = 'billed_only', catalog_mode = 'billed_only',
+                    obligation_basis = 'billed'
+                WHERE key = 'garbage'
+            """)
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 18")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            garbage = conn.execute("""
+                SELECT calculated, billed FROM charges
+                WHERE period = '2026-07' AND service_key = 'garbage'
+            """).fetchone()
+            self.assertIsNotNone(garbage)
+            assert garbage is not None
+            self.assertEqual("118.07", garbage["calculated"])
+            self.assertIsNone(garbage["billed"])
+            self.assertIsNone(conn.execute("""
+                SELECT 1 FROM charges
+                WHERE period = '2026-06' AND service_key = 'garbage'
+            """).fetchone())
+
+    def test_version_eighteen_preserves_historical_garbage_balance(self):
+        db.init_db()
+        with db.get_connection() as conn:
+            conn.executemany("INSERT INTO periods(period) VALUES (?)", (
+                ("2026-06",), ("2026-07",),
+            ))
+            conn.executemany("""
+                INSERT INTO charges(
+                    period, service_key, calculated, billed, paid, status
+                ) VALUES (?, ?, ?, ?, '0', 0)
+            """, (
+                ("2026-06", "garbage", "118.07", "120"),
+                ("2026-07", "electricity", "10", None),
+            ))
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 18")
+            conn.commit()
+
+        before = SQLiteAccountLedger().get("garbage")
+        db.init_db()
+        after = SQLiteAccountLedger().get("garbage")
+
+        self.assertEqual(Decimal("-120"), before.balance)
+        self.assertEqual(before.periods[0], after.periods[0])
 
     def test_legacy_payment_and_prepaid_status_become_separate_ledger_facts(self):
         db.import_legacy_reading({
@@ -565,7 +626,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             ))
             self.assertEqual("metered", modes["electricity"])
             self.assertEqual("metered", modes["gas_dist"])
-            self.assertEqual("billed_only", modes["garbage"])
+            self.assertEqual("fixed", modes["garbage"])
             self.assertEqual("metered", modes["custom_meter"])
             self.assertEqual("billed_only", modes["custom_heating"])
             self.assertEqual("500", conn.execute("""

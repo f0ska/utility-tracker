@@ -2,7 +2,7 @@ import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-NORMALIZED_SCHEMA_VERSION = 16
+NORMALIZED_SCHEMA_VERSION = 18
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -66,7 +66,7 @@ SERVICE_CATALOG_MODES = {
     "gas": "metered",
     "gas_dist": "metered",
     "water": "metered",
-    "garbage": "billed_only",
+    "garbage": "fixed",
 }
 
 SERVICE_OBLIGATION_BASES = {
@@ -120,6 +120,7 @@ def migrate_normalized_schema(conn):
             _import_legacy_storage_once(conn)
             _repair_initial_tariff_period(conn)
             _verify_backfill(conn)
+        _backfill_missing_garbage_charges(conn)
         _backfill_payment_ledger(conn)
         conn.execute("""
             INSERT INTO normalized_state(key, value) VALUES ('authoritative', '1')
@@ -605,6 +606,33 @@ def _seed_catalog(conn):
             INSERT OR IGNORE INTO quantity_defaults(component_id, value)
             VALUES (?, ?)
         """, (component["id"], decimal_text(gas_distribution_volume)))
+
+
+def _backfill_missing_garbage_charges(conn):
+    """Restore the garbage card only for the current dashboard period."""
+    conn.execute("""
+        INSERT OR IGNORE INTO charges(
+            period, service_key, calculated, billed, paid, status
+        )
+        SELECT period, 'garbage', rate.value, NULL, '0', 0
+        FROM periods
+        JOIN tariff_components component
+          ON component.service_key = 'garbage'
+         AND component.key = 'monthly'
+         AND component.active = 1
+        JOIN tariff_rates rate ON rate.component_id = component.id
+        WHERE period = (SELECT MAX(period) FROM periods)
+          AND rate.effective_from = (
+              SELECT MAX(candidate.effective_from)
+              FROM tariff_rates candidate
+              WHERE candidate.component_id = component.id
+                AND candidate.effective_from <= periods.period
+          )
+          AND EXISTS (
+            SELECT 1 FROM utility_services
+            WHERE key = 'garbage' AND active = 1
+        )
+    """)
 
 
 def _import_legacy_storage_once(conn):

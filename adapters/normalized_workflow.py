@@ -70,6 +70,21 @@ class SQLiteNormalizedPeriodWorkflow:
             conn, period, UtilityPeriodInput(service_key)
         )
 
+    def add_to_latest_period(self, conn, service_key):
+        """Add a newly configured non-metered utility to the active period."""
+        period = conn.execute(
+            "SELECT period FROM periods ORDER BY period DESC LIMIT 1"
+        ).fetchone()
+        if period is None:
+            return None
+        if conn.execute("""
+            SELECT 1 FROM charges WHERE period = ? AND service_key = ?
+        """, (period["period"], service_key)).fetchone():
+            return None
+        return self._persist_utility(
+            conn, period["period"], UtilityPeriodInput(service_key),
+        )
+
     def record_billed(self, period, billed_updates):
         self.update_charges(period, billed_updates=billed_updates)
 

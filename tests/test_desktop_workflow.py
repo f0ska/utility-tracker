@@ -54,7 +54,12 @@ from application.desktop_workflow import (
     ValidationError,
 )
 from core.accounts import AccountUpdate
-from core.catalog import UtilityDefinition
+from core.catalog import (
+    ChargeKind,
+    TariffComponentDefinition,
+    TariffRateDefinition,
+    UtilityDefinition,
+)
 from core.payments import PaymentAmountChoice
 from core.period_workflow import (
     AmountUpdate,
@@ -826,6 +831,79 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual("one_per_service", screen.selection_policy)
         self.assertTrue(electricity.amounts[0].selectable)
         self.assertFalse(electricity.amounts[1].selectable)
+
+    def test_dashboard_includes_automatically_calculated_garbage_service(self):
+        workflow = build_desktop_workflow(
+            self.connections,
+            clock=lambda: datetime(
+                2026, 8, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")
+            ),
+        )
+        form = workflow.period_form()
+        values = {
+            field.key: "10" for group in form.groups for field in group.fields
+        }
+        workflow.submit_period(form.submission(values))
+
+        garbage = next(
+            card for card in workflow.dashboard().cards
+            if card.service_key == "garbage"
+        )
+
+        self.assertEqual("Вивіз сміття", garbage.title)
+        self.assertEqual("Не сплачено", garbage.status_label)
+        self.assertEqual(Decimal("118.07"), garbage.amounts[0].value)
+        self.assertEqual("Борг рахунку: 118.07 грн", garbage.account_balance_display)
+        self.assertEqual((ActionKey.BILLED, ActionKey.PAY, ActionKey.SKIP), tuple(
+            action.key for action in garbage.actions
+        ))
+
+    def test_dashboard_calls_an_unexpired_payment_amount_due(self):
+        workflow = build_desktop_workflow(
+            self.connections,
+            clock=lambda: datetime(
+                2026, 8, 15, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")
+            ),
+        )
+        form = workflow.period_form()
+        values = {
+            field.key: "10" for group in form.groups for field in group.fields
+        }
+        workflow.submit_period(form.submission(values))
+
+        garbage = next(
+            card for card in workflow.dashboard().cards
+            if card.service_key == "garbage"
+        )
+
+        self.assertEqual("До оплати: 118.07 грн", garbage.account_balance_display)
+
+    def test_new_fixed_service_is_calculated_when_period_is_created(self):
+        SQLiteUtilityCatalog(self.connections).save(UtilityDefinition(
+            key="internet", title="Інтернет", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Місячна плата", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-07", Decimal("250")),),
+            ),),
+        ))
+        workflow = build_desktop_workflow(
+            self.connections,
+            clock=lambda: datetime(
+                2026, 8, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")
+            ),
+        )
+        form = workflow.period_form()
+        values = {
+            field.key: "10" for group in form.groups for field in group.fields
+        }
+
+        workflow.submit_period(form.submission(values))
+
+        internet = next(
+            card for card in workflow.dashboard().cards
+            if card.service_key == "internet"
+        )
+        self.assertEqual(Decimal("250.00"), internet.amounts[0].value)
 
     def test_empty_dashboard_has_presentation_ready_message(self):
         screen = self.workflow.dashboard()

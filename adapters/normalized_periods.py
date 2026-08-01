@@ -192,10 +192,12 @@ class NormalizedPeriodReader:
             """, (period, service_key))
         )
         mode = BillingMode(service["catalog_mode"])
-        if mode is BillingMode.BILLED_ONLY:
-            details_status = CalculationDetailsStatus.NOT_APPLICABLE
-        elif lines:
+        if lines:
             details_status = CalculationDetailsStatus.SNAPSHOT
+        elif service["billing_mode"] == "billed_only":
+            # Legacy provider-billed charges remain presentation-compatible
+            # after the catalog gains a fixed-rate calculation mode.
+            details_status = CalculationDetailsStatus.NOT_APPLICABLE
         else:
             details_status = CalculationDetailsStatus.UNAVAILABLE_LEGACY
         return UtilityBillDetails(

@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import db
+from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
 from core.catalog import (
     ChargeKind,
@@ -38,6 +39,54 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
         self.catalog.save(heating)
 
         self.assertEqual(heating, self.catalog.get("heating"))
+
+    def test_new_fixed_service_is_added_to_the_latest_period(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-07')")
+            conn.execute("""
+                INSERT INTO charges(
+                    period, service_key, calculated, billed, paid, status
+                ) VALUES ('2026-07', 'garbage', '118.07', NULL, '0', 0)
+            """)
+            conn.commit()
+
+        self.catalog.save(UtilityDefinition(
+            key="internet", title="Інтернет", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Місячна плата", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-01", Decimal("250")),),
+            ),),
+        ))
+
+        internet = NormalizedPeriodReader().get_utility_details(
+            "2026-07", "internet",
+        )
+        assert internet is not None
+        self.assertEqual(Decimal("250.00"), internet.calculated)
+
+    def test_new_metered_service_is_not_added_without_readings(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-07')")
+            conn.execute("""
+                INSERT INTO charges(
+                    period, service_key, calculated, billed, paid, status
+                ) VALUES ('2026-07', 'garbage', '118.07', NULL, '0', 0)
+            """)
+            conn.commit()
+
+        self.catalog.save(UtilityDefinition(
+            key="hot_water", title="Гаряча вода", billing_mode=BillingMode.METERED,
+            channels=(MeterChannelDefinition("main", "Показник", "м³"),),
+            components=(TariffComponentDefinition(
+                "supply", "Постачання", ChargeKind.METERED,
+                channel_key="main",
+                rates=(TariffRateDefinition("2026-01", Decimal("25")),),
+            ),),
+        ))
+
+        self.assertIsNone(NormalizedPeriodReader().get_utility_details(
+            "2026-07", "hot_water",
+        ))
 
     def test_round_trips_hot_water_with_meter_and_subscription(self):
         hot_water = UtilityDefinition(

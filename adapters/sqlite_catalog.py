@@ -36,6 +36,10 @@ class SQLiteUtilityCatalog:
         )
         with self.connection_factory() as conn:
             try:
+                is_new = conn.execute(
+                    "SELECT 1 FROM utility_services WHERE key = ?",
+                    (definition.key,),
+                ).fetchone() is None
                 _assert_historical_definition_compatible(conn, definition)
                 conn.execute("""
                     INSERT INTO utility_services
@@ -130,6 +134,13 @@ class SQLiteUtilityCatalog:
                             component_id, rate.effective_from,
                             decimal_text(rate.value),
                         ))
+                if is_new and definition.active and definition.billing_mode is not BillingMode.METERED:
+                    # A fixed or provider-billed service has everything needed
+                    # to participate in the current period immediately.
+                    from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow  # noqa: I001
+                    SQLiteNormalizedPeriodWorkflow(
+                        self.connection_factory,
+                    ).add_to_latest_period(conn, definition.key)
                 conn.commit()
             except Exception:
                 conn.rollback()

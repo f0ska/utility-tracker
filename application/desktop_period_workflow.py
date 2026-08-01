@@ -120,6 +120,14 @@ class DesktopPeriodWorkflow:
             if command.mode is PeriodFormMode.AMEND:
                 self._period_workflow.amend_period_inputs(command.period, tuple(utilities))
             else:
+                automatic_services = self._period_editor.load(command.period).utilities
+                submitted_services = {utility.service_key for utility in utilities}
+                utilities.extend(
+                    UtilityPeriodInput(service.service_key)
+                    for service in automatic_services
+                    if service.billing_mode is not BillingMode.METERED
+                    and service.service_key not in submitted_services
+                )
                 self._period_workflow.save(command.period, tuple(utilities))
         except PeriodCalculationError as error:
             if str(error).startswith("Unknown period:"):

@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 
 from application.desktop_contract import (
@@ -85,6 +86,8 @@ class DesktopReadWorkflow:
                         item for item in settlements[utility.account_key].periods
                         if item.period == period
                     ), None),
+                    settlements[utility.account_key],
+                    now,
                 )
                 for utility in utilities
             ),
@@ -267,7 +270,7 @@ def _period_name(period):
         return period
 
 
-def _dashboard_card(utility, settlement):
+def _dashboard_card(utility, settlement, account_settlement, now):
     statuses = {
         SettlementStatus.NO_OBLIGATION: ("Немає нарахування", StatusTone.NEUTRAL),
         SettlementStatus.SETTLED: ("Сплачено", StatusTone.PAID),
@@ -305,11 +308,8 @@ def _dashboard_card(utility, settlement):
     return DashboardCard(
         service_key=utility.key, title=utility.title, description=utility.description,
         account_number=utility.account_number,
-        account_balance_display=(
-            f"Борг рахунку: {-settlement.balance_as_of_period:.2f} грн"
-            if settlement.balance_as_of_period < 0 else
-            f"Переплата рахунку: {settlement.balance_as_of_period:.2f} грн"
-            if settlement.balance_as_of_period > 0 else None
+        account_balance_display=_account_balance_display(
+            settlement, account_settlement, now,
         ),
         status_label=status_label, status_tone=status_tone,
         amounts=(
@@ -317,6 +317,40 @@ def _dashboard_card(utility, settlement):
             _dashboard_amount("billed", "Нараховано компанією", utility.billed, utility.key),
         ), actions=tuple(actions),
     )
+
+
+def _account_balance_display(settlement, account_settlement, now):
+    balance = settlement.balance_as_of_period
+    if balance > 0:
+        return f"Переплата рахунку: {balance:.2f} грн"
+    if balance >= 0:
+        return None
+    if _all_outstanding_payments_are_within_due_date(
+        account_settlement, settlement.period, now.date(),
+    ):
+        return f"До оплати: {-balance:.2f} грн"
+    return f"Борг рахунку: {-balance:.2f} грн"
+
+
+def _all_outstanding_payments_are_within_due_date(
+    account_settlement, through_period, today,
+):
+    outstanding = (
+        item for item in account_settlement.periods
+        if item.period <= through_period and item.status is SettlementStatus.OUTSTANDING
+    )
+    due_dates = tuple(_payment_due_date(item.period) for item in outstanding)
+    return bool(due_dates) and all(today <= due_date for due_date in due_dates)
+
+
+def _payment_due_date(period):
+    year, month = map(int, period.split("-"))
+    due_month = month + 1
+    due_year = year
+    if due_month == 13:
+        due_year += 1
+        due_month = 1
+    return date(due_year, due_month, 20)
 
 
 def _dashboard_amount(key, label, value, selection_group):

@@ -1,7 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -130,6 +130,39 @@ class NormalizedMigrationTests(unittest.TestCase):
                 SELECT 1 FROM charges
                 WHERE period = ? AND service_key = 'garbage'
             """, (historical_period,)).fetchone())
+
+    def test_version_twenty_fills_existing_empty_current_garbage_charge(self):
+        current_period = default_entry_period()
+        current = datetime.strptime(current_period, "%Y-%m")
+        previous_period = (current.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+        db.init_db()
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES (?)", (current_period,))
+            conn.execute("""
+                INSERT INTO charges(
+                    period, service_key, calculated, billed, paid, status
+                ) VALUES (?, 'garbage', NULL, NULL, '0', 0)
+            """, (current_period,))
+            conn.execute("""
+                INSERT INTO tariff_rates(component_id, effective_from, value)
+                VALUES ((
+                    SELECT id FROM tariff_components
+                    WHERE service_key = 'garbage' AND key = 'monthly'
+                ), ?, '47.06')
+                ON CONFLICT(component_id, effective_from)
+                DO UPDATE SET value = excluded.value
+            """, (previous_period,))
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 20")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            calculated = conn.execute("""
+                SELECT calculated FROM charges
+                WHERE period = ? AND service_key = 'garbage'
+            """, (current_period,)).fetchone()["calculated"]
+        self.assertEqual("47.06", calculated)
 
     def test_version_nineteen_preserves_history_and_provider_bill(self):
         current_period = default_entry_period()

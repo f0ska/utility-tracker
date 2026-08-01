@@ -2,7 +2,7 @@ import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-NORMALIZED_SCHEMA_VERSION = 19
+NORMALIZED_SCHEMA_VERSION = 20
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -120,8 +120,8 @@ def migrate_normalized_schema(conn):
             _import_legacy_storage_once(conn)
             _repair_initial_tariff_period(conn)
             _verify_backfill(conn)
-        _backfill_missing_garbage_charges(conn)
         if authoritative:
+            _backfill_missing_garbage_charges(conn)
             _correct_current_garbage_tariff(conn)
         _backfill_payment_ledger(conn)
         conn.execute("""
@@ -613,7 +613,7 @@ def _seed_catalog(conn):
 def _backfill_missing_garbage_charges(conn):
     """Restore the garbage card only for the current dashboard period."""
     conn.execute("""
-        INSERT OR IGNORE INTO charges(
+        INSERT INTO charges(
             period, service_key, calculated, billed, paid, status
         )
         SELECT period, 'garbage', rate.value, NULL, '0', 0
@@ -635,6 +635,9 @@ def _backfill_missing_garbage_charges(conn):
             SELECT 1 FROM utility_services
             WHERE key = 'garbage' AND active = 1
         )
+        ON CONFLICT(period, service_key) DO UPDATE SET
+            calculated = excluded.calculated
+        WHERE charges.calculated IS NULL
     """)
 
 

@@ -84,24 +84,35 @@ class NormalizedMigrationTests(unittest.TestCase):
             ).fetchone()[0])
             self.assertEqual(10, conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0])
 
-    def test_version_eighteen_backfills_current_garbage_charge(self):
+    def test_version_nineteen_backfills_and_corrects_current_garbage_charge(self):
+        current_period = default_entry_period()
+        year, _month = map(int, current_period.split("-"))
+        historical_period = f"{year - 1:04d}-12"
         db.init_db()
         with db.get_connection() as conn:
             conn.executemany("INSERT INTO periods(period) VALUES (?)", (
-                ("2026-06",), ("2026-07",),
+                (historical_period,), (current_period,),
             ))
             conn.executemany("""
                 INSERT INTO charges(
                     period, service_key, calculated, billed, paid, status
                 ) VALUES (?, 'electricity', '10', NULL, '0', 0)
-            """, (("2026-06",), ("2026-07",)))
+            """, ((historical_period,), (current_period,)))
             conn.execute("""
                 UPDATE utility_services
                 SET billing_mode = 'billed_only', catalog_mode = 'billed_only',
                     obligation_basis = 'billed'
                 WHERE key = 'garbage'
             """)
-            conn.execute("DELETE FROM schema_migrations WHERE version >= 18")
+            conn.execute("""
+                UPDATE tariff_rates SET value = '118.07'
+                WHERE component_id = (
+                    SELECT id FROM tariff_components
+                    WHERE service_key = 'garbage' AND key = 'monthly'
+                )
+                  AND effective_from = ?
+            """, (current_period,))
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 19")
             conn.commit()
 
         db.init_db()
@@ -109,40 +120,101 @@ class NormalizedMigrationTests(unittest.TestCase):
         with db.get_connection() as conn:
             garbage = conn.execute("""
                 SELECT calculated, billed FROM charges
-                WHERE period = '2026-07' AND service_key = 'garbage'
-            """).fetchone()
+                WHERE period = ? AND service_key = 'garbage'
+            """, (current_period,)).fetchone()
             self.assertIsNotNone(garbage)
             assert garbage is not None
-            self.assertEqual("118.07", garbage["calculated"])
+            self.assertEqual("47.06", garbage["calculated"])
             self.assertIsNone(garbage["billed"])
             self.assertIsNone(conn.execute("""
                 SELECT 1 FROM charges
-                WHERE period = '2026-06' AND service_key = 'garbage'
-            """).fetchone())
+                WHERE period = ? AND service_key = 'garbage'
+            """, (historical_period,)).fetchone())
 
-    def test_version_eighteen_preserves_historical_garbage_balance(self):
+    def test_version_nineteen_preserves_history_and_provider_bill(self):
+        current_period = default_entry_period()
+        year, _month = map(int, current_period.split("-"))
+        historical_period = f"{year - 1:04d}-12"
         db.init_db()
         with db.get_connection() as conn:
             conn.executemany("INSERT INTO periods(period) VALUES (?)", (
-                ("2026-06",), ("2026-07",),
+                (historical_period,), (current_period,),
             ))
             conn.executemany("""
                 INSERT INTO charges(
                     period, service_key, calculated, billed, paid, status
                 ) VALUES (?, ?, ?, ?, '0', 0)
             """, (
-                ("2026-06", "garbage", "118.07", "120"),
-                ("2026-07", "electricity", "10", None),
+                (historical_period, "garbage", "118.07", "120"),
+                (current_period, "garbage", "118.07", "50.00"),
             ))
-            conn.execute("DELETE FROM schema_migrations WHERE version >= 18")
+            conn.execute("""
+                INSERT INTO tariff_rates(component_id, effective_from, value)
+                VALUES ((
+                    SELECT id FROM tariff_components
+                    WHERE service_key = 'garbage' AND key = 'monthly'
+                ), ?, '118.07')
+            """, (historical_period,))
+            conn.execute("""
+                UPDATE tariff_rates SET value = '118.07'
+                WHERE component_id = (
+                    SELECT id FROM tariff_components
+                    WHERE service_key = 'garbage' AND key = 'monthly'
+                )
+                  AND effective_from = ?
+            """, (current_period,))
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 19")
             conn.commit()
 
         before = SQLiteAccountLedger().get("garbage")
         db.init_db()
         after = SQLiteAccountLedger().get("garbage")
 
-        self.assertEqual(Decimal("-120"), before.balance)
+        self.assertEqual(Decimal("-170"), before.balance)
         self.assertEqual(before.periods[0], after.periods[0])
+        with db.get_connection() as conn:
+            current = conn.execute("""
+                SELECT calculated, billed FROM charges
+                WHERE period = ? AND service_key = 'garbage'
+            """, (current_period,)).fetchone()
+            historical_rate = conn.execute("""
+                SELECT value FROM tariff_rates
+                WHERE component_id = (
+                    SELECT id FROM tariff_components
+                    WHERE service_key = 'garbage' AND key = 'monthly'
+                )
+                  AND effective_from < ?
+                ORDER BY effective_from DESC LIMIT 1
+            """, (current_period,)).fetchone()
+        assert current is not None
+        assert historical_rate is not None
+        self.assertEqual("47.06", current["calculated"])
+        self.assertEqual("50.00", current["billed"])
+        self.assertEqual("118.07", historical_rate["value"])
+
+    def test_version_nineteen_does_not_create_charge_for_tariff_gap(self):
+        current_period = default_entry_period()
+        db.init_db()
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES (?)", (current_period,))
+            conn.execute("""
+                UPDATE tariff_rates SET value = NULL
+                WHERE component_id = (
+                    SELECT id FROM tariff_components
+                    WHERE service_key = 'garbage' AND key = 'monthly'
+                )
+                  AND effective_from = ?
+            """, (current_period,))
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 19")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            self.assertIsNone(conn.execute("""
+                SELECT 1 FROM charges
+                WHERE period = ? AND service_key = 'garbage'
+            """, (current_period,)).fetchone())
 
     def test_legacy_payment_and_prepaid_status_become_separate_ledger_facts(self):
         db.import_legacy_reading({

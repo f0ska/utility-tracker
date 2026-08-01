@@ -2,7 +2,7 @@ import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-NORMALIZED_SCHEMA_VERSION = 18
+NORMALIZED_SCHEMA_VERSION = 19
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -121,6 +121,8 @@ def migrate_normalized_schema(conn):
             _repair_initial_tariff_period(conn)
             _verify_backfill(conn)
         _backfill_missing_garbage_charges(conn)
+        if authoritative:
+            _correct_current_garbage_tariff(conn)
         _backfill_payment_ledger(conn)
         conn.execute("""
             INSERT INTO normalized_state(key, value) VALUES ('authoritative', '1')
@@ -622,6 +624,7 @@ def _backfill_missing_garbage_charges(conn):
          AND component.active = 1
         JOIN tariff_rates rate ON rate.component_id = component.id
         WHERE period = (SELECT MAX(period) FROM periods)
+          AND rate.value IS NOT NULL
           AND rate.effective_from = (
               SELECT MAX(candidate.effective_from)
               FROM tariff_rates candidate
@@ -633,6 +636,44 @@ def _backfill_missing_garbage_charges(conn):
             WHERE key = 'garbage' AND active = 1
         )
     """)
+
+
+def _correct_current_garbage_tariff(conn):
+    """Replace the erroneous old default only in the active period."""
+    current = conn.execute(
+        "SELECT MAX(period) AS period FROM periods"
+    ).fetchone()["period"]
+    if current is None:
+        return
+    component = conn.execute("""
+        SELECT id FROM tariff_components
+        WHERE service_key = 'garbage' AND key = 'monthly' AND active = 1
+    """).fetchone()
+    if component is None:
+        return
+    rate = conn.execute("""
+        SELECT value FROM tariff_rates
+        WHERE component_id = ? AND effective_from <= ?
+        ORDER BY effective_from DESC LIMIT 1
+    """, (component["id"], current)).fetchone()
+    if rate is None or rate["value"] is None or Decimal(rate["value"]) != Decimal("118.07"):
+        return
+    conn.execute("""
+        INSERT INTO tariff_rates(component_id, effective_from, value)
+        VALUES (?, ?, '47.06')
+        ON CONFLICT(component_id, effective_from)
+        DO UPDATE SET value = excluded.value
+    """, (component["id"], current))
+    conn.execute("""
+        UPDATE charges SET calculated = '47.06'
+        WHERE period = ? AND service_key = 'garbage'
+          AND (calculated IS NULL OR calculated = '118.07')
+    """, (current,))
+    conn.execute("""
+        UPDATE charge_lines SET rate = '47.06', amount = '47.06'
+        WHERE period = ? AND service_key = 'garbage'
+          AND rate = '118.07' AND amount = '118.07'
+    """, (current,))
 
 
 def _import_legacy_storage_once(conn):

@@ -852,8 +852,8 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
 
         self.assertEqual("Вивіз сміття", garbage.title)
         self.assertEqual("Не сплачено", garbage.status_label)
-        self.assertEqual(Decimal("118.07"), garbage.amounts[0].value)
-        self.assertEqual("Борг рахунку: 118.07 грн", garbage.account_balance_display)
+        self.assertEqual(Decimal("47.06"), garbage.amounts[0].value)
+        self.assertEqual("Борг рахунку: 47.06 грн", garbage.account_balance_display)
         self.assertEqual((ActionKey.BILLED, ActionKey.PAY, ActionKey.SKIP), tuple(
             action.key for action in garbage.actions
         ))
@@ -876,7 +876,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             if card.service_key == "garbage"
         )
 
-        self.assertEqual("До оплати: 118.07 грн", garbage.account_balance_display)
+        self.assertEqual("До оплати: 47.06 грн", garbage.account_balance_display)
 
     def test_new_fixed_service_is_calculated_when_period_is_created(self):
         SQLiteUtilityCatalog(self.connections).save(UtilityDefinition(

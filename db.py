@@ -129,7 +129,7 @@ def init_db():
                 ('water_supply', 14.17),
                 ('water_drainage', 13.22),
                 ('water_subscription', 28.10),
-                ('garbage', 118.07)
+                ('garbage', 47.06)
             ]
             cursor.executemany(
                 "INSERT INTO tariffs (service_name, value) VALUES (?, ?)",

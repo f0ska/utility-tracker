@@ -22,6 +22,12 @@ from application.desktop_workflow import (
     StatusTone,
     ValidationError,
 )
+from application.onboarding import (
+    CompleteInitialConfiguration,
+    OnboardingError,
+    OnboardingState,
+    OnboardingWorkflow,
+)
 
 __all__ = [
     "ActionKey",
@@ -41,4 +47,6 @@ __all__ = [
     "ValidationError",
     "build_desktop_application",
     "build_desktop_workflow",
+    "CompleteInitialConfiguration", "OnboardingError", "OnboardingState",
+    "OnboardingWorkflow",
 ]

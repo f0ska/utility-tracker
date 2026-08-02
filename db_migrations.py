@@ -2,6 +2,8 @@ import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from core.service_presets import BUILT_IN_PRESETS
+
 NORMALIZED_SCHEMA_VERSION = 20
 
 SERVICES = (
@@ -52,37 +54,6 @@ CURRENT_TARIFF_KEYS = {
 QUANTITY_FIELDS = {
     ("gas_dist", "distribution"): "gas_dist_volume",
 }
-
-SERVICE_METADATA = {
-    "electricity": ("electricity", "electricity", "Показники:", "Показники:"),
-    "gas": ("gas", "gas_dist", "Показник:", "Показник:"),
-    "gas_dist": ("gas_dist", "gas_dist", "Обсяг:", "Обсяг:"),
-    "water": ("water", "water", "Показник:", "Показник:"),
-    "garbage": ("garbage", "garbage", "", "Фіксований тариф"),
-}
-
-SERVICE_CATALOG_MODES = {
-    "electricity": "metered",
-    "gas": "metered",
-    "gas_dist": "metered",
-    "water": "metered",
-    "garbage": "fixed",
-}
-
-SERVICE_OBLIGATION_BASES = {
-    "electricity": "calculated",
-    "gas": "calculated",
-    "gas_dist": "billed",
-    "water": "calculated",
-    "garbage": "billed",
-}
-
-CHANNEL_SHOW_UNIT = {}
-
-COMPONENT_UNITS = {
-    ("gas_dist", "distribution"): "м³",
-}
-
 
 def decimal_text(value):
     if value is None:
@@ -530,10 +501,9 @@ def _seed_catalog(conn):
         """INSERT OR IGNORE INTO utility_services
            (key, title, billing_mode, account_number, sort_order)
            VALUES (?, ?, ?, ?, ?)""",
-        [
-            (key, title, mode, accounts.get(key, ""), order)
-            for key, title, mode, order in SERVICES
-        ],
+        [(preset.key, preset.title, preset.billing_mode,
+          accounts.get(preset.account_key, ""), preset.sort_order)
+         for preset in BUILT_IN_PRESETS.all()],
     )
     conn.execute(
         "UPDATE utility_services SET account_key = key WHERE account_key = ''"
@@ -543,9 +513,7 @@ def _seed_catalog(conn):
         SET reading_account_key = account_key
         WHERE reading_account_key = ''
     """)
-    for key, (
-        account_key, reading_account_key, caption, empty_description
-    ) in SERVICE_METADATA.items():
+    for preset in BUILT_IN_PRESETS.all():
         conn.execute(
             """UPDATE utility_services
                SET account_key = ?, reading_account_key = ?,
@@ -553,48 +521,51 @@ def _seed_catalog(conn):
                    account_number = ?
                WHERE key = ?""",
             (
-                account_key, reading_account_key, caption, empty_description,
-                accounts.get(account_key, ""), key,
+                preset.account_key, preset.reading_account_key,
+                preset.reading_caption, preset.empty_description,
+                accounts.get(preset.account_key, ""), preset.key,
             ),
         )
     _split_gas_distribution_payments(conn)
-    for key, catalog_mode in SERVICE_CATALOG_MODES.items():
+    for preset in BUILT_IN_PRESETS.all():
         conn.execute(
             "UPDATE utility_services SET catalog_mode = ? WHERE key = ?",
-            (catalog_mode, key),
+            (preset.catalog_mode, preset.key),
         )
-    for key, obligation_basis in SERVICE_OBLIGATION_BASES.items():
+    for preset in BUILT_IN_PRESETS.all():
         conn.execute(
             "UPDATE utility_services SET obligation_basis = ? WHERE key = ?",
-            (obligation_basis, key),
+            (preset.obligation_basis, preset.key),
         )
-    for service, key, title, unit, _legacy_field, order in CHANNELS:
-        conn.execute(
-            """INSERT OR IGNORE INTO meter_channels
-               (service_key, key, title, unit, sort_order) VALUES (?, ?, ?, ?, ?)""",
-            (service, key, title, unit, order),
-        )
-        conn.execute(
-            "UPDATE meter_channels SET show_unit = ? WHERE service_key = ? AND key = ?",
-            (int(CHANNEL_SHOW_UNIT.get((service, key), False)), service, key),
-        )
-    for service, key, title, kind, channel_key, _legacy_field, order in COMPONENTS:
-        channel_id = None
-        if channel_key:
-            channel_id = conn.execute(
-                "SELECT id FROM meter_channels WHERE service_key = ? AND key = ?",
-                (service, channel_key),
-            ).fetchone()[0]
-        conn.execute(
-            """INSERT OR IGNORE INTO tariff_components
-               (service_key, key, title, charge_kind, channel_id, sort_order)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (service, key, title, kind, channel_id, order),
-        )
-        conn.execute(
-            "UPDATE tariff_components SET unit = ? WHERE service_key = ? AND key = ?",
-            (COMPONENT_UNITS.get((service, key), ""), service, key),
-        )
+    for preset in BUILT_IN_PRESETS.all():
+        for channel in preset.channels:
+            conn.execute(
+                """INSERT OR IGNORE INTO meter_channels
+                   (service_key, key, title, unit, sort_order) VALUES (?, ?, ?, ?, ?)""",
+                (preset.key, channel.key, channel.title, channel.unit, channel.sort_order),
+            )
+            conn.execute(
+                "UPDATE meter_channels SET show_unit = ? WHERE service_key = ? AND key = ?",
+                (int(channel.show_unit), preset.key, channel.key),
+            )
+        for component in preset.components:
+            channel_id = None
+            if component.channel_key:
+                channel_id = conn.execute(
+                    "SELECT id FROM meter_channels WHERE service_key = ? AND key = ?",
+                    (preset.key, component.channel_key),
+                ).fetchone()[0]
+            conn.execute(
+                """INSERT OR IGNORE INTO tariff_components
+                   (service_key, key, title, charge_kind, channel_id, sort_order)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (preset.key, component.key, component.title, component.charge_kind,
+                 channel_id, component.sort_order),
+            )
+            conn.execute(
+                "UPDATE tariff_components SET unit = ? WHERE service_key = ? AND key = ?",
+                (component.unit, preset.key, component.key),
+            )
     legacy_defaults = dict(conn.execute(
         "SELECT service_name, value FROM tariffs"
     ))

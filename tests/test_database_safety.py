@@ -49,6 +49,64 @@ class DatabaseWriterLockTests(unittest.TestCase):
                 second.release()
                 first.release()
 
+    def test_absent_path_lock_promotes_to_new_inode_without_unlock_gap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "database.sqlite3"
+            first = DatabaseWriterLock(database, root / "locks")
+            first.acquire()
+            try:
+                database.touch()
+                first.promote()
+                second = DatabaseWriterLock(database, root / "locks")
+                with self.assertRaises(DatabaseWriterLockError):
+                    second.acquire()
+            finally:
+                first.release()
+            second.acquire()
+            second.release()
+
+    def test_existing_contender_is_blocked_by_path_lock_before_promotion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "database.sqlite3"
+            first = DatabaseWriterLock(database, root / "locks")
+            first.acquire()
+            try:
+                database.touch()
+                contender = DatabaseWriterLock(database, root / "locks")
+                with self.assertRaises(DatabaseWriterLockError):
+                    contender.acquire()
+                first.promote()
+            finally:
+                first.release()
+            contender.acquire()
+            contender.release()
+
+    def test_promotion_blocks_hardlink_alias_by_shared_inode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "database.sqlite3"
+            alias = root / "alias.sqlite3"
+            first = DatabaseWriterLock(database, root / "locks")
+            first.acquire()
+            try:
+                database.touch()
+                os.link(database, alias)
+                # Before promotion the alias has a distinct path lock and can
+                # acquire; this proves the following failure is inode-based.
+                before = DatabaseWriterLock(alias, root / "locks")
+                before.acquire()
+                before.release()
+                first.promote()
+                after = DatabaseWriterLock(alias, root / "locks")
+                with self.assertRaises(DatabaseWriterLockError):
+                    after.acquire()
+            finally:
+                first.release()
+            after.acquire()
+            after.release()
+
 
 class DatabaseBackupTests(unittest.TestCase):
     def test_backup_is_consistent_and_restore_drill_leaves_only_destination(self):

@@ -31,7 +31,8 @@ class DatabaseWriterLock:
             if lock_directory is not None
             else Path(user_state_dir()) / "locks"
         )
-        self._handle = None
+        self._path_handle = None
+        self._inode_handle = None
 
     @property
     def lock_path(self) -> Path:
@@ -39,15 +40,31 @@ class DatabaseWriterLock:
         digest = hashlib.sha256(identity.encode()).hexdigest()[:24]
         return self._lock_directory / f"database-{digest}.lock"
 
+    @property
+    def path_lock_path(self) -> Path:
+        identity = f"path:{self._database}"
+        digest = hashlib.sha256(identity.encode()).hexdigest()[:24]
+        return self._lock_directory / f"database-{digest}.lock"
+
     def acquire(self) -> None:
-        if self._handle is not None:
+        if self._path_handle is not None:
             return
         if fcntl is None:
             raise DatabaseWriterLockError(
                 "Database writer locking is not supported on this platform"
             )
         self._lock_directory.mkdir(parents=True, exist_ok=True)
-        handle = self.lock_path.open("a+", encoding="utf-8")
+        self._path_handle = self._acquire_lock(self.path_lock_path)
+        if self._database.exists():
+            try:
+                self._inode_handle = self._acquire_lock(self.lock_path)
+            except Exception:
+                self._release_handle(self._path_handle)
+                self._path_handle = None
+                raise
+
+    def _acquire_lock(self, lock_path: Path):
+        handle = lock_path.open("a+", encoding="utf-8")
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
@@ -59,16 +76,30 @@ class DatabaseWriterLock:
         handle.truncate()
         json.dump({"pid": os.getpid(), "database": str(self._database)}, handle)
         handle.flush()
-        self._handle = handle
+        return handle
 
-    def release(self) -> None:
-        handle = self._handle
-        if handle is None:
-            return
-        self._handle = None
+    @staticmethod
+    def _release_handle(handle) -> None:
         if fcntl is not None:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         handle.close()
+
+    def release(self) -> None:
+        inode, path = self._inode_handle, self._path_handle
+        self._inode_handle = None
+        self._path_handle = None
+        if inode is not None:
+            self._release_handle(inode)
+        if path is not None:
+            self._release_handle(path)
+
+    def promote(self) -> None:
+        """Also lock the inode identity after an atomically-created target appears."""
+        if self._path_handle is None or self._inode_handle is not None:
+            return
+        if fcntl is None:
+            raise DatabaseWriterLockError("Database writer locking is not supported on this platform")
+        self._inode_handle = self._acquire_lock(self.lock_path)
 
     def _database_identity(self) -> str:
         try:

@@ -192,6 +192,22 @@ def init_db(database=None):
         migrate_normalized_schema(conn)
 
 
+def database_origin(database=None):
+    """Classify an initialized database without changing its configuration.
+
+    Older databases intentionally have no initial-configuration marker; callers
+    must treat those as existing data rather than silently applying a preset.
+    """
+    with get_connection(database) as conn:
+        table = conn.execute("""SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'normalized_state'""").fetchone()
+        if not table:
+            return "pre_onboarding_or_unknown"
+        marker = conn.execute("""SELECT value FROM normalized_state
+            WHERE key = 'database_origin'""").fetchone()
+        return marker[0] if marker else "pre_onboarding_or_unknown"
+
+
 def _normalized_authoritative(conn):
     table = conn.execute("""
         SELECT 1 FROM sqlite_master

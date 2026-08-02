@@ -6,9 +6,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
-from application import build_desktop_application
+from adapters.onboarding_sqlite import SQLiteInitialConfiguration
+from application import OnboardingWorkflow, build_desktop_application
 from database_safety import (
     DatabaseWriterLock,
     DatabaseWriterLockError,
@@ -30,6 +31,7 @@ from qt_storage import (
     validate_preview_backup_paths,
 )
 from qt_ui.bootstrap import create_qt_application
+from qt_ui.onboarding import QtInitialConfiguration
 from qt_ui.shell import QtShell
 
 
@@ -87,6 +89,43 @@ def connection_factory(database: Path):
     return connections
 
 
+class _OnboardingRuntimeOwner:
+    """Own a manually-entered packaged storage context until Qt shuts down."""
+    def __init__(self, application, context_factory, desktop_builder, shell_factory):
+        self._application = application
+        self._context_factory = context_factory
+        self._desktop_builder = desktop_builder
+        self._shell_factory = shell_factory
+        self._context = None
+        self._entered = False
+        self._closed = False
+
+    def start(self):
+        context = self._context_factory()
+        self._context = context
+        try:
+            runtime = context.__enter__()
+            self._entered = True
+            desktop = self._desktop_builder(runtime.connection_factory)
+            shell = self._shell_factory(desktop.workflows)
+            shell.show()
+            self._application._onboarding_runtime_owner = self
+            self._application._onboarding_shell = shell
+            self._application.aboutToQuit.connect(self.close)
+            return shell
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        context, self._context = self._context, None
+        if context is not None and self._entered:
+            context.__exit__(None, None, None)
+
+
 def main(arguments: list[str] | None = None) -> int:
     parser = build_parser()
     parsed = parser.parse_args(arguments)
@@ -123,9 +162,49 @@ def main(arguments: list[str] | None = None) -> int:
         except DatabaseWriterLockError as error:
             parser.error(str(error))
 
+    # A missing production entry is deliberately not passed to normal storage
+    # initialization: it is the only route that may show first-run setup.
+    production = packaged_qt_database_path()
+    if not os.path.lexists(production):
+        application = create_qt_application([sys.argv[0]])
+        # A mocked/non-GUI bootstrap cannot present setup; retain the normal
+        # storage error path used by command-level callers.
+        if not isinstance(application, QApplication):
+            return _open_existing_packaged_application(application)
+        application.setWindowIcon(QIcon(icon_source_path()))
+        wizard = None
+        runtime_owner = None
+
+        def complete():
+            nonlocal wizard, runtime_owner
+            if wizard is not None:
+                wizard.close()
+            try:
+                runtime_owner = _OnboardingRuntimeOwner(
+                    application,
+                    lambda: open_packaged_qt_database(production),
+                    build_desktop_application,
+                    QtShell,
+                )
+                runtime_owner.start()
+            except (OSError, sqlite3.Error, RuntimeError) as error:
+                QMessageBox.critical(None, "UtilityTracker storage unavailable", str(error))
+
+        wizard = QtInitialConfiguration(
+            OnboardingWorkflow(SQLiteInitialConfiguration(production)),
+            complete,
+            application.quit,
+        )
+        wizard.show()
+        return application.exec()
+
+    return _open_existing_packaged_application()
+
+
+def _open_existing_packaged_application(application=None) -> int:
     try:
         with open_packaged_qt_database() as runtime:
-            application = create_qt_application([sys.argv[0]])
+            application = application or create_qt_application([sys.argv[0]])
             application.setWindowIcon(QIcon(icon_source_path()))
             desktop = build_desktop_application(
                 runtime.connection_factory
@@ -146,7 +225,7 @@ def main(arguments: list[str] | None = None) -> int:
             message = "The packaged database cannot be initialized. Check its integrity and available storage."
         else:
             message = "The packaged database is unavailable."
-        application = create_qt_application([sys.argv[0]])
+        application = application or create_qt_application([sys.argv[0]])
         QMessageBox.critical(
             None,
             "UtilityTracker storage unavailable",

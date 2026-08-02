@@ -75,9 +75,11 @@ adapters залежать від вужчих локальних interfaces.
 Детальний порядок, gates і definition of done:
 [`QT_INTEGRATION_PLAN.md`](QT_INTEGRATION_PLAN.md).
 
-Наступний етап: onboarding wizard з явним вибором services/initial values,
-потім installer/update and native Windows locking gates. Packaged Qt already
-uses its own durable, empty seeded database; no GTK import occurs automatically.
+Onboarding v1 is implemented: it selects built-in services and optional
+accounts only, without initial values, readings, baselines, periods, or
+financial facts. The next delivery work is installer/update and native Windows
+locking gates. Packaged Qt has its own durable production database and never
+imports GTK data automatically.
 
 GTK лишається контрольним adapter до функціонального parity.
 
@@ -105,11 +107,9 @@ startup lock/detection не дозволяє їм писати в неї одн�
 - ОСББ/ЖЕК: fixed або quantity-by-area складові;
 - квартирне теплопостачання з власним лічильником;
 - будинкове теплопостачання як `billed_only`.
-- first-run wizard із явним вибором версіонованих пресетів послуг замість
-  неявного встановлення дефолтів;
-- спільний configuration workflow для onboarding і подальшого
-  додавання/вимкнення послуг;
-- кастомні тарифні компоненти після Qt parity.
+- custom Service Preset creation and custom tariff components;
+- effective-dated service disable/reactivate;
+- separate Meter Replacement events and physical meter registers.
 - Quick Report: показувати попередній показник разом із поточним, щоб дані
   можна було звірити з відповідями ботів постачальників.
 
@@ -129,3 +129,13 @@ startup lock/detection не дозволяє їм писати в неї одн�
 - migration/rollback tests пропорційно schema changes;
 - contract tests через публічну interface module;
 - чисте дерево без локальних БД, логів, IDE-файлів і персональних даних.
+# Future service lifecycle (not implemented)
+
+Activation will be effective-dated: a service may be disabled or reactivated
+from the next period while its history remains intact. Reactivating the same
+meter will carry its last reading and use the reactivation tariff. Meter
+replacement will be a separate event with physical meter registers and no
+bridging of readings between meters.
+
+Creating custom services or custom Service Presets is future-only; v1 accepts
+only the five built-in versioned presets.

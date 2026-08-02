@@ -28,6 +28,7 @@ from application import (
     ValidationError,
     build_desktop_application,
 )
+from application.gtk_startup import GtkStartupCoordinator
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
 from ui.accounts import GtkAccounts
@@ -42,6 +43,7 @@ from ui.ledger_forms import (
     GtkBalanceAdjustmentForm,
     GtkPaymentCancellationForm,
 )
+from ui.onboarding import GtkInitialConfiguration
 from ui.period_form import GtkPeriodForm
 from ui.refresh import apply_refreshes
 from ui.reporting_forms import GtkExportForm, GtkQuickReport
@@ -51,13 +53,20 @@ from ui.tariffs import GtkTariffs
 
 
 class UtilityTrackerApp(Gtk.Application):
-    def __init__(self, desktop=None, database=None):
+    def __init__(self, desktop=None, database=None, writer_lock=None):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
-        desktop = desktop or build_desktop_application(database=database)
-        if not isinstance(desktop, DesktopApplication):
+        self._database = database
+        self._writer_lock = writer_lock
+        self._startup = None if desktop is not None else GtkStartupCoordinator(
+            database, self._build_desktop,
+            before_build=self._promote_writer_lock,
+        )
+        self._defer_onboarding = self._startup is not None and self._startup.needs_onboarding
+        desktop = None if self._defer_onboarding else (desktop or self._startup.desktop())
+        if desktop is not None and not isinstance(desktop, DesktopApplication):
             raise TypeError("desktop must be a DesktopApplication")
-        self.workflows = desktop.workflows
+        self.workflows = desktop.workflows if desktop is not None else None
         self.effects = GtkShellEffects(
             self.show_info_dialog,
             self.show_error_dialog,
@@ -112,8 +121,37 @@ class UtilityTrackerApp(Gtk.Application):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
         
-        self.build_ui()
+        if self._defer_onboarding:
+            self.build_onboarding()
+        else:
+            self.build_ui()
         self.win.present()
+
+    def build_onboarding(self):
+        wizard = GtkInitialConfiguration(
+            self._startup.onboarding(), self._finish_onboarding, self.quit,
+        )
+        self.win.set_child(wizard.widget)
+
+    def _finish_onboarding(self):
+        # Construct ordinary workflows only after the database is published.
+        # GtkInitialConfiguration has completed persistence before invoking us.
+        # Build a fresh composition without attempting a second completion.
+        desktop = self._startup.completed_desktop
+        if desktop is None:
+            raise RuntimeError("Initial configuration did not produce a desktop application")
+        self.workflows = desktop.workflows
+        self._defer_onboarding = False
+        self.build_ui()
+
+    def _build_desktop(self, *, database):
+        """Build ordinary GTK workflows after startup coordination."""
+        return build_desktop_application(database=database)
+
+    def _promote_writer_lock(self):
+        """Add inode locking after publication before desktop composition opens it."""
+        if self._writer_lock is not None:
+            self._writer_lock.promote()
 
     # ==========================================
     # SHARED HELPERS
@@ -886,8 +924,8 @@ if __name__ == "__main__":
     GLib.set_application_name('UtilityTracker')
     try:
         database = database_path()
-        with DatabaseWriterLock(database):
-            app = UtilityTrackerApp(database=database)
+        with DatabaseWriterLock(database) as writer_lock:
+            app = UtilityTrackerApp(database=database, writer_lock=writer_lock)
             sys.exit(app.run(sys.argv))
     except DatabaseWriterLockError as error:
         LOGGER.error("%s", error)

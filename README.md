@@ -78,7 +78,7 @@ a virtual display and must not be silently skipped.
 python3 app.py
 ```
 
-The Qt adapter has a separate dependency set. With no arguments it opens its
+The Qt adapter has a separate dependency set. With no arguments it uses its
 own durable packaged-runtime database (Linux: `$XDG_DATA_HOME/utilitytracker-qt`
 or `~/.local/share/utilitytracker-qt`; Windows: `%LOCALAPPDATA%/utilitytracker-qt`).
 It never imports GTK data automatically. An explicit `--database` still opens
@@ -104,6 +104,13 @@ rejects the packaged location plus every possible GTK legacy location before it
 creates backup files. Packaged Qt holds an adjacent, pathname-keyed writer lock
 for its complete event loop; hardlink aliases are unsupported. Storage errors
 are shown as actionable startup errors and the process exits nonzero.
+
+On a missing production database entry, GTK and Qt show the same one-time
+setup: select from the five built-in service presets and optionally enter
+account numbers. It creates no readings, baselines, periods, charges, or
+payments; built-in catalog and tariff defaults are system seed data, not user
+financial facts. Start by entering readings for the previous month. Custom presets,
+service activation lifecycle, and meter replacement are future work.
 
 The Qt preview currently implements Dashboard, Details, History, reporting,
 export, create/amend period entry, provider amounts, payments, skips, and

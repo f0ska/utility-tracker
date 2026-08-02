@@ -17,10 +17,11 @@ from application.desktop_contract import (
     RefreshTarget,
     ValidationError,
 )
-from application.desktop_support import parse_decimal, previous_period
+from application.desktop_support import parse_decimal, payment_due_date, previous_period
 from core.payments import PaymentAmountChoice, PaymentOptions, choose_payment_amount
 from core.period_workflow import BilledUpdate, PeriodCalculationError
 from core.services import PaymentStatus
+from core.settlement import SettlementStatus
 
 
 class DesktopBillingWorkflow:
@@ -129,18 +130,29 @@ class DesktopBillingWorkflow:
         if details is None:
             raise NotFoundError(f"Платіж не знайдено: {period}/{service_key}")
         account = self._account_ledger.get(details.account_key or details.service_key)
-        outstanding = -account.balance if account.balance < 0 else None
+        outstanding = _outstanding_amount(
+            account, period, self._clock().date(),
+        )
         calculated, billed = details.calculated, details.billed
         default = (PaymentAmountChoice.OUTSTANDING if outstanding is not None
                    else PaymentAmountChoice.CALCULATED if calculated is not None
                    else PaymentAmountChoice.BILLED if billed is not None
                    else PaymentAmountChoice.CUSTOM)
+        options = []
+        if outstanding is not None:
+            options.append(_payment_option(
+                PaymentAmountChoice.OUTSTANDING,
+                "Залишок боргу за рахунком",
+                outstanding,
+                default,
+            ))
+        options.extend((
+            _payment_option(PaymentAmountChoice.CALCULATED, "Розрахована програмою", calculated, default),
+            _payment_option(PaymentAmountChoice.BILLED, "Нарахована компанією", billed, default),
+            PaymentChoiceOption(PaymentAmountChoice.CUSTOM, "Інша сума", None, True, default is PaymentAmountChoice.CUSTOM, True),
+        ))
         return PaymentForm(
-            period, service_key, details.title,
-            (_payment_option(PaymentAmountChoice.OUTSTANDING, "Залишок боргу за рахунком", outstanding, default),
-             _payment_option(PaymentAmountChoice.CALCULATED, "Розрахована програмою", calculated, default),
-             _payment_option(PaymentAmountChoice.BILLED, "Нарахована компанією", billed, default),
-             PaymentChoiceOption(PaymentAmountChoice.CUSTOM, "Інша сума", None, True, default is PaymentAmountChoice.CUSTOM, True)),
+            period, service_key, details.title, tuple(options),
             DecimalField("payment.custom_amount", "Інша сума", "грн", None, True, True),
         )
 
@@ -218,7 +230,33 @@ def _payment_option(choice, label, amount, default):
 
 
 def _option_amount(form, choice):
-    return next(option.amount for option in form.options if option.choice is choice)
+    return next((option.amount for option in form.options if option.choice is choice), None)
+
+
+def _has_outstanding_through(account, through_period):
+    return any(
+        item.status is SettlementStatus.OUTSTANDING
+        and item.period <= through_period
+        for item in account.periods
+    )
+
+
+def _outstanding_amount(account, through_period, today):
+    settlement = next(
+        (
+            item for item in reversed(account.periods)
+            if item.period <= through_period
+        ),
+        None,
+    )
+    if (
+        settlement is None
+        or settlement.balance_as_of_period >= 0
+        or today <= payment_due_date(through_period)
+        or not _has_outstanding_through(account, through_period)
+    ):
+        return None
+    return -settlement.balance_as_of_period
 
 
 def _period_refresh():

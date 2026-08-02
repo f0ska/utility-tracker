@@ -403,6 +403,159 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             SettlementStatus.SETTLED, settlement.periods[0].status
         )
 
+    def test_outstanding_payment_option_is_only_available_after_due_date(self):
+        period = self._create_outstanding_garbage()
+        before_due = self._workflow_at(2026, 7, 19)
+        on_due = self._workflow_at(2026, 7, 20)
+        after_due = self._workflow_at(2026, 7, 21)
+
+        for workflow in (before_due, on_due):
+            self.assertNotIn(
+                PaymentAmountChoice.OUTSTANDING,
+                [option.choice for option in workflow.payment_form(period, "garbage").options],
+            )
+
+        form = after_due.payment_form(period, "garbage")
+        outstanding = next(
+            option for option in form.options
+            if option.choice is PaymentAmountChoice.OUTSTANDING
+        )
+        self.assertEqual(Decimal("100"), outstanding.amount)
+        self.assertTrue(outstanding.selected)
+        selected = tuple(option for option in form.options if option.selected)
+        self.assertEqual(
+            (PaymentAmountChoice.OUTSTANDING,),
+            tuple(option.choice for option in selected),
+        )
+        self.assertTrue(all(option.available for option in selected))
+
+    def test_pre_due_outstanding_submission_is_rejected_without_payment(self):
+        period = self._create_outstanding_garbage()
+        stale_form = self._workflow_at(2026, 7, 21).payment_form(period, "garbage")
+        before_due = self._workflow_at(2026, 7, 19)
+
+        for command in (
+            stale_form.submission(PaymentAmountChoice.OUTSTANDING),
+            before_due.payment_form(period, "garbage").submission(
+                PaymentAmountChoice.OUTSTANDING,
+            ),
+        ):
+            with self.assertRaisesRegex(ConflictError, "недоступна"):
+                before_due.submit_payment(command)
+
+        with self.connections() as conn:
+            self.assertEqual(
+                0, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
+            )
+
+    def test_later_overdue_debt_is_not_available_for_an_earlier_period(self):
+        with self.connections() as conn:
+            conn.executemany(
+                "INSERT INTO periods(period) VALUES (?)",
+                (("2026-06",), ("2026-07",)),
+            )
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES (?, 'garbage', NULL, ?, '0', 0)
+            """, (("2026-06", "100"), ("2026-07", "200")))
+            conn.execute("""
+                INSERT INTO account_payments(
+                    account_key, period, amount, paid_date, source_service_key
+                ) VALUES ('garbage', '2026-06', '100', '2026-07-10', 'garbage')
+            """)
+            conn.commit()
+
+        workflow = self._workflow_at(2026, 8, 21)
+        form = workflow.payment_form("2026-06", "garbage")
+
+        self.assertNotIn(
+            PaymentAmountChoice.OUTSTANDING,
+            [option.choice for option in form.options],
+        )
+        selected = tuple(option for option in form.options if option.selected)
+        self.assertEqual(
+            (PaymentAmountChoice.BILLED,),
+            tuple(option.choice for option in selected),
+        )
+        self.assertTrue(all(option.available for option in selected))
+        with self.assertRaisesRegex(ConflictError, "недоступна"):
+            workflow.submit_payment(form.submission(
+                PaymentAmountChoice.OUTSTANDING,
+            ))
+        with self.connections() as conn:
+            self.assertEqual(
+                1, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
+            )
+
+    def test_outstanding_payment_uses_debt_through_selected_period(self):
+        with self.connections() as conn:
+            conn.executemany(
+                "INSERT INTO periods(period) VALUES (?)",
+                (("2026-06",), ("2026-07",)),
+            )
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES (?, 'garbage', NULL, ?, '0', 0)
+            """, (("2026-06", "100"), ("2026-07", "200")))
+            conn.commit()
+
+        workflow = self._workflow_at(2026, 8, 21)
+        form = workflow.payment_form("2026-06", "garbage")
+        outstanding = next(
+            option for option in form.options
+            if option.choice is PaymentAmountChoice.OUTSTANDING
+        )
+
+        self.assertEqual(Decimal("100"), outstanding.amount)
+        workflow.submit_payment(form.submission(PaymentAmountChoice.OUTSTANDING))
+        with self.connections() as conn:
+            payments = conn.execute("""
+                SELECT period, amount FROM account_payments
+                ORDER BY id
+            """).fetchall()
+        self.assertEqual(
+            [("2026-06", Decimal("100"))],
+            [(item["period"], Decimal(item["amount"])) for item in payments],
+        )
+
+    def test_selected_period_deadline_gates_cumulative_outstanding_debt(self):
+        with self.connections() as conn:
+            conn.executemany(
+                "INSERT INTO periods(period) VALUES (?)",
+                (("2026-06",), ("2026-07",)),
+            )
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES (?, 'garbage', NULL, ?, '0', 0)
+            """, (("2026-06", "100"), ("2026-07", "200")))
+            conn.commit()
+
+        for day in (19, 20):
+            workflow = self._workflow_at(2026, 8, day)
+            form = workflow.payment_form("2026-07", "garbage")
+            self.assertNotIn(
+                PaymentAmountChoice.OUTSTANDING,
+                [option.choice for option in form.options],
+            )
+            with self.assertRaisesRegex(ConflictError, "недоступна"):
+                workflow.submit_payment(form.submission(
+                    PaymentAmountChoice.OUTSTANDING,
+                ))
+
+        form = self._workflow_at(2026, 8, 21).payment_form("2026-07", "garbage")
+        outstanding = next(
+            option for option in form.options
+            if option.choice is PaymentAmountChoice.OUTSTANDING
+        )
+        self.assertEqual(Decimal("300"), outstanding.amount)
+        with self.connections() as conn:
+            self.assertEqual(
+                0, conn.execute("SELECT COUNT(*) FROM account_payments").fetchone()[0]
+            )
+
     def test_custom_payment_reports_invalid_amount_field(self):
         period = self._save_complete_period()
         form = self.workflow.payment_form(period, "electricity")
@@ -1265,6 +1418,26 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         }
         self.workflow.submit_period(form.submission(values))
         return form.period
+
+    def _workflow_at(self, year, month, day):
+        return build_desktop_workflow(
+            self.connections,
+            clock=lambda: datetime(
+                year, month, day, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"),
+            ),
+        )
+
+    def _create_outstanding_garbage(self):
+        period = "2026-06"
+        with self.connections() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES (?)", (period,))
+            conn.execute("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES (?, 'garbage', NULL, '100', '0', 0)
+            """, (period,))
+            conn.commit()
+        return period
 
 
 if __name__ == "__main__":

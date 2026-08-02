@@ -1,4 +1,3 @@
-from datetime import date
 from decimal import Decimal
 
 from application.desktop_contract import (
@@ -28,6 +27,7 @@ from application.desktop_contract import (
     UtilityDetailsTab,
     ValidationError,
 )
+from application.desktop_support import payment_due_date
 from constants import UKR_MONTHS
 from core.period_workflow import CalculationDetailsStatus
 from core.reminders import Reminder, ReminderKind
@@ -339,18 +339,8 @@ def _all_outstanding_payments_are_within_due_date(
         item for item in account_settlement.periods
         if item.period <= through_period and item.status is SettlementStatus.OUTSTANDING
     )
-    due_dates = tuple(_payment_due_date(item.period) for item in outstanding)
+    due_dates = tuple(payment_due_date(item.period) for item in outstanding)
     return bool(due_dates) and all(today <= due_date for due_date in due_dates)
-
-
-def _payment_due_date(period):
-    year, month = map(int, period.split("-"))
-    due_month = month + 1
-    due_year = year
-    if due_month == 13:
-        due_year += 1
-        due_month = 1
-    return date(due_year, due_month, 20)
 
 
 def _dashboard_amount(key, label, value, selection_group):

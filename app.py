@@ -51,10 +51,10 @@ from ui.tariffs import GtkTariffs
 
 
 class UtilityTrackerApp(Gtk.Application):
-    def __init__(self, desktop=None):
+    def __init__(self, desktop=None, database=None):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
-        desktop = desktop or build_desktop_application()
+        desktop = desktop or build_desktop_application(database=database)
         if not isinstance(desktop, DesktopApplication):
             raise TypeError("desktop must be a DesktopApplication")
         self.workflows = desktop.workflows
@@ -885,8 +885,9 @@ if __name__ == "__main__":
     GLib.set_prgname(APP_ID)
     GLib.set_application_name('UtilityTracker')
     try:
-        with DatabaseWriterLock(database_path()):
-            app = UtilityTrackerApp()
+        database = database_path()
+        with DatabaseWriterLock(database):
+            app = UtilityTrackerApp(database=database)
             sys.exit(app.run(sys.argv))
     except DatabaseWriterLockError as error:
         LOGGER.error("%s", error)

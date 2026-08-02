@@ -13,17 +13,18 @@ from database_safety import (
 
 @unittest.skipUnless(os.name == "posix", "fcntl lock is a POSIX gate")
 class DatabaseWriterLockTests(unittest.TestCase):
-    def test_same_inode_alias_cannot_be_locked_twice(self):
+    def test_same_inode_alias_cannot_be_locked_twice_and_preserves_lock_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             database = root / "database.sqlite3"
-            alias = root / "alias.sqlite3"
             database.touch()
-            os.link(database, alias)
+            relative = root / "alias.sqlite3"
+            os.link(database, relative)
             first = DatabaseWriterLock(database, root / "locks")
-            second = DatabaseWriterLock(alias, root / "locks")
+            second = DatabaseWriterLock(relative, root / "locks")
             first.acquire()
             try:
+                self.assertEqual(root / "locks", first.lock_path.parent)
                 self.assertEqual(first.lock_path, second.lock_path)
                 with self.assertRaisesRegex(
                     DatabaseWriterLockError,
@@ -35,6 +36,18 @@ class DatabaseWriterLockTests(unittest.TestCase):
 
             second.acquire()
             second.release()
+
+    def test_different_paths_can_be_locked_concurrently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = DatabaseWriterLock(root / "one.sqlite3", root / "locks")
+            second = DatabaseWriterLock(root / "two.sqlite3", root / "locks")
+            first.acquire()
+            try:
+                second.acquire()
+            finally:
+                second.release()
+                first.release()
 
 
 class DatabaseBackupTests(unittest.TestCase):

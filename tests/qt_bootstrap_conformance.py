@@ -36,17 +36,18 @@ class QtBootstrapConformanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "existing file"):
             preview_database_path("/definitely/missing/utilitytracker.sqlite3")
 
-    def test_preview_database_rejects_production_path_and_same_inode(self):
+    def test_preview_database_rejects_production_canonical_path(self):
         with tempfile.TemporaryDirectory() as directory:
             production = Path(directory) / "production.sqlite3"
             alias = Path(directory) / "production-alias.sqlite3"
             production.touch()
             os.link(production, alias)
 
-            for candidate in (production, alias):
-                with self.subTest(candidate=candidate):
-                    with self.assertRaisesRegex(ValueError, "production database"):
-                        preview_database_path(str(candidate), production)
+            with self.assertRaisesRegex(ValueError, "production database"):
+                preview_database_path(str(production), production)
+            # Hardlink aliases are intentionally unsupported by the pathname
+            # lock contract, so the preview guard does not infer inode identity.
+            self.assertEqual(alias.resolve(), preview_database_path(str(alias), production))
 
     def test_preview_database_accepts_an_isolated_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:

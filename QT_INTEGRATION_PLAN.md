@@ -70,10 +70,14 @@ signals, clipboard і dialogs не потрапляють в `application/`.
 ### Стратегія запуску
 
 - `python app.py` продовжує запускати GTK;
-- `python qt_app.py --database PATH` запускає experimental Qt adapter;
-- до runtime switch Qt вимагає явний шлях до ізольованої БД, відмовляється
-  стартувати без нього та технічно відхиляє canonical production path або той
-  самий inode; unsafe override у preview відсутній;
+- `python qt_app.py` запускає packaged Qt з власною durable БД; `--database
+  PATH` лишається явним isolated preview;
+- packaged Qt використовує окремий namespace `utilitytracker-qt` у Linux XDG
+  data location або Windows `LOCALAPPDATA`, без artifact, temp, `APPDATA` чи
+  іншого fallback; GTK data не імпортується автоматично;
+- preview відхиляє packaged location і conservative set усіх можливих GTK
+  legacy paths перед будь-якою backup mutation; hardlink aliases не входять у
+  supported lock/preview identity contract;
 - automated tests завжди використовують тимчасову БД;
 - для ручної перевірки GTK закривається, після чого узгоджена копія створюється
   через SQLite backup API (не файловим copy, небезпечним для WAL), і Qt працює

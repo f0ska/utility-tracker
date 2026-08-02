@@ -57,10 +57,7 @@ class DatabaseWriterLock:
             ) from error
         handle.seek(0)
         handle.truncate()
-        json.dump(
-            {"pid": os.getpid(), "database": str(self._database)},
-            handle,
-        )
+        json.dump({"pid": os.getpid(), "database": str(self._database)}, handle)
         handle.flush()
         self._handle = handle
 
@@ -101,6 +98,14 @@ def create_verified_database_backup(
     """Create an atomic SQLite backup and prove it can be restored."""
     source_path = Path(source).expanduser().resolve()
     destination_path = Path(destination).expanduser().resolve()
+    return create_verified_database_backup_canonical(source_path, destination_path)
+
+
+def create_verified_database_backup_canonical(
+    source_path: Path,
+    destination_path: Path,
+) -> Path:
+    """Backup paths already canonicalized by a preceding safety validation."""
     if not source_path.is_file():
         raise ValueError("Backup source must be an existing database file")
     if destination_path.exists():
@@ -135,6 +140,31 @@ def create_verified_database_backup(
         temporary.unlink(missing_ok=True)
         restore.unlink(missing_ok=True)
     return destination_path
+
+
+def validate_preview_database_paths(
+    source: str | os.PathLike[str],
+    destination: str | os.PathLike[str],
+    protected_paths: tuple[Path, ...],
+) -> tuple[Path, Path]:
+    """Reject preview backup paths that could alter packaged or GTK data."""
+    source_path = Path(source).expanduser().resolve()
+    destination_path = Path(destination).expanduser().resolve()
+    protected = {path.expanduser().resolve() for path in protected_paths}
+    if source_path in protected or destination_path in protected:
+        raise ValueError("Preview paths cannot use a production database location")
+    return source_path, destination_path
+
+
+def validate_preview_database_path(
+    path: str | os.PathLike[str], protected_paths: tuple[Path, ...]
+) -> Path:
+    """Canonicalize and validate one preview path exactly once."""
+    canonical = Path(path).expanduser().resolve()
+    protected = {candidate.expanduser().resolve() for candidate in protected_paths}
+    if canonical in protected:
+        raise ValueError("Preview paths cannot use a production database location")
+    return canonical
 
 
 def _verify_database(connection: sqlite3.Connection) -> None:

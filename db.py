@@ -2,9 +2,10 @@ import sqlite3
 from contextlib import contextmanager
 
 from db_migrations import migrate_normalized_schema
-from paths import database_path
 
-DB_PATH = database_path()
+# Deliberately lazy: importing framework-neutral composition must not select a
+# GTK storage location. GTK resolves this on its first actual database use.
+DB_PATH = None
 
 # Whitelist of all valid column names for the readings table.
 # This prevents potential issues from unexpected keys in reading_data dicts.
@@ -30,12 +31,20 @@ READINGS_COLUMNS = frozenset({
 PAYMENT_PREFIXES = ("elec", "gas", "gas_dist", "water", "garbage")
 
 
+def _active_database_path():
+    global DB_PATH
+    if DB_PATH is None:
+        from paths import database_path
+        DB_PATH = database_path()
+    return DB_PATH
+
+
 @contextmanager
-def get_connection():
+def get_connection(database=None):
     """Context manager that yields a SQLite connection with row factory enabled.
     Guarantees the connection is closed even if an exception occurs.
     """
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(_active_database_path() if database is None else database)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     try:
@@ -44,9 +53,18 @@ def get_connection():
         conn.close()
 
 
-def init_db():
+def connection_factory(database):
+    """Return connections bound to one already-selected database path."""
+    @contextmanager
+    def connections():
+        with get_connection(database) as connection:
+            yield connection
+    return connections
+
+
+def init_db(database=None):
     """Initializes the database schema and seeds initial tariffs if empty."""
-    with get_connection() as conn:
+    with get_connection(database) as conn:
         cursor = conn.cursor()
         # Create readings table
         cursor.execute("""

@@ -8,8 +8,8 @@
   `provider amounts + payments`, `tariffs + accounts` і
   `balance corrections + reversals` tracer slices
   завершено: окремий
-  `qt_app.py`, `PySide6-Essentials==6.11.1`, обов'язкова ізольована preview-БД,
-  production path/inode rejection, Qt shell, навігація з правильним
+  `qt_app.py`, `PySide6-Essentials==6.11.1`, isolated preview-БД,
+  production path rejection, Qt shell, навігація з правильним
   details-origin, швидкий звіт, clipboard, атомарний Excel export,
   спільні з GTK parity cases і 53 offscreen conformance-тести;
 - перед першим Qt write workflow додано атомарну SQLite preview-підготовку
@@ -75,8 +75,9 @@ adapters залежать від вужчих локальних interfaces.
 Детальний порядок, gates і definition of done:
 [`QT_INTEGRATION_PLAN.md`](QT_INTEGRATION_PLAN.md).
 
-Наступний етап: ручний acceptance на узгодженій preview-копії, після чого
-runtime switch і packaging gates.
+Наступний етап: onboarding wizard з явним вибором services/initial values,
+потім installer/update and native Windows locking gates. Packaged Qt already
+uses its own durable, empty seeded database; no GTK import occurs automatically.
 
 GTK лишається контрольним adapter до функціонального parity.
 

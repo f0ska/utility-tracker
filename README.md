@@ -78,9 +78,11 @@ a virtual display and must not be silently skipped.
 python3 app.py
 ```
 
-The experimental Qt adapter has a separate dependency set and, until runtime
-parity, only accepts an isolated copy of the database. Create a consistent
-preview with the built-in backup and restore verification:
+The Qt adapter has a separate dependency set. With no arguments it opens its
+own durable packaged-runtime database (Linux: `$XDG_DATA_HOME/utilitytracker-qt`
+or `~/.local/share/utilitytracker-qt`; Windows: `%LOCALAPPDATA%/utilitytracker-qt`).
+It never imports GTK data automatically. An explicit `--database` still opens
+an isolated preview copy:
 
 On Linux Mint/Ubuntu, install the native XCB cursor dependency used by Qt:
 
@@ -93,19 +95,24 @@ pip install -r requirements-qt.txt
 python3 qt_app.py \
   --database /path/to/new-preview.sqlite3 \
   --prepare-preview-from /path/to/source.sqlite3
+python3 qt_app.py
 python3 qt_app.py --database /path/to/preview.sqlite3
 ```
 
-Preparation refuses to overwrite an existing destination. The production
-database path and aliases to the same inode are rejected at runtime. GTK and Qt
-also hold a process-lifetime writer lock keyed by the database inode.
+Preparation refuses to overwrite an existing destination and conservatively
+rejects the packaged location plus every possible GTK legacy location before it
+creates backup files. Packaged Qt holds an adjacent, pathname-keyed writer lock
+for its complete event loop; hardlink aliases are unsupported. Storage errors
+are shown as actionable startup errors and the process exits nonzero.
 
 The Qt preview currently implements Dashboard, Details, History, reporting,
 export, create/amend period entry, provider amounts, payments, skips, and
 immutable payment reversals. Tariff and account settings are also live,
 including tariff recalculation confirmation. Balance adjustments and their
 immutable reversals are live as well; Qt still requires an isolated preview
-database until the runtime-switch acceptance gate is complete.
+database only when `--database` is supplied for preview work. No-argument Qt
+uses the separate packaged database until the runtime-switch acceptance gate is
+complete.
 
 ## Install Desktop Shortcut
 

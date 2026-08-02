@@ -24,6 +24,17 @@ packaged build:
 
 This checklist records engineering release gates, not legal advice.
 
+## Durable packaged storage
+
+The packaged Qt entry point stores its independent SQLite database outside the
+artifact: `$XDG_DATA_HOME/utilitytracker-qt/utility_tracker.db` (or
+`~/.local/share/utilitytracker-qt/utility_tracker.db`) on Linux, and
+`%LOCALAPPDATA%/utilitytracker-qt/utility_tracker.db` on Windows. It has no temp,
+artifact, `APPDATA`, or home-root fallback. The adjacent lock is retained for
+the complete Qt event loop and is keyed by canonical pathname; hardlinks are
+unsupported. This verifies stable path and restart persistence only—installer
+update/reinstall behavior and native Windows locking remain release gates.
+
 Official references:
 
 - https://doc.qt.io/qtforpython-6/licenses.html

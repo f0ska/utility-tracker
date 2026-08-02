@@ -1,9 +1,12 @@
+import ntpath
 import os
 import sys
 import tempfile
+from pathlib import Path
 
 APP_ID = "io.github.f0ska.utilitytracker"
 APP_DIR_NAME = "utilitytracker"
+PACKAGED_QT_DIR_NAME = "utilitytracker-qt"
 
 
 def project_path(*parts):
@@ -52,6 +55,60 @@ def database_path():
         "utility_tracker.db",
         [user_data_dir(), os.path.dirname(legacy_path), os.path.join(tempfile.gettempdir(), APP_DIR_NAME)],
     )
+
+
+class PackagedDataPathError(OSError):
+    """The packaged Qt runtime has no safe durable data location."""
+
+
+def packaged_qt_database_path(*, environ=None, platform=None, home=None) -> Path:
+    """Return the sole supported durable database path for packaged Qt."""
+    environment = os.environ if environ is None else environ
+    current_platform = sys.platform if platform is None else platform
+    if current_platform == "win32":
+        base = environment.get("LOCALAPPDATA")
+        if not base:
+            raise PackagedDataPathError(
+                "LOCALAPPDATA is required for packaged Qt data storage"
+            )
+    elif current_platform.startswith("linux"):
+        base = environment.get("XDG_DATA_HOME")
+        if not base:
+            base = home if home is not None else environment.get("HOME")
+            if not base:
+                raise PackagedDataPathError(
+                    "HOME is required when XDG_DATA_HOME is not set"
+                )
+            base = os.path.join(base, ".local", "share")
+    else:
+        raise PackagedDataPathError("Packaged Qt storage is supported only on Linux and Windows")
+    is_absolute = ntpath.isabs(base) if current_platform == "win32" else Path(base).is_absolute()
+    if not is_absolute:
+        raise PackagedDataPathError("Packaged Qt data location must be absolute")
+    return Path(base) / PACKAGED_QT_DIR_NAME / "utility_tracker.db"
+
+
+def legacy_database_candidates(
+    *, environ=None, platform=None, expanded_home=None
+) -> tuple[Path, ...]:
+    """Enumerate possible GTK database locations without creating or probing them."""
+    environment = os.environ if environ is None else environ
+    current_platform = sys.platform if platform is None else platform
+    expanded = expanded_home if expanded_home is not None else os.path.expanduser("~")
+    if current_platform == "win32":
+        base = environment.get("APPDATA") or expanded
+    else:
+        base = environment.get("XDG_DATA_HOME") or (
+            os.path.join(expanded, ".local", "share")
+        )
+    candidates = [Path(base) / APP_DIR_NAME / "utility_tracker.db"]
+    # database_path can fall back to its project directory and the system temp
+    # directory after its user-data candidate; enumerate all without probing.
+    candidates.extend((
+        Path(project_path("utility_tracker.db")),
+        Path(tempfile.gettempdir()) / APP_DIR_NAME / "utility_tracker.db",
+    ))
+    return tuple(dict.fromkeys(path.expanduser().resolve() for path in candidates))
 
 
 def log_path():

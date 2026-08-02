@@ -2,7 +2,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import db
 from adapters.excel_export import build_periods_workbook
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
@@ -28,10 +27,12 @@ def kyiv_clock() -> datetime:
 def build_desktop_workflow(
     connection_factory=None, clock=kyiv_clock,
     export_builder=build_periods_workbook,
+    database=None,
 ) -> DesktopWorkflow:
     if connection_factory is None:
-        db.init_db()
-        connection_factory = db.get_connection
+        import db
+        db.init_db(database)
+        connection_factory = db.connection_factory(database)
     return DesktopWorkflow(
         period_reader=NormalizedPeriodReader(connection_factory),
         period_editor=SQLitePeriodEditor(connection_factory),
@@ -49,10 +50,12 @@ def build_desktop_workflow(
 def build_desktop_application(
     connection_factory=None,
     clock=kyiv_clock,
+    database=None,
 ) -> DesktopApplication:
     if connection_factory is None:
-        db.init_db()
-        connection_factory = db.get_connection
+        import db
+        db.init_db(database)
+        connection_factory = db.connection_factory(database)
     period_reader = NormalizedPeriodReader(connection_factory)
     period_editor = SQLitePeriodEditor(connection_factory)
     period_workflow = SQLiteNormalizedPeriodWorkflow(connection_factory)

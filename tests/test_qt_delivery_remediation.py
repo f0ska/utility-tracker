@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -16,6 +19,9 @@ from qt_delivery.verify_windows_update_persistence import (
     _write_marker,
     extract_portable_zip,
 )
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class WindowsPortableZipTests(unittest.TestCase):
@@ -204,6 +210,65 @@ class AppImageMapsTests(unittest.TestCase):
                 with self.subTest(maps=maps):
                     with self.assertRaises(CursorLibraryMapError):
                         require_bundled_cursor_maps(maps, root)
+
+
+class AppImageVerifierDiagnosticsTests(unittest.TestCase):
+    def _run_verifier(self, failure: str, ready: bool = True) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake = root / "fake-bin"
+            fake.mkdir()
+            artifact = root / "artifact"
+            artifact.write_text(
+                "#!/bin/sh\n"
+                "echo \"$TEST_UNSAFE\" >&2\n"
+                + ("exit 7\n" if failure == "extract" else "")
+                + ""
+                "mkdir -p squashfs-root/usr/lib\n"
+                "touch squashfs-root/usr/lib/libqxcb.so\n"
+                "cat > squashfs-root/AppRun <<'EOF'\n#!/bin/sh\n"
+                + ("echo \"$TEST_UNSAFE\" >&2\necho $$ > \"$TEST_PID_FILE\"\necho \"GUI_READY $$\"\nsleep 5\n" if ready else "sleep 5\n")
+                + "EOF\nchmod +x squashfs-root/AppRun\n"
+            )
+            artifact.chmod(0o755)
+            (fake / "xvfb-run").write_text("#!/bin/sh\n[ \"$1\" = -a ] && shift\nexec \"$@\"\n")
+            if failure == "exited":
+                (fake / "xvfb-run").write_text("#!/bin/sh\nexit 0\n")
+            (fake / "python3").write_text(
+                "#!/bin/sh\ncase \"$1\" in *appimage_process.py) cat \"$TEST_PID_FILE\" ;; *appimage_maps.py) if [ \"$TEST_FAILURE\" = cursor ]; then echo \"$TEST_UNSAFE\" >&2; exit 1; fi; exit 0 ;; *) exec \"$REAL_PYTHON\" \"$@\" ;; esac\n"
+            )
+            (fake / "grep").write_text(
+                "#!/bin/sh\ncase \"$*\" in *libqxcb*) if [ \"$TEST_FAILURE\" = qxcb ]; then exit 1; fi; exit 0 ;; *libxcb-image*) if [ \"$TEST_FAILURE\" = image ]; then exit 1; fi; exit 0 ;; esac\nexec /bin/grep \"$@\"\n"
+            )
+            (fake / "readelf").write_text("#!/bin/sh\n[ \"$TEST_FAILURE\" = needed ] && { echo no; exit 0; }; exec /usr/bin/readelf \"$@\"\n")
+            for command in fake.iterdir():
+                command.chmod(0o755)
+            pid_file = root / "pid"
+            environment = os.environ | {
+                "PATH": f"{fake}:{os.environ['PATH']}", "REAL_PYTHON": sys.executable,
+                "TEST_PID_FILE": str(pid_file), "TEST_FAILURE": failure,
+                "TEST_UNSAFE": "/outside/path;$(not-a-command)\nsecond-line",
+                "UTILITYTRACKER_SMOKE_READY_ATTEMPTS": "1",
+            }
+            if ready:
+                # The fake AppRun writes its PID before the resolver is called.
+                (fake / "xvfb-run").write_text("#!/bin/sh\n[ \"$1\" = -a ] && shift\nexec \"$@\"\n")
+            return subprocess.run(
+                [str(ROOT / "qt_delivery/verify_appimage_xcb.sh"), str(artifact)],
+                text=True, capture_output=True, env=environment, timeout=10,
+            )
+
+    def test_named_readiness_and_map_needed_failures(self):
+        cases = (("extract", False, "extraction"), ("timeout", False, "gui-ready-timeout"), ("exited", False, "gui-wrapper-exited-before-ready"), ("qxcb", True, "qxcb-map-missing"),
+                 ("image", True, "xcb-image-map-missing"), ("needed", True, "qxcb-cursor-needed-missing"), ("cursor", True, "xcb-cursor-map-invalid"))
+        for failure, ready, expected in cases:
+            with self.subTest(expected=expected):
+                result = self._run_verifier(failure, ready)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(f"VERIFY_FAIL:{expected}", result.stderr)
+                self.assertNotIn("/outside/path", result.stderr)
+                self.assertNotIn("not-a-command", result.stderr)
+                self.assertNotIn("second-line", result.stderr)
 
 
 if __name__ == "__main__":

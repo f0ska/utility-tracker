@@ -9,7 +9,10 @@ cd "$workdir"
 "$artifact" --appimage-extract >/dev/null
 unset LD_LIBRARY_PATH
 test -z "${LD_LIBRARY_PATH+x}"
+unset QT_QPA_PLATFORMTHEME
+test -z "${QT_QPA_PLATFORMTHEME+x}"
 export XDG_DATA_HOME="$workdir/data"
+! find squashfs-root -path '*/platformthemes/libqgtk3.so' -print -quit | grep -q .
 xvfb-run -a ./squashfs-root/AppRun --gui-probe 15 >ready.log 2>app.err &
 wrapper_pid=$!
 for i in $(seq 1 100); do
@@ -27,6 +30,7 @@ maps="/proc/$application_pid/maps"
 grep -E '/squashfs-root/.*/libqxcb\.so' "$maps"
 grep -E '/squashfs-root/.*/libxcb-cursor\.so\.0' "$maps"
 grep -E '/squashfs-root/.*/libxcb-image\.so\.0' "$maps"
+! grep -q '/libqgtk3\.so' "$maps"
 readelf -d "$(find squashfs-root -name libqxcb.so -print -quit)" | grep -E 'NEEDED.*libxcb-cursor\.so\.0'
 kill "$wrapper_pid"
 wait "$wrapper_pid" || true

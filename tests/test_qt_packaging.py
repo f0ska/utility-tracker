@@ -81,6 +81,11 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertIn("--gui-probe 15", verifier)
         self.assertIn("GUI_READY", verifier)
         self.assertIn("libxcb-image\\.so\\.0", verifier)
+        self.assertIn("unset QT_QPA_PLATFORMTHEME", verifier)
+        self.assertIn("libqgtk3", verifier)
+        layout = (ROOT / "qt_delivery/build_linux_layout.py").read_text(encoding="utf-8")
+        self.assertIn("remove_optional_gtk3_platformtheme", layout)
+        self.assertIn("libqxdgdesktopportal.so", layout)
 
     def test_fresh_root_process_uses_external_packaging_and_repo_qt_delivery(self):
         script = """

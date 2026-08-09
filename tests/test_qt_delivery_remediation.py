@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from qt_delivery import package_common
+from qt_delivery.build_linux_layout import remove_optional_gtk3_platformtheme
 from qt_delivery.verify_windows_update_persistence import ZipLayoutError, extract_portable_zip
 
 
@@ -75,6 +76,42 @@ class PySideLicenseCopyTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "declared License-File"):
                 package_common.copy_pyside_licenses(Path(directory) / "out")
+
+    def test_metadata_only_distribution_and_unrelated_scripts_entry_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dist = root / "sample-1.dist-info"
+            dist.mkdir()
+            (dist / "METADATA").write_text("Metadata-Version: 2.4\n")
+
+            class Metadata:
+                def get_all(self, name):
+                    return None
+
+            class Distribution:
+                files = (Path("sample-1.dist-info/METADATA"), Path("../../Scripts/tool"))
+                metadata = Metadata()
+
+                def locate_file(self, item):
+                    return root / item
+
+            with patch.object(package_common, "distribution", return_value=Distribution()):
+                package_common.copy_pyside_licenses(root / "out")
+            self.assertTrue((root / "out/PySide6-Essentials/sample-1.dist-info/METADATA").is_file())
+
+
+class LinuxLayoutTests(unittest.TestCase):
+    def test_removes_only_gtk3_platformtheme_and_preserves_xcb_xdg(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            theme = root / "plugins/platformthemes"
+            theme.mkdir(parents=True)
+            for path in (theme / "libqgtk3.so", theme / "libqxdgdesktopportal.so", root / "plugins/platforms/libqxcb.so"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            remove_optional_gtk3_platformtheme(root)
+            self.assertFalse((theme / "libqgtk3.so").exists())
+            self.assertTrue((theme / "libqxdgdesktopportal.so").exists())
 
 
 if __name__ == "__main__":

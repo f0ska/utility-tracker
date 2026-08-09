@@ -51,6 +51,10 @@ directory. This is an engineering inventory of the files actually installed in
 the build environment; release owners must still complete legal and compliance
 review before publication.
 
+The AppImage intentionally excludes the optional GTK3 Qt platformtheme plugin
+(`platformthemes/libqgtk3.so`). `QT_QPA_PLATFORMTHEME=gtk3` is unsupported;
+the XDG desktop-portal and XCB plugins remain bundled and verified.
+
 `qt_delivery/tool-pins.env` is the single source for the public delivery-tool
 pins. It fixes the Linux builder to the official `ubuntu` linux/amd64 image
 digest and the AppImage tool to release 1.9.1; CI verifies the tool's exact

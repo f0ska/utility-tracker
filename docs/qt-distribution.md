@@ -44,6 +44,13 @@ an AppImage. Both layouts carry the icon, project licence, this notice index,
 and licence material copied from the exact installed PySide6-Essentials and
 Shiboken6 wheels.
 
+The delivery inventory copies each wheel's `METADATA`, every declared
+`License-File`, PEP 639 `licenses/` material, and conventional licence/notice
+files while preserving each distribution's relative layout beneath its own
+directory. This is an engineering inventory of the files actually installed in
+the build environment; release owners must still complete legal and compliance
+review before publication.
+
 `qt_delivery/tool-pins.env` is the single source for the public delivery-tool
 pins. It fixes the Linux builder to the official `ubuntu` linux/amd64 image
 digest and the AppImage tool to release 1.9.1; CI verifies the tool's exact
@@ -58,8 +65,10 @@ The GitHub Actions workflow verifies the Windows executable from an unrelated
 working directory: concurrent processes contend for the real external writer
 lock, then reacquire it after forced and normal shutdown. It also extracts the
 portable ZIP twice and confirms both copies reuse the same `%LOCALAPPDATA%`
-database, with no database in either artifact tree. The Linux gate removes the
-host cursor library, starts the actual XCB plugin under Xvfb, and checks the
+database by committing and rereading an isolated test-only marker, with no
+database, journal, WAL/SHM, or application lock in either artifact tree. The
+Linux gate removes the host cursor library, starts the actual XCB plugin under
+Xvfb, and checks the
 application process mappings plus ELF dependency metadata for the bundled
 `libxcb-cursor.so.0`.
 

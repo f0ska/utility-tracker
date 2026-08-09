@@ -68,6 +68,20 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertNotIn("from app import", text)
         self.assertNotIn("import app", text)
 
+    def test_gui_probe_uses_qapplication_and_timer_readiness_not_lock_probe(self):
+        source = (ROOT / "qt_app.py").read_text(encoding="utf-8")
+        self.assertIn('"--gui-probe"', source)
+        self.assertIn("create_qt_application", source)
+        self.assertIn("QTimer.singleShot(0, ready)", source)
+        probe_section = source.split('if parsed.gui_probe is not None:', 1)[1].split(
+            'if parsed.lock_probe is not None:', 1
+        )[0]
+        self.assertNotIn("lock-probe", probe_section)
+        verifier = (ROOT / "qt_delivery/verify_appimage_xcb.sh").read_text(encoding="utf-8")
+        self.assertIn("--gui-probe 15", verifier)
+        self.assertIn("GUI_READY", verifier)
+        self.assertIn("libxcb-image\\.so\\.0", verifier)
+
     def test_fresh_root_process_uses_external_packaging_and_repo_qt_delivery(self):
         script = """
 import pathlib

@@ -6,6 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -73,6 +74,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="hold the packaged writer lock for delivery verification and exit",
     )
     parser.add_argument(
+        "--gui-probe",
+        type=float,
+        metavar="SECONDS",
+        help="start Qt, report event-loop readiness, and exit after SECONDS",
+    )
+    parser.add_argument(
         "--prepare-preview-from",
         metavar="SOURCE",
         help=(
@@ -136,6 +143,17 @@ class _OnboardingRuntimeOwner:
 def main(arguments: list[str] | None = None) -> int:
     parser = build_parser()
     parsed = parser.parse_args(arguments)
+    if parsed.gui_probe is not None:
+        if parsed.gui_probe < 0:
+            parser.error("--gui-probe must be non-negative")
+        application = create_qt_application([sys.argv[0]])
+
+        def ready():
+            print(f"GUI_READY {os.getpid()}", flush=True)
+            QTimer.singleShot(round(parsed.gui_probe * 1000), application.quit)
+
+        QTimer.singleShot(0, ready)
+        return application.exec()
     if parsed.lock_probe is not None:
         if parsed.lock_probe < 0:
             parser.error("--lock-probe must be non-negative")

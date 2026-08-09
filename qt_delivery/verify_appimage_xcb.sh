@@ -28,7 +28,7 @@ resolved_pid=$(python3 "$repo_root/qt_delivery/appimage_process.py" "$wrapper_pi
 kill -0 "$application_pid" 2>/dev/null || { cat app.err; exit 1; }
 maps="/proc/$application_pid/maps"
 grep -E '/squashfs-root/.*/libqxcb\.so' "$maps"
-grep -E '/squashfs-root/.*/libxcb-cursor\.so\.0' "$maps"
+python3 "$repo_root/qt_delivery/appimage_maps.py" "$PWD/squashfs-root" "$maps"
 grep -E '/squashfs-root/.*/libxcb-image\.so\.0' "$maps"
 ! grep -q '/libqgtk3\.so' "$maps"
 readelf -d "$(find squashfs-root -name libqxcb.so -print -quit)" | grep -E 'NEEDED.*libxcb-cursor\.so\.0'

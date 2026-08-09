@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from qt_delivery import package_common
+from qt_delivery.appimage_maps import CursorLibraryMapError, require_bundled_cursor_maps
 from qt_delivery.build_linux_layout import remove_optional_gtk3_platformtheme
 from qt_delivery.verify_windows_update_persistence import (
     ReportedDatabasePathError,
@@ -156,6 +157,53 @@ class LinuxLayoutTests(unittest.TestCase):
             remove_optional_gtk3_platformtheme(root)
             self.assertFalse((theme / "libqgtk3.so").exists())
             self.assertTrue((theme / "libqxdgdesktopportal.so").exists())
+
+
+class AppImageMapsTests(unittest.TestCase):
+    def _maps(self, paths: list[str]) -> str:
+        return "\n".join(f"7f00-7f01 r-xp 0 00:00 0 {path}" for path in paths)
+
+    def test_cursor_maps_accept_only_bundled_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "squashfs-root"
+            bundled = root / "usr/lib/libxcb-cursor.so.0"
+            bundled.parent.mkdir(parents=True)
+            bundled.touch()
+            require_bundled_cursor_maps(self._maps([str(bundled)]), root)
+            require_bundled_cursor_maps(self._maps([str(bundled), str(bundled)]), root)
+            versioned = root / "usr/lib/libxcb-cursor.so.0.1.2"
+            versioned.touch()
+            require_bundled_cursor_maps(self._maps([str(versioned)]), root)
+            unrelated = root / "usr/lib/libxcb-cursor.so.0not-a-version"
+            unrelated.touch()
+            require_bundled_cursor_maps(self._maps([str(bundled), str(unrelated)]), root)
+
+    def test_cursor_maps_reject_none_host_and_deceptive_prefixes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "squashfs-root"
+            bundled = root / "libxcb-cursor.so.0"
+            bundled.parent.mkdir(parents=True)
+            bundled.touch()
+            host = base / "host/libxcb-cursor.so.0"
+            host.parent.mkdir(parents=True)
+            host.touch()
+            deceptive = base / "squashfs-root-other/libxcb-cursor.so.0"
+            deceptive.parent.mkdir(parents=True)
+            deceptive.touch()
+            escaped = root / "usr/lib/libxcb-cursor.so.0"
+            escaped.parent.mkdir(parents=True)
+            escaped.symlink_to(host)
+            nonnumeric = root / "usr/lib/libxcb-cursor.so.0.debug"
+            nonnumeric.touch()
+            for maps in (
+                "", self._maps([str(host)]), self._maps([str(bundled), str(host)]),
+                self._maps([str(deceptive)]), self._maps([str(escaped)]), self._maps([str(nonnumeric)]),
+                self._maps([str(bundled), str(nonnumeric)]),
+            ):
+                with self.subTest(maps=maps):
+                    with self.assertRaises(CursorLibraryMapError):
+                        require_bundled_cursor_maps(maps, root)
 
 
 if __name__ == "__main__":

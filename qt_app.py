@@ -2,6 +2,7 @@ import argparse
 import os
 import sqlite3
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -17,10 +18,10 @@ from database_safety import (
 )
 from paths import (
     PackagedDataPathError,
-    icon_source_path,
     legacy_database_candidates,
     packaged_qt_database_path,
 )
+from qt_packaging import resource_path
 from qt_storage import (
     PackagedDatabaseContentionError,
     PackagedDatabaseDirectoryError,
@@ -64,6 +65,12 @@ def build_parser() -> argparse.ArgumentParser:
         required=False,
         metavar="PATH",
         help="existing isolated preview database (starts packaged Qt when omitted)",
+    )
+    parser.add_argument(
+        "--lock-probe",
+        type=float,
+        metavar="SECONDS",
+        help="hold the packaged writer lock for delivery verification and exit",
     )
     parser.add_argument(
         "--prepare-preview-from",
@@ -129,6 +136,16 @@ class _OnboardingRuntimeOwner:
 def main(arguments: list[str] | None = None) -> int:
     parser = build_parser()
     parsed = parser.parse_args(arguments)
+    if parsed.lock_probe is not None:
+        if parsed.lock_probe < 0:
+            parser.error("--lock-probe must be non-negative")
+        try:
+            with open_packaged_qt_database() as runtime:
+                print(f"LOCK_READY {runtime.path}", flush=True)
+                time.sleep(parsed.lock_probe)
+                return 0
+        except (PackagedDataPathError, PackagedDatabaseError) as error:
+            parser.error(str(error))
     if parsed.prepare_preview_from:
         if not parsed.database:
             parser.error("--prepare-preview-from requires --database")
@@ -152,7 +169,7 @@ def main(arguments: list[str] | None = None) -> int:
         try:
             with DatabaseWriterLock(preview_path):
                 application = create_qt_application([sys.argv[0]])
-                application.setWindowIcon(QIcon(icon_source_path()))
+                application.setWindowIcon(QIcon(resource_path("icon.svg")))
                 desktop = build_desktop_application(
                     connection_factory(preview_path)
                 )
@@ -171,7 +188,7 @@ def main(arguments: list[str] | None = None) -> int:
         # storage error path used by command-level callers.
         if not isinstance(application, QApplication):
             return _open_existing_packaged_application(application)
-        application.setWindowIcon(QIcon(icon_source_path()))
+        application.setWindowIcon(QIcon(resource_path("icon.svg")))
         wizard = None
         runtime_owner = None
 
@@ -205,7 +222,7 @@ def _open_existing_packaged_application(application=None) -> int:
     try:
         with open_packaged_qt_database() as runtime:
             application = application or create_qt_application([sys.argv[0]])
-            application.setWindowIcon(QIcon(icon_source_path()))
+            application.setWindowIcon(QIcon(resource_path("icon.svg")))
             desktop = build_desktop_application(
                 runtime.connection_factory
             )

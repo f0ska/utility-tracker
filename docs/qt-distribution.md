@@ -35,6 +35,39 @@ the complete Qt event loop and is keyed by canonical pathname; hardlinks are
 unsupported. This verifies stable path and restart persistence only—installer
 update/reinstall behavior and native Windows locking remain release gates.
 
+## Delivery implementation and CI gates
+
+`qt_packaging.py` is the authoritative inventory for source and frozen resource
+locations. The Windows delivery is a PyInstaller `onedir` layout archived as a
+portable ZIP; the Linux delivery is built inside an Ubuntu 22.04 container as
+an AppImage. Both layouts carry the icon, project licence, this notice index,
+and licence material copied from the exact installed PySide6-Essentials and
+Shiboken6 wheels.
+
+`packaging/tool-pins.env` is the single source for the public delivery-tool
+pins. It fixes the Linux builder to the official `ubuntu` linux/amd64 image
+digest and the AppImage tool to release 1.9.1; CI verifies the tool's exact
+SHA-256 before making it executable. A versioned release URL alone is not
+treated as immutable.
+
+Packaging fails before assembly if the repository has no `LICENSE`. The tracked
+MIT licence is included in every delivery layout; the fail-closed check remains
+in place to prevent future incomplete distributions.
+
+The GitHub Actions workflow verifies the Windows executable from an unrelated
+working directory: concurrent processes contend for the real external writer
+lock, then reacquire it after forced and normal shutdown. It also extracts the
+portable ZIP twice and confirms both copies reuse the same `%LOCALAPPDATA%`
+database, with no database in either artifact tree. The Linux gate removes the
+host cursor library, starts the actual XCB plugin under Xvfb, and checks the
+application process mappings plus ELF dependency metadata for the bundled
+`libxcb-cursor.so.0`.
+
+Pull requests build and test without publication. Branch pushes upload the
+tested artifacts for 14 days. Tags matching `v*` build, but only exact
+`vMAJOR.MINOR.PATCH` tags enter the release job; that job downloads the already
+tested artifacts and uploads them with clobber, without rebuilding.
+
 Official references:
 
 - https://doc.qt.io/qtforpython-6/licenses.html

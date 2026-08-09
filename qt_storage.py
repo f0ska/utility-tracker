@@ -86,6 +86,12 @@ class _PackagedQtWriterLock:
             ) from error
         except OSError as error:
             handle.close()
+            # msvcrt.locking reports an already-locked byte as a generic
+            # PermissionError/OSError rather than BlockingIOError.
+            if _msvcrt is not None and error.errno in {11, 13}:
+                raise PackagedDatabaseContentionError(
+                    "Packaged Qt database is already open by another process"
+                ) from error
             raise PackagedDatabaseLockError("Cannot acquire packaged Qt database lock") from error
         self._handle = handle
 

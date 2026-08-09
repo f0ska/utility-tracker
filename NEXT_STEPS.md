@@ -81,6 +81,11 @@ financial facts. The next delivery work is installer/update and native Windows
 locking gates. Packaged Qt has its own durable production database and never
 imports GTK data automatically.
 
+Qt delivery automation now has native Windows portable-ZIP and Ubuntu 22.04
+AppImage build/verification paths, including external storage persistence and
+native lock lifecycle gates. The tracked MIT `LICENSE` satisfies the delivery
+inventory; packaging still intentionally fails closed if it is removed.
+
 GTK лишається контрольним adapter до функціонального parity.
 
 ## Напрям запуску й доставки

@@ -1,0 +1,34 @@
+"""Single source/frozen resource inventory for the Qt distribution."""
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class QtDistributionFiles:
+    icon: Path
+    license: Path
+    third_party_notices: Path
+    runtime_sources: tuple[Path, ...]
+
+
+def source_root() -> Path:
+    return Path(__file__).resolve().parent
+
+
+def resource_path(name: str) -> Path:
+    relative = Path(name)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("Qt packaged resources must stay inside the bundle")
+    root = Path(getattr(sys, "_MEIPASS", source_root())) if getattr(sys, "frozen", False) else source_root()
+    return root / relative
+
+
+def distribution_files(root: Path | None = None) -> QtDistributionFiles:
+    root = source_root() if root is None else Path(root)
+    return QtDistributionFiles(
+        icon=root / "icon.svg",
+        license=root / "LICENSE",
+        third_party_notices=root / "THIRD_PARTY_NOTICES.md",
+        runtime_sources=(root / "qt_app.py", root / "db_migrations.py"),
+    )

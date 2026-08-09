@@ -4,7 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from database_safety import (
     create_verified_database_backup_canonical,
@@ -344,6 +344,20 @@ class PreviewSafetyTests(unittest.TestCase):
 
 
 class PackagedQtEntrypointTests(unittest.TestCase):
+    def test_lock_probe_holds_real_packaged_storage_without_starting_qt(self):
+        import qt_app
+
+        runtime = MagicMock()
+        context = MagicMock()
+        context.__enter__.return_value = runtime
+        with patch("qt_app.open_packaged_qt_database", return_value=context), patch(
+            "qt_app.time.sleep"
+        ) as sleep:
+            self.assertEqual(0, qt_app.main(["--lock-probe", "0.01"]))
+        context.__enter__.assert_called_once_with()
+        context.__exit__.assert_called_once_with(None, None, None)
+        sleep.assert_called_once_with(0.01)
+
     def test_typed_startup_errors_show_distinct_safe_guidance(self):
         import qt_app
 

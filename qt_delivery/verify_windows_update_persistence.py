@@ -1,7 +1,6 @@
 """Verify a portable update reuses only the external packaged data root."""
 from __future__ import annotations
 
-import ntpath
 import os
 import sqlite3
 import subprocess
@@ -55,8 +54,23 @@ def extract_portable_zip(archive: Path, destination: Path) -> Path:
     return executable
 
 
-def _canonical_windows_path(path: str | Path) -> str:
-    return ntpath.normcase(ntpath.normpath(ntpath.abspath(str(path))))
+def _parse_lock_ready(output: str) -> str:
+    reported = [line.removeprefix("LOCK_READY ") for line in output.splitlines() if line.startswith("LOCK_READY ")]
+    if not reported:
+        raise ReportedDatabasePathError("packaged executable did not report a storage path")
+    if len(reported) != 1:
+        raise ReportedDatabasePathError("packaged executable reported multiple storage paths")
+    if not reported[0]:
+        raise ReportedDatabasePathError("packaged executable reported an empty storage path")
+    return reported[0]
+
+
+def _windows_suffix_matches(path: PureWindowsPath, root: PureWindowsPath) -> tuple[bool, bool]:
+    path_parts = tuple(part.casefold() for part in path.parts)
+    root_parts = tuple(part.casefold() for part in root.parts)
+    inside = path.drive.casefold() == root.drive.casefold() and path_parts[:len(root_parts)] == root_parts
+    suffix = path_parts[len(root_parts):] == ("utilitytracker-qt", "utility_tracker.db") if inside else False
+    return inside, suffix
 
 
 def _run(executable: Path, environment: dict[str, str]) -> str:
@@ -64,19 +78,24 @@ def _run(executable: Path, environment: dict[str, str]) -> str:
         [str(executable), "--lock-probe", "0"], cwd=Path(tempfile.gettempdir()), env=environment,
         text=True, capture_output=True, timeout=20, check=True,
     )
-    ready = next((line for line in completed.stdout.splitlines() if line.startswith("LOCK_READY ")), None)
-    if ready is None:
-        raise ReportedDatabasePathError("packaged executable did not report a storage path")
-    return ready.removeprefix("LOCK_READY ")
+    return _parse_lock_ready(completed.stdout)
 
 
-def _require_expected_database(reported: str, expected: Path) -> Path:
-    if _canonical_windows_path(reported) != _canonical_windows_path(expected):
-        raise ReportedDatabasePathError("packaged executable reported an unexpected database path")
-    canonical = Path(reported)
-    if not canonical.is_file():
+def _require_expected_database(reported: str, controlled_root: Path) -> Path:
+    try:
+        database = Path(reported).resolve(strict=True)
+        root = controlled_root.resolve(strict=True)
+    except OSError as error:
+        raise ReportedDatabasePathError("packaged executable reported a missing database") from error
+    if not database.is_file():
         raise ReportedDatabasePathError("packaged executable reported a missing database")
-    return canonical
+    inside, suffix = _windows_suffix_matches(PureWindowsPath(database), PureWindowsPath(root))
+    if not inside or not suffix:
+        raise ReportedDatabasePathError(
+            "packaged database invariant failed "
+            f"(inside controlled root: {'yes' if inside else 'no'}; expected suffix: {'yes' if suffix else 'no'})"
+        )
+    return database
 
 
 def _write_marker(database: Path, marker: str) -> None:
@@ -114,12 +133,12 @@ def main() -> None:
         exe_a = extract_portable_zip(archive, first)
         exe_b = extract_portable_zip(archive, replacement)
         environment = os.environ | {"LOCALAPPDATA": str(root / "external-data")}
-        expected = root / "external-data" / "utilitytracker-qt" / DATABASE_NAME
-        database_a = _require_expected_database(_run(exe_a, environment), expected)
+        controlled_root = root / "external-data"
+        database_a = _require_expected_database(_run(exe_a, environment), controlled_root)
         marker = f"qt-delivery-{uuid.uuid4()}"
         _write_marker(database_a, marker)
         _reject_artifact_database_paths(first, replacement)
-        database_b = _require_expected_database(_run(exe_b, environment), expected)
+        database_b = _require_expected_database(_run(exe_b, environment), controlled_root)
         _require_marker(database_b, marker)
         _reject_artifact_database_paths(first, replacement)
 

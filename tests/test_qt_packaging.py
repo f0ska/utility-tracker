@@ -53,6 +53,15 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertIn("appimagetool/releases/download/1.9.1/", pins)
         self.assertIn("ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0", pins)
         self.assertIn("8c8c91f762b412a19f4e8d2c4b35afb98f2d7c81", pins)
+        build_section = workflow.split("Build AppImage on Ubuntu 22.04 glibc baseline", 1)[1].split(
+            "Verify AppImage xcb plugin", 1
+        )[0]
+        smoke_section = workflow.split("Verify AppImage xcb plugin", 1)[1].split(
+            "Upload tested Windows", 1
+        )[0]
+        self.assertIn("binutils file", build_section)
+        self.assertIn("apt-get install -y xvfb binutils", smoke_section)
+        self.assertNotIn("file", smoke_section)
         action_refs = re.findall(r"^\s*- uses: [^@\s]+@([^\s]+)$", workflow, re.MULTILINE)
         self.assertTrue(action_refs)
         for reference in action_refs:

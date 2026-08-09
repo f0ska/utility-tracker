@@ -6,7 +6,13 @@ from unittest.mock import patch
 
 from qt_delivery import package_common
 from qt_delivery.build_linux_layout import remove_optional_gtk3_platformtheme
-from qt_delivery.verify_windows_update_persistence import ZipLayoutError, extract_portable_zip
+from qt_delivery.verify_windows_update_persistence import (
+    ReportedDatabasePathError,
+    ZipLayoutError,
+    _parse_lock_ready,
+    _windows_suffix_matches,
+    extract_portable_zip,
+)
 
 
 class WindowsPortableZipTests(unittest.TestCase):
@@ -31,6 +37,24 @@ class WindowsPortableZipTests(unittest.TestCase):
                 with self.subTest(names=names):
                     with self.assertRaisesRegex(ZipLayoutError, "exactly one"):
                         extract_portable_zip(self._archive(root, names), root / "extract")
+
+    def test_lock_ready_parser_rejects_zero_duplicate_and_empty_reports(self):
+        for output, expected in (("", "did not report"), ("LOCK_READY a\nLOCK_READY b\n", "multiple"), ("LOCK_READY \n", "empty")):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(ReportedDatabasePathError, expected):
+                    _parse_lock_ready(output)
+
+    def test_windows_suffix_model_is_case_and_separator_insensitive_but_not_outside(self):
+        root = Path("C:/Data/External")
+        cases = (
+            ("c:\\data\\external\\UTILITYTRACKER-QT\\UTILITY_TRACKER.DB", (True, True)),
+            ("C:/Data/External/wrong/utility_tracker.db", (True, False)),
+            ("C:/Elsewhere/utilitytracker-qt/utility_tracker.db", (False, False)),
+        )
+        from pathlib import PureWindowsPath
+        for path, expected in cases:
+            with self.subTest(path=path):
+                self.assertEqual(expected, _windows_suffix_matches(PureWindowsPath(path), PureWindowsPath(root)))
 
 
 class PySideLicenseCopyTests(unittest.TestCase):

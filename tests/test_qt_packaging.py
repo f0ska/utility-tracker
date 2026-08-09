@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -51,6 +52,10 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertIn("appimagetool/releases/download/1.9.1/", pins)
         self.assertIn("ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0", pins)
         self.assertIn("8c8c91f762b412a19f4e8d2c4b35afb98f2d7c81", pins)
+        action_refs = re.findall(r"^\s*- uses: [^@\s]+@([^\s]+)$", workflow, re.MULTILINE)
+        self.assertTrue(action_refs)
+        for reference in action_refs:
+            self.assertRegex(reference, r"^[0-9a-f]{40}$")
 
     def test_delivery_scripts_do_not_import_the_gtk_entrypoint(self):
         packaging = ROOT / "packaging"

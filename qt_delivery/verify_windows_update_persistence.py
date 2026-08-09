@@ -99,17 +99,23 @@ def _require_expected_database(reported: str, controlled_root: Path) -> Path:
 
 
 def _write_marker(database: Path, marker: str) -> None:
-    with sqlite3.connect(database) as connection:
+    connection = sqlite3.connect(database)
+    try:
         connection.execute("CREATE TABLE IF NOT EXISTS qt_delivery_update_probe (marker TEXT NOT NULL)")
         connection.execute("INSERT INTO qt_delivery_update_probe(marker) VALUES (?)", (marker,))
         connection.commit()
+    finally:
+        connection.close()
 
 
 def _require_marker(database: Path, marker: str) -> None:
-    with sqlite3.connect(database) as connection:
+    connection = sqlite3.connect(database)
+    try:
         found = connection.execute(
             "SELECT 1 FROM qt_delivery_update_probe WHERE marker = ?", (marker,)
         ).fetchone()
+    finally:
+        connection.close()
     if found is None:
         raise ReportedDatabasePathError("replacement executable did not preserve the external database")
 

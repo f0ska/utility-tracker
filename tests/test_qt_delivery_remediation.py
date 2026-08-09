@@ -2,7 +2,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from qt_delivery import package_common
 from qt_delivery.build_linux_layout import remove_optional_gtk3_platformtheme
@@ -11,6 +11,8 @@ from qt_delivery.verify_windows_update_persistence import (
     ZipLayoutError,
     _parse_lock_ready,
     _windows_suffix_matches,
+    _require_marker,
+    _write_marker,
     extract_portable_zip,
 )
 
@@ -55,6 +57,24 @@ class WindowsPortableZipTests(unittest.TestCase):
         for path, expected in cases:
             with self.subTest(path=path):
                 self.assertEqual(expected, _windows_suffix_matches(PureWindowsPath(path), PureWindowsPath(root)))
+
+    def test_marker_connections_close_once_on_success_and_failure(self):
+        database = Path("marker.sqlite3")
+        for helper, result in ((_write_marker, None), (_require_marker, (1,))):
+            with self.subTest(helper=helper.__name__):
+                connection = MagicMock()
+                connection.execute.return_value.fetchone.return_value = result
+                with patch("qt_delivery.verify_windows_update_persistence.sqlite3.connect", return_value=connection):
+                    helper(database, "marker")
+                connection.close.assert_called_once_with()
+        for helper in (_write_marker, _require_marker):
+            with self.subTest(failure=helper.__name__):
+                connection = MagicMock()
+                connection.execute.side_effect = RuntimeError("probe failure")
+                with patch("qt_delivery.verify_windows_update_persistence.sqlite3.connect", return_value=connection):
+                    with self.assertRaisesRegex(RuntimeError, "probe failure"):
+                        helper(database, "marker")
+                connection.close.assert_called_once_with()
 
 
 class PySideLicenseCopyTests(unittest.TestCase):

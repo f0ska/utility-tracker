@@ -60,7 +60,14 @@ class QtPackagingWorkflowTests(unittest.TestCase):
             "Upload tested Windows", 1
         )[0]
         self.assertIn("binutils file", build_section)
-        self.assertIn("apt-get install -y xvfb binutils", smoke_section)
+        self.assertIn("set -euo pipefail", smoke_section)
+        self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils", smoke_section)
+        self.assertIn("status_lines=$(dpkg-query", smoke_section)
+        self.assertIn("\\${binary:Package}\\t\\${db:Status-Status}\\n", smoke_section)
+        self.assertLess(smoke_section.index("status_lines=$(dpkg-query"), smoke_section.index("if printf"))
+        self.assertNotIn("if status_lines=$(dpkg-query", smoke_section)
+        self.assertIn("grep -Fx $'libxcb-cursor0", smoke_section)
+        self.assertNotIn("${Status}", smoke_section)
         self.assertNotIn("file", smoke_section)
         action_refs = re.findall(r"^\s*- uses: [^@\s]+@([^\s]+)$", workflow, re.MULTILINE)
         self.assertTrue(action_refs)

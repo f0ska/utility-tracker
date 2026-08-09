@@ -70,9 +70,11 @@ jobs:
           source qt_delivery/tool-pins.env
           set +a
           docker run --rm -v "$PWD:/work" -w /work "$UBUNTU_2204_IMAGE" bash -lc '
-            apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb binutils
-            if dpkg-query -W -f="${Status}" libxcb-cursor0 2>/dev/null | grep -q "install ok installed"; then
-              echo "clean smoke image unexpectedly has libxcb-cursor0" >&2
+            set -euo pipefail
+            apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb xauth binutils
+            status_lines=$(dpkg-query -W -f="\${binary:Package}\t\${db:Status-Status}\n")
+            if printf "%s\n" "$status_lines" | grep -Fx $'libxcb-cursor0\tinstalled' >/dev/null; then
+              echo "clean smoke image unexpectedly has libxcb-cursor0 installed" >&2
               exit 1
             fi
             qt_delivery/verify_appimage_xcb.sh /work/dist/UtilityTracker-x86_64.AppImage

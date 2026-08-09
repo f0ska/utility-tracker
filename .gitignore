@@ -9,6 +9,7 @@ __pycache__/
 
 # Local Python environment
 .venv/
+/.tmp.codex/
 
 # Local spreadsheets / imports with personal utility data
 *.ods

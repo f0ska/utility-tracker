@@ -213,7 +213,9 @@ class AppImageMapsTests(unittest.TestCase):
 
 
 class AppImageVerifierDiagnosticsTests(unittest.TestCase):
-    def _run_verifier(self, failure: str, ready: bool = True) -> subprocess.CompletedProcess[str]:
+    def _run_verifier(
+        self, failure: str, ready: bool = True, require_extracted_appdir: bool = False
+    ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake = root / "fake-bin"
@@ -227,6 +229,7 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 "mkdir -p squashfs-root/usr/lib\n"
                 "touch squashfs-root/usr/lib/libqxcb.so\n"
                 "cat > squashfs-root/AppRun <<'EOF'\n#!/bin/sh\n"
+                + ("[ \"$APPDIR\" = \"$PWD/squashfs-root\" ] || exit 3\n" if require_extracted_appdir else "")
                 + ("echo \"$TEST_UNSAFE\" >&2\necho $$ > \"$TEST_PID_FILE\"\necho \"GUI_READY $$\"\nsleep 5\n" if ready else "sleep 5\n")
                 + "EOF\nchmod +x squashfs-root/AppRun\n"
             )
@@ -269,6 +272,13 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 self.assertNotIn("/outside/path", result.stderr)
                 self.assertNotIn("not-a-command", result.stderr)
                 self.assertNotIn("second-line", result.stderr)
+
+    def test_verifier_launches_apprun_with_extracted_appdir(self):
+        result = self._run_verifier("appdir", require_extracted_appdir=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("VERIFY_FAIL:qxcb-cursor-needed-missing", result.stderr)
+        self.assertNotIn("VERIFY_DIAGNOSTIC:gui-ready-marker=no", result.stderr)
+        self.assertNotIn("VERIFY_FAIL:gui-wrapper-exited-before-ready", result.stderr)
 
 
 if __name__ == "__main__":

@@ -58,7 +58,7 @@ export XDG_DATA_HOME="$workdir/data"
 if find squashfs-root -path '*/platformthemes/libqgtk3.so' -print -quit | grep -q .; then
   fail qgtk3-artifact-present
 fi
-xvfb-run -a ./squashfs-root/AppRun --gui-probe 15 >ready.log 2>app.err &
+APPDIR="$PWD/squashfs-root" xvfb-run -a ./squashfs-root/AppRun --gui-probe 15 >ready.log 2>app.err &
 wrapper_pid=$!
 ready_attempts=${UTILITYTRACKER_SMOKE_READY_ATTEMPTS:-100}
 for _ in $(seq 1 "$ready_attempts"); do

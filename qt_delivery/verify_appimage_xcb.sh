@@ -65,6 +65,13 @@ for _ in $(seq 1 "$ready_attempts"); do
   grep -q '^GUI_READY ' ready.log && break
   if ! kill -0 "$wrapper_pid" 2>/dev/null; then
     show_ready_failure
+    if wait "$wrapper_pid" 2>/dev/null; then
+      wrapper_status=0
+    else
+      wrapper_status=$?
+    fi
+    printf 'VERIFY_DIAGNOSTIC:gui-wrapper-exit-status=%s\n' "$wrapper_status" >&2
+    wrapper_pid=""
     fail gui-wrapper-exited-before-ready
   fi
   sleep 0.1

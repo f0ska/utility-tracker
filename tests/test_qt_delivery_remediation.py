@@ -230,7 +230,10 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 "touch squashfs-root/usr/lib/libqxcb.so\n"
                 "cat > squashfs-root/AppRun <<'EOF'\n#!/bin/sh\n"
                 + ("[ \"$APPDIR\" = \"$PWD/squashfs-root\" ] || exit 3\n" if require_extracted_appdir else "")
-                + ("echo \"$TEST_UNSAFE\" >&2\necho $$ > \"$TEST_PID_FILE\"\necho \"GUI_READY $$\"\nsleep 5\n" if ready else "sleep 5\n")
+                + (
+                    "echo \"$TEST_UNSAFE\" >&2\nexit 23\n" if failure == "wrapper-status" else
+                    "echo \"$TEST_UNSAFE\" >&2\necho $$ > \"$TEST_PID_FILE\"\necho \"GUI_READY $$\"\nsleep 5\n" if ready else "sleep 5\n"
+                )
                 + "EOF\nchmod +x squashfs-root/AppRun\n"
             )
             artifact.chmod(0o755)
@@ -279,6 +282,15 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
         self.assertIn("VERIFY_FAIL:qxcb-cursor-needed-missing", result.stderr)
         self.assertNotIn("VERIFY_DIAGNOSTIC:gui-ready-marker=no", result.stderr)
         self.assertNotIn("VERIFY_FAIL:gui-wrapper-exited-before-ready", result.stderr)
+
+    def test_early_wrapper_exit_reports_status_without_untrusted_stderr(self):
+        result = self._run_verifier("wrapper-status", ready=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("VERIFY_FAIL:gui-wrapper-exited-before-ready", result.stderr)
+        self.assertIn("VERIFY_DIAGNOSTIC:gui-wrapper-exit-status=23", result.stderr)
+        self.assertNotIn("/outside/path", result.stderr)
+        self.assertNotIn("not-a-command", result.stderr)
+        self.assertNotIn("second-line", result.stderr)
 
 
 if __name__ == "__main__":

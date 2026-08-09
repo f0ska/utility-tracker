@@ -64,6 +64,18 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils", smoke_section)
         self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils libxcb-cursor0", smoke_section)
         self.assertNotIn("dpkg-query", smoke_section)
+        expected_action_pins = {
+            "actions/checkout": ("v5.0.0", "08c6903cd8c0fde910a37f88322edcfb5dd907a8"),
+            "actions/setup-python": ("v6.2.0", "a309ff8b426b58ec0e2a45f0f869d46889d02405"),
+            "actions/upload-artifact": ("v6.0.0", "b7c566a772e6b6bfb58ed0dc250532a479d7789f"),
+            "actions/download-artifact": ("v7.0.0", "37930b1c2abaa49bbe596cd826c3c89aef350131"),
+        }
+        for action, (version, pin) in expected_action_pins.items():
+            with self.subTest(action=action):
+                self.assertRegex(
+                    workflow,
+                    rf"# {re.escape(action)} {re.escape(version)}\n\s*(?:- )?uses: {re.escape(action)}@{pin}(?:\n|$)",
+                )
         action_refs = re.findall(r"^\s*- uses: [^@\s]+@([^\s]+)$", workflow, re.MULTILINE)
         self.assertTrue(action_refs)
         for reference in action_refs:

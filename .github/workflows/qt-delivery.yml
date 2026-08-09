@@ -31,24 +31,24 @@ jobs:
         run: python -m pip install -r requirements-qt.txt pyinstaller
       - name: Build Windows portable ZIP
         if: matrix.platform == 'windows'
-        run: python -m packaging.build_windows
+        run: python -m qt_delivery.build_windows
       - name: Verify Windows packaged lock lifecycle from unrelated CWD
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $env:UTILITYTRACKER_PACKAGED_EXE = (Resolve-Path 'dist/UtilityTracker/UtilityTracker.exe')
-          python -m packaging.verify_windows_lock
+          python -m qt_delivery.verify_windows_lock
       - name: Verify portable re-extraction preserves external data only
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $env:UTILITYTRACKER_PORTABLE_ZIP = (Resolve-Path 'dist/UtilityTracker-windows-portable.zip')
-          python -m packaging.verify_windows_update_persistence
+          python -m qt_delivery.verify_windows_update_persistence
       - name: Build AppImage on Ubuntu 22.04 glibc baseline
         if: matrix.platform == 'linux'
         run: |
           set -a
-          source packaging/tool-pins.env
+          source qt_delivery/tool-pins.env
           set +a
           docker run --rm -e APPIMAGETOOL_URL -e APPIMAGETOOL_SHA256 -v "$PWD:/work" -w /work "$UBUNTU_2204_IMAGE" bash -lc '
             apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
@@ -58,17 +58,17 @@ jobs:
             printf "%s  %s\\n" "$APPIMAGETOOL_SHA256" /tmp/appimagetool.AppImage | sha256sum -c -
             chmod +x /tmp/appimagetool.AppImage
             ln -s /tmp/appimagetool.AppImage /usr/local/bin/appimagetool
-            packaging/build_linux_appimage.sh
+            qt_delivery/build_linux_appimage.sh
           '
       - name: Verify AppImage xcb plugin uses bundled cursor library
         if: matrix.platform == 'linux'
         run: |
           set -a
-          source packaging/tool-pins.env
+          source qt_delivery/tool-pins.env
           set +a
           docker run --rm -v "$PWD:/work" -w /work "$UBUNTU_2204_IMAGE" bash -lc '
             apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb binutils
-            packaging/verify_appimage_xcb.sh /work/dist/UtilityTracker-x86_64.AppImage
+            qt_delivery/verify_appimage_xcb.sh /work/dist/UtilityTracker-x86_64.AppImage
           '
       - name: Upload tested Windows portable ZIP
         if: matrix.platform == 'windows'

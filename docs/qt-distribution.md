@@ -44,7 +44,7 @@ an AppImage. Both layouts carry the icon, project licence, this notice index,
 and licence material copied from the exact installed PySide6-Essentials and
 Shiboken6 wheels.
 
-`packaging/tool-pins.env` is the single source for the public delivery-tool
+`qt_delivery/tool-pins.env` is the single source for the public delivery-tool
 pins. It fixes the Linux builder to the official `ubuntu` linux/amd64 image
 digest and the AppImage tool to release 1.9.1; CI verifies the tool's exact
 SHA-256 before making it executable. A versioned release URL alone is not

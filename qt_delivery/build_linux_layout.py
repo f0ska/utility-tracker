@@ -36,7 +36,7 @@ def main() -> None:
     if not cursor.is_file():
         raise RuntimeError("Ubuntu build image lacks libxcb-cursor.so.0")
     shutil.copy2(cursor, plugin.parent / cursor.name)
-    subprocess.run([sys.executable, "-m", "packaging.bundle_linux_dependencies"], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, "-m", "qt_delivery.bundle_linux_dependencies"], cwd=ROOT, check=True)
     apprun = APPDIR / "AppRun"
     apprun.write_text("#!/bin/sh\nexec \"$APPDIR/usr/bin/UtilityTracker/UtilityTracker\" \"$@\"\n")
     apprun.chmod(0o755)

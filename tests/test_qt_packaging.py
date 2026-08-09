@@ -1,12 +1,13 @@
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from packaging.appimage_process import find_application_child
+from qt_delivery.appimage_process import find_application_child
 from qt_packaging import distribution_files, resource_path
 
 
@@ -37,7 +38,7 @@ class QtPackagingInventoryTests(unittest.TestCase):
 class QtPackagingWorkflowTests(unittest.TestCase):
     def test_workflow_uses_native_matrix_and_exact_release_gate(self):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
-        pins = (ROOT / "packaging/tool-pins.env").read_text(encoding="utf-8")
+        pins = (ROOT / "qt_delivery/tool-pins.env").read_text(encoding="utf-8")
         self.assertIn("ubuntu-22.04", workflow)
         self.assertIn("windows-2022", workflow)
         self.assertIn("^v[0-9]+\\.[0-9]+\\.[0-9]+$", workflow)
@@ -46,7 +47,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertIn("contents: write", workflow)
         self.assertIn("gh release upload", workflow)
         self.assertNotIn("gh release create", workflow.split("release:", 1)[0])
-        self.assertIn("source packaging/tool-pins.env", workflow)
+        self.assertIn("source qt_delivery/tool-pins.env", workflow)
         self.assertIn("sha256sum -c", workflow)
         self.assertIn("ubuntu@sha256:0d779ea97881505f5ef0039336ee85edba27519bdba968c284c86ee066a973c8", pins)
         self.assertIn("appimagetool/releases/download/1.9.1/", pins)
@@ -58,14 +59,44 @@ class QtPackagingWorkflowTests(unittest.TestCase):
             self.assertRegex(reference, r"^[0-9a-f]{40}$")
 
     def test_delivery_scripts_do_not_import_the_gtk_entrypoint(self):
-        packaging = ROOT / "packaging"
+        delivery = ROOT / "qt_delivery"
         text = "\n".join(
             path.read_text(encoding="utf-8")
-            for path in packaging.rglob("*")
+            for path in delivery.rglob("*")
             if path.suffix in {".py", ".sh"}
         )
         self.assertNotIn("from app import", text)
         self.assertNotIn("import app", text)
+
+    def test_fresh_root_process_uses_external_packaging_and_repo_qt_delivery(self):
+        script = """
+import pathlib
+import packaging
+import packaging.requirements
+import qt_delivery
+
+root = pathlib.Path.cwd().resolve()
+external = pathlib.Path(packaging.__file__).resolve()
+delivery = pathlib.Path(qt_delivery.__file__).resolve()
+assert root not in external.parents
+assert root in delivery.parents
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", script], cwd=ROOT, text=True, capture_output=True,
+        )
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertFalse((ROOT / "packaging").exists())
+        workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
+        self.assertIn("python -m qt_delivery.build_windows", workflow)
+        self.assertIn("python -m qt_delivery.verify_windows_lock", workflow)
+        self.assertIn("qt_delivery/build_linux_appimage.sh", workflow)
+        self.assertIn("qt_delivery/verify_appimage_xcb.sh", workflow)
+        owned_sources = [
+            workflow,
+            *(path.read_text(encoding="utf-8") for path in (ROOT / "qt_delivery").glob("*.py")),
+            *(path.read_text(encoding="utf-8") for path in (ROOT / "qt_delivery").glob("*.sh")),
+        ]
+        self.assertFalse(any(re.search(r"(?:^|[\s'\"/])packaging(?:[/.])", source) for source in owned_sources))
 
 
 class AppImageProcessTests(unittest.TestCase):

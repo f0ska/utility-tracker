@@ -17,7 +17,7 @@ for i in $(seq 1 100); do
   sleep 0.1
 done
 grep -q '^LOCK_READY ' ready.log
-application_pid=$(python3 "$repo_root/packaging/appimage_process.py" "$wrapper_pid" "$PWD/squashfs-root")
+application_pid=$(python3 "$repo_root/qt_delivery/appimage_process.py" "$wrapper_pid" "$PWD/squashfs-root")
 kill -0 "$application_pid" 2>/dev/null || { cat app.err; exit 1; }
 maps="/proc/$application_pid/maps"
 grep -E '/squashfs-root/.*/libxcb-cursor\.so\.0' "$maps"

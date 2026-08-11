@@ -62,7 +62,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertIn("binutils file", build_section)
         self.assertIn("set -euo pipefail", smoke_section)
         self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils", smoke_section)
-        self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils libxcb-cursor0", smoke_section)
+        self.assertNotIn("libxcb-cursor0", smoke_section)
         self.assertNotIn("dpkg-query", smoke_section)
         expected_action_pins = {
             "actions/checkout": ("v5.0.0", "08c6903cd8c0fde910a37f88322edcfb5dd907a8"),

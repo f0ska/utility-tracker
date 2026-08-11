@@ -73,7 +73,7 @@ jobs:
           set +a
           docker run --rm -v "$PWD:/work" -w /work "$UBUNTU_2204_IMAGE" bash -lc '
             set -euo pipefail
-            apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb xauth binutils libxcb-cursor0
+            apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb xauth binutils
             qt_delivery/verify_appimage_xcb.sh /work/dist/UtilityTracker-x86_64.AppImage
           '
       - name: Upload tested Windows portable ZIP

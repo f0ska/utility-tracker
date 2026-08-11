@@ -239,7 +239,12 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 + "EOF\nchmod +x squashfs-root/AppRun\n"
             )
             artifact.chmod(0o755)
-            (fake / "xvfb-run").write_text("#!/bin/sh\n[ \"$1\" = -a ] && shift\nexec \"$@\"\n")
+            (fake / "xvfb-run").write_text(
+                "#!/bin/sh\n[ \"$1\" = -a ] && shift\n"
+                "[ \"$1\" = -e ] && { error_file=$2; shift 2; }\n"
+                "if [ \"$TEST_FAILURE\" = xvfb-startup ]; then printf '%s\\n' \"$TEST_UNSAFE\" > \"$error_file\"; exit 12; fi\n"
+                "exec \"$@\"\n"
+            )
             if failure == "exited":
                 (fake / "xvfb-run").write_text("#!/bin/sh\nexit 0\n")
             (fake / "python3").write_text(
@@ -260,7 +265,11 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
             }
             if ready:
                 # The fake AppRun writes its PID before the resolver is called.
-                (fake / "xvfb-run").write_text("#!/bin/sh\n[ \"$1\" = -a ] && shift\nexec \"$@\"\n")
+                (fake / "xvfb-run").write_text(
+                    "#!/bin/sh\n[ \"$1\" = -a ] && shift\n"
+                    "[ \"$1\" = -e ] && shift 2\n"
+                    "[ \"$QT_DEBUG_PLUGINS\" = 1 ] || exit 31\nexec \"$@\"\n"
+                )
             return subprocess.run(
                 [str(ROOT / "qt_delivery/verify_appimage_xcb.sh"), str(artifact)],
                 text=not raw_output, capture_output=True, env=environment, timeout=10,
@@ -277,6 +286,29 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 self.assertNotIn("/outside/path", result.stderr)
                 self.assertNotIn("not-a-command", result.stderr)
                 self.assertNotIn("second-line", result.stderr)
+
+    def test_clean_smoke_contract_has_no_host_cursor_library(self):
+        workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
+        smoke_section = workflow.split("Verify AppImage xcb plugin", 1)[1].split(
+            "Upload tested Windows", 1
+        )[0]
+        self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils", smoke_section)
+        self.assertNotIn("libxcb-cursor0", smoke_section)
+
+    def test_xvfb_startup_error_is_distinguished_and_sanitized(self):
+        result = self._run_verifier("xvfb-startup", ready=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("VERIFY_FAIL:gui-wrapper-exited-before-ready", result.stderr)
+        self.assertIn("VERIFY_DIAGNOSTIC:gui-launch-failure=xvfb-startup-error", result.stderr)
+        self.assertIn("VERIFY_DIAGNOSTIC:xvfb-stderr-excerpt-begin", result.stderr)
+        self.assertNotIn("/outside/path", result.stderr)
+        self.assertNotIn("not-a-command", result.stderr)
+
+    def test_child_qt_failure_is_distinguished_and_preflight_is_safe(self):
+        result = self._run_verifier("wrapper-status", ready=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("VERIFY_DIAGNOSTIC:gui-launch-failure=child-or-qt-error", result.stderr)
+        self.assertIn("VERIFY_DIAGNOSTIC:gui-preflight=apprun-executable,qxcb-present", result.stderr)
 
     def test_verifier_launches_apprun_with_extracted_appdir(self):
         result = self._run_verifier("appdir", require_extracted_appdir=True)

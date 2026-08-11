@@ -37,21 +37,52 @@ show_ready_failure() {
   printf 'VERIFY_DIAGNOSTIC:gui-ready-marker=%s\n' "$marker" >&2
 }
 
-show_app_error_excerpt() {
-  printf 'VERIFY_DIAGNOSTIC:app-stderr-excerpt-begin\n' >&2
-  if [ -s app.err ]; then
+show_sanitized_excerpt() {
+  local label=$1
+  local log=$2
+  printf 'VERIFY_DIAGNOSTIC:%s-excerpt-begin\n' "$label" >&2
+  if [ -s "$log" ]; then
     local LC_ALL=C.UTF-8
     local line
     local line_count=0
     while IFS= read -r line || [ -n "$line" ]; do
+      # Qt plugin diagnostics can include host paths. Keep a bounded, path-free
+      # excerpt suitable for CI logs while retaining the plugin error text.
+      line=$(printf '%s' "$line" | sed -E 's#/[[:graph:]]*#<path>#g')
       printf '%s\n' "${line:0:240}" >&2
       line_count=$((line_count + 1))
       [ "$line_count" -lt 20 ] || break
-    done < app.err
+    done < "$log"
   else
-    printf 'VERIFY_DIAGNOSTIC:app-stderr-excerpt-empty\n' >&2
+    printf 'VERIFY_DIAGNOSTIC:%s-excerpt-empty\n' "$label" >&2
   fi
-  printf 'VERIFY_DIAGNOSTIC:app-stderr-excerpt-end\n' >&2
+  printf 'VERIFY_DIAGNOSTIC:%s-excerpt-end\n' "$label" >&2
+}
+
+show_gui_launch_failure() {
+  if [ -s xvfb.err ]; then
+    printf 'VERIFY_DIAGNOSTIC:gui-launch-failure=xvfb-startup-error\n' >&2
+    show_sanitized_excerpt xvfb-stderr xvfb.err
+  else
+    printf 'VERIFY_DIAGNOSTIC:gui-launch-failure=child-or-qt-error\n' >&2
+  fi
+  show_sanitized_excerpt app-stderr app.err
+}
+
+show_gui_preflight() {
+  if [ ! -e squashfs-root/AppRun ]; then
+    apprun=missing
+  elif [ ! -x squashfs-root/AppRun ]; then
+    apprun=not-executable
+  else
+    apprun=executable
+  fi
+  if find squashfs-root -name libqxcb.so -print -quit | grep -q .; then
+    qxcb=present
+  else
+    qxcb=missing
+  fi
+  printf 'VERIFY_DIAGNOSTIC:gui-preflight=apprun-%s,qxcb-%s\n' "$apprun" "$qxcb" >&2
 }
 
 show_maps_diagnostic() {
@@ -75,14 +106,15 @@ export XDG_DATA_HOME="$workdir/data"
 if find squashfs-root -path '*/platformthemes/libqgtk3.so' -print -quit | grep -q .; then
   fail qgtk3-artifact-present
 fi
-APPDIR="$PWD/squashfs-root" xvfb-run -a ./squashfs-root/AppRun --gui-probe 15 >ready.log 2>app.err &
+show_gui_preflight
+APPDIR="$PWD/squashfs-root" QT_DEBUG_PLUGINS=1 xvfb-run -a -e "$PWD/xvfb.err" ./squashfs-root/AppRun --gui-probe 15 >ready.log 2>app.err &
 wrapper_pid=$!
 ready_attempts=${UTILITYTRACKER_SMOKE_READY_ATTEMPTS:-100}
 for _ in $(seq 1 "$ready_attempts"); do
   grep -q '^GUI_READY ' ready.log && break
   if ! kill -0 "$wrapper_pid" 2>/dev/null; then
     show_ready_failure
-    show_app_error_excerpt
+    show_gui_launch_failure
     if wait "$wrapper_pid" 2>/dev/null; then
       wrapper_status=0
     else

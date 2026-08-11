@@ -214,13 +214,15 @@ class AppImageMapsTests(unittest.TestCase):
 
 class AppImageVerifierDiagnosticsTests(unittest.TestCase):
     def _run_verifier(
-        self, failure: str, ready: bool = True, require_extracted_appdir: bool = False
+        self, failure: str, ready: bool = True, require_extracted_appdir: bool = False,
+        raw_output: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake = root / "fake-bin"
             fake.mkdir()
             artifact = root / "artifact"
+            long_error_line = "GUI_STARTUP_ERROR line 1 " + ("x" * 214) + "€CAP_SENTINEL"
             artifact.write_text(
                 "#!/bin/sh\n"
                 "echo \"$TEST_UNSAFE\" >&2\n"
@@ -231,7 +233,7 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 "cat > squashfs-root/AppRun <<'EOF'\n#!/bin/sh\n"
                 + ("[ \"$APPDIR\" = \"$PWD/squashfs-root\" ] || exit 3\n" if require_extracted_appdir else "")
                 + (
-                    "echo \"$TEST_UNSAFE\" >&2\nexit 23\n" if failure == "wrapper-status" else
+                    f"printf '%s\\n' '{long_error_line}' >&2\ni=2\nwhile [ \"$i\" -le 25 ]; do printf 'GUI_STARTUP_ERROR line %s\\n' \"$i\" >&2; i=$((i + 1)); done\nexit 23\n" if failure == "wrapper-status" else
                     "echo \"$TEST_UNSAFE\" >&2\necho $$ > \"$TEST_PID_FILE\"\necho \"GUI_READY $$\"\nsleep 5\n" if ready else "sleep 5\n"
                 )
                 + "EOF\nchmod +x squashfs-root/AppRun\n"
@@ -261,7 +263,7 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 (fake / "xvfb-run").write_text("#!/bin/sh\n[ \"$1\" = -a ] && shift\nexec \"$@\"\n")
             return subprocess.run(
                 [str(ROOT / "qt_delivery/verify_appimage_xcb.sh"), str(artifact)],
-                text=True, capture_output=True, env=environment, timeout=10,
+                text=not raw_output, capture_output=True, env=environment, timeout=10,
             )
 
     def test_named_readiness_and_map_needed_failures(self):
@@ -283,14 +285,26 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("VERIFY_DIAGNOSTIC:gui-ready-marker=no", result.stderr)
         self.assertNotIn("VERIFY_FAIL:gui-wrapper-exited-before-ready", result.stderr)
 
-    def test_early_wrapper_exit_reports_status_without_untrusted_stderr(self):
-        result = self._run_verifier("wrapper-status", ready=False)
+    def test_early_wrapper_exit_reports_bounded_app_stderr_excerpt_and_failure(self):
+        result = self._run_verifier("wrapper-status", ready=False, raw_output=True)
         self.assertNotEqual(0, result.returncode)
-        self.assertIn("VERIFY_FAIL:gui-wrapper-exited-before-ready", result.stderr)
-        self.assertIn("VERIFY_DIAGNOSTIC:gui-wrapper-exit-status=23", result.stderr)
-        self.assertNotIn("/outside/path", result.stderr)
-        self.assertNotIn("not-a-command", result.stderr)
-        self.assertNotIn("second-line", result.stderr)
+        stderr = result.stderr.decode("utf-8")
+        self.assertIn("VERIFY_FAIL:gui-wrapper-exited-before-ready", stderr)
+        self.assertIn("VERIFY_DIAGNOSTIC:gui-wrapper-exit-status=23", stderr)
+        begin = "VERIFY_DIAGNOSTIC:app-stderr-excerpt-begin\n"
+        end = "VERIFY_DIAGNOSTIC:app-stderr-excerpt-end\n"
+        self.assertIn(begin, stderr)
+        self.assertIn(end, stderr)
+        excerpt = stderr.split(begin, 1)[1].split(end, 1)[0].splitlines()
+        self.assertEqual(
+            ["GUI_STARTUP_ERROR line 1 " + ("x" * 214) + "€"]
+            + [f"GUI_STARTUP_ERROR line {line}" for line in range(2, 21)],
+            excerpt,
+        )
+        self.assertNotIn("CAP_SENTINEL", stderr)
+        self.assertNotIn("/outside/path", stderr)
+        self.assertNotIn("not-a-command", stderr)
+        self.assertNotIn("second-line", stderr)
 
 
 if __name__ == "__main__":

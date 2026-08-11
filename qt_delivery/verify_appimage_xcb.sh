@@ -37,6 +37,23 @@ show_ready_failure() {
   printf 'VERIFY_DIAGNOSTIC:gui-ready-marker=%s\n' "$marker" >&2
 }
 
+show_app_error_excerpt() {
+  printf 'VERIFY_DIAGNOSTIC:app-stderr-excerpt-begin\n' >&2
+  if [ -s app.err ]; then
+    local LC_ALL=C.UTF-8
+    local line
+    local line_count=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      printf '%s\n' "${line:0:240}" >&2
+      line_count=$((line_count + 1))
+      [ "$line_count" -lt 20 ] || break
+    done < app.err
+  else
+    printf 'VERIFY_DIAGNOSTIC:app-stderr-excerpt-empty\n' >&2
+  fi
+  printf 'VERIFY_DIAGNOSTIC:app-stderr-excerpt-end\n' >&2
+}
+
 show_maps_diagnostic() {
   count=$(grep "$workdir/squashfs-root" "$maps" 2>/dev/null | grep -E 'libqxcb\.so|libxcb-cursor\.so\.0|libxcb-image\.so\.0|libqgtk3\.so' | wc -l || true)
   printf 'VERIFY_DIAGNOSTIC:artifact-relevant-map-count=%s\n' "$count" >&2
@@ -65,6 +82,7 @@ for _ in $(seq 1 "$ready_attempts"); do
   grep -q '^GUI_READY ' ready.log && break
   if ! kill -0 "$wrapper_pid" 2>/dev/null; then
     show_ready_failure
+    show_app_error_excerpt
     if wait "$wrapper_pid" 2>/dev/null; then
       wrapper_status=0
     else

@@ -2,9 +2,11 @@
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import db
+from application.composition import kyiv_clock
 from database_safety import validate_preview_database_paths
 from paths import (
     PackagedDataPathError,
@@ -138,7 +140,11 @@ def _connection_factory(database: Path):
 
 
 @contextmanager
-def open_packaged_qt_database(path: Path | None = None):
+def open_packaged_qt_database(
+    path: Path | None = None,
+    clock=kyiv_clock,
+    now: datetime | None = None,
+):
     """Hold the adjacent writer lock from durable-path setup through shutdown."""
     database = _normalize_packaged_database_path(path)
     _reject_legacy_database_alias(database)
@@ -152,7 +158,8 @@ def open_packaged_qt_database(path: Path | None = None):
     lock.acquire()
     try:
         try:
-            db.init_db(database)
+            initialization_now = now if now is not None else clock()
+            db.init_db(database, now=initialization_now)
         except (OSError, sqlite3.Error, RuntimeError) as error:
             raise PackagedDatabaseInitializationError(
                 "Cannot initialize packaged Qt database"

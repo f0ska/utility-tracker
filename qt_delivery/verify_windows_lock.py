@@ -17,6 +17,15 @@ def _start(executable: Path, environment: dict[str, str], seconds: float) -> sub
     )
 
 
+def _verify_timezone(executable: Path, environment: dict[str, str]) -> None:
+    result = subprocess.run(
+        [str(executable), "--timezone-probe"], cwd=Path(tempfile.gettempdir()),
+        env=environment, text=True, capture_output=True, timeout=20,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"packaged timezone probe failed: {result.stderr}")
+
+
 def _wait_ready(process: subprocess.Popen[str], timeout: float = 20) -> None:
     deadline = time.monotonic() + timeout
     lines: queue.Queue[str] = queue.Queue()
@@ -39,6 +48,7 @@ def main() -> None:
     executable = Path(os.environ["UTILITYTRACKER_PACKAGED_EXE"]).resolve()
     with tempfile.TemporaryDirectory() as root:
         environment = os.environ | {"LOCALAPPDATA": str(Path(root) / "local")}
+        _verify_timezone(executable, environment)
         holder = _start(executable, environment, 30)
         try:
             _wait_ready(holder)

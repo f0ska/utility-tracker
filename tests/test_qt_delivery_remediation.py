@@ -86,6 +86,39 @@ class WindowsPortableZipTests(unittest.TestCase):
 
 
 class PySideLicenseCopyTests(unittest.TestCase):
+    def test_copies_tzdata_metadata_and_declared_license_material(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            class Metadata:
+                def get_all(self, name):
+                    return ["LICENSE"] if name == "License-File" else None
+
+            class Distribution:
+                metadata = Metadata()
+
+                def __init__(self, package):
+                    self._package = package
+                    dist = root / f"{package}-1.dist-info"
+                    licenses = dist / "licenses"
+                    licenses.mkdir(parents=True)
+                    (dist / "METADATA").write_text("Metadata-Version: 2.4\nLicense-File: LICENSE\n")
+                    (licenses / "LICENSE").write_text(f"{package} license")
+                    self.files = (
+                        Path(f"{package}-1.dist-info/METADATA"),
+                        Path(f"{package}-1.dist-info/licenses/LICENSE"),
+                    )
+
+                def locate_file(self, item):
+                    return root / item
+
+            with patch.object(
+                package_common, "distribution", side_effect=Distribution,
+            ):
+                package_common.copy_pyside_licenses(root / "out")
+            self.assertTrue((root / "out/tzdata/tzdata-1.dist-info/METADATA").is_file())
+            self.assertTrue((root / "out/tzdata/tzdata-1.dist-info/licenses/LICENSE").is_file())
+
     def test_copies_metadata_declared_and_pep639_license_layout(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -85,7 +85,7 @@ def _license_files(metadata: Distribution) -> tuple[tuple[PurePosixPath, Path], 
 def copy_pyside_licenses(destination: Path) -> None:
     """Copy exact selected wheel material; METADATA-only distributions are valid."""
     destination.mkdir(parents=True, exist_ok=True)
-    for package in ("PySide6-Essentials", "shiboken6"):
+    for package in ("PySide6-Essentials", "shiboken6", "tzdata"):
         metadata = distribution(package)
         copied, install_root = _license_files(metadata)
         package_destination = destination / package

@@ -4,6 +4,7 @@ import sqlite3
 import sys
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from adapters.onboarding_sqlite import SQLiteInitialConfiguration
 from application import OnboardingWorkflow, build_desktop_application
+from application.composition import kyiv_clock
 from database_safety import (
     DatabaseWriterLock,
     DatabaseWriterLockError,
@@ -72,6 +74,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         metavar="SECONDS",
         help="hold the packaged writer lock for delivery verification and exit",
+    )
+    parser.add_argument(
+        "--timezone-probe",
+        action="store_true",
+        help="resolve the Kyiv timezone from the packaged runtime and exit",
     )
     parser.add_argument(
         "--gui-probe",
@@ -143,6 +150,9 @@ class _OnboardingRuntimeOwner:
 def main(arguments: list[str] | None = None) -> int:
     parser = build_parser()
     parsed = parser.parse_args(arguments)
+    if parsed.timezone_probe:
+        kyiv_clock()
+        return 0
     if parsed.gui_probe is not None:
         if parsed.gui_probe < 0:
             parser.error("--gui-probe must be non-negative")
@@ -158,7 +168,7 @@ def main(arguments: list[str] | None = None) -> int:
         if parsed.lock_probe < 0:
             parser.error("--lock-probe must be non-negative")
         try:
-            with open_packaged_qt_database() as runtime:
+            with open_packaged_qt_database(now=datetime.now()) as runtime:
                 print(f"LOCK_READY {runtime.path}", flush=True)
                 time.sleep(parsed.lock_probe)
                 return 0
@@ -201,6 +211,7 @@ def main(arguments: list[str] | None = None) -> int:
     # initialization: it is the only route that may show first-run setup.
     production = packaged_qt_database_path()
     if not os.path.lexists(production):
+        initialization_now = kyiv_clock()
         application = create_qt_application([sys.argv[0]])
         # A mocked/non-GUI bootstrap cannot present setup; retain the normal
         # storage error path used by command-level callers.
@@ -217,8 +228,10 @@ def main(arguments: list[str] | None = None) -> int:
             try:
                 runtime_owner = _OnboardingRuntimeOwner(
                     application,
-                    lambda: open_packaged_qt_database(production),
-                    build_desktop_application,
+                    lambda: open_packaged_qt_database(production, now=initialization_now),
+                    lambda connections: build_desktop_application(
+                        connections, clock=kyiv_clock,
+                    ),
                     QtShell,
                 )
                 runtime_owner.start()
@@ -226,7 +239,7 @@ def main(arguments: list[str] | None = None) -> int:
                 QMessageBox.critical(None, "UtilityTracker storage unavailable", str(error))
 
         wizard = QtInitialConfiguration(
-            OnboardingWorkflow(SQLiteInitialConfiguration(production)),
+            OnboardingWorkflow(SQLiteInitialConfiguration(production, now=initialization_now)),
             complete,
             application.quit,
         )
@@ -238,11 +251,11 @@ def main(arguments: list[str] | None = None) -> int:
 
 def _open_existing_packaged_application(application=None) -> int:
     try:
-        with open_packaged_qt_database() as runtime:
+        with open_packaged_qt_database(clock=kyiv_clock) as runtime:
             application = application or create_qt_application([sys.argv[0]])
             application.setWindowIcon(QIcon(resource_path("icon.svg")))
             desktop = build_desktop_application(
-                runtime.connection_factory
+                runtime.connection_factory, clock=kyiv_clock,
             )
             shell = QtShell(desktop.workflows)
             shell.show()

@@ -78,7 +78,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.path = Path(self.temp_dir.name) / "desktop.sqlite3"
         db.DB_PATH = self.path
-        db.init_db()
+        db.init_db(now=datetime(2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")))
 
         def connections():
             connection = sqlite3.connect(self.path)

@@ -61,12 +61,13 @@ def decimal_text(value):
     return format(Decimal(str(value)), "f")
 
 
-def default_entry_period(now=None):
-    now = now or datetime.now()
+def default_entry_period(now: datetime | None = None):
+    now = now if now is not None else datetime.now()
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
 
 
-def migrate_normalized_schema(conn):
+def migrate_normalized_schema(conn, now: datetime | None = None):
+    migration_now = now if now is not None else datetime.now()
     if conn.in_transaction:
         raise RuntimeError("Normalized migration requires a connection without pending changes")
     conn.execute("PRAGMA foreign_keys = ON")
@@ -88,9 +89,9 @@ def migrate_normalized_schema(conn):
         _upgrade_schema(conn)
         _seed_catalog(conn)
         if not authoritative:
-            _import_legacy_storage_once(conn)
-            _repair_initial_tariff_period(conn)
-            _verify_backfill(conn)
+            _import_legacy_storage_once(conn, migration_now)
+            _repair_initial_tariff_period(conn, migration_now)
+            _verify_backfill(conn, migration_now)
         if authoritative:
             _backfill_missing_garbage_charges(conn)
             _correct_current_garbage_tariff(conn)
@@ -650,7 +651,7 @@ def _correct_current_garbage_tariff(conn):
     """, (current,))
 
 
-def _import_legacy_storage_once(conn):
+def _import_legacy_storage_once(conn, now):
     legacy_rows = conn.execute("SELECT * FROM readings ORDER BY period").fetchall()
     invalid_periods = [row["period"] for row in legacy_rows if not _valid_period(row["period"])]
     if invalid_periods:
@@ -705,7 +706,7 @@ def _import_legacy_storage_once(conn):
                 ),
             )
 
-    current_period = default_entry_period()
+    current_period = default_entry_period(now)
     current_tariffs = dict(conn.execute("SELECT service_name, value FROM tariffs"))
     for component_key, tariff_key in CURRENT_TARIFF_KEYS.items():
         component_id = component_ids[component_key]
@@ -744,10 +745,10 @@ def _backfill_payment_ledger(conn):
     """)
 
 
-def _repair_initial_tariff_period(conn):
+def _repair_initial_tariff_period(conn, now):
     """Repair the pre-v7 fresh-install seed that started one month too late."""
-    previous_period = default_entry_period()
-    current_period = datetime.now().strftime("%Y-%m")
+    current_period = now.strftime("%Y-%m")
+    previous_period = default_entry_period(now)
     if previous_period == current_period:
         return
     for identity in CURRENT_TARIFF_KEYS:
@@ -768,7 +769,7 @@ def _repair_initial_tariff_period(conn):
             """, (previous_period, component["id"], current_period))
 
 
-def _verify_backfill(conn):
+def _verify_backfill(conn, now):
     legacy_rows = conn.execute("SELECT * FROM readings ORDER BY period").fetchall()
     missing_periods = [
         row["period"] for row in legacy_rows
@@ -841,7 +842,7 @@ def _verify_backfill(conn):
                 "SELECT value FROM tariffs WHERE service_name = ?", (tariff_key,)
             ).fetchone()
             if current_value:
-                expected_rates.append((default_entry_period(), decimal_text(current_value[0])))
+                expected_rates.append((default_entry_period(now), decimal_text(current_value[0])))
         actual_rates = [
             (row["effective_from"], row["value"])
             for row in conn.execute(

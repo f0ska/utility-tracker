@@ -23,6 +23,7 @@ def main() -> None:
     subprocess.run([
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
         "--name", NAME, "--add-data", f"{files.icon}{os.pathsep}.",
+        "--collect-data", "tzdata",
         "--add-data", f"{files.license}{os.pathsep}.",
         "--add-data", f"{files.third_party_notices}{os.pathsep}.", str(ROOT / "qt_app.py"),
     ], cwd=ROOT, check=True)

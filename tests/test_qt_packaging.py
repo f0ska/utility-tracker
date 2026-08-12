@@ -12,9 +12,143 @@ from qt_packaging import distribution_files, resource_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+QUALITY_DIFF = ROOT / "qt_delivery/verify_quality_diff.sh"
+
+
+class QualityDiffScriptTests(unittest.TestCase):
+    def _git(self, repository, *args):
+        return subprocess.run(
+            ["git", *args], cwd=repository, check=True, text=True,
+            capture_output=True,
+        ).stdout.strip()
+
+    def _repository(self, base_whitespace=False):
+        directory = tempfile.TemporaryDirectory()
+        root = Path(directory.name)
+        repository, remote = root / "repository", root / "remote.git"
+        self._git(root, "init", "-b", "main", str(repository))
+        self._git(repository, "config", "user.email", "tests@example.invalid")
+        self._git(repository, "config", "user.name", "Quality Tests")
+        (repository / "tracked.txt").write_text("base \n" if base_whitespace else "base\n")
+        self._git(repository, "add", "tracked.txt")
+        self._git(repository, "commit", "-m", "base")
+        self._git(root, "init", "--bare", str(remote))
+        self._git(repository, "remote", "add", "origin", str(remote))
+        self._git(repository, "push", "-u", "origin", "main")
+        return directory, repository
+
+    def _run(self, repository, event, pr_base="", push_before=""):
+        environment = os.environ | {
+            "QUALITY_EVENT_NAME": event,
+            "QUALITY_PR_BASE_SHA": pr_base,
+            "QUALITY_PUSH_BEFORE_SHA": push_before,
+            "QUALITY_DEFAULT_BRANCH": "main",
+        }
+        return subprocess.run(
+            ["bash", str(QUALITY_DIFF)], cwd=repository, text=True,
+            capture_output=True, env=environment,
+        )
+
+    def _commit(self, repository, content, message):
+        (repository / "tracked.txt").write_text(content)
+        self._git(repository, "add", "tracked.txt")
+        self._git(repository, "commit", "-m", message)
+
+    def test_pull_request_range_catches_introduced_whitespace(self):
+        directory, repository = self._repository()
+        self.addCleanup(directory.cleanup)
+        base = self._git(repository, "rev-parse", "origin/main")
+        self._git(repository, "checkout", "-b", "feature")
+        self._commit(repository, "feature \n", "introduce whitespace")
+        result = self._run(repository, "pull_request", pr_base=base)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("trailing whitespace", result.stdout)
+
+    def test_push_range_catches_whitespace_across_multiple_commits(self):
+        directory, repository = self._repository()
+        self.addCleanup(directory.cleanup)
+        before = self._git(repository, "rev-parse", "origin/main")
+        self._commit(repository, "first\n", "first")
+        self._commit(repository, "second \n", "introduce whitespace")
+        result = self._run(repository, "push", push_before=before)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("trailing whitespace", result.stdout)
+
+    def test_long_lived_branch_push_uses_before_instead_of_default_branch(self):
+        directory, repository = self._repository()
+        self.addCleanup(directory.cleanup)
+        self._git(repository, "checkout", "-b", "feature")
+        self._commit(repository, "old branch whitespace \n", "old branch state")
+        before = self._git(repository, "rev-parse", "HEAD")
+        self._commit(repository, "new branch state\n", "new branch state")
+        self.assertEqual(0, self._run(repository, "push", push_before=before).returncode)
+        self._commit(repository, "new branch whitespace \n", "introduce whitespace")
+        result = self._run(repository, "push", push_before=before)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("trailing whitespace", result.stdout)
+
+    def test_missing_local_push_before_is_fetched_then_compared_exactly(self):
+        directory, repository = self._repository()
+        self.addCleanup(directory.cleanup)
+        self._commit(repository, "old whitespace \n", "old state")
+        before = self._git(repository, "rev-parse", "HEAD")
+        self._git(repository, "push", "origin", "main")
+        self._commit(repository, "new clean state\n", "new state")
+        self._git(repository, "push", "origin", "main")
+        clone = Path(directory.name) / "shallow"
+        remote = f"file://{self._git(repository, 'remote', 'get-url', 'origin')}"
+        self._git(directory.name, "clone", "--depth", "1", "--branch", "main", remote, str(clone))
+        self.assertNotEqual(0, subprocess.run(
+            ["git", "cat-file", "-e", f"{before}^{{commit}}"], cwd=clone,
+            capture_output=True,
+        ).returncode)
+        self.assertEqual(0, self._run(clone, "push", push_before=before).returncode)
+        self._git(clone, "cat-file", "-e", f"{before}^{{commit}}")
+        self._commit(clone, "new whitespace \n", "introduce whitespace")
+        result = self._run(clone, "push", push_before=before)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("trailing whitespace", result.stdout)
+
+    def test_created_branch_uses_default_merge_base_not_preexisting_base_whitespace(self):
+        directory, repository = self._repository(base_whitespace=True)
+        self.addCleanup(directory.cleanup)
+        self._git(repository, "checkout", "-b", "feature")
+        self.assertEqual(0, self._run(repository, "push", push_before="0" * 40).returncode)
+        self._commit(repository, "feature \n", "introduce branch whitespace")
+        result = self._run(repository, "push", push_before="0" * 40)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("trailing whitespace", result.stdout)
+
+    def test_created_tag_uses_default_merge_base_and_rejects_tag_side_whitespace(self):
+        directory, repository = self._repository(base_whitespace=True)
+        self.addCleanup(directory.cleanup)
+        self._git(repository, "checkout", "-b", "release")
+        self._git(repository, "tag", "v1.0.0")
+        self.assertEqual(0, self._run(repository, "push", push_before="0" * 40).returncode)
+        self._commit(repository, "tag whitespace \n", "release change")
+        self._git(repository, "tag", "v1.0.1")
+        result = self._run(repository, "push", push_before="0" * 40)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("trailing whitespace", result.stdout)
+
+    def test_unresolvable_push_before_fails_closed(self):
+        directory, repository = self._repository()
+        self.addCleanup(directory.cleanup)
+        result = self._run(repository, "push", push_before="1" * 40)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Unable to resolve push before commit", result.stderr)
 
 
 class QtPackagingInventoryTests(unittest.TestCase):
+    def test_windows_build_declares_and_collects_tzdata(self):
+        requirements = (ROOT / "requirements-qt.txt").read_text(encoding="utf-8")
+        build = (ROOT / "qt_delivery/build_windows.py").read_text(encoding="utf-8")
+        self.assertIn("tzdata==2026.3", requirements)
+        self.assertIn('"--collect-data", "tzdata"', build)
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        self.assertIn("tzdata", notices)
+        self.assertIn("timezone data", notices)
+
     def test_source_inventory_names_only_tracked_delivery_material(self):
         inventory = distribution_files(ROOT)
         self.assertEqual(ROOT / "icon.svg", inventory.icon)
@@ -36,6 +170,40 @@ class QtPackagingInventoryTests(unittest.TestCase):
 
 
 class QtPackagingWorkflowTests(unittest.TestCase):
+    def test_quality_job_provisions_system_gui_bindings_and_precedes_build(self):
+        workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
+        quality = workflow.split("  quality:", 1)[1].split("\n  build:", 1)[0]
+        self.assertIn("runs-on: ubuntu-24.04", quality)
+        self.assertNotIn("actions/setup-python", quality)
+        quality_checkout = quality.split(
+            "uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8", 1
+        )[1].split("      - name: Install system GUI requirements", 1)[0]
+        self.assertRegex(quality_checkout, r"with:\n\s+fetch-depth: 0")
+        self.assertIn("python3-venv python3-packaging python3-gi python3-gi-cairo gir1.2-gtk-4.0 libgtk-4-1 xvfb xauth", quality)
+        self.assertIn("python3 -m venv --system-site-packages .venv", quality)
+        self.assertIn("requirements-dev.txt", quality)
+        self.assertIn("requirements-qt.txt", quality)
+        self.assertIn("import gi", quality)
+        self.assertIn("gi.require_version('Gtk', '4.0')", quality)
+        self.assertIn("from PySide6 import QtCore", quality)
+        self.assertIn("unittest discover -s tests -p 'test_*.py'", quality)
+        self.assertIn("qt_*_conformance.py", quality)
+        self.assertIn("gtk_*_conformance.py", quality)
+        self.assertIn("xvfb-run -a", quality)
+        self.assertIn("basedpyright", quality)
+        self.assertIn("ruff", quality)
+        self.assertIn("compileall", quality)
+        static_checks = quality.split("      - name: Run static checks", 1)[1]
+        self.assertIn("EVENT_NAME: ${{ github.event_name }}", static_checks)
+        self.assertIn("PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}", static_checks)
+        self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", static_checks)
+        self.assertIn("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}", static_checks)
+        self.assertIn("bash qt_delivery/verify_quality_diff.sh", static_checks)
+        self.assertNotIn("continue-on-error", quality)
+        self.assertNotIn("if: ${{ false }}", quality)
+        build = workflow.split("  build:", 1)[1].split("\n  release-gate:", 1)[0]
+        self.assertIn("needs: quality", build)
+
     def test_workflow_uses_native_matrix_and_exact_release_gate(self):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
         pins = (ROOT / "qt_delivery/tool-pins.env").read_text(encoding="utf-8")
@@ -146,6 +314,15 @@ assert root in delivery.parents
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
         self.assertIn("python -m qt_delivery.build_windows", workflow)
         self.assertIn("python -m qt_delivery.verify_windows_lock", workflow)
+        windows_verifier = (ROOT / "qt_delivery/verify_windows_lock.py").read_text(encoding="utf-8")
+        self.assertIn('"--timezone-probe"', windows_verifier)
+        self.assertLess(
+            windows_verifier.index("_verify_timezone(executable, environment)"),
+            windows_verifier.index("holder = _start(executable, environment, 30)"),
+        )
+        app = (ROOT / "qt_app.py").read_text(encoding="utf-8")
+        self.assertIn('"--timezone-probe"', app)
+        self.assertIn("if parsed.timezone_probe:\n        kyiv_clock()\n        return 0", app)
         self.assertIn("qt_delivery/build_linux_appimage.sh", workflow)
         self.assertIn("qt_delivery/verify_appimage_xcb.sh", workflow)
         owned_sources = [

@@ -31,7 +31,8 @@ def build_desktop_workflow(
 ) -> DesktopWorkflow:
     if connection_factory is None:
         import db
-        db.init_db(database)
+        initialization_now = clock()
+        db.init_db(database, now=initialization_now)
         connection_factory = db.connection_factory(database)
     return DesktopWorkflow(
         period_reader=NormalizedPeriodReader(connection_factory),
@@ -54,7 +55,8 @@ def build_desktop_application(
 ) -> DesktopApplication:
     if connection_factory is None:
         import db
-        db.init_db(database)
+        initialization_now = clock()
+        db.init_db(database, now=initialization_now)
         connection_factory = db.connection_factory(database)
     period_reader = NormalizedPeriodReader(connection_factory)
     period_editor = SQLitePeriodEditor(connection_factory)

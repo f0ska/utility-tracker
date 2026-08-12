@@ -4,8 +4,10 @@ import tempfile
 import threading
 import unittest
 import warnings
+from datetime import datetime
 from dataclasses import replace
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import db
 from adapters.onboarding_sqlite import (
@@ -18,6 +20,7 @@ from application.onboarding import (
     OnboardingError,
     OnboardingWorkflow,
 )
+from application.composition import build_desktop_application
 from core.service_presets import BUILT_IN_PRESETS, PresetRegistry
 
 
@@ -49,6 +52,38 @@ class InitialConfigurationTests(unittest.TestCase):
                 self.assertEqual(0, conn.execute("SELECT COUNT(*) FROM account_balance_adjustments").fetchone()[0])
                 self.assertEqual("initial_configuration", db.database_origin(target))
                 self.assertEqual("1", conn.execute("SELECT value FROM normalized_state WHERE key = 'preset_version:gas'").fetchone()[0])
+
+    def test_default_now_preserves_one_argument_initializer_injection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "utility.sqlite"
+            calls = []
+
+            def initialize(staging):
+                calls.append(Path(staging))
+                db.init_db(staging)
+
+            OnboardingWorkflow(SQLiteInitialConfiguration(
+                target, init_database=initialize,
+            )).complete(CompleteInitialConfiguration(("gas",), {"gas": "123"}))
+        self.assertEqual(1, len(calls))
+
+    def test_provisioning_uses_supplied_kyiv_instant_for_seed_and_dynamic_workflow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "utility.sqlite"
+            initialization_now = datetime(2027, 1, 1, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv"))
+            OnboardingWorkflow(SQLiteInitialConfiguration(
+                target, now=initialization_now,
+            )).complete(CompleteInitialConfiguration(("gas",), {"gas": "123"}))
+            with sqlite3.connect(target) as conn:
+                periods = {row[0] for row in conn.execute(
+                    "SELECT effective_from FROM tariff_rates"
+                )}
+            desktop = build_desktop_application(
+                db.connection_factory(target),
+                clock=lambda: datetime(2027, 1, 2, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv")),
+            )
+            self.assertEqual({"2026-12"}, periods)
+            self.assertEqual("2026-12", desktop.workflows.period_form().period)
 
     def test_rejects_empty_unknown_and_unselected_account_input(self):
         with tempfile.TemporaryDirectory() as directory:

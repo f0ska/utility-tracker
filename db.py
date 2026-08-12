@@ -1,5 +1,6 @@
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime
 
 from db_migrations import migrate_normalized_schema
 
@@ -62,7 +63,7 @@ def connection_factory(database):
     return connections
 
 
-def init_db(database=None):
+def init_db(database=None, now: datetime | None = None):
     """Initializes the database schema and seeds initial tariffs if empty."""
     with get_connection(database) as conn:
         cursor = conn.cursor()
@@ -189,7 +190,7 @@ def init_db(database=None):
         conn.commit()
 
         # Import legacy storage once, then mark normalized storage authoritative.
-        migrate_normalized_schema(conn)
+        migrate_normalized_schema(conn, now=now)
 
 
 def database_origin(database=None):

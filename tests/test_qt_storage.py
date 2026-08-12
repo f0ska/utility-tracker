@@ -3,9 +3,12 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
+from application.composition import build_desktop_application
 from database_safety import (
     create_verified_database_backup_canonical,
     validate_preview_database_paths,
@@ -152,6 +155,25 @@ class PackagedQtPathTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "posix", "fcntl lock is a POSIX gate")
 class PackagedQtDatabaseTests(unittest.TestCase):
+    def test_packaged_initialization_and_workflow_share_the_kyiv_clock_authority(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "utility_tracker.db"
+            clock = MagicMock(side_effect=[
+                datetime(2027, 1, 1, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv")),
+                datetime(2027, 1, 2, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv")),
+            ])
+            with open_packaged_qt_database(database, clock=clock) as runtime:
+                desktop = build_desktop_application(
+                    runtime.connection_factory, clock=clock,
+                )
+                with runtime.connection_factory() as connection:
+                    periods = {row[0] for row in connection.execute(
+                        "SELECT effective_from FROM tariff_rates"
+                    )}
+                self.assertEqual("2026-12", desktop.workflows.period_form().period)
+        self.assertEqual({"2026-12"}, periods)
+        self.assertEqual(2, clock.call_count)
+
     def test_fresh_database_is_seeded_persists_and_lock_lives_through_context(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "data" / "utility_tracker.db"

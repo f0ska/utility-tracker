@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import warnings
+from datetime import datetime
 from pathlib import Path
 
 import db
@@ -20,6 +21,7 @@ class SQLiteInitialConfiguration:
     def __init__(
         self, target: str | os.PathLike[str], init_database=db.init_db,
         after_configuration=None, link=os.link, unlink=os.unlink, chmod=os.chmod,
+        now: datetime | None = None,
     ):
         self.target = Path(target)
         self._init_database = init_database
@@ -27,6 +29,7 @@ class SQLiteInitialConfiguration:
         self._link = link
         self._unlink = unlink
         self._chmod = chmod
+        self._now = now
 
     def complete(self, selected_keys, accounts, registry):
         if os.path.lexists(self.target):
@@ -41,7 +44,10 @@ class SQLiteInitialConfiguration:
         try:
             os.close(fd)
             self._chmod(staging, 0o600)
-            self._init_database(staging)
+            if self._now is None:
+                self._init_database(staging)
+            else:
+                self._init_database(staging, now=self._now)
             with sqlite3.connect(staging) as conn:
                 conn.execute("PRAGMA foreign_keys = ON")
                 conn.execute("BEGIN IMMEDIATE")

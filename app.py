@@ -28,6 +28,7 @@ from application import (
     ValidationError,
     build_desktop_application,
 )
+from application.composition import kyiv_clock
 from application.gtk_startup import GtkStartupCoordinator
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
@@ -144,9 +145,9 @@ class UtilityTrackerApp(Gtk.Application):
         self._defer_onboarding = False
         self.build_ui()
 
-    def _build_desktop(self, *, database):
+    def _build_desktop(self, *, database, clock=kyiv_clock):
         """Build ordinary GTK workflows after startup coordination."""
-        return build_desktop_application(database=database)
+        return build_desktop_application(database=database, clock=clock)
 
     def _promote_writer_lock(self):
         """Add inode locking after publication before desktop composition opens it."""

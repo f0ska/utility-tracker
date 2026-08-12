@@ -43,13 +43,6 @@ def main() -> None:
     shutil.copytree(DIST / NAME, APPDIR / "usr" / "bin" / NAME)
     remove_optional_gtk3_platformtheme(APPDIR / "usr" / "bin" / NAME)
     copy_pyside_licenses(APPDIR / "usr" / "share" / "licenses" / NAME)
-    plugin = next((APPDIR / "usr" / "bin" / NAME).rglob("libqxcb.so"), None)
-    if plugin is None:
-        raise RuntimeError("PyInstaller layout lacks the Qt xcb platform plugin")
-    cursor = Path("/usr/lib/x86_64-linux-gnu/libxcb-cursor.so.0")
-    if not cursor.is_file():
-        raise RuntimeError("Ubuntu build image lacks libxcb-cursor.so.0")
-    shutil.copy2(cursor, plugin.parent / cursor.name)
     subprocess.run([sys.executable, "-m", "qt_delivery.bundle_linux_dependencies"], cwd=ROOT, check=True)
     apprun = APPDIR / "AppRun"
     apprun.write_text("#!/bin/sh\nexec \"$APPDIR/usr/bin/UtilityTracker/UtilityTracker\" \"$@\"\n")

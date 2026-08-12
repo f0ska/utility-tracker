@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from qt_delivery import package_common
+from qt_delivery import bundle_linux_dependencies
 from qt_delivery.appimage_maps import CursorLibraryMapError, require_bundled_cursor_maps
 from qt_delivery.build_linux_layout import remove_optional_gtk3_platformtheme
 from qt_delivery.verify_windows_update_persistence import (
@@ -165,6 +166,217 @@ class LinuxLayoutTests(unittest.TestCase):
             self.assertTrue((theme / "libqxdgdesktopportal.so").exists())
 
 
+class LinuxDependencyBundlingTests(unittest.TestCase):
+    def _topology(self, root: Path) -> tuple[Path, Path, Path]:
+        qt = root / "usr/bin/UtilityTracker/PySide6/Qt"
+        plugin = qt / "plugins/platforms/libqxcb.so"
+        gui = qt / "lib/libQt6Gui.so.6"
+        for path in (plugin, gui):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        return plugin, gui, qt / "lib"
+
+    def test_topology_requires_unique_matching_qxcb_and_qtgui(self):
+        cases = ("missing-plugin", "duplicate-plugin", "missing-gui", "duplicate-gui", "mismatch")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / "AppDir"
+                plugin, gui, qt_lib = self._topology(root)
+                if case == "missing-plugin":
+                    plugin.unlink()
+                elif case == "duplicate-plugin":
+                    duplicate = root / "other/Qt/plugins/platforms/libqxcb.so"
+                    duplicate.parent.mkdir(parents=True)
+                    duplicate.touch()
+                elif case == "missing-gui":
+                    gui.unlink()
+                elif case == "duplicate-gui":
+                    (qt_lib / "libQt5Gui.so.5").touch()
+                else:
+                    plugin.unlink()
+                    mismatch = root / "other/plugins/platforms/libqxcb.so"
+                    mismatch_gui = root / "other/lib/libQt6Gui.so.6"
+                    mismatch.parent.mkdir(parents=True)
+                    mismatch.touch()
+                    mismatch_gui.parent.mkdir(parents=True)
+                    mismatch_gui.touch()
+                with self.assertRaisesRegex(RuntimeError, "exactly one|Qt/plugins/platforms|Qt/lib|Qt directory"):
+                    bundle_linux_dependencies.qt_topology(root)
+
+    def test_topology_uses_only_internal_resolved_regular_qtgui(self):
+        for case in ("internal-symlink", "external-symlink", "broken-symlink"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / "AppDir"
+                _, gui, qt_lib = self._topology(root)
+                gui.unlink()
+                link = qt_lib / gui.name
+                if case == "internal-symlink":
+                    target = qt_lib / "internal" / gui.name
+                    target.parent.mkdir()
+                    target.touch()
+                    link.symlink_to(target.relative_to(qt_lib))
+                    _, resolved_gui, resolved_lib = bundle_linux_dependencies.qt_topology(root)
+                    self.assertEqual(target.resolve(), resolved_gui)
+                    self.assertEqual(qt_lib.resolve(), resolved_lib)
+                elif case == "external-symlink":
+                    target = Path(directory) / "host" / gui.name
+                    target.parent.mkdir()
+                    target.touch()
+                    link.symlink_to(target)
+                    with self.assertRaisesRegex(RuntimeError, "regular file inside Qt/lib"):
+                        bundle_linux_dependencies.qt_topology(root)
+                else:
+                    link.symlink_to("missing/libQt6Gui.so.6")
+                    with self.assertRaisesRegex(RuntimeError, "cannot be resolved"):
+                        bundle_linux_dependencies.qt_topology(root)
+
+    def test_closure_members_are_patched_before_ldd_with_qtgui_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "AppDir"
+            plugin, gui, destination = self._topology(root)
+            bundled_a = destination / "libbundled-a.so"
+            copied_b_source = Path(directory) / "host/libcopied-b.so.1.2"
+            cursor_source = Path(directory) / "host/libxcb-cursor.so.0"
+            egl_source = Path(directory) / "host/libEGL.so.1"
+            for path in (bundled_a, copied_b_source, cursor_source, egl_source):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            copied_b = destination / "libcopied-b.so.1"
+            original_runpaths = {
+                plugin: "$ORIGIN/../../lib:$ORIGIN",
+                gui: "$ORIGIN/../lib:$ORIGIN/../lib",
+                bundled_a: "$ORIGIN/../lib:$ORIGIN/../lib:/host/qt",
+                copied_b: "",
+                destination / cursor_source.name: "",
+                destination / egl_source.name: "",
+            }
+            runpaths = dict(original_runpaths)
+            verified_runpaths: set[Path] = set()
+
+            def check_output(command: list[str], *, text: bool, **kwargs: object) -> str:
+                binary = Path(command[-1])
+                if command[0] == "readelf":
+                    return f" 0x000000000000001d (RUNPATH) Library runpath: [{runpaths[binary]}]\n"
+                self.assertEqual("ldd", command[0])
+                self.assertEqual("C", kwargs["env"]["LC_ALL"])
+                if binary != plugin:
+                    self.assertIn(binary, verified_runpaths)
+                return {
+                    gui: f"libbundled-a.so => {bundled_a} (0x0)\n",
+                    plugin: f"libcopied-b.so.1 => {copied_b_source} (0x0)\nlibxcb-cursor.so.0 => {cursor_source} (0x0)\n",
+                    bundled_a: f"libEGL.so.1 => {egl_source} (0x0)\n",
+                    copied_b: "statically linked\n",
+                    destination / cursor_source.name: "statically linked\n",
+                    destination / egl_source.name: "statically linked\n",
+                }[binary]
+
+            def set_rpath(command: list[str], *, check: bool) -> None:
+                self.assertEqual("patchelf", command[0])
+                binary = Path(command[-1])
+                runpaths[binary] = command[-2]
+                verified_runpaths.add(binary)
+
+            with patch.object(bundle_linux_dependencies.subprocess, "check_output", side_effect=check_output), patch.object(
+                bundle_linux_dependencies.subprocess, "run", side_effect=set_rpath
+            ) as run:
+                bundle_linux_dependencies.main(root)
+
+            self.assertEqual(gui, Path(run.call_args_list[0].args[0][-1]))
+            self.assertNotIn(plugin, [Path(call.args[0][-1]) for call in run.call_args_list])
+            self.assertEqual(
+                {gui, bundled_a, copied_b, destination / cursor_source.name, destination / egl_source.name},
+                {Path(call.args[0][-1]) for call in run.call_args_list},
+            )
+            self.assertTrue(all(call.args[0][2] == "$ORIGIN" for call in run.call_args_list))
+            self.assertTrue((destination / cursor_source.name).is_file())
+            self.assertTrue((destination / egl_source.name).is_file())
+            self.assertFalse((plugin.parent / cursor_source.name).exists())
+
+    def test_qxcb_runpath_requires_safe_relative_qt_lib_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plugin, _, _ = self._topology(Path(directory) / "AppDir")
+            escape = plugin.parent.parent.parent / "lib/escape"
+            outside = Path(directory) / "outside"
+            outside.mkdir()
+            escape.symlink_to(outside, target_is_directory=True)
+            for runpath, error in (
+                ("/host/qt", "unsafe DT_RUNPATH"),
+                ("$ORIGIN/../lib", "lacks \\$ORIGIN/../../lib"),
+                ("$ORIGIN/../../lib:$ORIGIN/../../../../host", "unsafe DT_RUNPATH"),
+                ("$ORIGIN/../../lib:$ORIGIN/../../lib/escape", "unsafe DT_RUNPATH"),
+            ):
+                with self.subTest(runpath=runpath), patch.object(
+                    bundle_linux_dependencies.subprocess,
+                    "check_output",
+                    return_value=f" 0x000000000000001d (RUNPATH) Library runpath: [{runpath}]\n",
+                ):
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        bundle_linux_dependencies.validate_qxcb_runpath(plugin)
+
+    def test_unresolved_ldd_mapping_fails_closed(self):
+        with patch.object(
+            bundle_linux_dependencies.subprocess,
+            "check_output",
+            return_value="libmissing.so => not found\n",
+        ):
+            with self.assertRaisesRegex(RuntimeError, "unresolved ELF dependency"):
+                bundle_linux_dependencies.dependencies(Path("libqxcb.so"))
+
+    def test_ldd_parser_accepts_direct_absolute_paths_and_rejects_unknown_output(self):
+        binary = Path("libqxcb.so")
+        self.assertEqual(
+            [bundle_linux_dependencies.LddDependency("libxcb-cursor.so.0", Path("/bundle/Qt/lib/libxcb-cursor.so.0"))],
+            bundle_linux_dependencies.parse_ldd_output(
+                "/bundle/Qt/lib/libxcb-cursor.so.0 (0x0)\nlinux-vdso.so.1 (0x0)\n", binary.name
+            ),
+        )
+        with self.assertRaisesRegex(RuntimeError, "unparseable ELF dependency"):
+            bundle_linux_dependencies.parse_ldd_output("unrecognised loader output\n", binary.name)
+
+    def test_ldd_parser_rejects_requested_names_that_are_not_single_basenames(self):
+        for requested in ("/tmp/libescape.so", "../libescape.so", "nested/libescape.so", ".", ".."):
+            with self.subTest(requested=requested):
+                with self.assertRaisesRegex(RuntimeError, "unparseable ELF dependency"):
+                    bundle_linux_dependencies.parse_ldd_output(
+                        f"{requested} => /bundle/Qt/lib/libescape.so (0x0)\n", "libqxcb.so"
+                    )
+
+    def test_ldd_parser_accepts_only_exact_trimmed_statically_linked_output(self):
+        self.assertEqual([], bundle_linux_dependencies.parse_ldd_output("  statically linked\t\n", "libQt6Gui.so.6"))
+        for output in ("\n", "not a dynamic executable\n", "statically  linked\n", "statically linked\nlinux-vdso.so.1 (0x0)\n", "statically linked\nstatically linked\n"):
+            with self.subTest(output=output), self.assertRaisesRegex(RuntimeError, "unparseable ELF dependency"):
+                bundle_linux_dependencies.parse_ldd_output(output, "libQt6Gui.so.6")
+
+    def test_system_soname_policy_allows_only_documented_glibc_runtime_names(self):
+        for name in (
+            "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0",
+            "librt.so.1", "libresolv.so.2", "libutil.so.1", "ld-linux-x86-64.so.2",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(bundle_linux_dependencies.is_system_library(name))
+        for name in (
+            "libc.so", "libc.so.999", "libpthread.so", "libpthread.so.31337",
+            "libGL.so.1", "ld-linux-aarch64.so.1", "ld-linux-x86-64.so.3",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(bundle_linux_dependencies.is_system_library(name))
+
+    def test_ldd_parser_rejects_non_system_request_mapped_to_system_library(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            libc = root / "libc.so.6"
+            libc.touch()
+            deceptive = root / "libpretend.so.1"
+            deceptive.symlink_to(libc)
+            for resolved in (libc, deceptive):
+                with self.subTest(resolved=resolved), patch.object(
+                    bundle_linux_dependencies.subprocess,
+                    "check_output",
+                    return_value=f"libpretend.so.1 => {resolved} (0x0)\n",
+                ), self.assertRaisesRegex(RuntimeError, "unparseable ELF dependency"):
+                    bundle_linux_dependencies.dependencies(Path("libqxcb.so"))
+
+
 class AppImageMapsTests(unittest.TestCase):
     def _maps(self, paths: list[str]) -> str:
         return "\n".join(f"7f00-7f01 r-xp 0 00:00 0 {path}" for path in paths)
@@ -211,6 +423,26 @@ class AppImageMapsTests(unittest.TestCase):
                     with self.assertRaises(CursorLibraryMapError):
                         require_bundled_cursor_maps(maps, root)
 
+    def test_egl_maps_require_exact_live_file_in_matching_qt_lib(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "squashfs-root"
+            qt_lib = root / "usr/bin/UtilityTracker/PySide6/Qt/lib"
+            egl = qt_lib / "libEGL.so.1"
+            egl.parent.mkdir(parents=True)
+            egl.touch()
+            from qt_delivery.appimage_maps import require_qt_egl_maps
+
+            require_qt_egl_maps(self._maps([str(egl)]), qt_lib)
+            outside = Path(directory) / "host/libEGL.so.1"
+            outside.parent.mkdir()
+            outside.touch()
+            debug = qt_lib / "libEGL.so.1.debug"
+            debug.touch()
+            deleted = f"{egl} (deleted)"
+            for maps in (self._maps([str(debug)]), self._maps([deleted]), self._maps([str(outside)])):
+                with self.subTest(maps=maps), self.assertRaises(CursorLibraryMapError):
+                    require_qt_egl_maps(maps, qt_lib)
+
 
 class AppImageVerifierDiagnosticsTests(unittest.TestCase):
     def _run_verifier(
@@ -228,13 +460,27 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 "echo \"$TEST_UNSAFE\" >&2\n"
                 + ("exit 7\n" if failure == "extract" else "")
                 + ""
-                "mkdir -p squashfs-root/usr/lib\n"
-                "touch squashfs-root/usr/lib/libqxcb.so\n"
-                "cat > squashfs-root/AppRun <<'EOF'\n#!/bin/sh\n"
+                "mkdir -p squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/plugins/platforms squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib\n"
+                "touch squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/plugins/platforms/libqxcb.so squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6 squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libEGL.so.1 squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libxcb-cursor.so.0 squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6XcbQpa.so.6\n"
+                "if [ \"$TEST_FAILURE\" = lexical-escape ] || [ \"$TEST_FAILURE\" = symlink-escape ]; then mkdir -p squashfs-root/usr/bin/outside; touch squashfs-root/usr/bin/outside/libxcb-cursor.so.0; fi\n"
+                "if [ \"$TEST_FAILURE\" = cursor-ldd-host ]; then mkdir -p squashfs-root/host; touch squashfs-root/host/libxcb-cursor.so.0; fi\n"
+                "if [ \"$TEST_FAILURE\" = system-loader ] || [ \"$TEST_FAILURE\" = deceptive-system ] || [ \"$TEST_FAILURE\" = deceptive-system-symlink ]; then mkdir -p squashfs-root/host; touch squashfs-root/host/ld-linux-x86-64.so.2; fi\n"
+                "mkdir -p squashfs-root/host; touch squashfs-root/host/libc.so.6 squashfs-root/host/libm.so.6 squashfs-root/host/libdl.so.2 squashfs-root/host/libpthread.so.0 squashfs-root/host/librt.so.1 squashfs-root/host/libresolv.so.2 squashfs-root/host/libutil.so.1 squashfs-root/host/libc.so squashfs-root/host/libc.so.999 squashfs-root/host/libpthread.so squashfs-root/host/libpthread.so.31337\n"
+                "[ \"$TEST_FAILURE\" != deceptive-system-symlink ] || ln -s ld-linux-x86-64.so.2 squashfs-root/host/libpretend.so.1\n"
+                "if [ \"$TEST_FAILURE\" = wrong-qxcb-subtree ] || [ \"$TEST_FAILURE\" = wrong-qtgui-subtree ]; then mkdir -p squashfs-root/other/lib; touch squashfs-root/other/lib/libxcb-cursor.so.0 squashfs-root/other/lib/libQt6Core.so.6; fi\n"
+                "[ \"$TEST_FAILURE\" != symlink-escape ] || ln -s ../../../../outside squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/escape\n"
+                "if [ \"$TEST_FAILURE\" = qtgui-internal-symlink ]; then mkdir -p squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/internal; mv squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6 squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/internal/libQt6Gui.so.6; ln -s internal/libQt6Gui.so.6 squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6; fi\n"
+                "if [ \"$TEST_FAILURE\" = qtgui-external-symlink ]; then mkdir -p squashfs-root/host; mv squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6 squashfs-root/host/libQt6Gui.so.6; ln -s ../../../../../../host/libQt6Gui.so.6 squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6; fi\n"
+                "[ \"$TEST_FAILURE\" != qtgui-broken-symlink ] || { rm squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6; ln -s missing/libQt6Gui.so.6 squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6; }\n"
+                + ("touch squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Optional.so.6\n" if failure == "optional-missing" else "")
+                + ("mkdir -p squashfs-root/other/lib; cp /bin/sleep squashfs-root/other/lib/libEGL.so.1\n" if failure == "egl-wrong-subtree" else "")
+                + "cat > squashfs-root/AppRun <<'EOF'\n#!/bin/sh\n"
                 + ("[ \"$APPDIR\" = \"$PWD/squashfs-root\" ] || exit 3\n" if require_extracted_appdir else "")
                 + (
                     f"printf '%s\\n' '{long_error_line}' >&2\ni=2\nwhile [ \"$i\" -le 25 ]; do printf 'GUI_STARTUP_ERROR line %s\\n' \"$i\" >&2; i=$((i + 1)); done\nexit 23\n" if failure == "wrapper-status" else
-                    "echo \"$TEST_UNSAFE\" >&2\necho $$ > \"$TEST_PID_FILE\"\necho \"GUI_READY $$\"\nsleep 5\n" if ready else "sleep 5\n"
+                    "echo 'GUI_READY 999999'\nsleep 5\n" if failure == "invalid-reported-pid" else
+                    "echo \"$TEST_UNSAFE\" >&2\necho $$ > \"$TEST_PID_FILE\"\necho \"GUI_READY $$\"\n"
+                    + ("exec \"$APPDIR/other/lib/libEGL.so.1\" 5\n" if failure == "egl-wrong-subtree" else "sleep 5\n") if ready else "sleep 5\n"
                 )
                 + "EOF\nchmod +x squashfs-root/AppRun\n"
             )
@@ -248,12 +494,46 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
             if failure == "exited":
                 (fake / "xvfb-run").write_text("#!/bin/sh\nexit 0\n")
             (fake / "python3").write_text(
-                "#!/bin/sh\ncase \"$1\" in *appimage_process.py) cat \"$TEST_PID_FILE\" ;; *appimage_maps.py) if [ \"$TEST_FAILURE\" = cursor ]; then echo \"$TEST_UNSAFE\" >&2; exit 1; fi; exit 0 ;; *) exec \"$REAL_PYTHON\" \"$@\" ;; esac\n"
+                "#!/bin/sh\ncase \"$1\" in *appimage_process.py) case \"$TEST_FAILURE\" in resolver-unavailable) exit 127 ;; resolver-failed) echo \"$TEST_UNSAFE\" >&2; exit 2 ;; esac ;; *appimage_maps.py) case \"$2:$TEST_FAILURE\" in cursor:cursor|egl:egl-missing|egl:egl-wrong-subtree) echo \"$TEST_UNSAFE\" >&2; exit 1 ;; esac; exit 0 ;; esac\nexec \"$REAL_PYTHON\" \"$@\"\n"
             )
             (fake / "grep").write_text(
-                "#!/bin/sh\ncase \"$*\" in *libqxcb*) if [ \"$TEST_FAILURE\" = qxcb ]; then exit 1; fi; exit 0 ;; *libxcb-image*) if [ \"$TEST_FAILURE\" = image ]; then exit 1; fi; exit 0 ;; esac\nexec /bin/grep \"$@\"\n"
+                "#!/bin/sh\ncase \"$*\" in *libqxcb*) if [ \"$TEST_FAILURE\" = qxcb ]; then exit 1; fi; exit 0 ;; *libxcb-image*) if [ \"$TEST_FAILURE\" = image ]; then exit 1; fi; exit 0 ;; *libEGL.so.1*) [ \"$TEST_FAILURE\" = egl-missing ] && exit 1; [ \"$TEST_FAILURE\" != egl-wrong-subtree ] && exit 0 ;; esac\nexec /bin/grep \"$@\"\n"
             )
-            (fake / "readelf").write_text("#!/bin/sh\n[ \"$TEST_FAILURE\" = needed ] && { echo no; exit 0; }; exec /usr/bin/readelf \"$@\"\n")
+            (fake / "ldd").write_text(
+                "#!/bin/sh\n"
+                "[ \"$LC_ALL\" = C ] || { echo 'locale was not normalized'; exit 0; }\n"
+                "case \"$*\" in\n"
+                "  *libQt6Optional.so.6*) echo 'liboptional-missing.so => not found' ;;\n"
+                "  *libqxcb.so*)\n"
+                "    [ \"$TEST_FAILURE\" = reachable-qxcb ] && echo 'libreachable-missing.so => not found'\n"
+                "    [ \"$TEST_FAILURE\" = cursor-ldd-missing ] && echo 'libxcb-cursor.so.0 => not found'\n"
+                "    [ \"$TEST_FAILURE\" = cursor-ldd-host ] && echo \"libxcb-cursor.so.0 => $PWD/squashfs-root/host/libxcb-cursor.so.0 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = wrong-qxcb-subtree ] && echo \"libxcb-cursor.so.0 => $PWD/squashfs-root/other/lib/libxcb-cursor.so.0 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = ldd-malformed ] && echo 'unexpected loader output'\n"
+                "    [ \"$TEST_FAILURE\" = ldd-direct-absolute ] && echo \"$PWD/squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libxcb-cursor.so.0 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = relative-bundled ] && echo \"libQt6XcbQpa.so.6 => ./squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/plugins/platforms/../../lib/libQt6XcbQpa.so.6 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = lexical-escape ] && echo \"libxcb-cursor.so.0 => ./squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/../../../../outside/libxcb-cursor.so.0 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = symlink-escape ] && echo \"libxcb-cursor.so.0 => ./squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/escape/libxcb-cursor.so.0 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-loader ] && echo \"$PWD/squashfs-root/host/ld-linux-x86-64.so.2 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libc ] && echo \"$PWD/squashfs-root/host/libc.so.6 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libm ] && echo \"$PWD/squashfs-root/host/libm.so.6 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libdl ] && echo \"$PWD/squashfs-root/host/libdl.so.2 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libpthread ] && echo \"$PWD/squashfs-root/host/libpthread.so.0 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-librt ] && echo \"$PWD/squashfs-root/host/librt.so.1 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libresolv ] && echo \"$PWD/squashfs-root/host/libresolv.so.2 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libutil ] && echo \"$PWD/squashfs-root/host/libutil.so.1 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libc-unversioned ] && echo \"$PWD/squashfs-root/host/libc.so (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libc-unexpected-version ] && echo \"$PWD/squashfs-root/host/libc.so.999 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libpthread-unversioned ] && echo \"$PWD/squashfs-root/host/libpthread.so (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = system-libpthread-unexpected-version ] && echo \"$PWD/squashfs-root/host/libpthread.so.31337 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = deceptive-system ] && echo \"libpretend.so.1 => $PWD/squashfs-root/host/ld-linux-x86-64.so.2 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" = deceptive-system-symlink ] && echo \"libpretend.so.1 => $PWD/squashfs-root/host/libpretend.so.1 (0x0)\"\n"
+                "    [ \"$TEST_FAILURE\" != reachable-qxcb ] && [ \"$TEST_FAILURE\" != cursor-ldd-missing ] && [ \"$TEST_FAILURE\" != cursor-ldd-host ] && [ \"$TEST_FAILURE\" != wrong-qxcb-subtree ] && [ \"$TEST_FAILURE\" != ldd-malformed ] && [ \"$TEST_FAILURE\" != ldd-direct-absolute ] && [ \"$TEST_FAILURE\" != lexical-escape ] && [ \"$TEST_FAILURE\" != symlink-escape ] && [ \"$TEST_FAILURE\" != deceptive-system ] && [ \"$TEST_FAILURE\" != deceptive-system-symlink ] && echo \"libxcb-cursor.so.0 => $PWD/squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libxcb-cursor.so.0 (0x0)\"\n"
+                "    ;;\n"
+                "  *libQt6Gui.so.6*) [ \"$TEST_FAILURE\" = reachable-qtgui ] && echo 'libreachable-missing.so => not found'; [ \"$TEST_FAILURE\" = wrong-qtgui-subtree ] && echo \"libQt6Core.so.6 => $PWD/squashfs-root/other/lib/libQt6Core.so.6 (0x0)\"; [ \"$TEST_FAILURE\" = ldd-static-mixed ] && { echo 'statically linked'; echo 'linux-vdso.so.1 (0x0)'; }; [ \"$TEST_FAILURE\" = ldd-static-duplicate ] && { echo 'statically linked'; echo 'statically linked'; }; [ \"$TEST_FAILURE\" != reachable-qtgui ] && [ \"$TEST_FAILURE\" != wrong-qtgui-subtree ] && [ \"$TEST_FAILURE\" != ldd-static-mixed ] && [ \"$TEST_FAILURE\" != ldd-static-duplicate ] && echo '  statically linked  ' ;;\n"
+                "esac\n"
+                "exit 0\n"
+            )
             for command in fake.iterdir():
                 command.chmod(0o755)
             pid_file = root / "pid"
@@ -277,7 +557,8 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
 
     def test_named_readiness_and_map_needed_failures(self):
         cases = (("extract", False, "extraction"), ("timeout", False, "gui-ready-timeout"), ("exited", False, "gui-wrapper-exited-before-ready"), ("qxcb", True, "qxcb-map-missing"),
-                 ("image", True, "xcb-image-map-missing"), ("needed", True, "qxcb-cursor-needed-missing"), ("cursor", True, "xcb-cursor-map-invalid"))
+                 ("image", True, "xcb-image-map-missing"), ("cursor", True, "xcb-cursor-map-invalid"),
+                 ("egl-missing", True, "egl-map-missing-or-invalid"), ("egl-wrong-subtree", True, "egl-map-missing-or-invalid"))
         for failure, ready, expected in cases:
             with self.subTest(expected=expected):
                 result = self._run_verifier(failure, ready)
@@ -287,13 +568,107 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 self.assertNotIn("not-a-command", result.stderr)
                 self.assertNotIn("second-line", result.stderr)
 
+    def test_verifier_uses_reported_wrapper_pid_without_appimage_executable_discovery(self):
+        result = self._run_verifier("none")
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_qtgui_topology_accepts_internal_symlink_and_rejects_external_or_broken_links(self):
+        accepted = self._run_verifier("qtgui-internal-symlink")
+        self.assertEqual(0, accepted.returncode, accepted.stderr)
+        for failure in ("qtgui-external-symlink", "qtgui-broken-symlink"):
+            with self.subTest(failure=failure):
+                result = self._run_verifier(failure)
+                self.assertIn("VERIFY_FAIL:qtgui-topology-invalid", result.stderr)
+
     def test_clean_smoke_contract_has_no_host_cursor_library(self):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
         smoke_section = workflow.split("Verify AppImage xcb plugin", 1)[1].split(
             "Upload tested Windows", 1
         )[0]
-        self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils", smoke_section)
-        self.assertNotIn("libxcb-cursor0", smoke_section)
+        self.assertIn("docker run --rm --volume \"$PWD:/work:ro\"", smoke_section)
+        self.assertIn('"$UBUNTU_2204_IMAGE" bash -lc', smoke_section)
+        self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils python3", smoke_section)
+        self.assertIn("! dpkg-query -W libxcb-cursor0", smoke_section)
+        self.assertNotIn("docker build", smoke_section)
+        self.assertNotIn("--target", smoke_section)
+        self.assertNotIn("utilitytracker-qt-", smoke_section)
+
+    def test_pid_resolution_distinguishes_unavailable_resolver_invalid_pid_and_failure(self):
+        cases = (
+            ("resolver-unavailable", "gui-pid-resolver-unavailable"),
+            ("invalid-reported-pid", "gui-reported-pid-invalid"),
+            ("resolver-failed", "gui-pid-resolver-failed"),
+        )
+        for failure, expected in cases:
+            with self.subTest(expected=expected):
+                result = self._run_verifier(failure)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(f"VERIFY_FAIL:{expected}", result.stderr)
+                self.assertNotIn("/outside/path", result.stderr)
+                self.assertNotIn("not-a-command", result.stderr)
+
+    def test_loader_gate_uses_only_runtime_roots_and_rejects_reachable_missing_dependencies(self):
+        optional = self._run_verifier("optional-missing")
+        self.assertEqual(0, optional.returncode, optional.stderr)
+        self.assertNotIn("VERIFY_FAIL:closure-ldd-unresolved", optional.stderr)
+        for failure in ("reachable-qxcb", "reachable-qtgui"):
+            with self.subTest(failure=failure):
+                result = self._run_verifier(failure)
+                self.assertIn("VERIFY_FAIL:closure-ldd-unresolved", result.stderr)
+
+    def test_loader_gate_requires_matching_qt_lib_and_parseable_ldd(self):
+        direct = self._run_verifier("ldd-direct-absolute")
+        self.assertEqual(0, direct.returncode, direct.stderr)
+        relative_bundled = self._run_verifier("relative-bundled")
+        self.assertEqual(0, relative_bundled.returncode, relative_bundled.stderr)
+        statically_linked = self._run_verifier("ldd-static-qtgui")
+        self.assertEqual(0, statically_linked.returncode, statically_linked.stderr)
+        for system_library in (
+            "system-loader", "system-libc", "system-libm", "system-libdl", "system-libpthread",
+            "system-librt", "system-libresolv", "system-libutil",
+        ):
+            with self.subTest(system_library=system_library):
+                result = self._run_verifier(system_library)
+                self.assertEqual(0, result.returncode, result.stderr)
+        for failure, expected in (
+            ("wrong-qxcb-subtree", "closure-ldd-host-resolution"),
+            ("wrong-qtgui-subtree", "closure-ldd-host-resolution"),
+            ("lexical-escape", "closure-ldd-host-resolution"),
+            ("symlink-escape", "closure-ldd-host-resolution"),
+            ("ldd-malformed", "closure-ldd-unparseable"),
+            ("deceptive-system", "closure-ldd-unparseable"),
+            ("deceptive-system-symlink", "closure-ldd-unparseable"),
+            ("system-libc-unversioned", "closure-ldd-host-resolution"),
+            ("system-libc-unexpected-version", "closure-ldd-host-resolution"),
+            ("system-libpthread-unversioned", "closure-ldd-host-resolution"),
+            ("system-libpthread-unexpected-version", "closure-ldd-host-resolution"),
+            ("ldd-static-mixed", "closure-ldd-unparseable"),
+            ("ldd-static-duplicate", "closure-ldd-unparseable"),
+            ("cursor-ldd-host", "closure-ldd-host-resolution"),
+        ):
+            with self.subTest(failure=failure):
+                result = self._run_verifier(failure)
+                self.assertIn(f"VERIFY_FAIL:{expected}", result.stderr)
+                if failure == "cursor-ldd-host":
+                    self.assertIn("VERIFY_DIAGNOSTIC:closure-ldd-dependency=libxcb-cursor.so.0,expected=matching-qt-lib", result.stderr)
+                    self.assertNotIn("squashfs-root/host/libxcb-cursor.so.0", result.stderr)
+                if failure.startswith("wrong-") or failure.endswith("escape"):
+                    self.assertIn("VERIFY_DIAGNOSTIC:closure-ldd-dependency=lib", result.stderr)
+                    self.assertIn("expected=matching-qt-lib", result.stderr)
+                    self.assertNotIn("squashfs-root/other", result.stderr)
+                    self.assertNotIn("../../", result.stderr)
+                    self.assertNotIn("/escape/", result.stderr)
+
+    def test_transitive_cursor_ldd_and_maps_are_required_without_direct_needed_entry(self):
+        accepted = self._run_verifier("appdir", require_extracted_appdir=True)
+        self.assertEqual(0, accepted.returncode, accepted.stderr)
+        for failure, expected in (
+            ("cursor-ldd-missing", "closure-ldd-unresolved"),
+            ("cursor-ldd-host", "closure-ldd-host-resolution"),
+        ):
+            with self.subTest(failure=failure):
+                result = self._run_verifier(failure)
+                self.assertIn(f"VERIFY_FAIL:{expected}", result.stderr)
 
     def test_xvfb_startup_error_is_distinguished_and_sanitized(self):
         result = self._run_verifier("xvfb-startup", ready=False)
@@ -312,8 +687,7 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
 
     def test_verifier_launches_apprun_with_extracted_appdir(self):
         result = self._run_verifier("appdir", require_extracted_appdir=True)
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("VERIFY_FAIL:qxcb-cursor-needed-missing", result.stderr)
+        self.assertEqual(0, result.returncode, result.stderr)
         self.assertNotIn("VERIFY_DIAGNOSTIC:gui-ready-marker=no", result.stderr)
         self.assertNotIn("VERIFY_FAIL:gui-wrapper-exited-before-ready", result.stderr)
 

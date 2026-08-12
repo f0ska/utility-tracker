@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from qt_delivery.appimage_process import find_application_child
+from qt_delivery.appimage_process import find_application_child, resolve_reported_gui_pid
 from qt_packaging import distribution_files, resource_path
 
 
@@ -59,11 +59,25 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         smoke_section = workflow.split("Verify AppImage xcb plugin", 1)[1].split(
             "Upload tested Windows", 1
         )[0]
-        self.assertIn("binutils file", build_section)
+        self.assertIn("test ! -e dist/UtilityTracker-x86_64.AppImage", build_section)
+        self.assertIn('"$UBUNTU_2204_IMAGE" bash -lc', build_section)
+        self.assertIn("-e APPIMAGETOOL_URL -e APPIMAGETOOL_SHA256", build_section)
+        self.assertIn('"$PWD:/work:rw"', build_section)
+        self.assertIn("apt-get update", build_section)
+        self.assertIn("python3-dev", build_section)
+        self.assertIn("libxcb-cursor0", build_section)
+        self.assertIn("curl --fail --location --silent --show-error", build_section)
+        self.assertIn("sha256sum -c -", build_section)
         self.assertIn("set -euo pipefail", smoke_section)
-        self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils", smoke_section)
-        self.assertNotIn("libxcb-cursor0", smoke_section)
-        self.assertNotIn("dpkg-query", smoke_section)
+        self.assertIn('"$UBUNTU_2204_IMAGE" bash -lc', smoke_section)
+        self.assertIn('"$PWD:/work:ro"', smoke_section)
+        self.assertIn("apt-get update", smoke_section)
+        self.assertIn("xvfb xauth binutils python3", smoke_section)
+        self.assertIn("dpkg-query -W libxcb-cursor0", smoke_section)
+        self.assertIn("/work/dist/UtilityTracker-x86_64.AppImage", smoke_section)
+        self.assertNotIn("docker build", build_section + smoke_section)
+        self.assertNotIn("--target", build_section + smoke_section)
+        self.assertNotIn("utilitytracker-qt-", build_section + smoke_section)
         expected_action_pins = {
             "actions/checkout": ("v5.0.0", "08c6903cd8c0fde910a37f88322edcfb5dd907a8"),
             "actions/setup-python": ("v6.2.0", "a309ff8b426b58ec0e2a45f0f869d46889d02405"),
@@ -183,6 +197,51 @@ class AppImageProcessTests(unittest.TestCase):
             self._process(proc, 22, 20, str(executable))
             with self.assertRaisesRegex(RuntimeError, "exactly one actual AppImage child"):
                 find_application_child(20, appdir, proc)
+
+    def test_reported_pid_accepts_wrapper_exec_case(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, proc = Path(directory), Path(directory) / "proc"
+            proc.mkdir()
+            self._process(proc, 20, 1, "/usr/bin/python3")
+            ready = root / "ready.log"
+            ready.write_text("GUI_READY 20\n")
+            self.assertEqual(20, resolve_reported_gui_pid(20, ready, proc))
+
+    def test_reported_pid_accepts_descendant_outside_appimage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, proc = Path(directory), Path(directory) / "proc"
+            proc.mkdir()
+            self._process(proc, 20, 1, "/bin/sh")
+            self._process(proc, 21, 20, "/usr/bin/python3")
+            ready = root / "ready.log"
+            ready.write_text("GUI_READY 21\n")
+            self.assertEqual(21, resolve_reported_gui_pid(20, ready, proc))
+
+    def test_reported_pid_rejects_unrelated_or_dead_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, proc = Path(directory), Path(directory) / "proc"
+            proc.mkdir()
+            self._process(proc, 20, 1, "/bin/sh")
+            self._process(proc, 21, 1, "/usr/bin/python3")
+            ready = root / "ready.log"
+            ready.write_text("GUI_READY 21\n")
+            with self.assertRaisesRegex(RuntimeError, "not below"):
+                resolve_reported_gui_pid(20, ready, proc)
+            ready.write_text("GUI_READY 22\n")
+            with self.assertRaisesRegex(RuntimeError, "not alive"):
+                resolve_reported_gui_pid(20, ready, proc)
+
+    def test_reported_pid_rejects_malformed_or_multiple_markers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, proc = Path(directory), Path(directory) / "proc"
+            proc.mkdir()
+            self._process(proc, 20, 1, "/bin/sh")
+            ready = root / "ready.log"
+            for output, error in (("GUI_READY nope\n", "invalid PID"), ("GUI_READY 20\nGUI_READY 20\n", "exactly one")):
+                with self.subTest(output=output):
+                    ready.write_text(output)
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        resolve_reported_gui_pid(20, ready, proc)
 
 
 if __name__ == "__main__":

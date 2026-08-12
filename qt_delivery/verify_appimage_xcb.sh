@@ -90,6 +90,101 @@ show_maps_diagnostic() {
   printf 'VERIFY_DIAGNOSTIC:artifact-relevant-map-count=%s\n' "$count" >&2
 }
 
+resolve_gui_pid() {
+  local resolver_status
+  if application_pid=$(python3 "$repo_root/qt_delivery/appimage_process.py" "$wrapper_pid" "$PWD/ready.log" 2>pid.err); then
+    return 0
+  else
+    resolver_status=$?
+  fi
+  show_ready_failure
+  case "$resolver_status" in
+    126|127) fail gui-pid-resolver-unavailable ;;
+  esac
+  if grep -Eq 'Expected exactly one GUI_READY marker|GUI_READY marker has an invalid PID|GUI_READY PID is (not alive|not below the Xvfb wrapper)' pid.err; then
+    fail gui-reported-pid-invalid
+  fi
+  fail gui-pid-resolver-failed
+}
+
+require_one() {
+  local description=$1
+  shift
+  local -a matches=( "$@" )
+  [ "${#matches[@]}" -eq 1 ] || fail "${description}-topology-invalid"
+  printf '%s\n' "${matches[0]}"
+}
+
+show_closure_host_resolution() {
+  local name=$1
+  local safe_name
+  safe_name=$(LC_ALL=C printf '%s' "$name" | tr -c 'A-Za-z0-9._+-' '?' | cut -c1-120)
+  printf 'VERIFY_DIAGNOSTIC:closure-ldd-dependency=%s,expected=matching-qt-lib\n' "$safe_name" >&2
+}
+
+require_closure_ldd() {
+  local binary=$1
+  local required_library=${2:-}
+  local qt_lib=$3
+  local output
+  local line name resolved base
+  local required_seen=no
+  local saw_content=no
+  local saw_statically_linked=no
+  local saw_nonstatic=no
+  local ldd_not_found='^[[:space:]]*([^[:space:]]+)[[:space:]]+=>[[:space:]]+not[[:space:]]+found[[:space:]]*$'
+  local ldd_mapped='^[[:space:]]*([^[:space:]]+)[[:space:]]+=>[[:space:]]+((/|\./|\.\./)[^[:space:]]*)[[:space:]]+\([^)]*\)[[:space:]]*$'
+  local ldd_direct='^[[:space:]]*((/|\./|\.\./)[^[:space:]]*)[[:space:]]+\([^)]*\)[[:space:]]*$'
+  local ldd_virtual='^[[:space:]]*(linux-vdso|linux-gate)\.so(\.[0-9]+)*[[:space:]]+\([^)]*\)[[:space:]]*$'
+  local ldd_statically_linked='^[[:space:]]*statically linked[[:space:]]*$'
+  # Keep this in sync with bundle_linux_dependencies.py: only these Ubuntu
+  # 22.04 glibc runtime sonames, including the x86-64 loader, may use host.
+  local system_soname='^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libresolv\.so\.2|libutil\.so\.1|ld-linux-x86-64\.so\.2)$'
+  output=$(LC_ALL=C ldd "$binary") || fail closure-ldd-failed
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "${line//[[:space:]]/}" ] || continue
+    saw_content=yes
+    if [[ $line =~ $ldd_statically_linked ]]; then
+      [ "$saw_statically_linked" = no ] && [ "$saw_nonstatic" = no ] || fail closure-ldd-unparseable
+      saw_statically_linked=yes
+      continue
+    fi
+    [ "$saw_statically_linked" = no ] || fail closure-ldd-unparseable
+    saw_nonstatic=yes
+    if [[ $line =~ $ldd_virtual ]]; then
+      continue
+    elif [[ $line =~ $ldd_not_found ]]; then
+      fail closure-ldd-unresolved
+    elif [[ $line =~ $ldd_mapped ]]; then
+      name=${BASH_REMATCH[1]}
+      resolved=${BASH_REMATCH[2]}
+    elif [[ $line =~ $ldd_direct ]]; then
+      name=$(basename "${BASH_REMATCH[1]}")
+      resolved=${BASH_REMATCH[1]}
+    else
+      fail closure-ldd-unparseable
+    fi
+    if ! resolved=$(realpath -e -- "$resolved" 2>/dev/null); then
+      fail closure-ldd-unresolved
+    fi
+    if [ -n "$required_library" ] && [[ $name =~ ^$required_library$ ]]; then
+      required_seen=yes
+    fi
+    base=$(basename "$resolved")
+    if [[ $name =~ $system_soname ]]; then
+      [[ $base =~ $system_soname ]] || fail closure-ldd-unparseable
+      continue
+    fi
+    [[ $base =~ $system_soname ]] && fail closure-ldd-unparseable
+    case "$resolved" in
+      "$qt_lib"/*) ;;
+      *) show_closure_host_resolution "$name"; fail closure-ldd-host-resolution ;;
+    esac
+  done <<<"$output"
+  [ "$saw_content" = yes ] || fail closure-ldd-unparseable
+  [ -z "$required_library" ] || [ "$required_seen" = yes ] || fail closure-ldd-required-library-missing
+}
+
 cd "$workdir"
 if "$artifact" --appimage-extract >extract.out 2>extract.err; then
   :
@@ -106,6 +201,30 @@ export XDG_DATA_HOME="$workdir/data"
 if find squashfs-root -path '*/platformthemes/libqgtk3.so' -print -quit | grep -q .; then
   fail qgtk3-artifact-present
 fi
+mapfile -t qxcbs < <(find squashfs-root -name libqxcb.so -type f -print)
+qxcb=$(require_one qxcb "${qxcbs[@]}")
+case "$qxcb" in
+  */Qt/plugins/platforms/libqxcb.so) qt_root=${qxcb%/plugins/platforms/libqxcb.so} ;;
+  *) fail qxcb-topology-invalid ;;
+esac
+[ -d "$qt_root/lib" ] || fail qt-lib-topology-invalid
+qt_lib=$(cd "$qt_root/lib" && pwd -P)
+mapfile -t qtguis < <(find "$qt_root/lib" -maxdepth 1 \( -type f -o -type l \) -name 'libQt*Gui.so*' -print)
+qtgui=$(require_one qtgui "${qtguis[@]}")
+if ! qtgui=$(realpath -e -- "$qtgui" 2>/dev/null); then
+  fail qtgui-topology-invalid
+fi
+[ -f "$qtgui" ] || fail qtgui-topology-invalid
+case "$qtgui" in
+  "$qt_lib"/*) ;;
+  *) fail qtgui-topology-invalid ;;
+esac
+[ -f "$qt_root/lib/libEGL.so.1" ] || fail qt-lib-egl-missing
+if find "$qt_root/plugins/platforms" -maxdepth 1 -name 'libxcb-cursor.so*' -print -quit | grep -q .; then
+  fail stale-platform-closure-copy
+fi
+require_closure_ldd "$qxcb" 'libxcb-cursor\.so\.0' "$qt_lib"
+require_closure_ldd "$qtgui" '' "$qt_lib"
 show_gui_preflight
 APPDIR="$PWD/squashfs-root" QT_DEBUG_PLUGINS=1 xvfb-run -a -e "$PWD/xvfb.err" ./squashfs-root/AppRun --gui-probe 15 >ready.log 2>app.err &
 wrapper_pid=$!
@@ -130,20 +249,14 @@ if ! grep -q '^GUI_READY ' ready.log; then
   show_ready_failure
   fail gui-ready-timeout
 fi
-application_pid=$(awk '/^GUI_READY [0-9]+$/ { print $2; exit }' ready.log)
-[ -n "$application_pid" ] || { show_ready_failure; fail gui-ready-pid-missing; }
-if ! resolved_pid=$(python3 "$repo_root/qt_delivery/appimage_process.py" "$wrapper_pid" "$PWD/squashfs-root" 2>pid.err); then
-  show_ready_failure
-  fail gui-pid-resolution
-fi
-[ "$application_pid" = "$resolved_pid" ] || { show_ready_failure; fail gui-pid-mismatch; }
+resolve_gui_pid
 kill -0 "$application_pid" 2>/dev/null || { show_ready_failure; fail gui-application-exited; }
 maps="/proc/$application_pid/maps"
 if ! grep -E '/squashfs-root/.*/libqxcb\.so' "$maps" >/dev/null; then
   show_maps_diagnostic
   fail qxcb-map-missing
 fi
-if ! python3 "$repo_root/qt_delivery/appimage_maps.py" "$PWD/squashfs-root" "$maps" 2>cursor.err; then
+if ! python3 "$repo_root/qt_delivery/appimage_maps.py" cursor "$PWD/squashfs-root" "$maps" 2>cursor.err; then
   show_maps_diagnostic
   fail xcb-cursor-map-invalid
 fi
@@ -151,14 +264,13 @@ if ! grep -E '/squashfs-root/.*/libxcb-image\.so\.0' "$maps" >/dev/null; then
   show_maps_diagnostic
   fail xcb-image-map-missing
 fi
+if ! python3 "$repo_root/qt_delivery/appimage_maps.py" egl "$qt_lib" "$maps" 2>egl.err; then
+  show_maps_diagnostic
+  fail egl-map-missing-or-invalid
+fi
 if grep -q '/libqgtk3\.so' "$maps"; then
   show_maps_diagnostic
   fail qgtk3-runtime-map-present
-fi
-qxcb=$(find squashfs-root -name libqxcb.so -print -quit)
-[ -n "$qxcb" ] || fail qxcb-artifact-missing
-if ! readelf -d "$qxcb" 2>/dev/null | grep -E 'NEEDED.*libxcb-cursor\.so\.0' >/dev/null; then
-  fail qxcb-cursor-needed-missing
 fi
 kill "$wrapper_pid" 2>/dev/null || true
 wait "$wrapper_pid" || true

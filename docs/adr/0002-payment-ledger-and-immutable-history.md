@@ -6,9 +6,13 @@ Accepted
 
 Charges, payments and skips are recorded as separate facts; settlement status,
 debt and overpayment are derived per `account_key`, applying available money to
-the oldest charge first. Historical readings are immutable in normal UI flows,
-while tariff corrections create recalculated charges without rewriting payment
-facts. We chose a ledger over mutable `paid/status` fields because overpayment
+the oldest charge first. Historical readings are immutable in normal UI flows.
+Tariff corrections may recalculate the exact immediately previous
+calendar-month charge regardless of payment, overpayment, or adjustment facts;
+older, current and future snapshots are never rewritten. Tariff corrections
+never rewrite ledger facts, although the derived settlement can change when a
+corrected charge is projected.
+We chose a ledger over mutable `paid/status` fields because overpayment
 must carry a real amount into later periods, whereas a skip only suppresses the
 obligation/reminder and must never create or consume money.
 

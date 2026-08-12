@@ -39,7 +39,7 @@ def build_desktop_workflow(
         period_editor=SQLitePeriodEditor(connection_factory),
         period_workflow=SQLiteNormalizedPeriodWorkflow(connection_factory),
         tariff_settings=SQLiteTariffSettingsReader(connection_factory),
-        tariff_workflow=SQLiteNormalizedTariffWorkflow(connection_factory),
+        tariff_workflow=SQLiteNormalizedTariffWorkflow(connection_factory, clock),
         quantity_defaults=SQLiteQuantityDefaults(connection_factory),
         accounts=SQLiteAccounts(connection_factory),
         account_ledger=SQLiteAccountLedger(connection_factory),
@@ -62,7 +62,7 @@ def build_desktop_application(
     period_editor = SQLitePeriodEditor(connection_factory)
     period_workflow = SQLiteNormalizedPeriodWorkflow(connection_factory)
     tariff_settings = SQLiteTariffSettingsReader(connection_factory)
-    tariff_workflow = SQLiteNormalizedTariffWorkflow(connection_factory)
+    tariff_workflow = SQLiteNormalizedTariffWorkflow(connection_factory, clock)
     quantity_defaults = SQLiteQuantityDefaults(connection_factory)
     accounts = SQLiteAccounts(connection_factory)
     account_ledger = SQLiteAccountLedger(connection_factory)

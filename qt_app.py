@@ -39,6 +39,10 @@ from qt_ui.onboarding import QtInitialConfiguration
 from qt_ui.shell import QtShell
 
 
+def _application_icon():
+    return QIcon(str(resource_path("icon.svg")))
+
+
 def preview_database_path(
     requested_path: str,
     production_path: str | os.PathLike[str] | None = None,
@@ -197,7 +201,7 @@ def main(arguments: list[str] | None = None) -> int:
         try:
             with DatabaseWriterLock(preview_path):
                 application = create_qt_application([sys.argv[0]])
-                application.setWindowIcon(QIcon(resource_path("icon.svg")))
+                application.setWindowIcon(_application_icon())
                 desktop = build_desktop_application(
                     connection_factory(preview_path)
                 )
@@ -217,7 +221,7 @@ def main(arguments: list[str] | None = None) -> int:
         # storage error path used by command-level callers.
         if not isinstance(application, QApplication):
             return _open_existing_packaged_application(application)
-        application.setWindowIcon(QIcon(resource_path("icon.svg")))
+        application.setWindowIcon(_application_icon())
         wizard = None
         runtime_owner = None
 
@@ -253,7 +257,7 @@ def _open_existing_packaged_application(application=None) -> int:
     try:
         with open_packaged_qt_database(clock=kyiv_clock) as runtime:
             application = application or create_qt_application([sys.argv[0]])
-            application.setWindowIcon(QIcon(resource_path("icon.svg")))
+            application.setWindowIcon(_application_icon())
             desktop = build_desktop_application(
                 runtime.connection_factory, clock=kyiv_clock,
             )

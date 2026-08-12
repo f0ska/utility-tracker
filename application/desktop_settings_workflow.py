@@ -13,6 +13,7 @@ from application.desktop_contract import (
     TextField,
     ValidationError,
 )
+from application.desktop_support import previous_period
 from core.accounts import AccountUpdate
 from core.defaults import QuantityDefaultUpdate
 from core.period_workflow import PeriodCalculationError
@@ -35,7 +36,7 @@ class DesktopSettingsWorkflow:
         self._confirmations.pop(token, None)
 
     def tariff_form(self):
-        effective_period = self._clock().strftime("%Y-%m")
+        effective_period = previous_period(self._clock())
         settings = self._tariff_settings.list(effective_period)
         return TariffForm(effective_period, tuple(
             DecimalField(
@@ -46,6 +47,8 @@ class DesktopSettingsWorkflow:
         ))
 
     def submit_tariffs(self, command):
+        if command.effective_period != previous_period(self._clock()):
+            raise ConflictError("Форма тарифів застаріла; оновіть її")
         settings = self._tariff_settings.list(command.effective_period)
         by_key = {_tariff_field_key(setting): setting for setting in settings}
         if set(command.baseline) != set(by_key):
@@ -68,16 +71,18 @@ class DesktopSettingsWorkflow:
             raise ConflictError("Зміни тарифів різних типів потрібно зберегти окремо")
         changes = tuple(changes)
         rate_services = {setting.service_key for setting, _value in changes if setting.kind is TariffSettingKind.RATE}
-        if rate_services and self._tariff_settings.has_charges(rate_services):
+        if rate_services and self._tariff_settings.has_charges(
+            rate_services, command.effective_period,
+        ):
             token = token_urlsafe(24)
             self._confirmations[token] = (
                 "tariff_recalculation", command.effective_period, changes, dict(command.baseline),
             )
             return RecalculationRequest(
-                token, "Зміна тарифів", "Перерахувати історичні нарахування за новими тарифами?",
+                token, "Зміна тарифів", "Перерахувати нарахування за попередній місяць за новими тарифами?",
                 "Так, перерахувати", "Ні, тільки зберегти",
             )
-        self._apply_tariff_changes(command.effective_period, changes, dict(command.baseline), recalculate=False)
+        self._apply_tariff_changes(command.effective_period, changes, dict(command.baseline))
         return MutationResult("Тарифи збережено", frozenset({RefreshTarget.TARIFFS}))
 
     def resolve_tariff_recalculation(self, token, recalculate):
@@ -85,14 +90,28 @@ class DesktopSettingsWorkflow:
         if operation is None or operation[0] != "tariff_recalculation":
             raise ConflictError("Підтвердження недійсне або вже використане")
         _kind, effective_period, changes, baseline = operation
-        self._apply_tariff_changes(effective_period, changes, baseline, recalculate=recalculate)
-        notice = ("Тарифи збережено та історичні нарахування перераховано"
-                  if recalculate else "Тарифи збережено без перерахунку")
+        result = self._apply_tariff_changes(
+            effective_period, changes, baseline,
+            requested_recalculation_target=effective_period if recalculate else None,
+        )
+        if result is None:
+            raise ConflictError("Не вдалося зберегти тарифи")
+        if not recalculate:
+            notice = "Тарифи збережено без перерахунку"
+        elif result.recalculated_services and not result.skipped_services:
+            notice = "Тарифи збережено та нарахування за попередній місяць перераховано"
+        elif result.recalculated_services:
+            notice = "Тарифи збережено; частину нарахувань перераховано"
+        else:
+            notice = "Тарифи збережено; нарахування не перераховано"
         return MutationResult(notice, frozenset({
             RefreshTarget.TARIFFS, RefreshTarget.DASHBOARD, RefreshTarget.HISTORY,
         }))
 
-    def _apply_tariff_changes(self, effective_period, changes, baseline, recalculate):
+    def _apply_tariff_changes(
+        self, effective_period, changes, baseline,
+        requested_recalculation_target=None,
+    ):
         rate_updates = tuple(RateUpdate(
             setting.service_key, setting.component_key, effective_period, value,
         ) for setting, value in changes if setting.kind is TariffSettingKind.RATE)
@@ -101,11 +120,18 @@ class DesktopSettingsWorkflow:
         ) for setting, value in changes if setting.kind is TariffSettingKind.QUANTITY_DEFAULT)
         try:
             if rate_updates:
-                self._tariff_workflow.apply(rate_updates, recalculate_charges=recalculate,
-                    expected_values={(setting.service_key, setting.component_key): baseline[_tariff_field_key(setting)] for setting, _value in changes})
+                expected_values = {
+                    (setting.service_key, setting.component_key): baseline[_tariff_field_key(setting)]
+                    for setting, _value in changes
+                }
+                return self._tariff_workflow.apply(
+                    rate_updates, expected_values=expected_values,
+                    requested_recalculation_target=requested_recalculation_target,
+                )
             elif default_updates:
                 self._quantity_defaults.save(default_updates,
                     expected_values={(setting.service_key, setting.component_key): baseline[_tariff_field_key(setting)] for setting, _value in changes})
+                return None
         except (PeriodCalculationError, ValueError) as error:
             raise ConflictError("Не вдалося зберегти тарифи") from error
 

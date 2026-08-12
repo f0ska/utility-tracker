@@ -52,7 +52,7 @@ class SQLiteTariffSettingsReader:
                     ))
             return tuple(settings)
 
-    def has_charges(self, service_keys):
+    def has_charges(self, service_keys, period):
         service_keys = tuple(set(service_keys))
         if not service_keys:
             return False
@@ -60,8 +60,8 @@ class SQLiteTariffSettingsReader:
         with self.connection_factory() as conn:
             return conn.execute(
                 f"SELECT 1 FROM charges "
-                f"WHERE service_key IN ({placeholders}) LIMIT 1",
-                service_keys,
+                f"WHERE period = ? AND service_key IN ({placeholders}) LIMIT 1",
+                (period, *service_keys),
             ).fetchone() is not None
 
 

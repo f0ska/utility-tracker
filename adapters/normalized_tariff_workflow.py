@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 
 import db
@@ -9,10 +11,12 @@ from db_migrations import decimal_text
 class SQLiteNormalizedTariffWorkflow:
     """Atomically update effective rates and optional charge snapshots."""
 
-    def __init__(self, connection_factory=db.get_connection):
+    def __init__(self, connection_factory=db.get_connection, clock=None):
         self.connection_factory = connection_factory
+        self._clock = clock
 
-    def apply(self, updates, recalculate_charges=False, expected_values=None):
+    def apply(self, updates, expected_values=None, requested_recalculation_target=None) -> "TariffApplyResult":
+        """Save rates and, only for the current prior month, recalculate snapshots."""
         updates = tuple(updates)
         expected_values = expected_values or {}
         identities = [
@@ -21,10 +25,10 @@ class SQLiteNormalizedTariffWorkflow:
         ]
         if len(identities) != len(set(identities)):
             raise PeriodCalculationError("Tariff rate updates must be unique")
-
         with self.connection_factory() as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                target_period = _previous_period(self._now())
                 service_keys = set()
                 for update in updates:
                     update.validate()
@@ -65,21 +69,56 @@ class SQLiteNormalizedTariffWorkflow:
                     ))
                     service_keys.add(update.service_key)
 
-                if recalculate_charges:
+                recalculated = []
+                skipped = []
+                recalculation_is_current = (
+                    requested_recalculation_target == target_period
+                    and all(
+                        item.effective_from == requested_recalculation_target
+                        for item in updates
+                    )
+                )
+                if recalculation_is_current:
                     period_workflow = SQLiteNormalizedPeriodWorkflow(
                         self.connection_factory
                     )
                     for service_key in sorted(service_keys):
-                        periods = [row["period"] for row in conn.execute("""
-                            SELECT period FROM charges
-                            WHERE service_key = ?
-                            ORDER BY period
-                        """, (service_key,))]
-                        for period in periods:
+                        if _has_target_charge(conn, target_period, service_key):
                             period_workflow.recalculate_existing_charge(
-                                conn, period, service_key
+                                conn, target_period, service_key
                             )
+                            recalculated.append(service_key)
+                        else:
+                            skipped.append((service_key, "no charge for the target period"))
+                elif requested_recalculation_target is not None:
+                    skipped.extend(
+                        (service_key, "requested recalculation target is not current")
+                        for service_key in sorted(service_keys)
+                    )
                 conn.commit()
+                return TariffApplyResult(tuple(recalculated), tuple(skipped))
             except Exception:
                 conn.rollback()
                 raise
+
+    def _now(self):
+        if self._clock is not None:
+            return self._clock()
+        from datetime import datetime
+        return datetime.now()
+
+
+@dataclass(frozen=True)
+class TariffApplyResult:
+    recalculated_services: tuple[str, ...]
+    skipped_services: tuple[tuple[str, str], ...]
+
+
+def _previous_period(now):
+    return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+
+
+def _has_target_charge(conn, period, service_key):
+    return conn.execute("""
+        SELECT 1 FROM charges WHERE period = ? AND service_key = ?
+    """, (period, service_key)).fetchone() is not None

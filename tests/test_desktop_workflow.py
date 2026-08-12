@@ -826,6 +826,119 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 request.token, recalculate=False,
             )
 
+    def test_stale_tariff_form_is_rejected_at_public_submission(self):
+        now = [datetime(2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))]
+        workflow = build_desktop_workflow(self.connections, clock=lambda: now[0])
+        form = workflow.tariff_form()
+        now[0] = datetime(2026, 8, 1, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))
+
+        with self.assertRaisesRegex(ConflictError, "застаріла"):
+            workflow.submit_tariffs(form.submission({}))
+
+    def test_public_confirmation_rollover_saves_bound_rate_without_rewriting_snapshot(self):
+        now = [datetime(2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))]
+        workflow = build_desktop_workflow(self.connections, clock=lambda: now[0])
+        self._save_complete_period()
+        form = workflow.tariff_form()
+        rate = next(item for item in form.fields if item.key == "tariff.rate.electricity.day")
+        assert rate.initial is not None
+        before = self.periods.get_utility_details("2026-06", "electricity")
+        assert before is not None
+        request = workflow.submit_tariffs(form.submission({rate.key: str(rate.initial + 1)}))
+        assert isinstance(request, RecalculationRequest)
+        now[0] = datetime(2026, 8, 1, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))
+
+        result = workflow.resolve_tariff_recalculation(request.token, True)
+
+        after = self.periods.get_utility_details("2026-06", "electricity")
+        assert after is not None
+        self.assertIn("не перераховано", result.notice)
+        self.assertEqual(before.calculated, after.calculated)
+        self.assertEqual(before.lines, after.lines)
+        with self.connections() as conn:
+            stored = conn.execute("""
+                SELECT value FROM tariff_rates rate
+                JOIN tariff_components component ON component.id = rate.component_id
+                WHERE component.service_key = 'electricity' AND component.key = 'day'
+                  AND rate.effective_from = '2026-06'
+            """).fetchone()
+        self.assertEqual(str(rate.initial + 1), stored["value"])
+
+    def test_payment_recorded_after_tariff_prompt_still_recalculates_and_saves_rate(self):
+        period = self._save_complete_period()
+        form = self.workflow.tariff_form()
+        rate = next(
+            item for item in form.fields
+            if item.key == "tariff.rate.electricity.day"
+        )
+        assert rate.initial is not None
+        request = self.workflow.submit_tariffs(form.submission({
+            rate.key: str(rate.initial + Decimal("1")),
+        }))
+        assert isinstance(request, RecalculationRequest)
+        self.assertEqual(
+            "Перерахувати нарахування за попередній місяць за новими тарифами?",
+            request.message,
+        )
+        self.assertEqual("Так, перерахувати", request.recalculate_label)
+        self.assertEqual("Ні, тільки зберегти", request.save_only_label)
+        self.workflow.submit_payment(
+            self.workflow.payment_form(period, "electricity").submission(
+                PaymentAmountChoice.CUSTOM, "1",
+            )
+        )
+
+        result = self.workflow.resolve_tariff_recalculation(request.token, True)
+
+        self.assertIn("перераховано", result.notice)
+        refreshed = self.workflow.tariff_form()
+        changed = next(item for item in refreshed.fields if item.key == rate.key)
+        self.assertEqual(rate.initial + Decimal("1"), changed.initial)
+
+    def test_public_tariff_confirmation_recalculates_target_services_despite_payment(self):
+        period = self._save_complete_period()
+        form = self.workflow.tariff_form()
+        water_rate = next(
+            item for item in form.fields
+            if item.key == "tariff.rate.water.subscription"
+        )
+        electricity_rate = next(
+            item for item in form.fields
+            if item.key == "tariff.rate.electricity.day"
+        )
+        assert water_rate.initial is not None and electricity_rate.initial is not None
+        water_before = self.periods.get_utility_details(period, "water")
+        electricity_before = self.periods.get_utility_details(period, "electricity")
+        assert water_before is not None and electricity_before is not None
+        request = self.workflow.submit_tariffs(form.submission({
+            water_rate.key: str(water_rate.initial + Decimal("1")),
+            electricity_rate.key: str(electricity_rate.initial + Decimal("1")),
+        }))
+        assert isinstance(request, RecalculationRequest)
+        self.workflow.submit_payment(
+            self.workflow.payment_form(period, "electricity").submission(
+                PaymentAmountChoice.CUSTOM, "1",
+            )
+        )
+
+        result = self.workflow.resolve_tariff_recalculation(request.token, True)
+
+        water_after = self.periods.get_utility_details(period, "water")
+        electricity_after = self.periods.get_utility_details(period, "electricity")
+        assert water_after is not None and electricity_after is not None
+        self.assertEqual("Тарифи збережено та нарахування за попередній місяць перераховано", result.notice)
+        self.assertNotEqual(water_before.calculated, water_after.calculated)
+        self.assertNotEqual(electricity_before.lines, electricity_after.lines)
+        refreshed = self.workflow.tariff_form()
+        self.assertEqual(
+            water_rate.initial + Decimal("1"),
+            next(item.initial for item in refreshed.fields if item.key == water_rate.key),
+        )
+        self.assertEqual(
+            electricity_rate.initial + Decimal("1"),
+            next(item.initial for item in refreshed.fields if item.key == electricity_rate.key),
+        )
+
     def test_tariff_decision_rejects_concurrent_rate_change(self):
         self._save_complete_period()
         form = self.workflow.tariff_form()
@@ -841,7 +954,9 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         values[rate.key] = str(rate.initial + Decimal("1"))
         request = self.workflow.submit_tariffs(form.submission(values))
         assert isinstance(request, RecalculationRequest)
-        SQLiteNormalizedTariffWorkflow(self.connections).apply((RateUpdate(
+        SQLiteNormalizedTariffWorkflow(self.connections, clock=lambda: datetime(
+            2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")
+        )).apply((RateUpdate(
             "electricity", "day", form.effective_period, Decimal("8.88"),
         ),))
 

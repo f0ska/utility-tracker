@@ -72,7 +72,12 @@ class QualityDiffScriptTests(unittest.TestCase):
     def _commit(self, repository, content, message):
         (repository / "tracked.txt").write_text(content)
         self._git(repository, "add", "tracked.txt")
-        self._git(repository, "commit", "-m", message)
+        self._git(
+            repository,
+            "-c", "user.email=tests@example.invalid",
+            "-c", "user.name=Quality Tests",
+            "commit", "-m", message,
+        )
 
     def test_pull_request_range_catches_introduced_whitespace(self):
         directory, repository = self._repository()
@@ -201,7 +206,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
             "uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8", 1
         )[1].split("      - name: Install system GUI requirements", 1)[0]
         self.assertRegex(quality_checkout, r"with:\n\s+fetch-depth: 0")
-        self.assertIn("python3-venv python3-packaging python3-gi python3-gi-cairo gir1.2-gtk-4.0 libgtk-4-1 xvfb xauth", quality)
+        self.assertIn("python3-venv python3-packaging python3-gi python3-gi-cairo gir1.2-gtk-4.0 libegl1 libgtk-4-1 xvfb xauth", quality)
         self.assertIn("python3 -m venv --system-site-packages .venv", quality)
         self.assertIn("requirements-dev.txt", quality)
         self.assertIn("requirements-qt.txt", quality)

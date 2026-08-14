@@ -314,7 +314,7 @@ def _open_local_database_application(database: Path) -> int:
                     )
                     shell = QtShell(desktop.workflows)
                     shell.show()
-                    application._local_database_shell = shell
+                    setattr(application, "_local_database_shell", shell)
                 except (OSError, sqlite3.Error, RuntimeError) as error:
                     QMessageBox.critical(
                         None, "UtilityTracker storage unavailable", str(error),

@@ -53,20 +53,21 @@ class DatabaseWriterLock:
             raise DatabaseWriterLockError(
                 "Database writer locking is not supported on this platform"
             )
+        locking = fcntl
         self._lock_directory.mkdir(parents=True, exist_ok=True)
-        self._path_handle = self._acquire_lock(self.path_lock_path)
+        self._path_handle = self._acquire_lock(self.path_lock_path, locking)
         if self._database.exists():
             try:
-                self._inode_handle = self._acquire_lock(self.lock_path)
+                self._inode_handle = self._acquire_lock(self.lock_path, locking)
             except Exception:
                 self._release_handle(self._path_handle)
                 self._path_handle = None
                 raise
 
-    def _acquire_lock(self, lock_path: Path):
+    def _acquire_lock(self, lock_path: Path, locking):
         handle = lock_path.open("a+", encoding="utf-8")
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locking.flock(handle.fileno(), locking.LOCK_EX | locking.LOCK_NB)
         except BlockingIOError as error:
             handle.close()
             raise DatabaseWriterLockError(
@@ -99,7 +100,7 @@ class DatabaseWriterLock:
             return
         if fcntl is None:
             raise DatabaseWriterLockError("Database writer locking is not supported on this platform")
-        self._inode_handle = self._acquire_lock(self.lock_path)
+        self._inode_handle = self._acquire_lock(self.lock_path, fcntl)
 
     def _database_identity(self) -> str:
         try:

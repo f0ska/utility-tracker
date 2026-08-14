@@ -5,22 +5,21 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
-from qt_delivery import package_common
-from qt_delivery import bundle_linux_dependencies
+from qt_delivery import bundle_linux_dependencies, package_common
 from qt_delivery.appimage_maps import CursorLibraryMapError, require_bundled_cursor_maps
 from qt_delivery.build_linux_layout import remove_optional_gtk3_platformtheme
 from qt_delivery.verify_windows_update_persistence import (
     ReportedDatabasePathError,
     ZipLayoutError,
     _parse_lock_ready,
-    _windows_suffix_matches,
     _require_marker,
+    _windows_suffix_matches,
     _write_marker,
     extract_portable_zip,
 )
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -291,7 +290,8 @@ class LinuxDependencyBundlingTests(unittest.TestCase):
                 if command[0] == "readelf":
                     return f" 0x000000000000001d (RUNPATH) Library runpath: [{runpaths[binary]}]\n"
                 self.assertEqual("ldd", command[0])
-                self.assertEqual("C", kwargs["env"]["LC_ALL"])
+                environment = cast(dict[str, str], kwargs["env"])
+                self.assertEqual("C", environment["LC_ALL"])
                 if binary != plugin:
                     self.assertIn(binary, verified_runpaths)
                 return {
@@ -481,7 +481,7 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
     def _run_verifier(
         self, failure: str, ready: bool = True, require_extracted_appdir: bool = False,
         raw_output: bool = False,
-    ) -> subprocess.CompletedProcess[str]:
+    ) -> subprocess.CompletedProcess[Any]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake = root / "fake-bin"

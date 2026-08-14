@@ -4,8 +4,8 @@ import tempfile
 import threading
 import unittest
 import warnings
-from datetime import datetime
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -15,12 +15,12 @@ from adapters.onboarding_sqlite import (
     OnboardingPersistenceError,
     SQLiteInitialConfiguration,
 )
+from application.composition import build_desktop_application
 from application.onboarding import (
     CompleteInitialConfiguration,
     OnboardingError,
     OnboardingWorkflow,
 )
-from application.composition import build_desktop_application
 from core.service_presets import BUILT_IN_PRESETS, PresetRegistry
 
 

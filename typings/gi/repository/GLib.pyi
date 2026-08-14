@@ -1,0 +1,9 @@
+from typing import Any
+
+class Error(Exception):
+    message: str
+    @classmethod
+    def new_literal(cls, domain: Any, message: str, code: Any) -> Error: ...
+    def matches(self, domain: Any, code: Any) -> bool: ...
+
+def __getattr__(name: str) -> Any: ...

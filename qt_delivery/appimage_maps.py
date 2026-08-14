@@ -4,7 +4,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-
 CURSOR_LIBRARY = re.compile(r"^libxcb-cursor\.so\.0(?:\.[0-9]+)*$")
 CURSOR_STEM = "libxcb-cursor.so.0"
 EGL_LIBRARY = "libEGL.so.1"

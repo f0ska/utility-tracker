@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Callable, ContextManager
 
 import db
 from application.composition import kyiv_clock
@@ -123,7 +124,7 @@ except ImportError:  # pragma: no cover - POSIX gate
 @dataclass(frozen=True)
 class PackagedQtDatabase:
     path: Path
-    connection_factory: object
+    connection_factory: Callable[[], ContextManager[sqlite3.Connection]]
 
 
 def _connection_factory(database: Path):

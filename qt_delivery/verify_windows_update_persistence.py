@@ -9,7 +9,6 @@ import uuid
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-
 EXPECTED_EXECUTABLE = "UtilityTracker/UtilityTracker.exe"
 DATABASE_NAME = "utility_tracker.db"
 

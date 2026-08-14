@@ -9,7 +9,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-
 # Keep this in sync with verify_appimage_xcb.sh: only these Ubuntu 22.04
 # glibc runtime sonames, including the x86-64 loader, may resolve on host.
 SYSTEM_LIBRARIES = re.compile(

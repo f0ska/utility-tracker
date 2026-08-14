@@ -87,8 +87,8 @@ class QtOnboardingStartupTests(unittest.TestCase):
         context.__enter__.assert_called_once_with()
         context.__exit__.assert_not_called()
         shell.show.assert_called_once_with()
-        self.assertIs(owner, application._onboarding_runtime_owner)
-        self.assertIs(shell, application._onboarding_shell)
+        self.assertIs(owner, getattr(application, "_onboarding_runtime_owner"))
+        self.assertIs(shell, getattr(application, "_onboarding_shell"))
         callback = application.aboutToQuit.connect.call_args.args[0]
         callback()
         callback()

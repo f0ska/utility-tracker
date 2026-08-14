@@ -1,4 +1,7 @@
 [tool.basedpyright]
+stubPath = "typings"
+venvPath = "."
+venv = ".venv"
 include = [
     "core",
     "adapters",

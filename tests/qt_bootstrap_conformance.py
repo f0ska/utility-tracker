@@ -9,8 +9,8 @@ from PySide6.QtCore import QCoreApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
+from app_qt import preview_database_path
 from paths import APP_ID
-from qt_app import preview_database_path
 from qt_ui.bootstrap import create_qt_application
 
 

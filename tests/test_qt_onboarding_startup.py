@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import qt_app
+import app_qt
 
 
 class FakeApplication:
@@ -45,14 +45,14 @@ class QtOnboardingStartupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "utility.sqlite"
             application = FakeApplication()
-            with patch("qt_app.packaged_qt_database_path", return_value=target), patch(
-                "qt_app.create_qt_application", return_value=application
-            ), patch("qt_app.QApplication", FakeApplication), patch(
-                "qt_app.QtInitialConfiguration", FakeWizard
-            ), patch("qt_app.open_packaged_qt_database") as storage, patch(
-                "qt_app.build_desktop_application"
+            with patch("app_qt.packaged_qt_database_path", return_value=target), patch(
+                "app_qt.create_qt_application", return_value=application
+            ), patch("app_qt.QApplication", FakeApplication), patch(
+                "app_qt.QtInitialConfiguration", FakeWizard
+            ), patch("app_qt.open_packaged_qt_database") as storage, patch(
+                "app_qt.build_desktop_application"
             ) as build:
-                self.assertEqual(0, qt_app.main([]))
+                self.assertEqual(0, app_qt.main([]))
             self.assertEqual(1, len(FakeWizard.instances))
             self.assertTrue(FakeWizard.instances[0].shown)
             storage.assert_not_called()
@@ -62,12 +62,12 @@ class QtOnboardingStartupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "utility.sqlite"
             application = FakeApplication()
-            with patch("qt_app.packaged_qt_database_path", return_value=target), patch(
-                "qt_app.create_qt_application", return_value=application
-            ), patch("qt_app.QApplication", FakeApplication), patch(
-                "qt_app.QtInitialConfiguration", FakeWizard
-            ), patch("qt_app.open_packaged_qt_database") as storage:
-                qt_app.main([])
+            with patch("app_qt.packaged_qt_database_path", return_value=target), patch(
+                "app_qt.create_qt_application", return_value=application
+            ), patch("app_qt.QApplication", FakeApplication), patch(
+                "app_qt.QtInitialConfiguration", FakeWizard
+            ), patch("app_qt.open_packaged_qt_database") as storage:
+                app_qt.main([])
                 FakeWizard.instances[0].on_cancel()
             storage.assert_not_called()
 
@@ -77,7 +77,7 @@ class QtOnboardingStartupTests(unittest.TestCase):
         context = MagicMock()
         context.__enter__.return_value = runtime
         shell = MagicMock()
-        owner = qt_app._OnboardingRuntimeOwner(
+        owner = app_qt._OnboardingRuntimeOwner(
             application,
             lambda: context,
             lambda connections: MagicMock(workflows="workflows"),
@@ -110,7 +110,7 @@ class QtOnboardingStartupTests(unittest.TestCase):
                     shell_factory.side_effect = RuntimeError("shell failed")
                 else:
                     shell.show.side_effect = RuntimeError("show failed")
-                owner = qt_app._OnboardingRuntimeOwner(
+                owner = app_qt._OnboardingRuntimeOwner(
                     application, lambda: context, builder, shell_factory,
                 )
                 with self.assertRaisesRegex(RuntimeError, "failed"):

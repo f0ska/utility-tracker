@@ -30,5 +30,5 @@ def distribution_files(root: Path | None = None) -> QtDistributionFiles:
         icon=root / "icon.svg",
         license=root / "LICENSE",
         third_party_notices=root / "THIRD_PARTY_NOTICES.md",
-        runtime_sources=(root / "qt_app.py", root / "db_migrations.py"),
+        runtime_sources=(root / "app_qt.py", root / "db_migrations.py"),
     )

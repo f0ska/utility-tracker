@@ -11,7 +11,7 @@ include = [
     "db_migrations.py",
     "database_safety.py",
     "paths.py",
-    "qt_app.py",
+    "app_qt.py",
     "qt_ui",
     "ui/accounts.py",
     "ui/billing_forms.py",
@@ -32,7 +32,7 @@ include = [
     "tests/qt_shell_conformance.py",
 ]
 exclude = [
-    "app.py",
+    "app_gtk.py",
     "ui/dialogs.py",
     "ui/formatting.py",
     "ui/styles.py",
@@ -81,7 +81,7 @@ known-first-party = [
 
 [tool.ruff.lint.per-file-ignores]
 # GTK must be version-selected before importing gi.repository and UI modules.
-"app.py" = ["E402"]
+"app_gtk.py" = ["E402"]
 # This compatibility facade intentionally re-exports the desktop contract.
 "application/desktop_workflow.py" = ["F403", "F405"]
 # GTK must be version-selected before importing gi.repository.

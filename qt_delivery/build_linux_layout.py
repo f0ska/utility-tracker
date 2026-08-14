@@ -7,9 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .package_common import copy_pyside_licenses, require_delivery_material
 from qt_packaging import distribution_files
 
+from .package_common import copy_pyside_licenses, require_delivery_material
 
 ROOT = Path(__file__).resolve().parents[1]
 APPDIR = ROOT / "AppDir"
@@ -38,7 +38,7 @@ def main() -> None:
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
         "--name", NAME, "--add-data", f"{files.icon}{os.pathsep}.",
         "--add-data", f"{files.license}{os.pathsep}.",
-        "--add-data", f"{files.third_party_notices}{os.pathsep}.", str(ROOT / "qt_app.py"),
+        "--add-data", f"{files.third_party_notices}{os.pathsep}.", str(ROOT / "app_qt.py"),
     ], cwd=ROOT, check=True)
     shutil.copytree(DIST / NAME, APPDIR / "usr" / "bin" / NAME)
     remove_optional_gtk3_platformtheme(APPDIR / "usr" / "bin" / NAME)

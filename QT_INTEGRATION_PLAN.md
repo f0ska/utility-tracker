@@ -45,7 +45,7 @@ GTK поки залишається в `ui/`, щоб не створювати �
 Qt створюється окремим пакетом:
 
 ```text
-qt_app.py                    # experimental entrypoint
+app_qt.py                    # Qt entrypoint
 qt_ui/
   __init__.py
   shell.py                   # QApplication/QMainWindow, navigation
@@ -69,8 +69,9 @@ signals, clipboard і dialogs не потрапляють в `application/`.
 
 ### Стратегія запуску
 
-- `python app.py` продовжує запускати GTK;
-- `python qt_app.py` запускає packaged Qt з власною durable БД; `--database
+- `python app_gtk.py` запускає GTK;
+- `python app_qt.py` запускає packaged Qt з власною durable БД;
+  `--local-database` відкриває рівно ту саму local БД, що GTK, а `--database
   PATH` лишається явним isolated preview;
 - packaged Qt використовує окремий namespace `utilitytracker-qt` у Linux XDG
   data location або Windows `LOCALAPPDATA`, без artifact, temp, `APPDATA` чи
@@ -79,9 +80,10 @@ signals, clipboard і dialogs не потрапляють в `application/`.
   legacy paths перед будь-якою backup mutation; hardlink aliases не входять у
   supported lock/preview identity contract;
 - automated tests завжди використовують тимчасову БД;
-- для ручної перевірки GTK закривається, після чого узгоджена копія створюється
-  через SQLite backup API (не файловим copy, небезпечним для WAL), і Qt працює
-  лише з цією копією;
+- для preview/manual перевірки GTK закривається, після чого узгоджена копія
+  створюється через SQLite backup API (не файловим copy, небезпечним для WAL);
+- source Qt local mode та GTK використовують спільний `DatabaseWriterLock` на
+  весь event loop, тому одночасний запуск відхиляється;
 - перемикання стандартного entrypoint робиться лише після повного parity;
 - GTK не видаляється під час Qt tracer slices.
 
@@ -94,7 +96,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover \
 xvfb-run -a python -m unittest discover -s tests -p 'gtk_*_conformance.py' -q
 basedpyright
 ruff check .
-python -m compileall -q app.py qt_app.py database_safety.py core adapters application \
+python -m compileall -q app_gtk.py app_qt.py database_safety.py core adapters application \
   presentation ui qt_ui tests
 git diff --check
 ```
@@ -141,7 +143,7 @@ dialog/effect або mutation, а потрібний refresh повертаєт�
 
 1. Додати окремий `requirements-qt.txt` з точною перевіреною версією
    `PySide6-Essentials` або, якщо smoke доведе потребу, повного `PySide6`.
-2. Додати `qt_ui/__init__.py` і мінімальний `qt_app.py`.
+2. Додати `qt_ui/__init__.py` і мінімальний `app_qt.py`.
 3. Додати обов'язковий `--database PATH`; до runtime switch не мати
    production DB default.
 4. Створити `QApplication` без показу business screen.
@@ -163,7 +165,7 @@ observable parity cases; навігація Dashboard → Details → Back пі�
 - `QMainWindow`;
 - sidebar з Dashboard як першим route;
 - `QStackedWidget` для screen navigation;
-- `qt_app.py` як composition root будує `DesktopApplication`, а shell отримує
+- `app_qt.py` як composition root будує `DesktopApplication`, а shell отримує
   лише `DesktopReadWorkflows`;
 - typed error/info dialog helpers;
 - жодних фінансових dialogs у цьому slice.
@@ -305,7 +307,7 @@ Account key, adjustment ID та raw period/amount/reasons доходять до
 
 1. Пройти ручний acceptance checklist на копії реальної локальної БД.
 2. Перевірити export, clipboard, dialogs і desktop icon.
-3. Зберегти два явні entrypoint: `app.py` для GTK і `qt_app.py` для Qt.
+3. Зберегти два явні entrypoint: `app_gtk.py` для GTK і `app_qt.py` для Qt.
 4. Лише тепер дозволити Qt використовувати production DB як стандартний шлях.
 5. Застосовувати startup lock/detection до обох entrypoint, щоб вони не писали
    в одну БД одночасно.

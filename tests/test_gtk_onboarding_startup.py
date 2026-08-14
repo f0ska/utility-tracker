@@ -1,5 +1,5 @@
-import os
 import ast
+import os
 import tempfile
 import unittest
 from datetime import datetime
@@ -15,7 +15,7 @@ from application.onboarding import CompleteInitialConfiguration
 
 class GtkOnboardingStartupTests(unittest.TestCase):
     def test_production_desktop_wrapper_accepts_and_forwards_coordinator_clock(self):
-        source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+        source = (Path(__file__).resolve().parents[1] / "app_gtk.py").read_text(encoding="utf-8")
         module = ast.parse(source)
         application = next(
             node for node in module.body

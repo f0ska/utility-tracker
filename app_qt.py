@@ -21,6 +21,7 @@ from database_safety import (
 )
 from paths import (
     PackagedDataPathError,
+    database_path,
     legacy_database_candidates,
     packaged_qt_database_path,
 )
@@ -54,7 +55,10 @@ def preview_database_path(
     protected = (
         (Path(production_path).expanduser().resolve(),)
         if production_path is not None
-        else (packaged_qt_database_path(), *legacy_database_candidates())
+        else (
+            packaged_qt_database_path(),
+            *legacy_database_candidates(),
+        )
     )
     try:
         from database_safety import validate_preview_database_path
@@ -72,6 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
         required=False,
         metavar="PATH",
         help="existing isolated preview database (starts packaged Qt when omitted)",
+    )
+    parser.add_argument(
+        "--local-database",
+        action="store_true",
+        help="open the same local database used by the GTK application",
     )
     parser.add_argument(
         "--lock-probe",
@@ -98,6 +107,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     return parser
+
+
+def local_database_path() -> Path:
+    """Resolve the GTK-selected local database without changing its identity."""
+    return Path(database_path())
 
 
 def connection_factory(database: Path):
@@ -154,6 +168,23 @@ class _OnboardingRuntimeOwner:
 def main(arguments: list[str] | None = None) -> int:
     parser = build_parser()
     parsed = parser.parse_args(arguments)
+    if parsed.local_database:
+        conflicting_modes = []
+        if parsed.database is not None:
+            conflicting_modes.append("--database")
+        if parsed.lock_probe is not None:
+            conflicting_modes.append("--lock-probe")
+        if parsed.gui_probe is not None:
+            conflicting_modes.append("--gui-probe")
+        if parsed.timezone_probe:
+            conflicting_modes.append("--timezone-probe")
+        if parsed.prepare_preview_from is not None:
+            conflicting_modes.append("--prepare-preview-from")
+        if conflicting_modes:
+            parser.error(
+                "--local-database cannot be used with "
+                + ", ".join(conflicting_modes)
+            )
     if parsed.timezone_probe:
         kyiv_clock()
         return 0
@@ -211,6 +242,9 @@ def main(arguments: list[str] | None = None) -> int:
         except DatabaseWriterLockError as error:
             parser.error(str(error))
 
+    if parsed.local_database:
+        return _open_local_database_application(local_database_path())
+
     # A missing production entry is deliberately not passed to normal storage
     # initialization: it is the only route that may show first-run setup.
     production = packaged_qt_database_path()
@@ -251,6 +285,57 @@ def main(arguments: list[str] | None = None) -> int:
         return application.exec()
 
     return _open_existing_packaged_application()
+
+
+def _open_local_database_application(database: Path) -> int:
+    """Run source Qt against GTK storage while holding the shared writer lock."""
+    try:
+        with DatabaseWriterLock(database) as writer_lock:
+            application = create_qt_application([sys.argv[0]])
+            application.setWindowIcon(_application_icon())
+            if os.path.lexists(database):
+                desktop = build_desktop_application(
+                    connection_factory(database), clock=kyiv_clock,
+                )
+                shell = QtShell(desktop.workflows)
+                shell.show()
+                return application.exec()
+
+            wizard = None
+
+            def complete():
+                nonlocal wizard
+                if wizard is not None:
+                    wizard.close()
+                try:
+                    writer_lock.promote()
+                    desktop = build_desktop_application(
+                        connection_factory(database), clock=kyiv_clock,
+                    )
+                    shell = QtShell(desktop.workflows)
+                    shell.show()
+                    application._local_database_shell = shell
+                except (OSError, sqlite3.Error, RuntimeError) as error:
+                    QMessageBox.critical(
+                        None, "UtilityTracker storage unavailable", str(error),
+                    )
+
+            wizard = QtInitialConfiguration(
+                OnboardingWorkflow(SQLiteInitialConfiguration(database, now=kyiv_clock())),
+                complete,
+                application.quit,
+            )
+            wizard.show()
+            return application.exec()
+    except DatabaseWriterLockError:
+        application = create_qt_application([sys.argv[0]])
+        QMessageBox.critical(
+            None,
+            "UtilityTracker database already in use",
+            "This database is already used by another UtilityTracker window. "
+            "Close the running GTK or Qt window and retry.",
+        )
+        return 1
 
 
 def _open_existing_packaged_application(application=None) -> int:

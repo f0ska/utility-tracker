@@ -1,6 +1,6 @@
 # Utility Tracker
 
-A small native GTK 4 desktop app for tracking household utility readings, bills, payments, and tariffs.
+A small native GTK 4 and Qt desktop app for tracking household utility readings, bills, payments, and tariffs.
 
 ## Features
 
@@ -65,7 +65,7 @@ a virtual display and must not be silently skipped.
 ## Run
 
 ```bash
-python3 app.py
+python3 app_gtk.py
 ```
 
 The Qt adapter has a separate dependency set. With no arguments it uses its
@@ -82,11 +82,12 @@ sudo apt install libxcb-cursor0
 
 ```bash
 pip install -r requirements-qt.txt
-python3 qt_app.py \
+python3 app_qt.py \
   --database /path/to/new-preview.sqlite3 \
   --prepare-preview-from /path/to/source.sqlite3
-python3 qt_app.py
-python3 qt_app.py --database /path/to/preview.sqlite3
+python3 app_qt.py
+python3 app_qt.py --local-database
+python3 app_qt.py --database /path/to/preview.sqlite3
 ```
 
 Preparation refuses to overwrite an existing destination and conservatively
@@ -102,19 +103,25 @@ payments; built-in catalog and tariff defaults are system seed data, not user
 financial facts. Start by entering readings for the previous month. Custom presets,
 service activation lifecycle, and meter replacement are future work.
 
-The Qt preview currently implements Dashboard, Details, History, reporting,
+Source Qt mode (`--local-database`) opens exactly the same local database as
+GTK and takes the same process-lifetime writer lock, so close any running GTK
+or local-mode Qt window first. `--database` remains an isolated preview and
+refuses both packaged and local production paths.
+
+The Qt adapter currently implements Dashboard, Details, History, reporting,
 export, create/amend period entry, provider amounts, payments, skips, and
 immutable payment reversals. Tariff and account settings are also live,
 including tariff recalculation confirmation. Balance adjustments and their
-immutable reversals are live as well; Qt still requires an isolated preview
-database only when `--database` is supplied for preview work. No-argument Qt
-uses the separate packaged database until the runtime-switch acceptance gate is
-complete.
+immutable reversals are live as well.
 
 ## Install Desktop Shortcut
 
 ```bash
 ./install_desktop_entry.sh
+./install_desktop_entry.sh qt
 ```
+
+The default (or explicit `gtk`) installs GTK. `qt` installs source Qt in
+`--local-database` mode; other arguments are rejected before any files change.
 
 Local databases, spreadsheets, caches, and logs are intentionally ignored by git.

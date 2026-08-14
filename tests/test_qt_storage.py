@@ -1,8 +1,10 @@
 import importlib
+import io
 import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -10,6 +12,8 @@ from zoneinfo import ZoneInfo
 
 from application.composition import build_desktop_application
 from database_safety import (
+    DatabaseWriterLock,
+    DatabaseWriterLockError,
     create_verified_database_backup_canonical,
     validate_preview_database_paths,
 )
@@ -281,16 +285,16 @@ class PreviewSafetyTests(unittest.TestCase):
                             validate_preview_backup_paths(str(source), str(candidate))
 
     def test_preview_cli_never_starts_backup_when_validation_rejects(self):
-        import qt_app
+        import app_qt
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             protected = root / "gtk.sqlite3"
             with patch("qt_storage.packaged_qt_database_path", return_value=root / "qt.sqlite3"), patch(
                 "qt_storage.legacy_database_candidates", return_value=(protected,)
-            ), patch("qt_app.create_verified_database_backup_canonical") as backup:
+            ), patch("app_qt.create_verified_database_backup_canonical") as backup:
                 with self.assertRaises(SystemExit):
-                    qt_app.main([
+                    app_qt.main([
                         "--database", str(root / "preview.sqlite3"),
                         "--prepare-preview-from", str(protected),
                     ])
@@ -316,7 +320,7 @@ class PreviewSafetyTests(unittest.TestCase):
             self.assertEqual(2, resolve.call_count)
 
     def test_preview_path_uses_the_validator_return_value_directly(self):
-        import qt_app
+        import app_qt
 
         with tempfile.TemporaryDirectory() as directory:
             requested = Path(directory) / "preview.sqlite3"
@@ -326,10 +330,10 @@ class PreviewSafetyTests(unittest.TestCase):
                 "database_safety.validate_preview_database_path",
                 return_value=canonical,
             ):
-                self.assertIs(canonical, qt_app.preview_database_path(str(requested), canonical))
+                self.assertIs(canonical, app_qt.preview_database_path(str(requested), canonical))
 
     def test_preview_requested_path_is_resolved_once_with_real_validator(self):
-        import qt_app
+        import app_qt
 
         with tempfile.TemporaryDirectory() as directory:
             requested = Path(directory) / "preview.sqlite3"
@@ -339,25 +343,51 @@ class PreviewSafetyTests(unittest.TestCase):
             with patch.object(
                 Path, "resolve", autospec=True, side_effect=original_resolve
             ) as resolve:
-                result = qt_app.preview_database_path(str(requested), protected)
+                result = app_qt.preview_database_path(str(requested), protected)
             requested_resolves = [
                 call for call in resolve.call_args_list if call.args[0] == requested
             ]
             self.assertEqual(1, len(requested_resolves))
             self.assertEqual(requested.resolve(), result)
 
+    def test_preview_validation_enumerates_gtk_candidates_without_resolving_gtk_storage(self):
+        import app_qt
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            preview = root / "preview.sqlite3"
+            packaged = root / "packaged.sqlite3"
+            legacy = root / "gtk.sqlite3"
+            preview.touch()
+            packaged.touch()
+            legacy.touch()
+            with patch("app_qt.packaged_qt_database_path", return_value=packaged), patch(
+                "app_qt.legacy_database_candidates", return_value=(legacy,)
+            ), patch(
+                "app_qt.local_database_path",
+                side_effect=AssertionError("GTK storage resolver called"),
+            ), patch(
+                "app_qt.database_path",
+                side_effect=AssertionError("GTK database path resolver called"),
+            ):
+                self.assertEqual(preview.resolve(), app_qt.preview_database_path(str(preview)))
+                for protected in (packaged, legacy):
+                    with self.subTest(protected=protected):
+                        with self.assertRaisesRegex(ValueError, "production"):
+                            app_qt.preview_database_path(str(protected))
+
     def test_preview_cli_passes_validator_paths_directly_to_canonical_backup(self):
-        import qt_app
+        import app_qt
 
         source = Path("/canonical/source.sqlite3")
         destination = Path("/canonical/preview.sqlite3")
         with patch(
             "qt_storage.validate_preview_database_paths",
             return_value=(source, destination),
-        ), patch("qt_app.create_verified_database_backup_canonical", return_value=destination) as backup:
+        ), patch("app_qt.create_verified_database_backup_canonical", return_value=destination) as backup:
             self.assertEqual(
                 0,
-                qt_app.main([
+                app_qt.main([
                     "--database", "preview.sqlite3",
                     "--prepare-preview-from", "source.sqlite3",
                 ]),
@@ -367,21 +397,21 @@ class PreviewSafetyTests(unittest.TestCase):
 
 class PackagedQtEntrypointTests(unittest.TestCase):
     def test_lock_probe_holds_real_packaged_storage_without_starting_qt(self):
-        import qt_app
+        import app_qt
 
         runtime = MagicMock()
         context = MagicMock()
         context.__enter__.return_value = runtime
-        with patch("qt_app.open_packaged_qt_database", return_value=context), patch(
-            "qt_app.time.sleep"
+        with patch("app_qt.open_packaged_qt_database", return_value=context), patch(
+            "app_qt.time.sleep"
         ) as sleep:
-            self.assertEqual(0, qt_app.main(["--lock-probe", "0.01"]))
+            self.assertEqual(0, app_qt.main(["--lock-probe", "0.01"]))
         context.__enter__.assert_called_once_with()
         context.__exit__.assert_called_once_with(None, None, None)
         sleep.assert_called_once_with(0.01)
 
     def test_typed_startup_errors_show_distinct_safe_guidance(self):
-        import qt_app
+        import app_qt
 
         cases = (
             (PackagedDataPathError("x"), "A supported durable data location is required. Check XDG_DATA_HOME, HOME, or LOCALAPPDATA."),
@@ -392,12 +422,266 @@ class PackagedQtEntrypointTests(unittest.TestCase):
         )
         for error, expected in cases:
             with self.subTest(error=type(error).__name__), patch(
-                "qt_app.open_packaged_qt_database", side_effect=error
-            ), patch("qt_app.create_qt_application") as create_application, patch(
-                "qt_app.QMessageBox.critical"
+                "app_qt.open_packaged_qt_database", side_effect=error
+            ), patch("app_qt.create_qt_application") as create_application, patch(
+                "app_qt.QMessageBox.critical"
             ) as critical:
-                self.assertEqual(1, qt_app.main([]))
+                self.assertEqual(1, app_qt.main([]))
                 create_application.assert_called_once()
                 critical.assert_called_once_with(
                     None, "UtilityTracker storage unavailable", expected
                 )
+
+
+class LocalQtEntrypointTests(unittest.TestCase):
+    def test_local_mode_resolves_the_same_path_as_gtk(self):
+        import app_qt
+
+        local = Path("/safe/gtk/utility_tracker.db")
+        with patch("app_qt.database_path", return_value=str(local)):
+            self.assertEqual(local, app_qt.local_database_path())
+
+    def test_local_mode_uses_shared_writer_lock_for_the_event_loop(self):
+        import app_qt
+
+        database = Path("/safe/gtk/utility_tracker.db")
+        application = MagicMock()
+        application.exec.return_value = 0
+        desktop = MagicMock(workflows="workflows")
+        shell = MagicMock()
+        lock = MagicMock()
+        lock.__enter__.return_value = lock
+        with patch("app_qt.database_path", return_value=str(database)), patch(
+            "app_qt.DatabaseWriterLock", return_value=lock
+        ) as writer_lock, patch("app_qt.create_qt_application", return_value=application), patch(
+            "app_qt._application_icon"
+        ), patch("app_qt.os.path.lexists", return_value=True), patch(
+            "app_qt.build_desktop_application", return_value=desktop
+        ), patch("app_qt.QtShell", return_value=shell), patch(
+            "app_qt.open_packaged_qt_database"
+        ) as packaged:
+            self.assertEqual(0, app_qt.main(["--local-database"]))
+        writer_lock.assert_called_once_with(database)
+        packaged.assert_not_called()
+        application.exec.assert_called_once_with()
+        shell.show.assert_called_once_with()
+
+    def test_existing_local_database_keeps_lock_until_event_loop_returns(self):
+        import app_qt
+
+        events = []
+        database = Path("/safe/gtk/utility_tracker.db")
+
+        class Lock:
+            def __enter__(self):
+                events.append("enter")
+                return self
+
+            def __exit__(self, *_):
+                events.append("exit")
+
+        application = MagicMock()
+
+        def execute():
+            events.append("exec")
+            self.assertEqual(["enter", "exec"], events)
+            return 0
+
+        application.exec.side_effect = execute
+        desktop = MagicMock(workflows="workflows")
+        with patch("app_qt.database_path", return_value=str(database)), patch(
+            "app_qt.DatabaseWriterLock", return_value=Lock()
+        ), patch("app_qt.create_qt_application", return_value=application), patch(
+            "app_qt._application_icon"
+        ), patch("app_qt.os.path.lexists", return_value=True), patch(
+            "app_qt.build_desktop_application", return_value=desktop
+        ), patch("app_qt.QtShell"):
+            self.assertEqual(0, app_qt.main(["--local-database"]))
+        self.assertEqual(["enter", "exec", "exit"], events)
+
+    def test_local_onboarding_promotes_lock_before_event_loop_releases(self):
+        import app_qt
+
+        events = []
+        database = Path("/safe/gtk/utility_tracker.db")
+
+        class Lock:
+            def __enter__(self):
+                events.append("enter")
+                return self
+
+            def promote(self):
+                events.append("promote")
+
+            def __exit__(self, *_):
+                events.append("exit")
+
+        class Wizard:
+            instance: "Wizard | None" = None
+
+            def __init__(self, workflow, complete, cancel):
+                del workflow, cancel
+                self.complete = complete
+                Wizard.instance = self
+
+            def show(self):
+                events.append("wizard")
+
+            def close(self):
+                events.append("close")
+
+        application = MagicMock()
+
+        def execute():
+            events.append("exec")
+            wizard = Wizard.instance
+            if wizard is None:
+                raise AssertionError("wizard was not created")
+            wizard.complete()
+            self.assertEqual(
+                ["enter", "wizard", "exec", "close", "promote"], events
+            )
+            return 0
+
+        application.exec.side_effect = execute
+        desktop = MagicMock(workflows="workflows")
+        with patch("app_qt.database_path", return_value=str(database)), patch(
+            "app_qt.DatabaseWriterLock", return_value=Lock()
+        ), patch("app_qt.create_qt_application", return_value=application), patch(
+            "app_qt._application_icon"
+        ), patch("app_qt.os.path.lexists", return_value=False), patch(
+            "app_qt.QtInitialConfiguration", Wizard), patch(
+            "app_qt.build_desktop_application", return_value=desktop
+        ), patch("app_qt.QtShell"):
+            self.assertEqual(0, app_qt.main(["--local-database"]))
+        self.assertEqual(
+            ["enter", "wizard", "exec", "close", "promote", "exit"], events
+        )
+
+    def test_local_contention_shows_gui_guidance_and_returns_nonzero(self):
+        import app_qt
+
+        database = Path("/safe/gtk/utility_tracker.db")
+        events = []
+        application = MagicMock()
+        with patch("app_qt.database_path", return_value=str(database)), patch(
+            "app_qt.DatabaseWriterLock", side_effect=DatabaseWriterLockError("busy")
+        ), patch("app_qt.create_qt_application", side_effect=lambda *_: events.append("app") or application), patch(
+            "app_qt.QMessageBox.critical", side_effect=lambda *_: events.append("critical")
+        ) as critical:
+            self.assertEqual(1, app_qt.main(["--local-database"]))
+        self.assertEqual(["app", "critical"], events)
+        critical.assert_called_once_with(
+            None,
+            "UtilityTracker database already in use",
+            "This database is already used by another UtilityTracker window. "
+            "Close the running GTK or Qt window and retry.",
+        )
+
+    def test_preview_rejects_legacy_gtk_database_candidates(self):
+        import app_qt
+
+        with tempfile.TemporaryDirectory() as directory:
+            legacy = Path(directory) / "utility_tracker.db"
+            legacy.touch()
+            with patch(
+                "app_qt.packaged_qt_database_path", return_value=Path(directory) / "qt.db"
+            ), patch("app_qt.legacy_database_candidates", return_value=(legacy,)), patch(
+                "app_qt.local_database_path",
+                side_effect=AssertionError("GTK storage resolver called"),
+            ):
+                with self.assertRaisesRegex(ValueError, "production"):
+                    app_qt.preview_database_path(str(legacy))
+
+    def test_local_mode_rejects_every_operational_mode_before_side_effects(self):
+        import app_qt
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            preview = root / "preview.sqlite3"
+            preview.touch()
+            source = root / "source.sqlite3"
+            with sqlite3.connect(source) as connection:
+                connection.execute("CREATE TABLE facts (value TEXT)")
+            destination = root / "destination.sqlite3"
+            cases = (
+                (
+                    ("--database", str(preview)),
+                    "--local-database cannot be used with --database",
+                ),
+                (("--lock-probe", "0"), "--local-database cannot be used with --lock-probe"),
+                (("--gui-probe", "0"), "--local-database cannot be used with --gui-probe"),
+                (("--timezone-probe",), "--local-database cannot be used with --timezone-probe"),
+                (
+                    (
+                        "--database", str(destination),
+                        "--prepare-preview-from", str(source),
+                    ),
+                    "--local-database cannot be used with --database, --prepare-preview-from",
+                ),
+            )
+            for mode, expected in cases:
+                with self.subTest(mode=mode), patch(
+                    "app_qt.local_database_path"
+                ) as local_path, patch("app_qt.create_qt_application") as create_application, patch(
+                    "app_qt.open_packaged_qt_database"
+                ) as packaged, patch("app_qt.kyiv_clock") as clock, patch(
+                    "app_qt.preview_database_path"
+                ) as preview_path, patch("app_qt.validate_preview_backup_paths") as backup_paths, patch(
+                    "app_qt.create_verified_database_backup_canonical"
+                ) as backup:
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                        app_qt.main(["--local-database", *mode])
+                self.assertEqual(2, error.exception.code)
+                self.assertIn(expected, stderr.getvalue())
+                local_path.assert_not_called()
+                create_application.assert_not_called()
+                packaged.assert_not_called()
+                clock.assert_not_called()
+                preview_path.assert_not_called()
+                backup_paths.assert_not_called()
+                backup.assert_not_called()
+
+
+@unittest.skipUnless(os.name == "posix", "fcntl lock is a POSIX gate")
+class LocalQtSharedLockMatrixTests(unittest.TestCase):
+    def test_gtk_lock_blocks_qt_local_startup(self):
+        import app_qt
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "utility_tracker.db"
+            database.touch()
+            with patch("database_safety.user_state_dir", return_value=str(root / "state")), patch(
+                "app_qt.database_path", return_value=str(database)
+            ), patch("app_qt.create_qt_application"), patch("app_qt.QMessageBox.critical") as critical:
+                with DatabaseWriterLock(database):
+                    self.assertEqual(1, app_qt.main(["--local-database"]))
+            critical.assert_called_once()
+
+    def test_qt_local_lock_blocks_qt_and_gtk_contenders(self):
+        import app_qt
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "utility_tracker.db"
+            database.touch()
+            application = MagicMock()
+            with patch("database_safety.user_state_dir", return_value=str(root / "state")), patch(
+                "app_qt.database_path", return_value=str(database)
+            ), patch("app_qt.create_qt_application", return_value=application), patch(
+                "app_qt._application_icon"
+            ), patch("app_qt.build_desktop_application", return_value=MagicMock(workflows="workflows")), patch(
+                "app_qt.QtShell"
+            ), patch("app_qt.QMessageBox.critical") as critical:
+                def execute():
+                    self.assertEqual(1, app_qt.main(["--local-database"]))
+                    with self.assertRaises(DatabaseWriterLockError):
+                        with DatabaseWriterLock(database):
+                            pass
+                    return 0
+
+                application.exec.side_effect = execute
+                self.assertEqual(0, app_qt.main(["--local-database"]))
+            critical.assert_called_once()

@@ -8,7 +8,7 @@
   `provider amounts + payments`, `tariffs + accounts` і
   `balance corrections + reversals` tracer slices
   завершено: окремий
-  `qt_app.py`, `PySide6-Essentials==6.11.1`, isolated preview-БД,
+  `app_qt.py`, `PySide6-Essentials==6.11.1`, isolated preview-БД,
   production path rejection, Qt shell, навігація з правильним
   details-origin, швидкий звіт, clipboard, атомарний Excel export,
   спільні з GTK parity cases і 53 offscreen conformance-тести;
@@ -92,9 +92,9 @@ GTK лишається контрольним adapter до функціонал�
 
 Після parity GTK і Qt лишаються паралельними UI-адаптерами:
 
-- GTK запускається з source на Linux через `app.py` за наявності системних
+- GTK запускається з source на Linux через `app_gtk.py` за наявності системних
   Python/GTK-залежностей;
-- Qt запускається з source через `qt_app.py`;
+- Qt запускається з source через `app_qt.py`;
 - GitHub Actions збирає Qt нативно для кожної ОС;
 - Linux-артефакт — AppImage;
 - Windows-артефакт — PyInstaller `onedir` у portable ZIP;

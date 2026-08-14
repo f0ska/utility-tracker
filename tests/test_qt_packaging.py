@@ -1,3 +1,4 @@
+import ast
 import os
 import re
 import subprocess
@@ -7,12 +8,31 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from qt_delivery.appimage_process import find_application_child, resolve_reported_gui_pid
+from qt_delivery import build_linux_layout, build_windows
+from qt_delivery.appimage_process import (
+    find_application_child,
+    resolve_reported_gui_pid,
+)
 from qt_packaging import distribution_files, resource_path
-
 
 ROOT = Path(__file__).resolve().parents[1]
 QUALITY_DIFF = ROOT / "qt_delivery/verify_quality_diff.sh"
+
+
+def _pyinstaller_positionals(command: list[str]) -> list[str]:
+    """Extract positional operands after parsing the builder's known CLI options."""
+    flags = {"--noconfirm", "--clean", "--onedir"}
+    options = {"--name", "--add-data", "--collect-data"}
+    positionals = []
+    arguments = iter(command[3:])
+    for argument in arguments:
+        if argument in flags:
+            continue
+        if argument in options:
+            next(arguments)
+            continue
+        positionals.append(argument)
+    return positionals
 
 
 class QualityDiffScriptTests(unittest.TestCase):
@@ -155,8 +175,10 @@ class QtPackagingInventoryTests(unittest.TestCase):
         self.assertEqual(ROOT / "LICENSE", inventory.license)
         self.assertTrue(inventory.license.is_file())
         self.assertEqual(ROOT / "THIRD_PARTY_NOTICES.md", inventory.third_party_notices)
-        self.assertIn(ROOT / "qt_app.py", inventory.runtime_sources)
-        self.assertIn(ROOT / "db_migrations.py", inventory.runtime_sources)
+        self.assertEqual(
+            (ROOT / "app_qt.py", ROOT / "db_migrations.py"),
+            inventory.runtime_sources,
+        )
 
     def test_frozen_resource_path_uses_pyinstaller_bundle_root(self):
         with patch.object(sys, "frozen", True, create=True), patch.object(
@@ -263,18 +285,87 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         for reference in action_refs:
             self.assertRegex(reference, r"^[0-9a-f]{40}$")
 
-    def test_delivery_scripts_do_not_import_the_gtk_entrypoint(self):
-        delivery = ROOT / "qt_delivery"
-        text = "\n".join(
-            path.read_text(encoding="utf-8")
-            for path in delivery.rglob("*")
-            if path.suffix in {".py", ".sh"}
+    def test_all_production_python_sources_do_not_import_the_gtk_entrypoint(self):
+        """Static imports are covered; dynamic imports remain a runtime boundary."""
+        package_roots = (
+            "adapters", "application", "core", "presentation", "ui", "qt_ui",
+            "qt_delivery",
         )
-        self.assertNotIn("from app import", text)
-        self.assertNotIn("import app", text)
+        closure = set(ROOT.glob("*.py"))
+        for name in package_roots:
+            with self.subTest(package_root=name):
+                package_root = ROOT / name
+                self.assertTrue(package_root.is_dir())
+                closure.update(package_root.rglob("*.py"))
+        closure.discard(ROOT / "app_gtk.py")
+        gtk_imports = []
+        for path in sorted(closure):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=path)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    gtk_imports.extend(
+                        f"{path.relative_to(ROOT)}:{alias.name}"
+                        for alias in node.names
+                        if alias.name == "app_gtk"
+                    )
+                elif isinstance(node, ast.ImportFrom) and node.module == "app_gtk":
+                    gtk_imports.append(f"{path.relative_to(ROOT)}:from app_gtk")
+        self.assertEqual([], gtk_imports)
+
+    def test_renamed_entrypoints_exist_and_retired_entrypoints_do_not(self):
+        for name in ("app_gtk.py", "app_qt.py"):
+            with self.subTest(name=name):
+                self.assertTrue((ROOT / name).is_file())
+        for name in ("app.py", "qt_app.py"):
+            with self.subTest(name=name):
+                self.assertFalse((ROOT / name).exists())
+
+    def test_native_builds_feed_exactly_one_qt_entrypoint_to_pyinstaller(self):
+        cases = (
+            (build_linux_layout, True),
+            (build_windows, False),
+        )
+        for module, has_followup in cases:
+            with self.subTest(module=module.__name__):
+                commands = []
+
+                def run(command, **kwargs):
+                    commands.append(command)
+
+                with tempfile.TemporaryDirectory() as directory:
+                    temporary = Path(directory)
+                    appdir = temporary / "AppDir"
+                    appdir.mkdir()
+                    with (
+                        patch.object(module, "APPDIR", appdir, create=True),
+                        patch.object(module, "DIST", temporary / "dist"),
+                        patch.object(module, "require_delivery_material"),
+                        patch.object(module, "distribution_files", return_value=distribution_files(ROOT)),
+                        patch.object(module.subprocess, "run", side_effect=run),
+                        patch.object(module.shutil, "rmtree"),
+                        patch.object(module.shutil, "copytree"),
+                        patch.object(module.shutil, "copy2"),
+                        patch.object(module.shutil, "make_archive", create=True),
+                        patch.object(module, "copy_pyside_licenses"),
+                        patch.object(module, "remove_optional_gtk3_platformtheme", create=True),
+                    ):
+                        module.main()
+                self.assertEqual(
+                    [sys.executable, "-m", "PyInstaller"], commands[0][:3]
+                )
+                self.assertEqual(
+                    [str(module.ROOT / "app_qt.py")],
+                    _pyinstaller_positionals(commands[0]),
+                )
+                self.assertEqual(2 if has_followup else 1, len(commands))
+                if has_followup:
+                    self.assertEqual(
+                        [sys.executable, "-m", "qt_delivery.bundle_linux_dependencies"],
+                        commands[1],
+                    )
 
     def test_gui_probe_uses_qapplication_and_timer_readiness_not_lock_probe(self):
-        source = (ROOT / "qt_app.py").read_text(encoding="utf-8")
+        source = (ROOT / "app_qt.py").read_text(encoding="utf-8")
         self.assertIn('"--gui-probe"', source)
         self.assertIn("create_qt_application", source)
         self.assertIn("QTimer.singleShot(0, ready)", source)
@@ -320,7 +411,7 @@ assert root in delivery.parents
             windows_verifier.index("_verify_timezone(executable, environment)"),
             windows_verifier.index("holder = _start(executable, environment, 30)"),
         )
-        app = (ROOT / "qt_app.py").read_text(encoding="utf-8")
+        app = (ROOT / "app_qt.py").read_text(encoding="utf-8")
         self.assertIn('"--timezone-probe"', app)
         self.assertIn("if parsed.timezone_probe:\n        kyiv_clock()\n        return 0", app)
         self.assertIn("qt_delivery/build_linux_appimage.sh", workflow)

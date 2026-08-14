@@ -46,7 +46,7 @@ jobs:
         run: |
           .venv/bin/basedpyright
           .venv/bin/ruff check .
-          .venv/bin/python -m compileall -q app.py qt_app.py database_safety.py core adapters application presentation ui qt_ui tests
+          .venv/bin/python -m compileall -q app_gtk.py app_qt.py database_safety.py core adapters application presentation ui qt_ui tests
           QUALITY_EVENT_NAME="$EVENT_NAME" QUALITY_PR_BASE_SHA="$PR_BASE_SHA" \
             QUALITY_PUSH_BEFORE_SHA="$PUSH_BEFORE_SHA" QUALITY_DEFAULT_BRANCH="$DEFAULT_BRANCH" \
             bash qt_delivery/verify_quality_diff.sh

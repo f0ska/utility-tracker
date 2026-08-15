@@ -10,6 +10,7 @@ from gi.repository import GLib, Gtk
 
 from application.desktop_contract import (
     DecimalField,
+    DesktopWorkflowError,
     QuantityDefaultsForm,
     TariffForm,
     TariffGroup,
@@ -40,6 +41,9 @@ class RecordingTariffCallbacks:
 
     def submit_quantity_defaults_form(self, command):
         self.commands.append(command)
+
+    def report_tariff_error(self, error: DesktopWorkflowError) -> None:
+        pass
 
 
 def descendants(widget):

@@ -919,6 +919,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         export = workflow.build_export(
             workflow.export_form().submission("2026-07", "2026-07"),
         ).workbook
+        assert isinstance(export, openpyxl.Workbook)
         lines = export["Рядки нарахувань"]
         self.assertEqual(
             ["Початок інтервалу", "Кінець інтервалу"],

@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QDateEdit, QLabel, QLineEdit, QPushButton
 
 from application.desktop_contract import (
     DecimalField,
+    DesktopWorkflowError,
     QuantityDefaultsForm,
     RecalculationRequest,
     TariffForm,
@@ -40,6 +41,9 @@ class Callbacks:
 
     def submit_quantity_defaults_form(self, command):
         self.commands.append(command)
+
+    def report_tariff_error(self, error: DesktopWorkflowError) -> None:
+        pass
 
 
 class QtTariffsConformanceTests(unittest.TestCase):
@@ -132,7 +136,9 @@ class QtTariffsConformanceTests(unittest.TestCase):
         rate_entry.setText("99")
         date.setDate(date.date().addDays(1))
         self.application.processEvents()
-        self.assertEqual("11", self.tariffs.widget.findChild(QLineEdit, "rate.water").text())
+        refreshed_rate = self.tariffs.widget.findChild(QLineEdit, "rate.water")
+        assert refreshed_rate is not None
+        self.assertEqual("11", refreshed_rate.text())
         self.assertEqual(("2026-06-02", "water"), calls[-1])
         self.tariffs.refresh()
         edit_defaults = self.tariffs.widget.findChild(QPushButton, "quantity-defaults-edit")
@@ -175,7 +181,9 @@ class QtTariffsConformanceTests(unittest.TestCase):
 
         self.assertEqual([], self.callbacks.commands)
         self.assertEqual(("2026-06-02", "water"), calls[-1])
-        self.assertEqual("11", self.tariffs.widget.findChild(QLineEdit, "rate.water").text())
+        refreshed_rate = self.tariffs.widget.findChild(QLineEdit, "rate.water")
+        assert refreshed_rate is not None
+        self.assertEqual("11", refreshed_rate.text())
         refreshed_rate = self.tariffs.widget.findChild(QLineEdit, "rate.water")
         assert refreshed_rate is not None
         refreshed_rate.setText("12")

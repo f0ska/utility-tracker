@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any, cast
 
 import gi
 
@@ -274,7 +275,7 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
 
 class GtkTariffRefreshShellConformanceTests(unittest.TestCase):
     def test_tariff_success_refreshes_persisted_editor_but_general_tariff_refresh_stays_overview(self):
-        shell = RecordingTariffShell()
+        shell = cast(Any, RecordingTariffShell())
 
         UtilityTrackerApp._apply_refreshes(
             shell, frozenset({RefreshTarget.TARIFFS}),
@@ -289,7 +290,7 @@ class GtkTariffRefreshShellConformanceTests(unittest.TestCase):
         self.assertEqual(["overview"], shell.calls)
 
     def test_tariff_submission_without_context_refreshes_only_overview_without_error(self):
-        shell = RecordingTariffShell()
+        shell = cast(Any, RecordingTariffShell())
         shell.workflows = type("Workflows", (), {
             "submit_tariffs": lambda _self, _command: MutationResult(
                 "Тарифи збережено", frozenset({RefreshTarget.TARIFFS}),

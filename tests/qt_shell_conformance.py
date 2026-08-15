@@ -455,7 +455,7 @@ class QtShellConformanceTests(unittest.TestCase):
 
     def test_tariff_success_refreshes_the_persisted_editor_for_direct_and_recalculated_save(self):
         refreshed = []
-        self.shell.tariffs.refresh_editor = lambda account, date: refreshed.append((account, date))
+        self.shell.tariffs.refresh_editor = lambda account_key, effective_date: refreshed.append((account_key, effective_date))
         context = TariffRefreshContext("water", "2026-06-15")
         self.workflow.tariff_response = MutationResult(
             "Тарифи збережено", frozenset({RefreshTarget.TARIFFS}), context,
@@ -467,7 +467,7 @@ class QtShellConformanceTests(unittest.TestCase):
         self.workflow.tariff_response = RecalculationRequest(
             "token", "Тарифи", "Перерахувати?", "Так", "Ні",
         )
-        self.workflow.resolve_tariff_recalculation = lambda _token, _yes: MutationResult(
+        self.workflow.resolve_tariff_recalculation = lambda token, recalculate: MutationResult(
             "Перераховано", frozenset({RefreshTarget.TARIFFS}), context,
         )
         self.shell.submit_tariff_form(tariff_form().submission({}))
@@ -479,8 +479,8 @@ class QtShellConformanceTests(unittest.TestCase):
     def test_tariff_success_without_context_refreshes_only_overview_without_error(self):
         refreshed = []
         self.shell.tariffs.refresh = lambda: refreshed.append("overview")
-        self.shell.tariffs.refresh_editor = lambda account, date: refreshed.append(
-            ("editor", account, date),
+        self.shell.tariffs.refresh_editor = lambda account_key, effective_date: refreshed.append(
+            ("editor", account_key, effective_date),
         )
         self.workflow.tariff_response = MutationResult(
             "Тарифи збережено", frozenset({RefreshTarget.TARIFFS}),

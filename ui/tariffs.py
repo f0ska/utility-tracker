@@ -7,17 +7,30 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
-from application.desktop_contract import SubmitTariffs, TariffForm
+from application.desktop_contract import (
+    DesktopWorkflowError,
+    QuantityDefaultsForm,
+    SubmitQuantityDefaults,
+    SubmitTariffs,
+    TariffForm,
+)
+from core.tariff_dates import normalize_effective_date
 
 
 class TariffReader(Protocol):
     """Narrow type view of the existing DesktopWorkflow seam."""
 
-    def tariff_form(self) -> TariffForm: ...
+    def tariff_form(self, effective_date: str | None = None, account_key: str | None = None) -> TariffForm: ...
+
+    def quantity_defaults_form(self) -> QuantityDefaultsForm: ...
 
 
 class TariffCallbacks(Protocol):
     def submit_tariff_form(self, command: SubmitTariffs) -> None: ...
+
+    def submit_quantity_defaults_form(self, command: SubmitQuantityDefaults) -> None: ...
+
+    def report_tariff_error(self, error: DesktopWorkflowError) -> None: ...
 
 
 class GtkTariffs:
@@ -51,18 +64,53 @@ class GtkTariffs:
 
     def refresh(self):
         form = self._workflows.tariff_form()
+        self._render(form)
+
+    def _render(self, form, editor=None):
         keys = [field.key for field in form.fields]
         if len(keys) != len(set(keys)):
             raise ValueError("Tariff form contains duplicate field keys")
 
         self._clear_container(self._box)
         self._form = form
+        self._editor = editor
         self._entries = {}
 
         title = Gtk.Label(label="Налаштування тарифів")
         title.add_css_class("card-title")
         title.set_halign(Gtk.Align.START)
         self._box.append(title)
+
+        if isinstance(form, TariffForm) and form.groups and editor is None:
+            for group in form.groups:
+                section = Gtk.Label(label=group.title)
+                section.set_halign(Gtk.Align.START)
+                self._box.append(section)
+                for field in group.fields:
+                    self._box.append(Gtk.Label(label=f"{field.label}: {field.initial}"))
+                edit = Gtk.Button(label="Змінити")
+                edit.connect("clicked", self._open_group, group.account_key)
+                self._box.append(edit)
+            if form.quantity_defaults:
+                section = Gtk.Label(label="Типові обсяги")
+                section.set_halign(Gtk.Align.START)
+                self._box.append(section)
+                for field in form.quantity_defaults:
+                    self._box.append(Gtk.Label(label=f"{field.label}: {field.initial}"))
+                defaults = Gtk.Button(label="Змінити обсяг")
+                defaults.connect("clicked", self._open_quantity_defaults)
+                self._box.append(defaults)
+            return
+
+        if isinstance(form, TariffForm):
+            date_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            date_row.append(Gtk.Label(label="Дата дії тарифу:"))
+            self._effective_date = Gtk.Entry()
+            self._effective_date.set_name("tariff-effective-date")
+            self._effective_date.set_text(normalize_effective_date(form.effective_date))
+            self._effective_date.connect("activate", self._reload_effective_date)
+            date_row.append(self._effective_date)
+            self._box.append(date_row)
 
         grid = Gtk.Grid()
         grid.set_row_spacing(10)
@@ -87,10 +135,28 @@ class GtkTariffs:
             grid.attach(entry, 1, index, 1, 1)
             self._entries[field.key] = entry
 
-        save = Gtk.Button(label="Зберегти тарифи")
+        save = Gtk.Button(label=("Зберегти обсяг" if isinstance(form, QuantityDefaultsForm)
+                                 else "Зберегти тарифи"))
         save.add_css_class("btn-primary")
         save.connect("clicked", self._submit)
         self._box.append(save)
+
+    def _open_group(self, _button, account_key):
+        self._render(self._workflows.tariff_form(account_key=account_key), account_key)
+
+    def _open_quantity_defaults(self, _button):
+        self._render(self._workflows.quantity_defaults_form(), "quantity_defaults")
+
+    def _reload_effective_date(self, _entry):
+        try:
+            self._render(self._workflows.tariff_form(
+                effective_date=self._effective_date.get_text(), account_key=self._editor,
+            ), self._editor)
+        except DesktopWorkflowError as error:
+            self._effective_date.grab_focus()
+            reporter = getattr(self._callbacks, "report_tariff_error", None)
+            if reporter is not None:
+                reporter(error)
 
     def focus_field(self, key: str) -> bool:
         entry = self._entries.get(key)
@@ -101,11 +167,19 @@ class GtkTariffs:
     def _submit(self, _button):
         if self._form is None:
             raise RuntimeError("Tariff form has not been loaded")
-        command = self._form.submission({
+        if isinstance(self._form, TariffForm) and (
+            self._effective_date.get_text() != normalize_effective_date(self._form.effective_date)
+        ):
+            self._reload_effective_date(self._effective_date)
+            return
+        values = {
             key: entry.get_text()
             for key, entry in self._entries.items()
-        })
-        self._callbacks.submit_tariff_form(command)
+        }
+        if isinstance(self._form, QuantityDefaultsForm):
+            self._callbacks.submit_quantity_defaults_form(self._form.submission(values))
+        else:
+            self._callbacks.submit_tariff_form(self._form.submission(values))
 
     @staticmethod
     def _clear_container(box):

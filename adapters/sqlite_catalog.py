@@ -10,6 +10,7 @@ from core.catalog import (
     UtilityDefinition,
 )
 from core.services import BillingMode
+from core.tariff_dates import normalize_effective_date
 from db_migrations import SERVICES, decimal_text
 
 LEGACY_SERVICE_KEYS = frozenset(service[0] for service in SERVICES)
@@ -131,7 +132,7 @@ class SQLiteUtilityCatalog:
                             INSERT INTO tariff_rates(component_id, effective_from, value)
                             VALUES (?, ?, ?)
                         """, (
-                            component_id, rate.effective_from,
+                            component_id, normalize_effective_date(rate.effective_from),
                             decimal_text(rate.value),
                         ))
                 if is_new and definition.active and definition.billing_mode is not BillingMode.METERED:
@@ -243,12 +244,13 @@ def _validate(definition):
             raise ValueError(f"Metered component requires a channel: {component.key}")
         if component.kind is not ChargeKind.METERED and component.channel_key:
             raise ValueError(f"Only metered components may reference a channel: {component.key}")
-        periods = [rate.effective_from for rate in component.rates]
+        try:
+            periods = [normalize_effective_date(rate.effective_from) for rate in component.rates]
+        except ValueError as error:
+            raise ValueError("Tariff effective date must use YYYY-MM-DD") from error
         if len(periods) != len(set(periods)):
             raise ValueError("Tariff effective periods must be unique")
         for rate in component.rates:
-            if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", rate.effective_from):
-                raise ValueError("Tariff effective period must use YYYY-MM")
             if rate.value is not None and (
                 not rate.value.is_finite() or rate.value < 0
             ):

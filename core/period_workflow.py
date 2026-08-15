@@ -1,13 +1,16 @@
 import re
+from calendar import monthrange
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from datetime import date, timedelta
+from decimal import ROUND_DOWN, Decimal
 from enum import Enum
-from typing import cast
+from typing import TypeAlias, cast
 
 from core.billing import (
     BillCalculation,
     BillingPlan,
+    ChargeResult,
     FixedCharge,
     MeteredCharge,
     UsageCharge,
@@ -15,6 +18,7 @@ from core.billing import (
 )
 from core.catalog import ChargeKind, TariffRateDefinition, UtilityDefinition
 from core.services import BillingMode
+from core.tariff_dates import normalize_effective_date
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,8 @@ class ChargeLineSnapshot:
     quantity: Decimal | None
     rate: Decimal
     amount: Decimal
+    interval_start: str | None = None
+    interval_end: str | None = None
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,9 @@ class BilledUpdate:
 
 class PeriodCalculationError(ValueError):
     pass
+
+
+RateInterval: TypeAlias = tuple[date, date, Decimal]
 
 
 class IncompleteMeterReadingsError(PeriodCalculationError):
@@ -184,48 +193,105 @@ def calculate_utility_period(
     metered: list[MeteredCharge] = []
     usage: list[UsageCharge] = []
     fixed: list[FixedCharge] = []
+    split_lines: list[ChargeResult] = []
     for component in definition.components:
-        rate = _effective_rate(component.key, component.rates, period)
+        intervals = _rate_intervals(component.key, component.rates, period)
+        rate = intervals[0][2]
+        split = len(intervals) > 1
         if component.kind is ChargeKind.METERED:
             if not component.channel_key:
                 raise PeriodCalculationError(
                     f"Metered component has no channel: {component.key}"
                 )
-            metered.append(MeteredCharge(
-                component.key,
-                readings.get(component.channel_key),
-                previous.get(component.channel_key),
-                rate,
-            ))
+            current = readings.get(component.channel_key)
+            before = previous.get(component.channel_key)
+            consumption = Decimal("0") if current is None or before is None else max(Decimal("0"), current - before)
+            if split:
+                split_lines.extend(_split_component(component.key, consumption, intervals, False))
+            else:
+                metered.append(MeteredCharge(component.key, current, before, rate))
         elif component.kind is ChargeKind.QUANTITY:
             quantity = quantities.get(component.key)
             if quantity is None:
                 raise PeriodCalculationError(
                     f"Quantity is required for component: {component.key}"
                 )
-            usage.append(UsageCharge(component.key, quantity, rate))
+            if split:
+                split_lines.extend(_split_component(component.key, quantity, intervals, False))
+            else:
+                usage.append(UsageCharge(component.key, quantity, rate))
         else:
-            fixed.append(FixedCharge(component.key, rate))
+            if split:
+                split_lines.extend(_split_component(component.key, None, intervals, True))
+            else:
+                fixed.append(FixedCharge(component.key, rate))
 
-    return calculate_bill(BillingPlan.from_lines(metered, usage, fixed))
+    ordinary = calculate_bill(BillingPlan.from_lines(metered, usage, fixed))
+    component_order = {component.key: index for index, component in enumerate(definition.components)}
+    lines = tuple(sorted(
+        ordinary.lines + tuple(split_lines),
+        key=lambda line: (component_order[line.name], line.interval_start or ""),
+    ))
+    total = sum((line.amount for line in lines), Decimal("0"))
+    return BillCalculation(total, lines)
 
 
-def _effective_rate(
+def _rate_intervals(
     component_key: str,
     rates: Sequence[TariffRateDefinition],
     period: str,
-) -> Decimal:
-    applicable = [rate for rate in rates if rate.effective_from <= period]
+) -> list[RateInterval]:
+    year, month = map(int, period.split("-"))
+    start = date(year, month, 1)
+    end = date(year, month, monthrange(year, month)[1])
+    normalized: list[tuple[str, Decimal | None]] = sorted(
+        (normalize_effective_date(rate.effective_from), rate.value) for rate in rates
+    )
+    applicable = [(when, value) for when, value in normalized if when <= start.isoformat()]
     if not applicable:
-        raise PeriodCalculationError(
-            f"No tariff for component {component_key} in {period}"
-        )
-    selected = max(applicable, key=lambda rate: rate.effective_from)
-    if selected.value is None:
-        raise PeriodCalculationError(
-            f"Tariff is unavailable for component {component_key} in {period}"
-        )
-    return selected.value
+        raise PeriodCalculationError(f"No tariff for component {component_key} in {period}")
+    if applicable[-1][1] is None:
+        raise PeriodCalculationError(f"Tariff is unavailable for component {component_key} in {period}")
+    initial_rate = applicable[-1][1]
+    assert initial_rate is not None
+    points: list[tuple[date, Decimal]] = [(start, initial_rate)]
+    for when, value in normalized:
+        changed = date.fromisoformat(when)
+        if start < changed <= end:
+            if value is None:
+                raise PeriodCalculationError(f"Tariff is unavailable for component {component_key} in {period}")
+            if value == points[-1][1]:
+                continue
+            points.append((changed, value))
+    result: list[RateInterval] = []
+    for index, (begin, value) in enumerate(points):
+        finish = points[index + 1][0] if index + 1 < len(points) else end + timedelta(days=1)
+        result.append((begin, finish, value))
+    return result
+
+
+def _split_component(
+    name: str,
+    quantity: Decimal | None,
+    intervals: Sequence[RateInterval],
+    fixed: bool,
+) -> list[ChargeResult]:
+    total_days = sum((finish - start).days for start, finish, _rate in intervals)
+    result: list[ChargeResult] = []
+    for start, finish, rate in intervals:
+        days = (finish - start).days
+        if fixed:
+            allocated = None
+            raw = rate * Decimal(days) / Decimal(total_days)
+        else:
+            assert quantity is not None
+            allocated = quantity * Decimal(days) / Decimal(total_days)
+            raw = allocated * rate
+        result.append(ChargeResult(
+            name, raw.quantize(Decimal("0.01"), rounding=ROUND_DOWN), rate,
+            allocated, start.isoformat(), (finish - timedelta(days=1)).isoformat(),
+        ))
+    return result
 
 
 def _values(

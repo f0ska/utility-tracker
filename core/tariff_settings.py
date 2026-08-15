@@ -22,6 +22,7 @@ class TariffSetting:
     title: str
     unit: str
     value: Decimal | None
+    account_key: str = ""
 
     @property
     def owner(self) -> TariffSettingOwner:

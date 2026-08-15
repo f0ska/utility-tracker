@@ -57,7 +57,7 @@ class GtkOnboardingStartupTests(unittest.TestCase):
                 periods = {row[0] for row in connection.execute(
                     "SELECT effective_from FROM tariff_rates"
                 )}
-            self.assertEqual({"2026-12"}, periods)
+            self.assertEqual({"2026-12-01"}, periods)
             self.assertEqual("2026-12", desktop.workflows.period_form().period)
         self.assertEqual(3, clock.call_count)
 

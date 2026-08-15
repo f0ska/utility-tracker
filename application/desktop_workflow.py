@@ -88,14 +88,24 @@ class DesktopWorkflow:
     def cancel_skip(self, period: str, service_key: str) -> MutationResult:
         return self._billing.cancel_skip(period, service_key)
 
-    def tariff_form(self) -> TariffForm:
-        return self._settings.tariff_form()
+    def tariff_form(
+        self, effective_date: str | None = None, account_key: str | None = None,
+    ) -> TariffForm:
+        return self._settings.tariff_form(effective_date, account_key)
 
     def submit_tariffs(
         self,
         command: SubmitTariffs,
     ) -> MutationResult | RecalculationRequest:
         return self._settings.submit_tariffs(command)
+
+    def quantity_defaults_form(self) -> QuantityDefaultsForm:
+        return self._settings.quantity_defaults_form()
+
+    def submit_quantity_defaults(
+        self, command: SubmitQuantityDefaults,
+    ) -> MutationResult:
+        return self._settings.submit_quantity_defaults(command)
 
     def resolve_tariff_recalculation(
         self,

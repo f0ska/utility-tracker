@@ -430,6 +430,22 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_info_dialog("Інформація", result.notice)
             self._apply_refreshes(result.refresh)
 
+    def submit_quantity_defaults_form(self, command):
+        try:
+            result = self.workflows.submit_quantity_defaults(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                for problem in error.fields:
+                    if self.tariffs.focus_field(problem.field):
+                        break
+            self.show_error_dialog("Помилка", str(error))
+            return
+        self.show_info_dialog("Інформація", result.notice)
+        self._apply_refreshes(result.refresh)
+
+    def report_tariff_error(self, error):
+        self.show_error_dialog("Помилка", str(error))
+
     def show_recalc_prompt_dialog(self, request):
         dialog = ModalWindow(
             title=request.title, transient_for=self.win, modal=True,

@@ -63,6 +63,8 @@ class ChargeResult:
     amount: Decimal
     rate: Decimal
     consumption: Decimal | None = None
+    interval_start: str | None = None
+    interval_end: str | None = None
 
 
 @dataclass(frozen=True)

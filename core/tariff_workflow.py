@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from core.period_workflow import PeriodCalculationError, validate_period
+from core.period_workflow import PeriodCalculationError
+from core.tariff_dates import normalize_effective_date
 
 
 @dataclass(frozen=True)
@@ -12,7 +13,10 @@ class RateUpdate:
     value: Decimal | None
 
     def validate(self) -> None:
-        validate_period(self.effective_from)
+        try:
+            normalize_effective_date(self.effective_from)
+        except ValueError as error:
+            raise PeriodCalculationError(str(error)) from error
         if self.value is not None and (
             not self.value.is_finite() or self.value < 0
         ):

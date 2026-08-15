@@ -77,16 +77,17 @@ def build_periods_workbook(periods, settlements, start_period, end_period):
     _title(lines, "Збережені складові розрахунку", start_period, end_period)
     _table(lines, 4, [
         "Період", "Ключ послуги", "Послуга", "Ключ складової", "Складова",
-        "Тип", "Кількість", "Одиниця", "Тариф", "Сума",
+        "Тип", "Початок інтервалу", "Кінець інтервалу", "Кількість", "Одиниця", "Тариф", "Сума",
     ], [
         [period.period, utility.service_key, utility.title, line.component_key,
-         line.title, line.kind.value, line.quantity, line.unit, line.rate, line.amount]
+         line.title, line.kind.value, line.interval_start, line.interval_end,
+         line.quantity, line.unit, line.rate, line.amount]
         for period in periods for utility in period.utilities
         for line in utility.lines
-    ], decimal_columns={7, 9}, money_columns={10})
+    ], decimal_columns={9, 11}, money_columns={12})
 
     about = workbook.create_sheet("Про експорт")
-    about.append(["Формат експорту", "3"])
+    about.append(["Формат експорту", "4"])
     about.append(["Період від", start_period])
     about.append(["Період до", end_period])
     about.append(["Примітка", "Назви послуг та особові рахунки є поточними даними каталогу."])

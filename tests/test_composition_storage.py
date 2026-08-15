@@ -68,7 +68,7 @@ class DefaultCompositionStorageTests(unittest.TestCase):
             },
             {(rate["service_key"], rate["key"]) for rate in rates},
         )
-        self.assertEqual({"2026-06"}, {rate["effective_from"] for rate in rates})
+        self.assertEqual({"2026-06-01"}, {rate["effective_from"] for rate in rates})
 
     def test_workflow_keeps_using_a_mutable_clock_after_initialization(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -103,7 +103,7 @@ class DefaultCompositionStorageTests(unittest.TestCase):
                 periods = {row[0] for row in connection.execute(
                     "SELECT effective_from FROM tariff_rates"
                 )}
-        self.assertEqual({"2026-12"}, periods)
+        self.assertEqual({"2026-12-01"}, periods)
 
     def test_authoritative_database_keeps_its_initial_tariff_period(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -124,4 +124,4 @@ class DefaultCompositionStorageTests(unittest.TestCase):
                     "SELECT effective_from FROM tariff_rates ORDER BY effective_from"
                 )]
         self.assertEqual(before, after)
-        self.assertEqual(["2026-06"] * 8, periods)
+        self.assertEqual(["2026-06-01"] * 8, periods)

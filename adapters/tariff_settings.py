@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 import db
-from core.period_workflow import validate_period
+from core.tariff_dates import normalize_effective_date
 from core.tariff_settings import TariffSetting, TariffSettingKind
 
 
@@ -11,12 +11,12 @@ class SQLiteTariffSettingsReader:
     def __init__(self, connection_factory=db.get_connection):
         self.connection_factory = connection_factory
 
-    def list(self, effective_period):
-        validate_period(effective_period)
+    def list(self, effective_date):
+        effective_date = normalize_effective_date(effective_date)
         with self.connection_factory() as conn:
             conn.execute("BEGIN")
             components = conn.execute("""
-                SELECT s.key AS service_key, s.title AS service_title,
+                SELECT s.key AS service_key, s.title AS service_title, s.account_key,
                        tc.key AS component_key, tc.title AS component_title,
                        tc.charge_kind,
                        COALESCE(NULLIF(tc.unit, ''), mc.unit, '') AS unit,
@@ -31,7 +31,7 @@ class SQLiteTariffSettingsReader:
                 LEFT JOIN quantity_defaults qd ON qd.component_id = tc.id
                 WHERE s.active = 1
                 ORDER BY s.sort_order, tc.sort_order
-            """, (effective_period,)).fetchall()
+            """, (effective_date,)).fetchall()
             settings = []
             for row in components:
                 settings.append(TariffSetting(
@@ -40,7 +40,7 @@ class SQLiteTariffSettingsReader:
                     component_key=row["component_key"],
                     title=f"{row['service_title']} — {row['component_title']}",
                     unit=_rate_unit(row["charge_kind"], row["unit"]),
-                    value=_decimal(row["rate"]),
+                    value=_decimal(row["rate"]), account_key=row["account_key"],
                 ))
                 if row["charge_kind"] == "quantity":
                     settings.append(TariffSetting(
@@ -49,6 +49,7 @@ class SQLiteTariffSettingsReader:
                         component_key=row["component_key"],
                         title=f"{row['service_title']} — типовий обсяг",
                         unit=row["unit"], value=_decimal(row["default_value"]),
+                        account_key=row["account_key"],
                     ))
             return tuple(settings)
 

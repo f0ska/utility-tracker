@@ -790,6 +790,137 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(4.32, legacy)
 
+    def test_tariff_group_editor_is_date_scoped_and_excludes_quantity_defaults(self):
+        overview = self.workflow.tariff_form()
+        water_group = next(
+            group for group in overview.groups if group.account_key == "water"
+        )
+        self.assertEqual(("water",), water_group.service_keys)
+        self.assertEqual(
+            {"tariff.rate.water.supply", "tariff.rate.water.drainage", "tariff.rate.water.subscription"},
+            {field.key for field in water_group.fields},
+        )
+
+        editor = self.workflow.tariff_form(
+            effective_date="2026-06-15", account_key="water",
+        )
+
+        self.assertEqual("2026-06-15", editor.effective_date)
+        self.assertEqual({field.key for field in water_group.fields}, {
+            field.key for field in editor.fields
+        })
+        self.assertNotIn(
+            "tariff.quantity_default.gas_dist.distribution",
+            {field.key for field in editor.fields},
+        )
+        self.assertEqual(
+            {"tariff.quantity_default.gas_dist.distribution"},
+            {field.key for field in overview.quantity_defaults},
+        )
+
+    def test_tariff_date_validation_rejects_out_of_month_date(self):
+        with self.assertRaisesRegex(ValidationError, "попередньому місяцю"):
+            self.workflow.tariff_form("2026-07-01", "water")
+
+    def test_tariff_groups_keep_catalog_order(self):
+        catalog = SQLiteUtilityCatalog(self.connections)
+        for key, sort_order in (("zeta", 50), ("alpha", 51)):
+            catalog.save(UtilityDefinition(
+                key=key, title=key, billing_mode=BillingMode.FIXED,
+                sort_order=sort_order,
+                components=(TariffComponentDefinition(
+                    "monthly", "Monthly", ChargeKind.FIXED,
+                    rates=(TariffRateDefinition("2026-01-01", Decimal("1")),),
+                ),),
+            ))
+
+        groups = self.workflow.tariff_form().groups
+
+        self.assertLess(
+            [group.account_key for group in groups].index("zeta"),
+            [group.account_key for group in groups].index("alpha"),
+        )
+
+    def test_mid_month_water_tariffs_split_calculation_and_preserve_provider_amounts(self):
+        june_form = self.workflow.period_form()
+        june_values = {
+            field.key: "0" for group in june_form.groups for field in group.fields
+        }
+        self.workflow.submit_period(june_form.submission(june_values))
+        workflow = self._workflow_at(2026, 8, 22)
+        july_form = workflow.period_form()
+        july_values = {
+            field.key: "0" for group in july_form.groups for field in group.fields
+        }
+        july_values["water.reading.main"] = "9"
+        workflow.submit_period(july_form.submission(july_values))
+        workflow.submit_billed(
+            workflow.billed_form("2026-07", "water").submission("424.99")
+        )
+        workflow.submit_payment(
+            workflow.payment_form("2026-07", "water").submission(
+                PaymentAmountChoice.CUSTOM, "424.99",
+            )
+        )
+
+        form = workflow.tariff_form(effective_date="2026-07-15")
+        request = workflow.submit_tariffs(form.submission({
+            "tariff.rate.water.supply": "28.872",
+            "tariff.rate.water.drainage": "28.992",
+        }))
+        assert isinstance(request, RecalculationRequest)
+        workflow.resolve_tariff_recalculation(request.token, recalculate=True)
+
+        details = workflow.details("2026-07")
+        water = next(tab for tab in details.utilities if tab.title == "Водоканал")
+        assert water.calculation is not None
+        self.assertEqual(
+            ["57.59 грн", "142.49 грн", "53.73 грн", "143.08 грн", "28.10 грн"],
+            [row.values[3] for row in water.calculation.rows],
+        )
+        self.assertEqual(
+            [
+                "Водопостачання (2026-07-01 — 2026-07-14)",
+                "Водопостачання (2026-07-15 — 2026-07-31)",
+                "Водовідведення (2026-07-01 — 2026-07-14)",
+                "Водовідведення (2026-07-15 — 2026-07-31)",
+                "Абонплата",
+            ],
+            [row.values[0] for row in water.calculation.rows],
+        )
+        self.assertEqual(
+            ("Розраховано", "424.99 грн"), water.totals[0],
+        )
+        water_summary = next(
+            row for row in details.summary.rows if row.values[0] == "Водоканал"
+        )
+        self.assertEqual("424.99 грн", water_summary.values[3])
+        self.assertEqual("424.99 грн", water_summary.values[4])
+        settlement = next(
+            item for item in workflow.account_settlement("water").periods
+            if item.period == "2026-07"
+        )
+        self.assertEqual(Decimal("424.99"), settlement.recorded_payments)
+        export = workflow.build_export(
+            workflow.export_form().submission("2026-07", "2026-07"),
+        ).workbook
+        lines = export["Рядки нарахувань"]
+        self.assertEqual(
+            ["Початок інтервалу", "Кінець інтервалу"],
+            [lines.cell(4, column).value for column in (7, 8)],
+        )
+        self.assertEqual(
+            [
+                ("2026-07-01", "2026-07-14"),
+                ("2026-07-15", "2026-07-31"),
+            ],
+            [
+                (row[6].value, row[7].value)
+                for row in lines.iter_rows(min_row=5)
+                if row[1].value == "water" and row[3].value == "supply"
+            ],
+        )
+
     def test_tariff_form_reports_stable_invalid_field(self):
         form = self.workflow.tariff_form()
         field = next(item for item in form.fields if item.initial is not None)
@@ -826,6 +957,26 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 request.token, recalculate=False,
             )
 
+    def test_cancelled_tariff_recalculation_does_not_mutate_rates(self):
+        self._save_complete_period()
+        form = self.workflow.tariff_form()
+        rate = next(item for item in form.fields if item.key == "tariff.rate.electricity.day")
+        assert rate.initial is not None
+        request = self.workflow.submit_tariffs(form.submission({
+            rate.key: str(rate.initial + Decimal("1")),
+        }))
+        assert isinstance(request, RecalculationRequest)
+
+        self.workflow.cancel_confirmation(request.token)
+
+        refreshed = self.workflow.tariff_form()
+        self.assertEqual(
+            rate.initial,
+            next(item.initial for item in refreshed.fields if item.key == rate.key),
+        )
+        with self.assertRaisesRegex(ConflictError, "недійсне"):
+            self.workflow.resolve_tariff_recalculation(request.token, False)
+
     def test_stale_tariff_form_is_rejected_at_public_submission(self):
         now = [datetime(2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))]
         workflow = build_desktop_workflow(self.connections, clock=lambda: now[0])
@@ -860,7 +1011,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 SELECT value FROM tariff_rates rate
                 JOIN tariff_components component ON component.id = rate.component_id
                 WHERE component.service_key = 'electricity' AND component.key = 'day'
-                  AND rate.effective_from = '2026-06'
+                  AND rate.effective_from = '2026-06-01'
             """).fetchone()
         self.assertEqual(str(rate.initial + 1), stored["value"])
 
@@ -970,35 +1121,35 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual(Decimal("8.88"), current.initial)
 
     def test_quantity_default_is_saved_without_recalculation_prompt(self):
-        form = self.workflow.tariff_form()
+        form = self.workflow.quantity_defaults_form()
         field = next(
             item for item in form.fields
             if item.key == "tariff.quantity_default.gas_dist.distribution"
         )
 
-        result = self.workflow.submit_tariffs(
+        result = self.workflow.submit_quantity_defaults(
             form.submission({field.key: "71,25"})
         )
 
         self.assertNotIsInstance(result, RecalculationRequest)
-        refreshed = self.workflow.tariff_form()
+        refreshed = self.workflow.quantity_defaults_form()
         current = next(item for item in refreshed.fields if item.key == field.key)
         self.assertEqual(Decimal("71.25"), current.initial)
 
-    def test_mixed_tariff_owners_are_rejected_without_mutation(self):
+    def test_quantity_default_cannot_be_mixed_into_rate_submission(self):
         form = self.workflow.tariff_form()
         rate = next(
             item for item in form.fields
             if item.key == "tariff.rate.electricity.day"
         )
         quantity = next(
-            item for item in form.fields
+            item for item in self.workflow.quantity_defaults_form().fields
             if item.key == "tariff.quantity_default.gas_dist.distribution"
         )
         assert rate.initial is not None
         assert quantity.initial is not None
 
-        with self.assertRaisesRegex(ConflictError, "різних типів"):
+        with self.assertRaisesRegex(ValidationError, "Невідомі поля тарифів"):
             self.workflow.submit_tariffs(form.submission({
                 rate.key: str(rate.initial + Decimal("1")),
                 quantity.key: str(quantity.initial + Decimal("1")),
@@ -1008,9 +1159,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         current_rate = next(
             item for item in refreshed.fields if item.key == rate.key
         )
-        current_quantity = next(
-            item for item in refreshed.fields if item.key == quantity.key
-        )
+        current_quantity = next(item for item in self.workflow.quantity_defaults_form().fields if item.key == quantity.key)
         self.assertEqual(rate.initial, current_rate.initial)
         self.assertEqual(quantity.initial, current_quantity.initial)
 

@@ -151,7 +151,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 ), ?, '47.06')
                 ON CONFLICT(component_id, effective_from)
                 DO UPDATE SET value = excluded.value
-            """, (previous_period,))
+            """, (previous_period + "-01",))
             conn.execute("DELETE FROM schema_migrations WHERE version >= 20")
             conn.commit()
 
@@ -187,7 +187,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                     SELECT id FROM tariff_components
                     WHERE service_key = 'garbage' AND key = 'monthly'
                 ), ?, '118.07')
-            """, (historical_period,))
+            """, (historical_period + "-01",))
             conn.execute("""
                 UPDATE tariff_rates SET value = '118.07'
                 WHERE component_id = (
@@ -195,7 +195,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                     WHERE service_key = 'garbage' AND key = 'monthly'
                 )
                   AND effective_from = ?
-            """, (current_period,))
+            """, (current_period + "-01",))
             conn.execute("DELETE FROM schema_migrations WHERE version >= 19")
             conn.commit()
 
@@ -218,7 +218,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 )
                   AND effective_from < ?
                 ORDER BY effective_from DESC LIMIT 1
-            """, (current_period,)).fetchone()
+            """, (current_period + "-01",)).fetchone()
         assert current is not None
         assert historical_rate is not None
         self.assertEqual("47.06", current["calculated"])
@@ -237,7 +237,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                     WHERE service_key = 'garbage' AND key = 'monthly'
                 )
                   AND effective_from = ?
-            """, (current_period,))
+            """, (current_period + "-01",))
             conn.execute("DELETE FROM schema_migrations WHERE version >= 19")
             conn.commit()
 
@@ -324,6 +324,55 @@ class NormalizedMigrationTests(unittest.TestCase):
         with db.get_connection() as conn:
             self.assertIsNone(conn.execute(
                 "SELECT 1 FROM schema_migrations WHERE version = 5"
+            ).fetchone())
+
+    def test_version_twenty_one_deduplicates_equal_monthly_and_daily_aliases(self):
+        db.init_db()
+        with db.get_connection() as conn:
+            rate = conn.execute("""
+                SELECT tr.component_id, tr.effective_from, tr.value
+                FROM tariff_rates tr JOIN tariff_components tc ON tc.id = tr.component_id
+                WHERE tc.service_key = 'water' AND tc.key = 'supply'
+            """).fetchone()
+            conn.execute(
+                "INSERT INTO tariff_rates(component_id, effective_from, value) VALUES (?, ?, ?)",
+                (rate["component_id"], rate["effective_from"][:7], rate["value"]),
+            )
+            conn.execute("DELETE FROM schema_migrations WHERE version = 21")
+            conn.commit()
+
+        db.init_db()
+
+        with db.get_connection() as conn:
+            rates = conn.execute("""
+                SELECT tr.effective_from FROM tariff_rates tr
+                JOIN tariff_components tc ON tc.id = tr.component_id
+                WHERE tc.service_key = 'water' AND tc.key = 'supply'
+            """).fetchall()
+        self.assertEqual(1, len(rates))
+        self.assertTrue(rates[0]["effective_from"].endswith("-01"))
+
+    def test_version_twenty_one_rejects_conflicting_monthly_and_daily_aliases(self):
+        db.init_db()
+        with db.get_connection() as conn:
+            rate = conn.execute("""
+                SELECT tr.component_id, tr.effective_from FROM tariff_rates tr
+                JOIN tariff_components tc ON tc.id = tr.component_id
+                WHERE tc.service_key = 'water' AND tc.key = 'supply'
+            """).fetchone()
+            conn.execute(
+                "INSERT INTO tariff_rates(component_id, effective_from, value) VALUES (?, ?, '999')",
+                (rate["component_id"], rate["effective_from"][:7]),
+            )
+            conn.execute("DELETE FROM schema_migrations WHERE version = 21")
+            conn.commit()
+
+        with self.assertRaisesRegex(RuntimeError, "Conflicting monthly and daily"):
+            db.init_db()
+
+        with db.get_connection() as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = 21"
             ).fetchone())
 
     def test_fresh_database_seeds_current_tariffs(self):
@@ -528,7 +577,7 @@ class NormalizedMigrationTests(unittest.TestCase):
         db.init_db()
         with db.get_connection() as conn:
             current_period = datetime.now().strftime("%Y-%m")
-            conn.execute("UPDATE tariff_rates SET effective_from = ?", (current_period,))
+            conn.execute("UPDATE tariff_rates SET effective_from = ?", (current_period + "-01",))
             conn.execute("DELETE FROM schema_migrations WHERE version >= 7")
             conn.execute("DELETE FROM normalized_state WHERE key = 'authoritative'")
             conn.commit()
@@ -538,7 +587,7 @@ class NormalizedMigrationTests(unittest.TestCase):
         with db.get_connection() as conn:
             repaired = conn.execute(
                 "SELECT COUNT(*) FROM tariff_rates WHERE effective_from = ?",
-                (default_entry_period(),),
+                (default_entry_period() + "-01",),
             ).fetchone()[0]
             self.assertEqual(8, repaired)
             self.assertIsNotNone(conn.execute(
@@ -618,7 +667,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 ORDER BY tr.effective_from
             """).fetchall()
         self.assertEqual(
-            [("2026-05", "4.32"), ("2026-06", None), ("2026-07", "4.32")],
+            [("2026-05-01", "4.32"), ("2026-06-01", None), ("2026-07-01", "4.32")],
             [(row["effective_from"], row["value"]) for row in transitions],
         )
 

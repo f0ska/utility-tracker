@@ -101,12 +101,12 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
                 TariffComponentDefinition(
                     "supply", "Постачання", ChargeKind.METERED,
                     channel_key="main", rates=(
-                        TariffRateDefinition("2026-07", Decimal("25.50")),
+                        TariffRateDefinition("2026-07-01", Decimal("25.50")),
                     ),
                 ),
                 TariffComponentDefinition(
                     "subscription", "Абонплата", ChargeKind.FIXED,
-                    rates=(TariffRateDefinition("2026-07", Decimal("30.00")),),
+                    rates=(TariffRateDefinition("2026-07-01", Decimal("30.00")),),
                 ),
             ),
         )
@@ -191,9 +191,9 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
         component = TariffComponentDefinition(
             "monthly", "Місячна плата", ChargeKind.FIXED,
             rates=(
-                TariffRateDefinition("2026-05", Decimal("100")),
-                TariffRateDefinition("2026-06", None),
-                TariffRateDefinition("2026-07", Decimal("120")),
+                TariffRateDefinition("2026-05-01", Decimal("100")),
+                TariffRateDefinition("2026-06-01", None),
+                TariffRateDefinition("2026-07-01", Decimal("120")),
             ),
         )
         definition = UtilityDefinition(
@@ -296,7 +296,7 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
             key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
             components=(TariffComponentDefinition(
                 "monthly", "Monthly", ChargeKind.FIXED,
-                rates=(TariffRateDefinition("2026-01", Decimal("100")),),
+                rates=(TariffRateDefinition("2026-01-01", Decimal("100")),),
             ),),
         )
         self.catalog.save(original)
@@ -312,7 +312,7 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
             key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
             components=(TariffComponentDefinition(
                 "monthly", "Monthly", ChargeKind.FIXED,
-                rates=(TariffRateDefinition("2026-01", Decimal("120")),),
+                rates=(TariffRateDefinition("2026-01-01", Decimal("120")),),
             ),),
         )
         with self.assertRaisesRegex(ValueError, "historical charges"):

@@ -185,6 +185,7 @@ class NormalizedPeriodReader:
                 kind=ChargeKind(row["charge_kind"]), unit=row["unit"],
                 quantity=_money(row["quantity"]), rate=Decimal(row["rate"]),
                 amount=Decimal(row["amount"]),
+                interval_start=row["interval_start"], interval_end=row["interval_end"],
             )
             for row in conn.execute("""
                 SELECT * FROM charge_lines

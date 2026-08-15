@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from core.service_presets import BUILT_IN_PRESETS
 
-NORMALIZED_SCHEMA_VERSION = 20
+NORMALIZED_SCHEMA_VERSION = 21
 
 SERVICES = (
     ("electricity", "Електрика", "calculated", 0),
@@ -91,10 +91,12 @@ def migrate_normalized_schema(conn, now: datetime | None = None):
         if not authoritative:
             _import_legacy_storage_once(conn, migration_now)
             _repair_initial_tariff_period(conn, migration_now)
+            _canonicalize_tariff_dates(conn)
             _verify_backfill(conn, migration_now)
         if authoritative:
             _backfill_missing_garbage_charges(conn)
             _correct_current_garbage_tariff(conn)
+        _canonicalize_tariff_dates(conn)
         _backfill_payment_ledger(conn)
         conn.execute("""
             INSERT INTO normalized_state(key, value) VALUES ('authoritative', '1')
@@ -319,6 +321,8 @@ def _create_schema(conn):
             quantity TEXT,
             rate TEXT NOT NULL,
             amount TEXT NOT NULL,
+            interval_start TEXT,
+            interval_end TEXT,
             PRIMARY KEY(period, service_key, line_index),
             FOREIGN KEY(period, service_key)
                 REFERENCES charges(period, service_key) ON DELETE CASCADE
@@ -376,6 +380,9 @@ def _upgrade_schema(conn):
     )
     _add_column_if_missing(conn, "meter_channels", "show_unit", "INTEGER NOT NULL DEFAULT 0 CHECK (show_unit IN (0, 1))")
     _add_column_if_missing(conn, "tariff_components", "unit", "TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(conn, "charge_lines", "interval_start", "TEXT")
+    _add_column_if_missing(conn, "charge_lines", "interval_end", "TEXT")
+    _canonicalize_tariff_dates(conn)
     _upgrade_skip_events(conn)
 
 
@@ -383,6 +390,25 @@ def _add_column_if_missing(conn, table, column, declaration):
     columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
     if column not in columns:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
+def _canonicalize_tariff_dates(conn):
+    """Upgrade old monthly aliases atomically, rejecting semantic collisions."""
+    rows = conn.execute("SELECT component_id, effective_from, value FROM tariff_rates").fetchall()
+    grouped = {}
+    for row in rows:
+        canonical = row["effective_from"] + "-01" if re.fullmatch(r"\d{4}-\d{2}", row["effective_from"]) else row["effective_from"]
+        key = (row["component_id"], canonical)
+        value = Decimal(row["value"]) if row["value"] is not None else None
+        if key in grouped and grouped[key] != value:
+            raise RuntimeError("Conflicting monthly and daily tariff rates")
+        grouped[key] = value
+    if any(row["effective_from"] != key[1] for row in rows for key in [(row["component_id"], row["effective_from"] + "-01" if re.fullmatch(r"\d{4}-\d{2}", row["effective_from"]) else row["effective_from"])]) or len(grouped) != len(rows):
+        conn.execute("DELETE FROM tariff_rates")
+        conn.executemany(
+            "INSERT INTO tariff_rates(component_id, effective_from, value) VALUES (?, ?, ?)",
+            [(component, effective, decimal_text(value)) for (component, effective), value in grouped.items()],
+        )
 
 
 def _upgrade_skip_events(conn):
@@ -601,7 +627,7 @@ def _backfill_missing_garbage_charges(conn):
               SELECT MAX(candidate.effective_from)
               FROM tariff_rates candidate
               WHERE candidate.component_id = component.id
-                AND candidate.effective_from <= periods.period
+                AND candidate.effective_from <= periods.period || '-31'
           )
           AND EXISTS (
             SELECT 1 FROM utility_services
@@ -630,7 +656,7 @@ def _correct_current_garbage_tariff(conn):
         SELECT value FROM tariff_rates
         WHERE component_id = ? AND effective_from <= ?
         ORDER BY effective_from DESC LIMIT 1
-    """, (component["id"], current)).fetchone()
+    """, (component["id"], current + "-31")).fetchone()
     if rate is None or rate["value"] is None or Decimal(rate["value"]) != Decimal("118.07"):
         return
     conn.execute("""
@@ -638,7 +664,7 @@ def _correct_current_garbage_tariff(conn):
         VALUES (?, ?, '47.06')
         ON CONFLICT(component_id, effective_from)
         DO UPDATE SET value = excluded.value
-    """, (component["id"], current))
+    """, (component["id"], current + "-01"))
     conn.execute("""
         UPDATE charges SET calculated = '47.06'
         WHERE period = ? AND service_key = 'garbage'
@@ -762,11 +788,13 @@ def _repair_initial_tariff_period(conn, now):
             SELECT effective_from, value FROM tariff_rates
             WHERE component_id = ? ORDER BY effective_from
         """, (component["id"],)).fetchall()
-        if len(only_rate) == 1 and only_rate[0]["effective_from"] == current_period:
+        current_date = current_period + "-01"
+        previous_date = previous_period + "-01"
+        if len(only_rate) == 1 and only_rate[0]["effective_from"] in (current_period, current_date):
             conn.execute("""
                 UPDATE tariff_rates SET effective_from = ?
                 WHERE component_id = ? AND effective_from = ?
-            """, (previous_period, component["id"], current_period))
+            """, (previous_date, component["id"], only_rate[0]["effective_from"]))
 
 
 def _verify_backfill(conn, now):
@@ -834,7 +862,7 @@ def _verify_backfill(conn, now):
         for row in legacy_rows:
             value = decimal_text(row[field])
             if value != previous_value:
-                expected_rates.append((row["period"], value))
+                expected_rates.append((row["period"] + "-01", value))
                 previous_value = value
         if not expected_rates:
             tariff_key = CURRENT_TARIFF_KEYS[(service, key)]
@@ -842,7 +870,7 @@ def _verify_backfill(conn, now):
                 "SELECT value FROM tariffs WHERE service_name = ?", (tariff_key,)
             ).fetchone()
             if current_value:
-                expected_rates.append((default_entry_period(now), decimal_text(current_value[0])))
+                expected_rates.append((default_entry_period(now) + "-01", decimal_text(current_value[0])))
         actual_rates = [
             (row["effective_from"], row["value"])
             for row in conn.execute(

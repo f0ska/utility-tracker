@@ -1,7 +1,9 @@
 from collections.abc import Callable
 from typing import Protocol
 
+from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
+    QDateEdit,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -14,15 +16,29 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import RecalculationRequest, SubmitTariffs, TariffForm
+from application.desktop_contract import (
+    DesktopWorkflowError,
+    QuantityDefaultsForm,
+    RecalculationRequest,
+    SubmitQuantityDefaults,
+    SubmitTariffs,
+    TariffForm,
+)
+from core.tariff_dates import normalize_effective_date
 
 
 class TariffReader(Protocol):
-    def tariff_form(self) -> TariffForm: ...
+    def tariff_form(self, effective_date: str | None = None, account_key: str | None = None) -> TariffForm: ...
+
+    def quantity_defaults_form(self) -> QuantityDefaultsForm: ...
 
 
 class TariffCallbacks(Protocol):
     def submit_tariff_form(self, command: SubmitTariffs) -> None: ...
+
+    def submit_quantity_defaults_form(self, command: SubmitQuantityDefaults) -> None: ...
+
+    def report_tariff_error(self, error: DesktopWorkflowError) -> None: ...
 
 
 class QtTariffs:
@@ -33,7 +49,7 @@ class QtTariffs:
     ):
         self._workflows = workflows
         self._callbacks = callbacks
-        self._form: TariffForm | None = None
+        self._form: TariffForm | QuantityDefaultsForm | None = None
         self._entries: dict[str, QLineEdit] = {}
         self._root = QScrollArea()
         self._root.setWidgetResizable(True)
@@ -45,6 +61,9 @@ class QtTariffs:
 
     def refresh(self) -> None:
         form = self._workflows.tariff_form()
+        self._render(form)
+
+    def _render(self, form: TariffForm | QuantityDefaultsForm, editor: str | None = None) -> None:
         keys = [field.key for field in form.fields]
         if len(keys) != len(set(keys)):
             raise ValueError("Tariff form contains duplicate field keys")
@@ -53,7 +72,42 @@ class QtTariffs:
         title = QLabel("Налаштування тарифів")
         title.setProperty("role", "screen-title")
         layout.addWidget(title)
+        if isinstance(form, TariffForm) and form.groups and editor is None:
+            for group in form.groups:
+                layout.addWidget(QLabel(group.title))
+                for field in group.fields:
+                    layout.addWidget(QLabel(f"{field.label}: {field.initial}"))
+                edit = QPushButton("Змінити")
+                edit.clicked.connect(
+                    lambda _checked=False, key=group.account_key: self._open_group(key)
+                )
+                layout.addWidget(edit)
+            if form.quantity_defaults:
+                layout.addWidget(QLabel("Типові обсяги"))
+                for field in form.quantity_defaults:
+                    layout.addWidget(QLabel(f"{field.label}: {field.initial}"))
+                defaults = QPushButton("Змінити обсяг")
+                defaults.setObjectName("quantity-defaults-edit")
+                defaults.clicked.connect(lambda _checked=False: self._open_quantity_defaults())
+                layout.addWidget(defaults)
+            layout.addStretch(1)
+            previous = self._root.takeWidget()
+            self._root.setWidget(content)
+            if previous is not None:
+                previous.deleteLater()
+            self._form = form
+            self._entries = {}
+            return
         fields = QFormLayout()
+        if isinstance(form, TariffForm):
+            self._effective_date = QDateEdit()
+            self._effective_date.setObjectName("tariff-effective-date")
+            self._effective_date.setCalendarPopup(True)
+            date = QDate.fromString(form.effective_date, "yyyy-MM-dd")
+            self._effective_date.setDate(date if date.isValid() else QDate.fromString(
+                form.effective_date + "-01", "yyyy-MM-dd"))
+            self._effective_date.dateChanged.connect(self._reload_effective_date)
+            fields.addRow("Дата дії тарифу:", self._effective_date)
         entries: dict[str, QLineEdit] = {}
         for field in form.fields:
             entry = QLineEdit(
@@ -67,8 +121,8 @@ class QtTariffs:
             fields.addRow(f"{field.label}{unit}:", entry)
             entries[field.key] = entry
         layout.addLayout(fields)
-        save = QPushButton("Зберегти тарифи")
-        save.setObjectName("tariffs-submit")
+        save = QPushButton("Зберегти обсяг" if isinstance(form, QuantityDefaultsForm) else "Зберегти тарифи")
+        save.setObjectName("quantity-defaults-submit" if isinstance(form, QuantityDefaultsForm) else "tariffs-submit")
         save.clicked.connect(lambda _checked=False: self._submit())
         layout.addWidget(save)
         layout.addStretch(1)
@@ -79,6 +133,25 @@ class QtTariffs:
             previous.deleteLater()
         self._form = form
         self._entries = entries
+        self._editor = editor
+
+    def _open_group(self, account_key: str) -> None:
+        form = self._workflows.tariff_form(account_key=account_key)
+        self._render(form, account_key)
+
+    def _open_quantity_defaults(self) -> None:
+        self._render(self._workflows.quantity_defaults_form(), "quantity_defaults")
+
+    def _reload_effective_date(self, date: QDate) -> None:
+        try:
+            self._render(self._workflows.tariff_form(
+                date.toString("yyyy-MM-dd"), self._editor,
+            ), self._editor)
+        except DesktopWorkflowError as error:
+            self._effective_date.setFocus()
+            reporter = getattr(self._callbacks, "report_tariff_error", None)
+            if reporter is not None:
+                reporter(error)
 
     def focus_field(self, key: str) -> bool:
         entry = self._entries.get(key)
@@ -88,12 +161,22 @@ class QtTariffs:
         return entry.hasFocus()
 
     def _submit(self) -> None:
-        if self._form is None:
+        form = self._form
+        if form is None:
             raise RuntimeError("Tariff form has not been loaded")
-        self._callbacks.submit_tariff_form(self._form.submission({
+        if isinstance(form, TariffForm) and (
+            self._effective_date.date().toString("yyyy-MM-dd") != normalize_effective_date(form.effective_date)
+        ):
+            self._reload_effective_date(self._effective_date.date())
+            return
+        values = {
             key: entry.text()
             for key, entry in self._entries.items()
-        }))
+        }
+        if isinstance(form, QuantityDefaultsForm):
+            self._callbacks.submit_quantity_defaults_form(form.submission(values))
+        else:
+            self._callbacks.submit_tariff_form(form.submission(values))
 
 
 class QtRecalculationPrompt(QDialog):

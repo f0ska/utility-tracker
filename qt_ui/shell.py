@@ -30,6 +30,7 @@ from application.desktop_contract import (
     SubmitPayment,
     SubmitPaymentCancellation,
     SubmitPeriod,
+    SubmitQuantityDefaults,
     SubmitTariffs,
     ValidationError,
 )
@@ -519,6 +520,22 @@ class QtShell(QMainWindow):
             return
         self._dialogs.show_info(self, "Інформація", result.notice)
         self._apply_refreshes(result.refresh)
+
+    def submit_quantity_defaults_form(self, command: SubmitQuantityDefaults) -> None:
+        try:
+            result = self._workflows.submit_quantity_defaults(command)
+        except DesktopWorkflowError as error:
+            if isinstance(error, ValidationError):
+                for problem in error.fields:
+                    if self.tariffs.focus_field(problem.field):
+                        break
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return
+        self._dialogs.show_info(self, "Інформація", result.notice)
+        self._apply_refreshes(result.refresh)
+
+    def report_tariff_error(self, error: DesktopWorkflowError) -> None:
+        self._dialogs.show_error(self, "Помилка", str(error))
 
     def _open_recalculation_prompt(
         self,

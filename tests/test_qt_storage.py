@@ -175,7 +175,7 @@ class PackagedQtDatabaseTests(unittest.TestCase):
                         "SELECT effective_from FROM tariff_rates"
                     )}
                 self.assertEqual("2026-12", desktop.workflows.period_form().period)
-        self.assertEqual({"2026-12"}, periods)
+        self.assertEqual({"2026-12-01"}, periods)
         self.assertEqual(2, clock.call_count)
 
     def test_fresh_database_is_seeded_persists_and_lock_lives_through_context(self):
@@ -185,7 +185,7 @@ class PackagedQtDatabaseTests(unittest.TestCase):
                 with runtime.connection_factory() as connection:
                     self.assertEqual(5, connection.execute("SELECT COUNT(*) FROM utility_services").fetchone()[0])
                     self.assertEqual(0, connection.execute("SELECT COUNT(*) FROM periods").fetchone()[0])
-                    self.assertEqual(20, connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
+                    self.assertEqual(21, connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
                 with self.assertRaises(PackagedDatabaseContentionError):
                     _PackagedQtWriterLock(database).acquire()
                 with runtime.connection_factory() as connection:

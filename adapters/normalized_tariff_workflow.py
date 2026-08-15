@@ -1,10 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal
 
 import db
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from core.period_workflow import PeriodCalculationError
+from core.tariff_dates import normalize_effective_date
 from db_migrations import decimal_text
 
 
@@ -17,7 +18,10 @@ class SQLiteNormalizedTariffWorkflow:
 
     def apply(self, updates, expected_values=None, requested_recalculation_target=None) -> "TariffApplyResult":
         """Save rates and, only for the current prior month, recalculate snapshots."""
-        updates = tuple(updates)
+        updates = tuple(
+            replace(update, effective_from=_canonical_effective_date(update))
+            for update in updates
+        )
         expected_values = expected_values or {}
         identities = [
             (item.service_key, item.component_key, item.effective_from)
@@ -50,7 +54,7 @@ class SQLiteNormalizedTariffWorkflow:
                             SELECT tr.value FROM tariff_rates tr
                             WHERE tr.component_id = ? AND tr.effective_from <= ?
                             ORDER BY tr.effective_from DESC LIMIT 1
-                        """, (component["id"], update.effective_from)).fetchone()
+                        """, (component["id"], normalize_effective_date(update.effective_from))).fetchone()
                         current_value = (
                             Decimal(current["value"]) if current else None
                         )
@@ -64,7 +68,7 @@ class SQLiteNormalizedTariffWorkflow:
                         ON CONFLICT(component_id, effective_from)
                         DO UPDATE SET value = excluded.value
                     """, (
-                        component["id"], update.effective_from,
+                        component["id"], normalize_effective_date(update.effective_from),
                         decimal_text(update.value),
                     ))
                     service_keys.add(update.service_key)
@@ -74,7 +78,7 @@ class SQLiteNormalizedTariffWorkflow:
                 recalculation_is_current = (
                     requested_recalculation_target == target_period
                     and all(
-                        item.effective_from == requested_recalculation_target
+                        normalize_effective_date(item.effective_from)[:7] == requested_recalculation_target
                         for item in updates
                     )
                 )
@@ -122,3 +126,8 @@ def _has_target_charge(conn, period, service_key):
     return conn.execute("""
         SELECT 1 FROM charges WHERE period = ? AND service_key = ?
     """, (period, service_key)).fetchone() is not None
+
+
+def _canonical_effective_date(update):
+    update.validate()
+    return normalize_effective_date(update.effective_from)

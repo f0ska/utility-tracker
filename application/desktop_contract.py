@@ -16,7 +16,8 @@ __all__ = [
     "PaymentCancellationForm", "BalanceAdjustmentKind",
     "SubmitBalanceAdjustment", "BalanceAdjustmentItem",
     "SubmitBalanceAdjustmentCancellation", "BalanceAdjustmentForm",
-    "SubmitTariffs", "TariffForm", "RecalculationRequest", "TextField",
+    "SubmitTariffs", "TariffForm", "TariffGroup", "SubmitQuantityDefaults",
+    "QuantityDefaultsForm", "RecalculationRequest", "TextField",
     "SubmitAccounts", "AccountForm", "DashboardReminder",
     "DashboardAmount", "DashboardAction", "DashboardCard",
     "DashboardScreen", "HistoryServiceSummary", "HistoryAction",
@@ -254,19 +255,56 @@ class BalanceAdjustmentForm:
 
 @dataclass(frozen=True)
 class SubmitTariffs:
-    effective_period: str
+    effective_date: str
+    values: Mapping[str, str]
+    baseline: Mapping[str, Decimal | None]
+
+    @property
+    def effective_period(self) -> str:
+        """Compatibility projection for existing desktop adapters."""
+        return self.effective_date[:7]
+
+
+@dataclass(frozen=True)
+class TariffForm:
+    effective_date: str
+    fields: tuple[DecimalField, ...]
+    groups: tuple["TariffGroup", ...] = ()
+    quantity_defaults: tuple[DecimalField, ...] = ()
+
+    def submission(self, values: Mapping[str, str]) -> SubmitTariffs:
+        return SubmitTariffs(
+            self.effective_date,
+            MappingProxyType(dict(values)),
+            MappingProxyType({field.key: field.initial for field in self.fields}),
+        )
+
+    @property
+    def effective_period(self) -> str:
+        """Compatibility projection for existing desktop adapters."""
+        return self.effective_date[:7]
+
+
+@dataclass(frozen=True)
+class TariffGroup:
+    account_key: str
+    title: str
+    service_keys: tuple[str, ...]
+    fields: tuple[DecimalField, ...]
+
+
+@dataclass(frozen=True)
+class SubmitQuantityDefaults:
     values: Mapping[str, str]
     baseline: Mapping[str, Decimal | None]
 
 
 @dataclass(frozen=True)
-class TariffForm:
-    effective_period: str
+class QuantityDefaultsForm:
     fields: tuple[DecimalField, ...]
 
-    def submission(self, values: Mapping[str, str]) -> SubmitTariffs:
-        return SubmitTariffs(
-            self.effective_period,
+    def submission(self, values: Mapping[str, str]) -> SubmitQuantityDefaults:
+        return SubmitQuantityDefaults(
             MappingProxyType(dict(values)),
             MappingProxyType({field.key: field.initial for field in self.fields}),
         )

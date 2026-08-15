@@ -68,8 +68,9 @@ class ExcelExportTests(unittest.TestCase):
         self.assertEqual("Сплачено", workbook["Розрахунки"]["J5"].value)
         self.assertEqual(105.5, workbook["Показники"]["F5"].value)
         self.assertEqual(5.25, workbook["Показники"]["H5"].value)
-        self.assertEqual(42.1234, workbook["Рядки нарахувань"]["I5"].value)
-        self.assertEqual(221.15, workbook["Рядки нарахувань"]["J5"].value)
+        self.assertEqual(42.1234, workbook["Рядки нарахувань"]["K5"].value)
+        self.assertEqual(221.15, workbook["Рядки нарахувань"]["L5"].value)
+        self.assertEqual("4", workbook["Про експорт"]["B1"].value)
 
         output = BytesIO()
         workbook.save(output)

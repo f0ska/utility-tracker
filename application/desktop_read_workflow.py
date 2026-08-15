@@ -461,7 +461,10 @@ def _calculation_row(line):
     rate = f"{_decimal_text(line.rate)} грн"
     if line.unit:
         rate += f"/{line.unit}"
-    return line.title, quantity, rate, _money_text(line.amount)
+    title = line.title
+    if line.interval_start is not None:
+        title += f" ({line.interval_start} — {line.interval_end})"
+    return title, quantity, rate, _money_text(line.amount)
 
 
 def _readings_text(utility):

@@ -82,7 +82,7 @@ class InitialConfigurationTests(unittest.TestCase):
                 db.connection_factory(target),
                 clock=lambda: datetime(2027, 1, 2, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv")),
             )
-            self.assertEqual({"2026-12"}, periods)
+            self.assertEqual({"2026-12-01"}, periods)
             self.assertEqual("2026-12", desktop.workflows.period_form().period)
 
     def test_rejects_empty_unknown_and_unselected_account_input(self):

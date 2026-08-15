@@ -21,6 +21,61 @@ from core.services import BillingMode
 
 
 class PeriodWorkflowCalculationTests(unittest.TestCase):
+    def test_redundant_in_month_fixed_rate_keeps_one_half_up_line(self):
+        definition = UtilityDefinition(
+            key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Monthly", ChargeKind.FIXED,
+                rates=(
+                    TariffRateDefinition("2026-07-01", Decimal("10.005")),
+                    TariffRateDefinition("2026-07-15", Decimal("10.005")),
+                ),
+            ),),
+        )
+
+        result = calculate_utility_period("2026-07", definition, UtilityPeriodInput("hoa"))
+
+        assert result is not None
+        self.assertEqual(Decimal("10.01"), result.total)
+        self.assertEqual(1, len(result.lines))
+        self.assertEqual((None, None), (result.lines[0].interval_start, result.lines[0].interval_end))
+
+    def test_changed_fixed_and_quantity_rates_split_with_round_down_intervals(self):
+        definition = UtilityDefinition(
+            key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
+            components=(
+                TariffComponentDefinition(
+                    "monthly", "Monthly", ChargeKind.FIXED,
+                    rates=(
+                        TariffRateDefinition("2026-07-01", Decimal("10.005")),
+                        TariffRateDefinition("2026-07-15", Decimal("20.005")),
+                    ),
+                ),
+                TariffComponentDefinition(
+                    "area", "Area", ChargeKind.QUANTITY,
+                    rates=(
+                        TariffRateDefinition("2026-07-01", Decimal("10.005")),
+                        TariffRateDefinition("2026-07-15", Decimal("20.005")),
+                    ),
+                ),
+            ),
+        )
+
+        result = calculate_utility_period(
+            "2026-07", definition,
+            UtilityPeriodInput("hoa", quantities=(NamedValue("area", Decimal("31")),)),
+        )
+
+        assert result is not None
+        self.assertEqual([
+            ("monthly", Decimal("4.51"), "2026-07-01", "2026-07-14"),
+            ("monthly", Decimal("10.97"), "2026-07-15", "2026-07-31"),
+            ("area", Decimal("140.07"), "2026-07-01", "2026-07-14"),
+            ("area", Decimal("340.08"), "2026-07-15", "2026-07-31"),
+        ], [
+            (line.name, line.amount, line.interval_start, line.interval_end)
+            for line in result.lines
+        ])
     def test_calculates_arbitrary_zones_and_fixed_charge(self):
         definition = UtilityDefinition(
             key="electricity", title="Electricity",

@@ -194,13 +194,14 @@ class SQLiteNormalizedPeriodWorkflow:
             conn.execute("""
                 INSERT INTO charge_lines
                     (period, service_key, line_index, component_key, title,
-                     charge_kind, unit, quantity, rate, amount)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     charge_kind, unit, quantity, rate, amount, interval_start,
+                     interval_end)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 period, definition.key, index, component.key, component.title,
                 component.kind.value, component.unit,
                 decimal_text(line.consumption), decimal_text(line.rate),
-                decimal_text(line.amount),
+                decimal_text(line.amount), line.interval_start, line.interval_end,
             ))
 
     @staticmethod

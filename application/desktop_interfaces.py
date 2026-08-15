@@ -13,6 +13,7 @@ from application.desktop_contract import (
     PaymentCancellationForm,
     PaymentForm,
     PeriodForm,
+    QuantityDefaultsForm,
     QuickReportScreen,
     RecalculationRequest,
     SubmitAccounts,
@@ -23,6 +24,7 @@ from application.desktop_contract import (
     SubmitPayment,
     SubmitPaymentCancellation,
     SubmitPeriod,
+    SubmitQuantityDefaults,
     SubmitTariffs,
     TariffForm,
 )
@@ -94,12 +96,18 @@ class DesktopBillingWorkflows(Protocol):
 class DesktopSettingsWorkflows(Protocol):
     def cancel_confirmation(self, token: str) -> None: ...
 
-    def tariff_form(self) -> TariffForm: ...
+    def tariff_form(
+        self, effective_date: str | None = None, account_key: str | None = None,
+    ) -> TariffForm: ...
 
     def submit_tariffs(
         self,
         command: SubmitTariffs,
     ) -> MutationResult | RecalculationRequest: ...
+
+    def quantity_defaults_form(self) -> QuantityDefaultsForm: ...
+
+    def submit_quantity_defaults(self, command: SubmitQuantityDefaults) -> MutationResult: ...
 
     def resolve_tariff_recalculation(
         self,
@@ -120,4 +128,3 @@ class DesktopWorkflows(
     Protocol,
 ):
     """Complete desktop workflow interface used only at the composition root."""
-

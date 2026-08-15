@@ -124,6 +124,20 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         self.assertEqual(Decimal("100.00"), details.calculated)
         self.assertEqual(Decimal("100"), definition.components[0].rates[0].value)
 
+    def test_effective_date_aliases_are_rejected_atomically(self):
+        with self.assertRaisesRegex(PeriodCalculationError, "unique"):
+            self.tariffs.apply((
+                RateUpdate("hoa", "monthly", "2026-06", Decimal("120")),
+                RateUpdate("hoa", "monthly", "2026-06-01", Decimal("130")),
+            ))
+
+        definition = self.catalog.get("hoa")
+        assert definition is not None
+        self.assertEqual(
+            [("2026-01-01", Decimal("100"))],
+            [(rate.effective_from, rate.value) for rate in definition.components[0].rates],
+        )
+
     def test_tariff_prompt_charge_lookup_is_specific_to_target_period(self):
         self.periods.save("2026-05", (UtilityPeriodInput("hoa"),))
 
@@ -167,7 +181,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         assert missing_catalog is not None
         self.assertEqual(
             Decimal("20"),
-            next(rate.value for rate in missing_catalog.components[0].rates if rate.effective_from == "2026-06"),
+            next(rate.value for rate in missing_catalog.components[0].rates if rate.effective_from == "2026-06-01"),
         )
 
     def test_fully_paid_target_recalculates_and_preserves_all_ledger_facts(self):
@@ -365,7 +379,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         day = next(item for item in electricity.components if item.key == "day")
         self.assertEqual(
             Decimal("5"),
-            next(rate.value for rate in day.rates if rate.effective_from == "2026-06"),
+            next(rate.value for rate in day.rates if rate.effective_from == "2026-06-01"),
         )
         with db.get_connection() as conn:
             legacy = conn.execute(
@@ -387,7 +401,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
             Decimal("5"),
             next(
                 rate.value for rate in day_after_legacy_write.rates
-                if rate.effective_from == "2026-06"
+                if rate.effective_from == "2026-06-01"
             ),
         )
 
@@ -408,7 +422,7 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         assert definition is not None
         self.assertIsNone(next(
             rate.value for rate in definition.components[0].rates
-            if rate.effective_from == "2026-06"
+            if rate.effective_from == "2026-06-01"
         ))
 
 

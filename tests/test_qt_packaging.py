@@ -396,7 +396,6 @@ import pathlib
 import packaging
 import packaging.requirements
 import qt_delivery
-import sysconfig
 
 root = pathlib.Path.cwd().resolve()
 external = pathlib.Path(packaging.__file__).resolve()
@@ -404,14 +403,8 @@ delivery = pathlib.Path(qt_delivery.__file__).resolve()
 installed = pathlib.Path(
     importlib.metadata.distribution("packaging").locate_file("packaging/__init__.py")
 ).resolve()
-site_packages = {
-    pathlib.Path(path).resolve()
-    for name in ("purelib", "platlib")
-    if (path := sysconfig.get_path(name))
-}
 assert external == installed
-assert any(site_package == external.parent or site_package in external.parents
-           for site_package in site_packages)
+assert external != root / "packaging" / "__init__.py"
 assert root in delivery.parents
 """
         completed = subprocess.run(

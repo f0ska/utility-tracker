@@ -936,6 +936,36 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             ],
         )
 
+    def test_details_formats_interval_quantities_to_two_decimal_places(self):
+        june_form = self.workflow.period_form()
+        june_values = {
+            field.key: "0" for group in june_form.groups for field in group.fields
+        }
+        self.workflow.submit_period(june_form.submission(june_values))
+        workflow = self._workflow_at(2026, 8, 22)
+        july_form = workflow.period_form()
+        july_values = {
+            field.key: "0" for group in july_form.groups for field in group.fields
+        }
+        july_values["water.reading.main"] = "7"
+        workflow.submit_period(july_form.submission(july_values))
+        form = workflow.tariff_form(effective_date="2026-07-15")
+        request = workflow.submit_tariffs(form.submission({
+            "tariff.rate.water.supply": "28.872",
+            "tariff.rate.water.drainage": "28.992",
+        }))
+        assert isinstance(request, RecalculationRequest)
+        workflow.resolve_tariff_recalculation(request.token, recalculate=True)
+
+        screen = workflow.details("2026-07")
+        water = next(tab for tab in screen.utilities if tab.title == "Водоканал")
+        assert water.calculation is not None
+
+        self.assertEqual(
+            ["3.16", "3.84"],
+            [row.values[1] for row in water.calculation.rows[:2]],
+        )
+
     def test_same_value_tariff_date_move_replaces_in_month_water_rates(self):
         june_form = self.workflow.period_form()
         june_values = {

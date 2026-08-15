@@ -455,7 +455,11 @@ def _reading_row(reading):
 
 
 def _calculation_row(line):
-    quantity = _decimal_text(line.quantity)
+    quantity = (
+        f"{line.quantity:.2f}"
+        if line.interval_start is not None and line.quantity is not None
+        else _decimal_text(line.quantity)
+    )
     if line.quantity is not None and line.unit:
         quantity += f" {line.unit}"
     rate = f"{_decimal_text(line.rate)} грн"

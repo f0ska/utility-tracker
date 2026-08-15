@@ -391,15 +391,27 @@ class QtPackagingWorkflowTests(unittest.TestCase):
 
     def test_fresh_root_process_uses_external_packaging_and_repo_qt_delivery(self):
         script = """
+import importlib.metadata
 import pathlib
 import packaging
 import packaging.requirements
 import qt_delivery
+import sysconfig
 
 root = pathlib.Path.cwd().resolve()
 external = pathlib.Path(packaging.__file__).resolve()
 delivery = pathlib.Path(qt_delivery.__file__).resolve()
-assert root not in external.parents
+installed = pathlib.Path(
+    importlib.metadata.distribution("packaging").locate_file("packaging/__init__.py")
+).resolve()
+site_packages = {
+    pathlib.Path(path).resolve()
+    for name in ("purelib", "platlib")
+    if (path := sysconfig.get_path(name))
+}
+assert external == installed
+assert any(site_package == external.parent or site_package in external.parents
+           for site_package in site_packages)
 assert root in delivery.parents
 """
         completed = subprocess.run(

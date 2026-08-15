@@ -9,6 +9,7 @@ from application.desktop_contract import (
     ExportArtifact,
     ExportForm,
     HistoryScreen,
+    LegacySubmitTariffs,
     MutationResult,
     PaymentCancellationForm,
     PaymentForm,
@@ -102,7 +103,7 @@ class DesktopSettingsWorkflows(Protocol):
 
     def submit_tariffs(
         self,
-        command: SubmitTariffs,
+        command: SubmitTariffs | LegacySubmitTariffs,
     ) -> MutationResult | RecalculationRequest: ...
 
     def quantity_defaults_form(self) -> QuantityDefaultsForm: ...

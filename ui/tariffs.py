@@ -9,6 +9,7 @@ from gi.repository import Gtk
 
 from application.desktop_contract import (
     DesktopWorkflowError,
+    LegacySubmitTariffs,
     QuantityDefaultsForm,
     SubmitQuantityDefaults,
     SubmitTariffs,
@@ -26,7 +27,7 @@ class TariffReader(Protocol):
 
 
 class TariffCallbacks(Protocol):
-    def submit_tariff_form(self, command: SubmitTariffs) -> None: ...
+    def submit_tariff_form(self, command: SubmitTariffs | LegacySubmitTariffs) -> None: ...
 
     def submit_quantity_defaults_form(self, command: SubmitQuantityDefaults) -> None: ...
 
@@ -65,6 +66,11 @@ class GtkTariffs:
     def refresh(self):
         form = self._workflows.tariff_form()
         self._render(form)
+
+    def refresh_editor(self, account_key, effective_date):
+        self._render(
+            self._workflows.tariff_form(effective_date, account_key), account_key,
+        )
 
     def _render(self, form, editor=None):
         keys = [field.key for field in form.fields]

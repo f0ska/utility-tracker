@@ -95,7 +95,7 @@ class DesktopWorkflow:
 
     def submit_tariffs(
         self,
-        command: SubmitTariffs,
+        command: SubmitTariffs | LegacySubmitTariffs,
     ) -> MutationResult | RecalculationRequest:
         return self._settings.submit_tariffs(command)
 

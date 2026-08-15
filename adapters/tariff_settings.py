@@ -3,6 +3,7 @@ from decimal import Decimal
 import db
 from core.tariff_dates import normalize_effective_date
 from core.tariff_settings import TariffSetting, TariffSettingKind
+from core.tariff_workflow import TariffMonthSnapshot
 
 
 class SQLiteTariffSettingsReader:
@@ -64,6 +65,39 @@ class SQLiteTariffSettingsReader:
                 f"WHERE period = ? AND service_key IN ({placeholders}) LIMIT 1",
                 (period, *service_keys),
             ).fetchone() is not None
+
+    def month_snapshots(self, effective_date, settings):
+        """Return exact per-component history needed for an optimistic month replacement."""
+        effective_date = normalize_effective_date(effective_date)
+        month = effective_date[:7]
+        year, value = map(int, month.split("-"))
+        next_month = f"{year + (value == 12):04d}-{(value % 12) + 1:02d}"
+        result = {}
+        with self.connection_factory() as conn:
+            conn.execute("BEGIN")
+            for setting in settings:
+                row = conn.execute("""
+                    SELECT id FROM tariff_components
+                    WHERE service_key = ? AND key = ? AND active = 1
+                """, (setting.service_key, setting.component_key)).fetchone()
+                if not row:
+                    continue
+                inherited = conn.execute("""
+                    SELECT value FROM tariff_rates
+                    WHERE component_id = ? AND effective_from < ?
+                    ORDER BY effective_from DESC LIMIT 1
+                """, (row["id"], month + "-01")).fetchone()
+                rows = conn.execute("""
+                    SELECT effective_from, value FROM tariff_rates
+                    WHERE component_id = ? AND effective_from >= ? AND effective_from < ?
+                    ORDER BY effective_from
+                """, (row["id"], month + "-01", next_month + "-01")).fetchall()
+                result[(setting.service_key, setting.component_key)] = TariffMonthSnapshot(
+                    _decimal(inherited["value"]) if inherited else None,
+                    tuple((item["effective_from"], _decimal(item["value"])) for item in rows),
+                    month + "-01",
+                )
+        return result
 
 
 def _decimal(value):

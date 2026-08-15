@@ -19,6 +19,7 @@ from application.desktop_contract import (
     ActionKey,
     DesktopWorkflowError,
     ExportArtifact,
+    LegacySubmitTariffs,
     MutationResult,
     RecalculationRequest,
     RefreshTarget,
@@ -312,6 +313,7 @@ class QtShell(QMainWindow):
     def _apply_refreshes(
         self,
         targets: frozenset[RefreshTarget],
+        tariff_refresh=None,
     ) -> None:
         requested = set(targets)
         if RefreshTarget.ACCOUNTS in requested:
@@ -329,6 +331,13 @@ class QtShell(QMainWindow):
         if RefreshTarget.TARIFFS in requested:
             try:
                 self.tariffs.refresh()
+            except (DesktopWorkflowError, ValueError) as error:
+                self._dialogs.show_error(self, "Помилка", str(error))
+        if tariff_refresh is not None:
+            try:
+                self.tariffs.refresh_editor(
+                    tariff_refresh.account_key, tariff_refresh.effective_date,
+                )
             except (DesktopWorkflowError, ValueError) as error:
                 self._dialogs.show_error(self, "Помилка", str(error))
         if (
@@ -437,7 +446,7 @@ class QtShell(QMainWindow):
                 dialog.focus_custom_amount()
             self._dialogs.show_error(self, "Помилка", str(error))
             return
-        self._apply_refreshes(result.refresh)
+        self._apply_refreshes(result.refresh, result.tariff_refresh)
         dialog.accept()
 
     def skip_payment(self, period: str, service_key: str) -> None:
@@ -505,7 +514,7 @@ class QtShell(QMainWindow):
     def copy_amount(self, amount: Decimal) -> None:
         self._effects.copy(f"{amount:.2f}")
 
-    def submit_tariff_form(self, command: SubmitTariffs) -> None:
+    def submit_tariff_form(self, command: SubmitTariffs | LegacySubmitTariffs) -> None:
         try:
             result = self._workflows.submit_tariffs(command)
         except DesktopWorkflowError as error:
@@ -519,7 +528,7 @@ class QtShell(QMainWindow):
             self._open_recalculation_prompt(result)
             return
         self._dialogs.show_info(self, "Інформація", result.notice)
-        self._apply_refreshes(result.refresh)
+        self._apply_refreshes(result.refresh, result.tariff_refresh)
 
     def submit_quantity_defaults_form(self, command: SubmitQuantityDefaults) -> None:
         try:
@@ -532,7 +541,7 @@ class QtShell(QMainWindow):
             self._dialogs.show_error(self, "Помилка", str(error))
             return
         self._dialogs.show_info(self, "Інформація", result.notice)
-        self._apply_refreshes(result.refresh)
+        self._apply_refreshes(result.refresh, result.tariff_refresh)
 
     def report_tariff_error(self, error: DesktopWorkflowError) -> None:
         self._dialogs.show_error(self, "Помилка", str(error))
@@ -566,7 +575,7 @@ class QtShell(QMainWindow):
             self._dialogs.show_error(self, "Помилка", str(error))
             return False
         self._dialogs.show_info(self, "Успішно", result.notice)
-        self._apply_refreshes(result.refresh)
+        self._apply_refreshes(result.refresh, result.tariff_refresh)
         return True
 
     def submit_account_form(self, command: SubmitAccounts) -> None:

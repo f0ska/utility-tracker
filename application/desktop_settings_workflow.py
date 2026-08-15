@@ -1,4 +1,5 @@
 from dataclasses import replace
+from decimal import Decimal, InvalidOperation
 from secrets import token_urlsafe
 
 from application.desktop_contract import (
@@ -6,6 +7,7 @@ from application.desktop_contract import (
     ConflictError,
     DecimalField,
     FieldProblem,
+    LegacySubmitTariffs,
     MutationResult,
     QuantityDefaultsForm,
     RecalculationRequest,
@@ -13,6 +15,7 @@ from application.desktop_contract import (
     SubmitQuantityDefaults,
     TariffForm,
     TariffGroup,
+    TariffRefreshContext,
     TextField,
     ValidationError,
 )
@@ -22,7 +25,7 @@ from core.defaults import QuantityDefaultUpdate
 from core.period_workflow import PeriodCalculationError
 from core.tariff_dates import normalize_effective_date
 from core.tariff_settings import TariffSettingKind, collect_tariff_setting_changes
-from core.tariff_workflow import RateUpdate
+from core.tariff_workflow import RateUpdate, plan_tariff_month
 
 
 class DesktopSettingsWorkflow:
@@ -77,7 +80,18 @@ class DesktopSettingsWorkflow:
             selected = next((group for group in groups if group.account_key == account_key), None)
             if selected is None:
                 raise ConflictError("Групу тарифів не знайдено")
-            return TariffForm(effective_date, selected.fields, (selected,))
+            selected_settings = tuple(
+                setting for setting in rate_settings
+                if setting.account_key == account_key
+            )
+            snapshots = self._tariff_settings.month_snapshots(
+                effective_date, selected_settings,
+            )
+            return TariffForm(
+                effective_date, selected.fields, (selected,), (), account_key,
+                { _tariff_field_key(setting): snapshots[(setting.service_key, setting.component_key)]
+                  for setting in selected_settings },
+            )
         return TariffForm(effective_date, rate_fields, groups, quantity_defaults)
 
     def quantity_defaults_form(self):
@@ -93,6 +107,70 @@ class DesktopSettingsWorkflow:
     def submit_tariffs(self, command):
         if command.effective_date[:7] != previous_period(self._clock()):
             raise ConflictError("Форма тарифів застаріла; оновіть її")
+        if isinstance(command, LegacySubmitTariffs):
+            return self._submit_legacy_tariffs(command)
+        if not command.account_key:
+            raise ConflictError("Форма тарифів застаріла; оновіть її")
+        settings = tuple(
+            setting for setting in self._tariff_settings.list(command.effective_date)
+            if setting.kind is TariffSettingKind.RATE
+        )
+        by_key = {_tariff_field_key(setting): setting for setting in settings}
+        owned = tuple(
+            _tariff_field_key(setting) for setting in settings
+            if setting.account_key == command.account_key
+        )
+        if tuple(command.field_keys) != owned or set(command.values) != set(owned):
+            raise ConflictError("Форма тарифів застаріла; оновіть її")
+        if set(command.baseline) != set(owned) or set(command.snapshots) != set(owned):
+            raise ConflictError("Форма тарифів застаріла; оновіть її")
+        unknown = set(command.values) - set(by_key)
+        if unknown:
+            raise ValidationError(f"Невідомі поля тарифів: {', '.join(sorted(unknown))}")
+        changes = []
+        for key in command.field_keys:
+            setting = by_key[key]
+            raw = command.values[key]
+            try:
+                desired = _parse_tariff_value(setting, raw)
+            except ValueError as error:
+                raise ValidationError(str(error), (FieldProblem(key, str(error)),)) from error
+            changes.append((setting, desired))
+        if not all(hasattr(command.snapshots[key], "rows") for key in command.field_keys):
+            raise ConflictError("Форма тарифів застаріла; оновіть її")
+        changed = tuple(
+            (setting, desired) for setting, desired in changes
+            if plan_tariff_month(command.snapshots[_tariff_field_key(setting)], command.effective_date, desired).changed
+        )
+        if not changed:
+            self._apply_tariff_changes(
+                command.effective_date, tuple(changes), dict(command.baseline),
+                dict(command.snapshots),
+            )
+            return MutationResult("Тарифи не змінилися", frozenset({RefreshTarget.TARIFFS}),
+                                  self._tariff_refresh_context(command.account_key, command.effective_date))
+        owners = {setting.owner for setting, _value in changes}
+        if len(owners) != 1:
+            raise ConflictError("Зміни тарифів різних типів потрібно зберегти окремо")
+        changes = tuple(changes)
+        rate_services = {setting.service_key for setting, _value in changed if setting.kind is TariffSettingKind.RATE}
+        if rate_services and self._tariff_settings.has_charges(
+            rate_services, command.effective_date[:7],
+        ):
+            token = token_urlsafe(24)
+            self._confirmations[token] = (
+                "tariff_recalculation", command.account_key, command.effective_date, changes, dict(command.baseline), dict(command.snapshots),
+            )
+            return RecalculationRequest(
+                token, "Зміна тарифів", "Перерахувати нарахування за попередній місяць за новими тарифами?",
+                "Так, перерахувати", "Ні, тільки зберегти",
+            )
+        self._apply_tariff_changes(command.effective_date, changes, dict(command.baseline), dict(command.snapshots))
+        return MutationResult("Тарифи збережено", frozenset({RefreshTarget.TARIFFS}),
+                              self._tariff_refresh_context(command.account_key, command.effective_date))
+
+    def _submit_legacy_tariffs(self, command):
+        """Compatibility for overview callers; editable group forms use snapshots."""
         settings = tuple(
             setting for setting in self._tariff_settings.list(command.effective_date)
             if setting.kind is TariffSettingKind.RATE
@@ -106,31 +184,28 @@ class DesktopSettingsWorkflow:
         changes = []
         for key in command.baseline:
             setting = by_key[key]
-            baseline = command.baseline[key]
-            raw = command.values.get(key, "" if baseline is None else str(baseline))
             try:
-                changes.extend(collect_tariff_setting_changes(((replace(setting, value=baseline), raw),)))
+                changes.extend(collect_tariff_setting_changes((
+                    (replace(setting, value=command.baseline[key]), command.values.get(
+                        key, "" if key in command.values else ("" if command.baseline[key] is None else str(command.baseline[key])),
+                    )),
+                )))
             except ValueError as error:
                 raise ValidationError(str(error), (FieldProblem(key, str(error)),)) from error
         if not changes:
             return MutationResult("Тарифи не змінилися", frozenset({RefreshTarget.TARIFFS}))
-        owners = {setting.owner for setting, _value in changes}
-        if len(owners) != 1:
-            raise ConflictError("Зміни тарифів різних типів потрібно зберегти окремо")
-        changes = tuple(changes)
-        rate_services = {setting.service_key for setting, _value in changes if setting.kind is TariffSettingKind.RATE}
-        if rate_services and self._tariff_settings.has_charges(
-            rate_services, command.effective_date[:7],
-        ):
+        rate_services = {setting.service_key for setting, _value in changes}
+        if self._tariff_settings.has_charges(rate_services, command.effective_date[:7]):
             token = token_urlsafe(24)
             self._confirmations[token] = (
-                "tariff_recalculation", command.effective_date, changes, dict(command.baseline),
+                "tariff_recalculation", "", command.effective_date, tuple(changes),
+                dict(command.baseline), None,
             )
             return RecalculationRequest(
                 token, "Зміна тарифів", "Перерахувати нарахування за попередній місяць за новими тарифами?",
                 "Так, перерахувати", "Ні, тільки зберегти",
             )
-        self._apply_tariff_changes(command.effective_date, changes, dict(command.baseline))
+        self._apply_tariff_changes(command.effective_date, tuple(changes), dict(command.baseline))
         return MutationResult("Тарифи збережено", frozenset({RefreshTarget.TARIFFS}))
 
     def submit_quantity_defaults(self, command: SubmitQuantityDefaults):
@@ -174,9 +249,9 @@ class DesktopSettingsWorkflow:
         operation = self._confirmations.pop(token, None)
         if operation is None or operation[0] != "tariff_recalculation":
             raise ConflictError("Підтвердження недійсне або вже використане")
-        _kind, effective_date, changes, baseline = operation
+        _kind, account_key, effective_date, changes, baseline, snapshots = operation
         result = self._apply_tariff_changes(
-            effective_date, changes, baseline,
+            effective_date, changes, baseline, snapshots,
             requested_recalculation_target=effective_date[:7] if recalculate else None,
         )
         if result is None:
@@ -189,12 +264,18 @@ class DesktopSettingsWorkflow:
             notice = "Тарифи збережено; частину нарахувань перераховано"
         else:
             notice = "Тарифи збережено; нарахування не перераховано"
+        context = self._tariff_refresh_context(account_key, effective_date)
         return MutationResult(notice, frozenset({
             RefreshTarget.TARIFFS, RefreshTarget.DASHBOARD, RefreshTarget.HISTORY,
-        }))
+        }), context)
+
+    def _tariff_refresh_context(self, account_key, effective_date):
+        if account_key and effective_date[:7] == previous_period(self._clock()):
+            return TariffRefreshContext(account_key, effective_date)
+        return None
 
     def _apply_tariff_changes(
-        self, effective_date, changes, baseline,
+        self, effective_date, changes, baseline, snapshots=None,
         requested_recalculation_target=None,
     ):
         rate_updates = tuple(RateUpdate(
@@ -212,6 +293,10 @@ class DesktopSettingsWorkflow:
                 return self._tariff_workflow.apply(
                     rate_updates, expected_values=expected_values,
                     requested_recalculation_target=requested_recalculation_target,
+                    expected_snapshots={
+                        (setting.service_key, setting.component_key): snapshots[_tariff_field_key(setting)]
+                        for setting, _value in changes
+                    } if snapshots is not None else None,
                 )
             elif default_updates:
                 self._quantity_defaults.save(default_updates,
@@ -260,3 +345,16 @@ def _group_settings(settings):
     for setting in settings:
         grouped.setdefault(setting.account_key or setting.service_key, []).append(setting)
     return tuple((key, tuple(items)) for key, items in grouped.items())
+
+
+def _parse_tariff_value(setting, raw):
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        value = Decimal(text.replace(",", "."))
+    except InvalidOperation as error:
+        raise ValueError(f"Некоректне значення: {setting.title}") from error
+    if not value.is_finite() or value < 0:
+        raise ValueError(f"Некоректне значення: {setting.title}")
+    return value

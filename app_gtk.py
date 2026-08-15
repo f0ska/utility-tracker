@@ -166,8 +166,12 @@ class UtilityTrackerApp(Gtk.Application):
             box.remove(child)
             child = next_child
 
-    def _apply_refreshes(self, targets):
+    def _apply_refreshes(self, targets, tariff_refresh=None):
         apply_refreshes(self, targets)
+        if tariff_refresh is not None:
+            self.tariffs.refresh_editor(
+                tariff_refresh.account_key, tariff_refresh.effective_date,
+            )
 
     def build_ui(self):
         # Main layout: Sidebar + Content Stack
@@ -428,7 +432,7 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_recalc_prompt_dialog(result)
         else:
             self.show_info_dialog("Інформація", result.notice)
-            self._apply_refreshes(result.refresh)
+            self._apply_refreshes(result.refresh, result.tariff_refresh)
 
     def submit_quantity_defaults_form(self, command):
         try:
@@ -494,7 +498,7 @@ class UtilityTrackerApp(Gtk.Application):
                 return
             self.show_info_dialog("Успішно", result.notice)
             dialog.destroy()
-            self._apply_refreshes(result.refresh)
+            self._apply_refreshes(result.refresh, result.tariff_refresh)
 
         def cancel(_button):
             self.workflows.cancel_confirmation(request.token)

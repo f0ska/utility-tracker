@@ -20,6 +20,7 @@ from application.desktop_contract import (
     PeriodFormMode,
     RecalculationRequest,
     RefreshTarget,
+    TariffRefreshContext,
     ValidationError,
 )
 from qt_ui.bootstrap import create_qt_application
@@ -151,7 +152,8 @@ class StubReadWorkflow(StubDashboardWorkflow):
             }),
         )
 
-    def tariff_form(self):
+    def tariff_form(self, effective_date=None, account_key=None):
+        del effective_date, account_key
         return tariff_form()
 
     def submit_tariffs(self, command):
@@ -449,6 +451,46 @@ class QtShellConformanceTests(unittest.TestCase):
         self.assertIn(
             ("adjustment_form", "gas_supply"),
             self.workflow.billing_calls,
+        )
+
+    def test_tariff_success_refreshes_the_persisted_editor_for_direct_and_recalculated_save(self):
+        refreshed = []
+        self.shell.tariffs.refresh_editor = lambda account, date: refreshed.append((account, date))
+        context = TariffRefreshContext("water", "2026-06-15")
+        self.workflow.tariff_response = MutationResult(
+            "Тарифи збережено", frozenset({RefreshTarget.TARIFFS}), context,
+        )
+
+        self.shell.submit_tariff_form(tariff_form().submission({}))
+        self.assertEqual([("water", "2026-06-15")], refreshed)
+
+        self.workflow.tariff_response = RecalculationRequest(
+            "token", "Тарифи", "Перерахувати?", "Так", "Ні",
+        )
+        self.workflow.resolve_tariff_recalculation = lambda _token, _yes: MutationResult(
+            "Перераховано", frozenset({RefreshTarget.TARIFFS}), context,
+        )
+        self.shell.submit_tariff_form(tariff_form().submission({}))
+        self.shell._resolve_recalculation("token", True)
+        self.assertEqual(
+            [("water", "2026-06-15"), ("water", "2026-06-15")], refreshed,
+        )
+
+    def test_tariff_success_without_context_refreshes_only_overview_without_error(self):
+        refreshed = []
+        self.shell.tariffs.refresh = lambda: refreshed.append("overview")
+        self.shell.tariffs.refresh_editor = lambda account, date: refreshed.append(
+            ("editor", account, date),
+        )
+        self.workflow.tariff_response = MutationResult(
+            "Тарифи збережено", frozenset({RefreshTarget.TARIFFS}),
+        )
+
+        self.shell.submit_tariff_form(tariff_form().submission({}))
+
+        self.assertEqual(["overview"], refreshed)
+        self.assertEqual(
+            [("info", "Інформація", "Тарифи збережено")], self.dialogs.calls,
         )
 
     def test_balance_adjustment_and_reversal_are_real(self):

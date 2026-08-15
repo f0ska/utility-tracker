@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -790,6 +791,21 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(4.32, legacy)
 
+    def test_legacy_partial_tariff_submission_keeps_omitted_siblings_exact(self):
+        form = self.workflow.tariff_form()
+        changed = next(field for field in form.fields if field.key == "tariff.rate.electricity.day")
+        sibling = next(field for field in form.fields if field.key == "tariff.rate.electricity.night")
+        assert changed.initial is not None
+        before = sibling.initial
+
+        self.workflow.submit_tariffs(form.submission({changed.key: str(changed.initial + 1)}))
+
+        refreshed = self.workflow.tariff_form()
+        self.assertEqual(
+            before,
+            next(field.initial for field in refreshed.fields if field.key == sibling.key),
+        )
+
     def test_tariff_group_editor_is_date_scoped_and_excludes_quantity_defaults(self):
         overview = self.workflow.tariff_form()
         water_group = next(
@@ -862,7 +878,6 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 PaymentAmountChoice.CUSTOM, "424.99",
             )
         )
-
         form = workflow.tariff_form(effective_date="2026-07-15")
         request = workflow.submit_tariffs(form.submission({
             "tariff.rate.water.supply": "28.872",
@@ -920,6 +935,309 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 if row[1].value == "water" and row[3].value == "supply"
             ],
         )
+
+    def test_same_value_tariff_date_move_replaces_in_month_water_rates(self):
+        june_form = self.workflow.period_form()
+        june_values = {
+            field.key: "0" for group in june_form.groups for field in group.fields
+        }
+        self.workflow.submit_period(june_form.submission(june_values))
+        workflow = self._workflow_at(2026, 8, 22)
+        july_form = workflow.period_form()
+        july_values = {
+            field.key: "0" for group in july_form.groups for field in group.fields
+        }
+        july_values["water.reading.main"] = "7"
+        workflow.submit_period(july_form.submission(july_values))
+        workflow.submit_billed(
+            workflow.billed_form("2026-07", "water").submission("424.99")
+        )
+        workflow.submit_payment(
+            workflow.payment_form("2026-07", "water").submission(
+                PaymentAmountChoice.CUSTOM, "424.99",
+            )
+        )
+        payment_cancellation = workflow.payment_cancellation_form("2026-07", "water")
+        workflow.cancel_payment(payment_cancellation.submission(
+            payment_cancellation.payments[0].id, "Виправлення платежу",
+        ))
+        workflow.submit_payment(
+            workflow.payment_form("2026-07", "water").submission(
+                PaymentAmountChoice.CUSTOM, "424.99",
+            )
+        )
+        adjustment_form = workflow.balance_adjustment_form("water")
+        workflow.submit_balance_adjustment(
+            adjustment_form.submission("credit", "1", "Тимчасове коригування"),
+        )
+        adjustment = workflow.balance_adjustment_form("water").adjustments[0]
+        workflow.cancel_balance_adjustment(
+            workflow.balance_adjustment_form("water").cancellation(
+                adjustment.id, "Скасування коригування",
+            )
+        )
+        with self.connections() as connection:
+            financial_facts_before = {
+                table: tuple(connection.execute(f"SELECT * FROM {table} ORDER BY 1"))
+                for table in (
+                    "account_payments", "account_payment_reversals",
+                    "account_balance_adjustments", "account_balance_adjustment_reversals",
+                )
+            }
+
+        july_fifteenth = workflow.tariff_form("2026-07-15", "water")
+        request = workflow.submit_tariffs(july_fifteenth.submission({
+            "tariff.rate.water.supply": "28.872",
+            "tariff.rate.water.drainage": "28.992",
+        }))
+        assert isinstance(request, RecalculationRequest)
+        workflow.resolve_tariff_recalculation(request.token, recalculate=True)
+
+        july_twentieth = workflow.tariff_form("2026-07-20", "water")
+        submitted_values = {
+            "tariff.rate.water.supply": "28.872",
+            "tariff.rate.water.drainage": "28.992",
+        }
+        command = july_twentieth.submission(submitted_values)
+        self.assertEqual("2026-07-20", command.effective_date)
+        self.assertEqual(
+            {
+                **submitted_values,
+                "tariff.rate.water.subscription": "28.1",
+            },
+            dict(command.values),
+        )
+        self.assertEqual(
+            {
+                "tariff.rate.water.supply": Decimal("28.872"),
+                "tariff.rate.water.drainage": Decimal("28.992"),
+                "tariff.rate.water.subscription": Decimal("28.10"),
+            },
+            dict(command.baseline),
+        )
+
+        replacement = workflow.submit_tariffs(command)
+
+        assert isinstance(replacement, RecalculationRequest)
+        workflow.resolve_tariff_recalculation(replacement.token, recalculate=True)
+
+        with self.connections() as connection:
+            financial_facts_after = {
+                table: tuple(connection.execute(f"SELECT * FROM {table} ORDER BY 1"))
+                for table in financial_facts_before
+            }
+        self.assertEqual(financial_facts_before, financial_facts_after)
+
+        details = workflow.details("2026-07")
+        water = next(tab for tab in details.utilities if tab.title == "Водоканал")
+        assert water.calculation is not None
+        self.assertEqual(
+            ["60.79 грн", "78.23 грн", "56.71 грн", "78.55 грн", "28.10 грн"],
+            [row.values[3] for row in water.calculation.rows],
+        )
+        self.assertEqual(
+            [
+                "Водопостачання (2026-07-01 — 2026-07-19)",
+                "Водопостачання (2026-07-20 — 2026-07-31)",
+                "Водовідведення (2026-07-01 — 2026-07-19)",
+                "Водовідведення (2026-07-20 — 2026-07-31)",
+                "Абонплата",
+            ],
+            [row.values[0] for row in water.calculation.rows],
+        )
+        self.assertEqual(("Розраховано", "302.38 грн"), water.totals[0])
+        summary = next(row for row in details.summary.rows if row.values[0] == "Водоканал")
+        self.assertEqual("302.38 грн", summary.values[3])
+        self.assertEqual("424.99 грн", summary.values[4])
+        settlement = next(
+            item for item in workflow.account_settlement("water").periods
+            if item.period == "2026-07"
+        )
+        self.assertEqual(Decimal("424.99"), settlement.recorded_payments)
+        refreshed = workflow.tariff_form("2026-07-20", "water")
+        self.assertEqual(
+            {
+                "tariff.rate.water.supply": Decimal("28.872"),
+                "tariff.rate.water.drainage": Decimal("28.992"),
+                "tariff.rate.water.subscription": Decimal("28.10"),
+            },
+            {field.key: field.initial for field in refreshed.fields},
+        )
+        with self.connections() as connection:
+            history = connection.execute("""
+                SELECT component.key, rate.effective_from, rate.value
+                FROM tariff_rates rate
+                JOIN tariff_components component ON component.id = rate.component_id
+                WHERE component.service_key = 'water'
+                  AND component.key IN ('supply', 'drainage')
+                ORDER BY component.key, rate.effective_from
+            """).fetchall()
+        self.assertEqual(
+            [
+                ("drainage", "2026-06-01", "13.22"),
+                ("drainage", "2026-07-20", "28.992"),
+                ("supply", "2026-06-01", "14.17"),
+                ("supply", "2026-07-20", "28.872"),
+            ],
+            [tuple(row) for row in history],
+        )
+
+    def test_tariff_group_command_rejects_partial_extra_cross_group_and_missing_snapshot(self):
+        form = self.workflow.tariff_form("2026-06-15", "water")
+        command = form.submission({})
+        with self.connections() as connection:
+            before = tuple(connection.execute("""
+                SELECT component_id, effective_from, value
+                FROM tariff_rates ORDER BY component_id, effective_from
+            """))
+        partial = dict(command.values)
+        partial.pop(next(iter(partial)))
+        cases = (
+            replace(command, values=partial),
+            replace(command, values={**command.values, "tariff.rate.extra": "1"}),
+            replace(command, account_key="gas"),
+            replace(command, account_key=""),
+            replace(command, account_key="", field_keys=(), snapshots={}),
+            replace(command, snapshots={}),
+            replace(command, effective_date="2026-05-15"),
+        )
+
+        for malformed in cases:
+            with self.subTest(malformed=malformed):
+                with self.assertRaises(ConflictError):
+                    self.workflow.submit_tariffs(malformed)
+        with self.connections() as connection:
+            after = tuple(connection.execute("""
+                SELECT component_id, effective_from, value
+                FROM tariff_rates ORDER BY component_id, effective_from
+            """))
+        self.assertEqual(before, after)
+
+    def test_stale_focused_no_op_submission_conflicts_before_any_tariff_write(self):
+        SQLiteNormalizedTariffWorkflow(self.connections, clock=lambda: datetime(
+            2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"),
+        )).apply((RateUpdate("water", "supply", "2026-06-15", Decimal("99")),))
+        form = self.workflow.tariff_form("2026-06-15", "water")
+        command = form.submission({})
+        SQLiteNormalizedTariffWorkflow(self.connections, clock=lambda: datetime(
+            2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"),
+        )).apply((RateUpdate("water", "supply", "2026-06-15", Decimal("98")),))
+
+        with self.assertRaisesRegex(ConflictError, "Не вдалося зберегти"):
+            self.workflow.submit_tariffs(command)
+        with self.connections() as connection:
+            stored = connection.execute("""
+                SELECT rate.value FROM tariff_rates rate JOIN tariff_components component
+                  ON component.id = rate.component_id
+                WHERE component.service_key = 'water' AND component.key = 'supply'
+                  AND rate.effective_from = '2026-06-15'
+            """).fetchone()
+        self.assertEqual("98", stored["value"])
+
+    def test_reverting_in_month_water_rates_cleans_history_then_a_fresh_date_creates_one_override(self):
+        fifteenth = self.workflow.tariff_form("2026-06-15", "water")
+        self.workflow.submit_tariffs(fifteenth.submission({
+            "tariff.rate.water.supply": "30",
+            "tariff.rate.water.drainage": "31",
+        }))
+        twentieth = self.workflow.tariff_form("2026-06-20", "water")
+        self.workflow.submit_tariffs(twentieth.submission({
+            "tariff.rate.water.supply": "30",
+            "tariff.rate.water.drainage": "31",
+        }))
+        cleanup = self.workflow.tariff_form("2026-06-20", "water")
+        result = self.workflow.submit_tariffs(cleanup.submission({
+            "tariff.rate.water.supply": "14.17",
+            "tariff.rate.water.drainage": "13.22",
+        }))
+        assert isinstance(result, MutationResult)
+        self.assertEqual("Тарифи збережено", result.notice)
+        with self.connections() as connection:
+            after_cleanup = tuple(connection.execute("""
+                SELECT component.key, rate.effective_from, rate.value
+                FROM tariff_rates rate JOIN tariff_components component
+                  ON component.id = rate.component_id
+                WHERE component.service_key = 'water'
+                  AND component.key IN ('supply', 'drainage')
+                ORDER BY component.key, rate.effective_from
+            """))
+        self.assertEqual(
+            (("drainage", "2026-06-01", "13.22"),
+             ("supply", "2026-06-01", "14.17")),
+            tuple(tuple(row) for row in after_cleanup),
+        )
+        fresh = self.workflow.tariff_form("2026-06-15", "water")
+        self.workflow.submit_tariffs(fresh.submission({
+            "tariff.rate.water.supply": "30",
+            "tariff.rate.water.drainage": "31",
+        }))
+        refreshed = self.workflow.tariff_form("2026-06-15", "water")
+        self.assertEqual(
+            {"tariff.rate.water.supply": Decimal("30"),
+             "tariff.rate.water.drainage": Decimal("31"),
+             "tariff.rate.water.subscription": Decimal("28.10")},
+            {field.key: field.initial for field in refreshed.fields},
+        )
+        with self.connections() as connection:
+            fresh_history = tuple(connection.execute("""
+                SELECT component.key, rate.effective_from, rate.value
+                FROM tariff_rates rate JOIN tariff_components component
+                  ON component.id = rate.component_id
+                WHERE component.service_key = 'water'
+                  AND component.key IN ('supply', 'drainage')
+                ORDER BY component.key, rate.effective_from
+            """))
+        self.assertEqual(
+            (("drainage", "2026-06-01", "13.22"),
+             ("drainage", "2026-06-15", "31"),
+             ("supply", "2026-06-01", "14.17"),
+             ("supply", "2026-06-15", "30")),
+            tuple(tuple(row) for row in fresh_history),
+        )
+
+    def test_shared_account_tariff_group_recalculates_only_service_with_changed_history(self):
+        SQLiteUtilityCatalog(self.connections).save(UtilityDefinition(
+            key="water_delivery", title="Доставка води", billing_mode=BillingMode.FIXED,
+            account_key="water", sort_order=4,
+            components=(TariffComponentDefinition(
+                "monthly", "Щомісячно", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-01", Decimal("10")),),
+            ),),
+        ))
+        june_form = self.workflow.period_form()
+        self.workflow.submit_period(june_form.submission({
+            field.key: "0" for group in june_form.groups for field in group.fields
+        }))
+        workflow = self._workflow_at(2026, 8, 22)
+        july_form = workflow.period_form()
+        july_values = {field.key: "0" for group in july_form.groups for field in group.fields}
+        july_values["water.reading.main"] = "7"
+        workflow.submit_period(july_form.submission(july_values))
+        before_delivery = self.periods.get_utility_details("2026-07", "water_delivery")
+        before_water = self.periods.get_utility_details("2026-07", "water")
+        assert before_delivery is not None and before_water is not None
+
+        form = workflow.tariff_form("2026-07-15", "water")
+        request = workflow.submit_tariffs(form.submission({
+            "tariff.rate.water.supply": "30",
+            "tariff.rate.water.drainage": "31",
+        }))
+        assert isinstance(request, RecalculationRequest)
+        workflow.resolve_tariff_recalculation(request.token, recalculate=True)
+
+        after_delivery = self.periods.get_utility_details("2026-07", "water_delivery")
+        after_water = self.periods.get_utility_details("2026-07", "water")
+        assert after_delivery is not None and after_water is not None
+        self.assertEqual(before_delivery.calculated, after_delivery.calculated)
+        self.assertEqual(before_delivery.lines, after_delivery.lines)
+        self.assertNotEqual(before_water.calculated, after_water.calculated)
+        with self.connections() as connection:
+            delivery_rows = tuple(connection.execute("""
+                SELECT rate.effective_from FROM tariff_rates rate
+                JOIN tariff_components component ON component.id = rate.component_id
+                WHERE component.service_key = 'water_delivery'
+            """))
+        self.assertEqual((("2026-01-01",),), tuple(tuple(row) for row in delivery_rows))
 
     def test_tariff_form_reports_stable_invalid_field(self):
         form = self.workflow.tariff_form()
@@ -980,7 +1298,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
     def test_stale_tariff_form_is_rejected_at_public_submission(self):
         now = [datetime(2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))]
         workflow = build_desktop_workflow(self.connections, clock=lambda: now[0])
-        form = workflow.tariff_form()
+        form = workflow.tariff_form("2026-06-15", "electricity")
         now[0] = datetime(2026, 8, 1, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))
 
         with self.assertRaisesRegex(ConflictError, "застаріла"):
@@ -990,7 +1308,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         now = [datetime(2026, 7, 22, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))]
         workflow = build_desktop_workflow(self.connections, clock=lambda: now[0])
         self._save_complete_period()
-        form = workflow.tariff_form()
+        form = workflow.tariff_form("2026-06-15", "electricity")
         rate = next(item for item in form.fields if item.key == "tariff.rate.electricity.day")
         assert rate.initial is not None
         before = self.periods.get_utility_details("2026-06", "electricity")
@@ -1004,6 +1322,8 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         after = self.periods.get_utility_details("2026-06", "electricity")
         assert after is not None
         self.assertIn("не перераховано", result.notice)
+        self.assertIsNone(result.tariff_refresh)
+        self.assertIn(RefreshTarget.TARIFFS, result.refresh)
         self.assertEqual(before.calculated, after.calculated)
         self.assertEqual(before.lines, after.lines)
         with self.connections() as conn:
@@ -1011,7 +1331,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
                 SELECT value FROM tariff_rates rate
                 JOIN tariff_components component ON component.id = rate.component_id
                 WHERE component.service_key = 'electricity' AND component.key = 'day'
-                  AND rate.effective_from = '2026-06-01'
+                  AND rate.effective_from = '2026-06-15'
             """).fetchone()
         self.assertEqual(str(rate.initial + 1), stored["value"])
 

@@ -9,7 +9,13 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import ExportArtifact
+from app_gtk import UtilityTrackerApp
+from application.desktop_contract import (
+    ExportArtifact,
+    MutationResult,
+    RefreshTarget,
+    TariffRefreshContext,
+)
 from ui.shell_effects import GtkShellEffects
 
 
@@ -85,6 +91,33 @@ class TestableShellEffects(GtkShellEffects):
 
     def _clipboard(self):
         return self.clipboard
+
+
+class RecordingTariffShell:
+    def __init__(self):
+        self.active_tab = "dashboard"
+        self.details_period = None
+        self.details_origin = "dashboard"
+        self.calls = []
+        self.tariffs = self
+
+    def refresh_accounts(self):
+        self.calls.append("accounts")
+
+    def refresh_dashboard(self):
+        self.calls.append("dashboard")
+
+    def refresh_history(self):
+        self.calls.append("history")
+
+    def refresh_tariffs(self):
+        self.calls.append("overview")
+
+    def refresh_editor(self, account_key, effective_date):
+        self.calls.append(("editor", account_key, effective_date))
+
+    def show_details_view(self, period, origin="dashboard"):
+        self.calls.append(("details", period, origin))
 
 
 def dialog_error(code, message):
@@ -237,6 +270,44 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
             [],
             list(self.directory.glob(".report-*.xlsx")),
         )
+
+
+class GtkTariffRefreshShellConformanceTests(unittest.TestCase):
+    def test_tariff_success_refreshes_persisted_editor_but_general_tariff_refresh_stays_overview(self):
+        shell = RecordingTariffShell()
+
+        UtilityTrackerApp._apply_refreshes(
+            shell, frozenset({RefreshTarget.TARIFFS}),
+            TariffRefreshContext("water", "2026-06-15"),
+        )
+        self.assertEqual(
+            ["overview", ("editor", "water", "2026-06-15")], shell.calls,
+        )
+
+        shell.calls.clear()
+        UtilityTrackerApp._apply_refreshes(shell, frozenset({RefreshTarget.TARIFFS}))
+        self.assertEqual(["overview"], shell.calls)
+
+    def test_tariff_submission_without_context_refreshes_only_overview_without_error(self):
+        shell = RecordingTariffShell()
+        shell.workflows = type("Workflows", (), {
+            "submit_tariffs": lambda _self, _command: MutationResult(
+                "Тарифи збережено", frozenset({RefreshTarget.TARIFFS}),
+            ),
+        })()
+        infos = []
+        errors = []
+        shell.show_info_dialog = lambda title, notice: infos.append((title, notice))
+        shell.show_error_dialog = lambda title, message: errors.append((title, message))
+        shell._apply_refreshes = lambda targets, tariff_refresh=None: (
+            UtilityTrackerApp._apply_refreshes(shell, targets, tariff_refresh)
+        )
+
+        UtilityTrackerApp.submit_tariff_form(shell, object())
+
+        self.assertEqual(["overview"], shell.calls)
+        self.assertEqual([("Інформація", "Тарифи збережено")], infos)
+        self.assertEqual([], errors)
 
 
 if __name__ == "__main__":

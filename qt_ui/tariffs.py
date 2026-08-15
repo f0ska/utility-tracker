@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from application.desktop_contract import (
     DesktopWorkflowError,
+    LegacySubmitTariffs,
     QuantityDefaultsForm,
     RecalculationRequest,
     SubmitQuantityDefaults,
@@ -34,7 +35,7 @@ class TariffReader(Protocol):
 
 
 class TariffCallbacks(Protocol):
-    def submit_tariff_form(self, command: SubmitTariffs) -> None: ...
+    def submit_tariff_form(self, command: SubmitTariffs | LegacySubmitTariffs) -> None: ...
 
     def submit_quantity_defaults_form(self, command: SubmitQuantityDefaults) -> None: ...
 
@@ -62,6 +63,9 @@ class QtTariffs:
     def refresh(self) -> None:
         form = self._workflows.tariff_form()
         self._render(form)
+
+    def refresh_editor(self, account_key, effective_date) -> None:
+        self._render(self._workflows.tariff_form(effective_date, account_key), account_key)
 
     def _render(self, form: TariffForm | QuantityDefaultsForm, editor: str | None = None) -> None:
         keys = [field.key for field in form.fields]

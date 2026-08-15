@@ -1,8 +1,10 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
+from inspect import Parameter, signature
 from pathlib import Path
 
 import db
@@ -24,7 +26,11 @@ from core.period_workflow import (
     UtilityPeriodInput,
 )
 from core.services import BillingMode
-from core.tariff_workflow import RateUpdate
+from core.tariff_workflow import (
+    RateUpdate,
+    TariffMonthSnapshot,
+    plan_tariff_month,
+)
 
 
 class NormalizedTariffWorkflowTests(unittest.TestCase):
@@ -66,6 +72,199 @@ class NormalizedTariffWorkflowTests(unittest.TestCase):
         self.assertEqual(Decimal("120.00"), june.calculated)
         self.assertIsNone(june.billed)
         self.assertEqual(Decimal("100.00"), july.calculated)
+
+    def test_month_planner_canonicalizes_replacement_cleanup_and_null_rows(self):
+        inherited = TariffMonthSnapshot(Decimal("100"), (
+            ("2026-06-15", Decimal("120")),
+            ("2026-06-20", Decimal("130")),
+        ), "2026-06-01")
+        self.assertEqual(
+            (("2026-06-20", Decimal("120")),),
+            plan_tariff_month(inherited, "2026-06-20", Decimal("120")).rows,
+        )
+        self.assertEqual(
+            (),
+            plan_tariff_month(inherited, "2026-06-20", Decimal("100")).rows,
+        )
+        self.assertEqual(
+            (("2026-06-01", None),),
+            plan_tariff_month(inherited, "2026-06-01", None).rows,
+        )
+        null_at_start = TariffMonthSnapshot(None, (("2026-06-01", None),), "2026-06-01")
+        self.assertEqual(
+            (("2026-06-01", None),),
+            plan_tariff_month(null_at_start, "2026-06-20", None).rows,
+        )
+
+    def test_month_planner_rejects_invalid_and_snapshot_out_of_month_dates(self):
+        snapshot = TariffMonthSnapshot(Decimal("100"), (), "2026-06-01")
+        with self.assertRaises(PeriodCalculationError):
+            plan_tariff_month(snapshot, "2026-06-31", Decimal("120"))
+        with self.assertRaisesRegex(PeriodCalculationError, "snapshot month"):
+            plan_tariff_month(snapshot, "2026-07-01", Decimal("120"))
+
+    def test_snapshot_requires_canonical_first_day_and_strict_in_month_rows(self):
+        self.assertIs(
+            Parameter.empty,
+            signature(TariffMonthSnapshot).parameters["month_start"].default,
+        )
+        for month_start in ("2026-06", "2026-06-02", "2026-6-01", "2026-06-31"):
+            with self.subTest(month_start=month_start):
+                with self.assertRaises(PeriodCalculationError):
+                    TariffMonthSnapshot(Decimal("100"), (), month_start)
+        for rows in (
+            (("2026-07-01", Decimal("120")),),
+            (("2026-06-15", Decimal("120")), ("2026-06-15", Decimal("130"))),
+            (("2026-06-20", Decimal("120")), ("2026-06-15", Decimal("130"))),
+        ):
+            with self.subTest(rows=rows):
+                with self.assertRaises(PeriodCalculationError):
+                    TariffMonthSnapshot(Decimal("100"), rows, "2026-06-01")
+
+    def test_snapshot_apply_moves_null_override_and_then_cleans_it_up(self):
+        initial = TariffMonthSnapshot(Decimal("100"), (), "2026-06-01")
+        self.tariffs.apply((RateUpdate("hoa", "monthly", "2026-06-15", None),),
+                           expected_snapshots={("hoa", "monthly"): initial})
+        null_at_fifteenth = TariffMonthSnapshot(Decimal("100"), (
+            ("2026-06-15", None),
+        ), "2026-06-01")
+        self.tariffs.apply((RateUpdate("hoa", "monthly", "2026-06-20", None),),
+                           expected_snapshots={("hoa", "monthly"): null_at_fifteenth})
+        null_at_twentieth = TariffMonthSnapshot(Decimal("100"), (
+            ("2026-06-20", None),
+        ), "2026-06-01")
+        self.tariffs.apply((RateUpdate("hoa", "monthly", "2026-06-20", Decimal("100")),),
+                           expected_snapshots={("hoa", "monthly"): null_at_twentieth})
+
+        definition = self.catalog.get("hoa")
+        assert definition is not None
+        self.assertEqual(
+            [("2026-01-01", Decimal("100"))],
+            [(rate.effective_from, rate.value)
+             for rate in definition.components[0].rates],
+        )
+
+    def test_later_snapshot_conflict_rolls_back_earlier_month_replacement_and_recalculation(self):
+        self.catalog.save(UtilityDefinition(
+            key="later", title="Later", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Monthly", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-01", Decimal("10")),),
+            ),),
+        ))
+        self.periods.save("2026-06", (
+            UtilityPeriodInput("hoa"), UtilityPeriodInput("later"),
+        ))
+        reader = NormalizedPeriodReader()
+        before = tuple(reader.get_utility_details("2026-06", key)
+                       for key in ("hoa", "later"))
+        with self.assertRaisesRegex(PeriodCalculationError, "changed since"):
+            self.tariffs.apply((
+                RateUpdate("hoa", "monthly", "2026-06-15", Decimal("120")),
+                RateUpdate("later", "monthly", "2026-06-15", Decimal("20")),
+            ), expected_snapshots={
+                ("hoa", "monthly"): TariffMonthSnapshot(Decimal("100"), (), "2026-06-01"),
+                ("later", "monthly"): TariffMonthSnapshot(Decimal("999"), (), "2026-06-01"),
+            }, requested_recalculation_target="2026-06")
+
+        after = tuple(reader.get_utility_details("2026-06", key)
+                      for key in ("hoa", "later"))
+        self.assertEqual(before, after)
+        for key, value in (("hoa", Decimal("100")), ("later", Decimal("10"))):
+            definition = self.catalog.get(key)
+            assert definition is not None
+            self.assertEqual(
+                [("2026-01-01", value)],
+                [(rate.effective_from, rate.value)
+                 for rate in definition.components[0].rates],
+            )
+
+    def test_later_snapshot_conflict_performs_no_tariff_write_before_rejection(self):
+        self.catalog.save(UtilityDefinition(
+            key="later_trace", title="Later", billing_mode=BillingMode.FIXED,
+            components=(TariffComponentDefinition(
+                "monthly", "Monthly", ChargeKind.FIXED,
+                rates=(TariffRateDefinition("2026-01", Decimal("10")),),
+            ),),
+        ))
+        statements = []
+
+        @contextmanager
+        def traced_connection():
+            with db.get_connection() as connection:
+                connection.set_trace_callback(statements.append)
+                yield connection
+
+        tariffs = SQLiteNormalizedTariffWorkflow(
+            traced_connection, clock=lambda: datetime(2026, 7, 22),
+        )
+        with self.assertRaisesRegex(PeriodCalculationError, "changed since"):
+            tariffs.apply((
+                RateUpdate("hoa", "monthly", "2026-06-15", Decimal("120")),
+                RateUpdate("later_trace", "monthly", "2026-06-15", Decimal("20")),
+            ), expected_snapshots={
+                ("hoa", "monthly"): TariffMonthSnapshot(Decimal("100"), (), "2026-06-01"),
+                ("later_trace", "monthly"): TariffMonthSnapshot(Decimal("999"), (), "2026-06-01"),
+            })
+        self.assertFalse(any(
+            statement.lstrip().upper().startswith((
+                "DELETE FROM TARIFF_RATES", "INSERT INTO TARIFF_RATES",
+                "UPDATE TARIFF_RATES",
+            )) for statement in statements
+        ))
+
+    def test_adapter_rejects_cross_month_or_malformed_snapshot_before_tariff_dml(self):
+        statements = []
+
+        @contextmanager
+        def traced_connection():
+            with db.get_connection() as connection:
+                connection.set_trace_callback(statements.append)
+                yield connection
+
+        tariffs = SQLiteNormalizedTariffWorkflow(
+            traced_connection, clock=lambda: datetime(2026, 7, 22),
+        )
+        cases = (
+            TariffMonthSnapshot(Decimal("100"), (), "2026-07-01"),
+            object(),
+        )
+        for snapshot in cases:
+            with self.subTest(snapshot=snapshot):
+                statements.clear()
+                with self.assertRaisesRegex(PeriodCalculationError, "changed since"):
+                    tariffs.apply(
+                        (RateUpdate("hoa", "monthly", "2026-06-15", Decimal("120")),),
+                        expected_snapshots={("hoa", "monthly"): snapshot},
+                    )
+                self.assertFalse(any(
+                    statement.lstrip().upper().startswith((
+                        "DELETE FROM TARIFF_RATES", "INSERT INTO TARIFF_RATES",
+                        "UPDATE TARIFF_RATES",
+                    )) for statement in statements
+                ))
+
+    def test_day_one_replacement_deletes_later_rows_and_recalculates_only_changed_service(self):
+        self.periods.save("2026-06", (UtilityPeriodInput("hoa"),))
+        snapshot = TariffMonthSnapshot(Decimal("100"), (
+            ("2026-06-15", Decimal("120")),
+            ("2026-06-20", Decimal("130")),
+        ), "2026-06-01")
+        # Establish the later rows without a recalculation request.
+        self.tariffs.apply((RateUpdate("hoa", "monthly", "2026-06-15", Decimal("120")),))
+        self.tariffs.apply((RateUpdate("hoa", "monthly", "2026-06-20", Decimal("130")),))
+        result = self.tariffs.apply((
+            RateUpdate("hoa", "monthly", "2026-06-01", Decimal("110")),
+        ), expected_snapshots={("hoa", "monthly"): snapshot},
+           requested_recalculation_target="2026-06")
+        definition = self.catalog.get("hoa")
+        assert definition is not None
+        self.assertEqual(("hoa",), result.recalculated_services)
+        self.assertEqual(
+            [("2026-06-01", Decimal("110"))],
+            [(rate.effective_from, rate.value)
+             for rate in definition.components[0].rates if rate.effective_from.startswith("2026-06")],
+        )
 
     def test_water_recalculation_changes_only_the_three_line_previous_snapshot(self):
         tariffs = SQLiteNormalizedTariffWorkflow(

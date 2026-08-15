@@ -10,13 +10,13 @@ from presentation.quick_report import QuickReportCard
 __all__ = [
     "PeriodFormMode", "ActionKey", "RefreshTarget", "ReminderTone",
     "ActionTone", "StatusTone", "RowRole", "DecimalField",
-    "UtilityFieldGroup", "SubmitPeriod", "PeriodForm", "MutationResult",
+    "UtilityFieldGroup", "SubmitPeriod", "PeriodForm", "MutationResult", "TariffRefreshContext",
     "SubmitBilled", "BilledForm", "PaymentChoiceOption", "SubmitPayment",
     "PaymentForm", "PaymentCancellationItem", "SubmitPaymentCancellation",
     "PaymentCancellationForm", "BalanceAdjustmentKind",
     "SubmitBalanceAdjustment", "BalanceAdjustmentItem",
     "SubmitBalanceAdjustmentCancellation", "BalanceAdjustmentForm",
-    "SubmitTariffs", "TariffForm", "TariffGroup", "SubmitQuantityDefaults",
+    "SubmitTariffs", "LegacySubmitTariffs", "TariffForm", "TariffGroup", "SubmitQuantityDefaults",
     "QuantityDefaultsForm", "RecalculationRequest", "TextField",
     "SubmitAccounts", "AccountForm", "DashboardReminder",
     "DashboardAmount", "DashboardAction", "DashboardCard",
@@ -117,6 +117,13 @@ class PeriodForm:
 class MutationResult:
     notice: str
     refresh: frozenset[RefreshTarget]
+    tariff_refresh: "TariffRefreshContext | None" = None
+
+
+@dataclass(frozen=True)
+class TariffRefreshContext:
+    account_key: str
+    effective_date: str
 
 
 @dataclass(frozen=True)
@@ -255,13 +262,28 @@ class BalanceAdjustmentForm:
 
 @dataclass(frozen=True)
 class SubmitTariffs:
+    account_key: str
+    effective_date: str
+    field_keys: tuple[str, ...]
+    values: Mapping[str, str]
+    baseline: Mapping[str, Decimal | None]
+    snapshots: Mapping[str, object]
+
+    @property
+    def effective_period(self) -> str:
+        """Compatibility projection for existing desktop adapters."""
+        return self.effective_date[:7]
+
+
+@dataclass(frozen=True)
+class LegacySubmitTariffs:
+    """Compatibility command for the legacy overview's partial submission."""
     effective_date: str
     values: Mapping[str, str]
     baseline: Mapping[str, Decimal | None]
 
     @property
     def effective_period(self) -> str:
-        """Compatibility projection for existing desktop adapters."""
         return self.effective_date[:7]
 
 
@@ -271,12 +293,27 @@ class TariffForm:
     fields: tuple[DecimalField, ...]
     groups: tuple["TariffGroup", ...] = ()
     quantity_defaults: tuple[DecimalField, ...] = ()
+    account_key: str | None = None
+    snapshots: Mapping[str, object] | None = None
 
-    def submission(self, values: Mapping[str, str]) -> SubmitTariffs:
+    def submission(self, values: Mapping[str, str]) -> SubmitTariffs | LegacySubmitTariffs:
+        if not self.account_key:
+            return LegacySubmitTariffs(
+                self.effective_date, MappingProxyType(dict(values)),
+                MappingProxyType({field.key: field.initial for field in self.fields}),
+            )
+        submitted = dict(values)
+        for field in self.fields:
+            submitted.setdefault(
+                field.key, "" if field.initial is None else str(field.initial),
+            )
         return SubmitTariffs(
+            self.account_key or "",
             self.effective_date,
-            MappingProxyType(dict(values)),
+            tuple(field.key for field in self.fields),
+            MappingProxyType(submitted),
             MappingProxyType({field.key: field.initial for field in self.fields}),
+            MappingProxyType(dict(self.snapshots or {})),
         )
 
     @property

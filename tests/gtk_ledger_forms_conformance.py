@@ -141,6 +141,15 @@ class GtkPaymentCancellationConformanceTests(unittest.TestCase):
                 self._cancel,
             )
 
+    def test_payment_cancellation_modal_uses_shared_gutters_and_action_spacing(self):
+        self.assertEqual(20, self.form.widget.get_margin_start())
+        self.assertEqual(20, self.form.widget.get_margin_end())
+        actions = next(
+            child for child in descendants(self.form.widget)
+            if isinstance(child, Gtk.Box) and buttons(child, "Скасувати оплату")
+        )
+        self.assertGreaterEqual(actions.get_margin_top(), 16)
+
 
 class GtkBalanceAdjustmentConformanceTests(unittest.TestCase):
     @classmethod

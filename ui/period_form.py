@@ -41,10 +41,10 @@ class GtkPeriodForm:
             orientation=Gtk.Orientation.VERTICAL,
             spacing=12,
         )
-        self._root.set_margin_top(15)
-        self._root.set_margin_bottom(15)
-        self._root.set_margin_start(15)
-        self._root.set_margin_end(15)
+        self._root.set_margin_top(20)
+        self._root.set_margin_bottom(20)
+        self._root.set_margin_start(20)
+        self._root.set_margin_end(20)
 
         period_row = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
@@ -70,7 +70,7 @@ class GtkPeriodForm:
             spacing=6,
         )
         buttons.set_halign(Gtk.Align.START)
-        buttons.set_margin_top(4)
+        buttons.set_margin_top(16)
         save = Gtk.Button(label="Зберегти")
         save.add_css_class("btn-primary")
         save.connect("clicked", self._submit)
@@ -101,7 +101,7 @@ class GtkPeriodForm:
         )
         unit = f" ({field.unit})" if field.unit else ""
         label = Gtk.Label(label=f"{field.label}{unit}:")
-        label.set_hexpand(True)
+        label.set_size_request(230, -1)
         label.set_halign(Gtk.Align.START)
 
         entry = Gtk.Entry()

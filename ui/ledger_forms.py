@@ -22,10 +22,10 @@ def _modal_box():
         orientation=Gtk.Orientation.VERTICAL,
         spacing=12,
     )
-    box.set_margin_start(15)
-    box.set_margin_end(15)
-    box.set_margin_top(15)
-    box.set_margin_bottom(15)
+    box.set_margin_start(20)
+    box.set_margin_end(20)
+    box.set_margin_top(20)
+    box.set_margin_bottom(20)
     return box
 
 
@@ -71,6 +71,8 @@ class GtkPaymentCancellationForm:
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=6,
         )
+        buttons.set_halign(Gtk.Align.START)
+        buttons.set_margin_top(16)
         confirm = Gtk.Button(label="Скасувати оплату")
         confirm.add_css_class("btn-warning")
         confirm.connect("clicked", self._submit)
@@ -174,6 +176,8 @@ class GtkBalanceAdjustmentForm:
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=6,
         )
+        buttons.set_halign(Gtk.Align.START)
+        buttons.set_margin_top(16)
         save = Gtk.Button(label="Зберегти коригування")
         save.add_css_class("btn-primary")
         save.connect("clicked", self._submit)
@@ -237,6 +241,8 @@ class GtkBalanceAdjustmentCancellationForm:
         self._root.append(self._reason)
         confirm = Gtk.Button(label="Скасувати коригування")
         confirm.add_css_class("btn-warning")
+        confirm.set_halign(Gtk.Align.START)
+        confirm.set_margin_top(16)
         confirm.connect("clicked", self._submit)
         self._root.append(confirm)
 

@@ -115,8 +115,8 @@ class GtkDetails:
 
         totals = Gtk.Grid()
         totals.add_css_class("details-grid")
-        totals.set_row_spacing(2)
-        totals.set_column_spacing(2)
+        totals.set_row_spacing(8)
+        totals.set_column_spacing(8)
         tab.append(totals)
         for row, (label, value) in enumerate(utility.totals):
             totals.attach(
@@ -126,14 +126,20 @@ class GtkDetails:
                 1,
                 1,
             )
-            totals.attach(self._make_cell(value), 1, row, 1, 1)
+            totals.attach(
+                self._make_cell(value, is_numeric=self._is_numeric(value)),
+                1,
+                row,
+                1,
+                1,
+            )
         return tab
 
     def _append_table(self, container, table):
         grid = Gtk.Grid()
         grid.add_css_class("details-grid")
-        grid.set_row_spacing(2)
-        grid.set_column_spacing(2)
+        grid.set_row_spacing(8)
+        grid.set_column_spacing(8)
         container.append(grid)
         for column, heading in enumerate(table.headers):
             grid.attach(
@@ -149,6 +155,7 @@ class GtkDetails:
                     self._make_cell(
                         value,
                         is_bold=row_model.role is RowRole.TOTAL,
+                        is_numeric=self._is_numeric(value),
                     ),
                     column,
                     row,
@@ -157,10 +164,10 @@ class GtkDetails:
                 )
 
     @staticmethod
-    def _make_cell(text, is_header=False, is_bold=False):
+    def _make_cell(text, is_header=False, is_bold=False, is_numeric=False):
         label = Gtk.Label(label=str(text))
-        label.set_halign(Gtk.Align.START)
-        label.set_xalign(0)
+        label.set_halign(Gtk.Align.END if is_numeric else Gtk.Align.START)
+        label.set_xalign(1 if is_numeric else 0)
         label.set_valign(Gtk.Align.CENTER)
         label.set_hexpand(True)
         label.set_wrap(True)
@@ -172,6 +179,13 @@ class GtkDetails:
         else:
             label.add_css_class("details-grid-cell")
         return label
+
+    @staticmethod
+    def _is_numeric(value):
+        text = str(value).strip()
+        return any(character.isdigit() for character in text) and (
+            "грн" in text or text.replace(".", "").replace(",", "").isdigit()
+        )
 
     @staticmethod
     def _tab_box():

@@ -68,37 +68,57 @@ class GtkAccounts:
         title.set_halign(Gtk.Align.START)
         self._box.append(title)
 
+        section = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=16,
+        )
+        section.add_css_class("settings-section")
+        section.set_size_request(760, -1)
+        section.set_halign(Gtk.Align.START)
+
         grid = Gtk.Grid()
-        grid.set_row_spacing(10)
-        grid.set_column_spacing(15)
-        self._box.append(grid)
+        grid.set_row_spacing(12)
+        grid.set_column_spacing(18)
+        grid.set_halign(Gtk.Align.START)
+        section.append(grid)
 
         for index, field in enumerate(form.fields):
+            row = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=16,
+            )
+            row.set_hexpand(True)
+
             label = Gtk.Label(
                 label=f"{field.label} (Особовий рахунок):"
             )
             label.set_halign(Gtk.Align.START)
-            grid.attach(label, 0, index, 1, 1)
+            label.set_size_request(280, -1)
+            row.append(label)
 
             entry = Gtk.Entry()
             entry.set_text(field.initial)
             entry.set_hexpand(True)
-            grid.attach(entry, 1, index, 1, 1)
+            row.append(entry)
             self._entries[field.key] = entry
 
             adjustment = Gtk.Button(label="Скоригувати баланс")
             adjustment.add_css_class("btn-secondary")
+            adjustment.set_halign(Gtk.Align.START)
             adjustment.connect(
                 "clicked",
                 lambda _button, account_key=field.account_key:
                     self._callbacks.open_balance_adjustment(account_key),
             )
-            grid.attach(adjustment, 2, index, 1, 1)
+            row.append(adjustment)
+            grid.attach(row, 0, index, 1, 1)
 
         save = Gtk.Button(label="Зберегти рахунки")
         save.add_css_class("btn-primary")
+        save.set_halign(Gtk.Align.START)
         save.connect("clicked", self._submit)
-        self._box.append(save)
+        section.append(save)
+        self._box.append(section)
 
     def focus_field(self, key: str) -> bool:
         entry = self._entries.get(key)

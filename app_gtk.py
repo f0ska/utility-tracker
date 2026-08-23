@@ -97,6 +97,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.win = Gtk.ApplicationWindow(application=self)
         self.win.set_title("UtilityTracker")
         self.win.set_default_size(1200, 800)
+        self.win.set_size_request(1024, 700)
         
         # Configure Window Icon for Taskbar/Dock
         try:

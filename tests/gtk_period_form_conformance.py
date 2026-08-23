@@ -1,13 +1,19 @@
 # pyright: reportMissingImports=false
 
 import unittest
+from decimal import Decimal
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import PeriodForm, PeriodFormMode, UtilityFieldGroup
+from application.desktop_contract import (
+    DecimalField,
+    PeriodForm,
+    PeriodFormMode,
+    UtilityFieldGroup,
+)
 from tests.parity.period_form_cases import period_form
 from ui.period_form import GtkPeriodForm
 
@@ -166,6 +172,81 @@ class GtkPeriodFormConformanceTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "duplicate field keys"):
             GtkPeriodForm(invalid, self.submissions.append, self._cancel)
+
+    def test_modal_readings_use_shared_gutters_and_do_not_push_fields_to_the_edge(self):
+        """Reading labels and fields must form a compact column within the modal."""
+        self.assertEqual(20, self.form.widget.get_margin_start())
+        self.assertEqual(20, self.form.widget.get_margin_end())
+        rows = [
+            child for child in descendants(self.form.widget)
+            if isinstance(child, Gtk.Box)
+            and child.get_orientation() is Gtk.Orientation.HORIZONTAL
+        ]
+        field_rows = [row for row in rows if any(
+            isinstance(child, Gtk.Entry)
+            for child in descendants(row)
+        )]
+        self.assertTrue(field_rows)
+        self.assertTrue(all(
+            not next(
+                child for child in descendants(row)
+                if isinstance(child, Gtk.Label)
+            ).get_hexpand()
+            for row in field_rows
+        ))
+        action_row = next(row for row in rows if buttons(row, "Зберегти"))
+        self.assertGreaterEqual(action_row.get_margin_top(), 16)
+
+    def test_readings_modal_fits_the_desktop_dialog_width_with_actions_and_error_room(self):
+        """The populated readings form leaves room for validation text above its actions."""
+        minimum_width, natural_width, _minimum_baseline, _natural_baseline = (
+            self.form.widget.measure(Gtk.Orientation.HORIZONTAL, -1)
+        )
+        self.assertLessEqual(minimum_width, 450)
+        self.assertLessEqual(natural_width, 450)
+        actions = next(
+            child for child in descendants(self.form.widget)
+            if isinstance(child, Gtk.Box) and buttons(child, "Зберегти")
+        )
+        self.assertLessEqual(actions.measure(Gtk.Orientation.HORIZONTAL, -1)[1], 410)
+
+    def test_production_shaped_readings_modal_keeps_all_fields_focus_and_actions_reachable(self):
+        """The full utility reading set fits the 450px desktop modal without clipping."""
+        form = PeriodForm(
+            period="2026-07",
+            mode=PeriodFormMode.CREATE,
+            groups=(
+                UtilityFieldGroup("electricity", "Електрика", (
+                    DecimalField("electricity.night", "Ніч", "кВт·год", Decimal("4290"), True, True),
+                    DecimalField("electricity.day", "День", "кВт·год", Decimal("10700"), True, True),
+                ), True),
+                UtilityFieldGroup("gas_supply", "Газ (Споживання)", (
+                    DecimalField("gas.supply", "Показник лічильника споживання", "м³", Decimal("1875"), True, True),
+                ), True),
+                UtilityFieldGroup("gas_dist", "Газ (Розподіл)", (
+                    DecimalField("gas.distribution", "Розподіл", "м³", Decimal("70.66"), True, True),
+                ), True),
+                UtilityFieldGroup("water", "Водоканал", (
+                    DecimalField("water.reading", "Показник лічильника водопостачання", "м³", Decimal("284"), True, True),
+                ), True),
+            ),
+        )
+        modal = GtkPeriodForm(form, self.submissions.append, self._cancel)
+        window = Gtk.Window()
+        window.set_child(modal.widget)
+        window.set_size_request(450, 700)  # type: ignore[reportAttributeAccessIssue]
+        window.present()
+        while GLib.MainContext.default().iteration(False):
+            pass
+        modal.widget.allocate(450, 700, -1, None)
+        self.assertTrue(modal.focus_field("water.reading"))
+        for control in (*entries(modal.widget), *buttons(modal.widget, "Зберегти"), *buttons(modal.widget, "Скасувати")):
+            visible, bounds = control.compute_bounds(modal.widget)
+            self.assertTrue(visible)
+            self.assertGreaterEqual(bounds.get_x(), 0)
+            self.assertLessEqual(bounds.get_x() + bounds.get_width(), modal.widget.get_width())
+            self.assertLessEqual(bounds.get_y() + bounds.get_height(), modal.widget.get_height())
+        window.destroy()
 
 
 if __name__ == "__main__":

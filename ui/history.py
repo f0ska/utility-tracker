@@ -5,7 +5,7 @@ from typing import Protocol
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk
+from gi.repository import GLib, Gtk, Pango
 
 from application.desktop_contract import ActionKey, HistoryScreen
 from ui.styles import HISTORY_TONE_COLORS
@@ -44,6 +44,7 @@ class GtkHistory:
             spacing=15,
         )
         self._box.add_css_class("dashboard-container")
+        self._box.set_margin_bottom(24)
         self._root.set_child(self._box)
 
     @property
@@ -122,15 +123,19 @@ class GtkHistory:
                 )
             actions.append(button)
 
-        summaries = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=15,
-        )
+        summaries = Gtk.Grid()
+        summaries.add_css_class("history-summaries-grid")
+        summaries.set_halign(Gtk.Align.START)
+        summaries.set_column_spacing(18)
+        summaries.set_row_spacing(8)
         summaries.set_margin_top(4)
         card.append(summaries)
-        for summary in model.services:
+        for index, summary in enumerate(model.services):
             label = Gtk.Label()
             label.set_halign(Gtk.Align.START)
+            label.set_wrap(True)
+            label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            label.set_size_request(220, -1)
             title_text = GLib.markup_escape_text(summary.title)
             status_text = GLib.markup_escape_text(summary.status_text)
             color = HISTORY_TONE_COLORS[summary.tone.value]
@@ -138,7 +143,7 @@ class GtkHistory:
                 f"<span size='small' foreground='{color}'>"
                 f"<b>{title_text}:</b> {status_text}</span>"
             )
-            summaries.append(label)
+            summaries.attach(label, index % 2, index // 2, 1, 1)
 
         self._box.append(card)
 

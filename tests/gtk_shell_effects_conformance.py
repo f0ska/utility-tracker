@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from inspect import getsource
 from pathlib import Path
 from typing import Any, cast
 
@@ -153,6 +154,12 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
             lambda title, message: self.successes.append((title, message)),
             lambda title, message: self.errors.append((title, message)),
         )
+
+    def test_main_window_declares_desktop_default_and_hard_minimum(self):
+        """The GTK shell supports a 1024×700 desktop client, preferring 1200×800."""
+        source = getsource(UtilityTrackerApp.do_activate)
+        self.assertIn("set_default_size(1200, 800)", source)
+        self.assertIn("set_size_request(1024, 700)", source)
 
     def test_copy_preserves_exact_text(self):
         effects = self.effects(RecordingFileDialog())

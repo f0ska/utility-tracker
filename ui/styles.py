@@ -94,6 +94,10 @@ headerbar {
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.03);
 }
 
+.dashboard-card {
+    padding: 22px 24px;
+}
+
 .card-title {
     font-size: 16px;
     font-weight: bold;
@@ -101,7 +105,19 @@ headerbar {
 }
 
 .card-header {
-    margin-bottom: 12px;
+    margin-bottom: 10px;
+}
+
+.settings-section {
+    background-color: @theme_base_color;
+    border: 1px solid rgba(128, 128, 128, 0.15);
+    border-radius: 14px;
+    padding: 16px;
+}
+
+.settings-section-title {
+    font-weight: bold;
+    color: @theme_selected_bg_color;
 }
 
 .modal-card-title {
@@ -143,20 +159,75 @@ headerbar {
     margin-bottom: 10px;
 }
 
-button.copy-amount-button {
-    min-width: 28px;
-    min-height: 28px;
-    padding: 2px;
-    border-radius: 8px;
+button.amount-copy-control {
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    min-height: 0;
+    padding: 2px 4px;
+    color: @theme_fg_color;
+}
+
+button.amount-copy-control .bold-value {
+    color: @theme_fg_color;
+}
+
+button.amount-copy-control .amount-copy-icon {
+    opacity: 0.55;
+}
+
+button.amount-copy-control:hover,
+button.amount-copy-control:focus-visible {
+    background-color: transparent;
+    color: @theme_fg_color;
+    border-radius: 6px;
+}
+
+button.amount-copy-control:hover .amount-copy-icon,
+button.amount-copy-control:focus-visible .amount-copy-icon {
+    opacity: 0.9;
+}
+
+button.amount-copy-control:focus-visible {
+    outline: 1px solid alpha(@theme_fg_color, 0.5);
+    outline-offset: 1px;
+}
+
+.amount-copy-control.amount-copy-unavailable,
+.amount-copy-control.amount-copy-unavailable:hover,
+.amount-copy-control.amount-copy-unavailable:focus-visible {
+    background-color: transparent;
+    color: @theme_fg_color;
+    opacity: 1;
 }
 
 .amount-row {
-    padding: 3px 4px;
+    padding: 4px 4px;
     border-radius: 8px;
 }
 
-.amount-row:hover {
-    background-color: rgba(128, 128, 128, 0.08);
+.amount-row:not(.amount-row-unavailable) .value-label {
+    opacity: 0.82;
+}
+
+.amount-row:not(.amount-row-unavailable) .bold-value {
+    opacity: 0.92;
+}
+
+.amount-row:not(.amount-row-unavailable) checkbutton {
+    opacity: 0.82;
+}
+
+.amount-row:not(.amount-row-unavailable):hover .value-label,
+.amount-row:not(.amount-row-unavailable):hover .bold-value {
+    color: @theme_fg_color;
+    opacity: 1;
+}
+
+.amount-row:not(.amount-row-unavailable):hover checkbutton {
+    color: @theme_fg_color;
+    opacity: 1;
 }
 
 .amount-row-unavailable {
@@ -170,7 +241,7 @@ button.copy-amount-button {
 .status-badge-unpaid {
     background-color: rgba(239, 68, 68, 0.12);
     color: #ef4444;
-    padding: 4px 14px;
+    padding: 5px 14px;
     border-radius: 20px;
     font-size: 11px;
     font-weight: bold;
@@ -179,7 +250,7 @@ button.copy-amount-button {
 .status-badge-paid {
     background-color: rgba(16, 185, 129, 0.12);
     color: #15803d;
-    padding: 4px 14px;
+    padding: 5px 14px;
     border-radius: 20px;
     font-size: 11px;
     font-weight: bold;
@@ -188,7 +259,7 @@ button.copy-amount-button {
 .status-badge-prepaid {
     background-color: alpha(@theme_selected_bg_color, 0.12);
     color: @theme_selected_bg_color;
-    padding: 4px 14px;
+    padding: 5px 14px;
     border-radius: 20px;
     font-size: 11px;
     font-weight: bold;
@@ -197,7 +268,7 @@ button.copy-amount-button {
 .status-badge-warning {
     background-color: rgba(245, 158, 11, 0.14);
     color: #b45309;
-    padding: 4px 14px;
+    padding: 5px 14px;
     border-radius: 20px;
     font-size: 11px;
     font-weight: bold;
@@ -206,7 +277,7 @@ button.copy-amount-button {
 .status-badge-neutral {
     background-color: rgba(100, 116, 139, 0.12);
     color: #64748b;
-    padding: 4px 14px;
+    padding: 5px 14px;
     border-radius: 20px;
     font-size: 11px;
     font-weight: bold;

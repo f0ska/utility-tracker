@@ -21,10 +21,10 @@ def _modal_box(spacing):
         orientation=Gtk.Orientation.VERTICAL,
         spacing=spacing,
     )
-    box.set_margin_start(15)
-    box.set_margin_end(15)
-    box.set_margin_top(15)
-    box.set_margin_bottom(15)
+    box.set_margin_start(20)
+    box.set_margin_end(20)
+    box.set_margin_top(20)
+    box.set_margin_bottom(20)
     return box
 
 
@@ -40,7 +40,7 @@ def _buttons(
         spacing=6,
     )
     buttons.set_halign(Gtk.Align.START)
-    buttons.set_margin_top(4)
+    buttons.set_margin_top(16)
     primary = Gtk.Button(label=primary_label)
     primary.add_css_class("btn-primary")
     primary.set_sensitive(primary_sensitive)

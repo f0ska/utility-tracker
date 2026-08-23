@@ -105,6 +105,29 @@ class GtkTariffsConformanceTests(unittest.TestCase):
     def tearDown(self):
         self.window.destroy()
 
+    def _present_in_shell(self, shell_width):
+        page = self.tariffs.widget
+        parent = page.get_parent()
+        if parent is self.window:
+            self.window.set_child(None)
+        elif parent is not None:
+            parent.remove(page)
+        shell = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        sidebar = Gtk.Box()
+        sidebar.set_size_request(200, -1)
+        shell.append(sidebar)
+        main = Gtk.Box()
+        main.set_hexpand(True)
+        main.append(page)
+        shell.append(main)
+        self.window.set_child(shell)
+        self.window.set_size_request(shell_width, 700)  # type: ignore[reportAttributeAccessIssue]
+        self.window.present()
+        while GLib.MainContext.default().iteration(False):
+            pass
+        shell.allocate(shell_width, 700, -1, None)
+        return main
+
     def test_form_renders_labels_initial_values_and_save_style(self):
         text = {label.get_text() for label in labels(self.tariffs.widget)}
         self.assertTrue({
@@ -234,6 +257,91 @@ class GtkTariffsConformanceTests(unittest.TestCase):
         buttons(self.tariffs.widget, "Зберегти тарифи")[0].emit("clicked")
         self.assertEqual("2026-06-02", self.callbacks.commands[0].effective_date)
         self.assertEqual(Decimal("11"), self.callbacks.commands[0].baseline["rate.water"])
+
+    def test_group_overview_is_grouped_with_compact_actions(self):
+        """Each tariff group needs a bounded visual unit, not loose full-width rows."""
+        rate = DecimalField("rate.water", "Вода", "грн/м³", Decimal("10"), True, True)
+        self.workflow.form = TariffForm(
+            "2026-06-01", (rate,),
+            (TariffGroup("water", "Вода", ("water",), (rate,)),),
+        )
+        self.tariffs.refresh()
+
+        title = next(label for label in labels(self.tariffs.widget)
+                     if label.get_text() == "Вода")
+        section = title.get_parent()
+        self.assertIsInstance(section, Gtk.Box)
+        self.assertIsNot(section, self.tariffs._box)
+        self.assertEqual(Gtk.Align.FILL, section.get_halign())
+        self.assertTrue(section.get_hexpand())
+        self.assertEqual(Gtk.Align.START, buttons(self.tariffs.widget, "Змінити")[0].get_halign())
+
+    def test_desktop_overview_uses_an_equal_two_column_card_grid(self):
+        """Tariff groups use both columns of the desktop client area."""
+        rate = DecimalField("rate.water", "Вода", "грн/м³", Decimal("10"), True, True)
+        heat_rate = DecimalField("rate.heat", "Тепло", "грн/м³", Decimal("12"), True, True)
+        self.workflow.form = TariffForm(
+            "2026-06-01", (rate, heat_rate),
+            (
+                TariffGroup("water", "Вода", ("water",), (rate,)),
+                TariffGroup("heat", "Тепло", ("heat",), (heat_rate,)),
+            ),
+        )
+        self.tariffs.refresh()
+        grid = next(
+            widget for widget in descendants(self.tariffs.widget)
+            if isinstance(widget, Gtk.Grid)
+        )
+        self.assertTrue(grid.get_column_homogeneous())
+        self.assertGreaterEqual(grid.get_column_spacing(), 12)
+        self.assertLessEqual(grid.get_column_spacing(), 24)
+
+    def test_desktop_editor_uses_a_wide_single_row_field_grid(self):
+        """A tariff editor reserves a stable desktop row for label and input."""
+        rate = DecimalField("rate.water", "Вода", "грн/м³", Decimal("10"), True, True)
+        self.workflow.form = TariffForm(
+            "2026-06-01", (rate,),
+            (TariffGroup("water", "Вода", ("water",), (rate,)),),
+        )
+        self.tariffs.refresh()
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+        grid = next(
+            widget for widget in descendants(self.tariffs.widget)
+            if isinstance(widget, Gtk.Grid)
+        )
+        self.assertTrue(grid.get_column_homogeneous())
+        self.assertGreaterEqual(grid.get_column_spacing(), 16)
+
+    def test_desktop_shell_allocates_overview_editor_and_actions_inside_main_pane(self):
+        """Tariff overview and editor controls stay inside 824px and 1000px panes."""
+        rate = DecimalField("rate.water", "Вода", "грн/м³", Decimal("10"), True, True)
+        heat_rate = DecimalField("rate.heat", "Тепло", "грн/м³", Decimal("12"), True, True)
+        self.workflow.form = TariffForm(
+            "2026-06-01", (rate, heat_rate),
+            (
+                TariffGroup("water", "Вода", ("water",), (rate,)),
+                TariffGroup("heat", "Тепло", ("heat",), (heat_rate,)),
+            ),
+        )
+        self.tariffs.refresh()
+        for shell_width in (1024, 1200):
+            with self.subTest(mode="overview", shell_width=shell_width):
+                main = self._present_in_shell(shell_width)
+                self.assertEqual(shell_width - 200, main.get_width())
+                self.assertEqual(Gtk.PolicyType.NEVER, self.tariffs.widget.get_policy()[0])
+                for button in buttons(self.tariffs.widget, "Змінити"):
+                    visible, bounds = button.compute_bounds(main)
+                    self.assertTrue(visible)
+                    self.assertLessEqual(bounds.get_x() + bounds.get_width(), main.get_width())
+
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+        for shell_width in (1024, 1200):
+            with self.subTest(mode="editor", shell_width=shell_width):
+                main = self._present_in_shell(shell_width)
+                for control in (*tariff_value_entries(self.tariffs.widget), *buttons(self.tariffs.widget, "Зберегти тарифи")):
+                    visible, bounds = control.compute_bounds(main)
+                    self.assertTrue(visible)
+                    self.assertLessEqual(bounds.get_x() + bounds.get_width(), main.get_width())
 
 
 if __name__ == "__main__":

@@ -140,6 +140,16 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
         buttons(form.widget, "Скасувати")[0].emit("clicked")
         self.assertEqual(1, cancel_count)
 
+    def test_export_modal_uses_shared_gutters_and_action_spacing(self):
+        form = GtkExportForm(export_form(), lambda _command: None, lambda: None)
+        self.assertEqual(20, form.widget.get_margin_start())
+        self.assertEqual(20, form.widget.get_margin_end())
+        actions = next(
+            child for child in descendants(form.widget)
+            if isinstance(child, Gtk.Box) and buttons(child, "Експортувати")
+        )
+        self.assertGreaterEqual(actions.get_margin_top(), 16)
+
     def test_invalid_export_period_invariants_fail_before_render(self):
         invalid_forms = (
             (export_form(periods=()), "no periods"),

@@ -94,8 +94,8 @@ class GtkDashboard:
             return
 
         grid = Gtk.Grid()
-        grid.set_row_spacing(10)
-        grid.set_column_spacing(10)
+        grid.set_row_spacing(12)
+        grid.set_column_spacing(12)
         grid.set_row_homogeneous(True)
         grid.set_column_homogeneous(True)
         self._box.append(grid)
@@ -107,6 +107,10 @@ class GtkDashboard:
                 index // 2,
                 screen.period,
                 card_model,
+                span_full_row=(
+                    len(screen.cards) % 2 == 1
+                    and index == len(screen.cards) - 1
+                ),
             )
 
     def _append_reminders(self, screen):
@@ -182,9 +186,20 @@ class GtkDashboard:
 
         self._box.append(title_box)
 
-    def _append_card(self, grid, column, row, period, model):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    def _append_card(
+        self,
+        grid,
+        column,
+        row,
+        period,
+        model,
+        span_full_row=False,
+    ):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         card.add_css_class("card")
+        card.add_css_class("dashboard-card")
+        card.set_hexpand(True)
+        card.set_halign(Gtk.Align.FILL)
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         header.add_css_class("card-header")
@@ -203,9 +218,14 @@ class GtkDashboard:
         header.append(badge)
         card.append(header)
 
+        reference = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=6,
+        )
+        reference.add_css_class("dashboard-reference-section")
         description = Gtk.Label(label=model.description)
         description.set_halign(Gtk.Align.START)
-        card.append(description)
+        reference.append(description)
 
         if model.account_number:
             account = Gtk.Label(
@@ -213,21 +233,31 @@ class GtkDashboard:
             )
             account.add_css_class("value-label")
             account.set_halign(Gtk.Align.START)
-            card.append(account)
+            reference.append(account)
         if model.account_balance_display:
             balance = Gtk.Label(label=model.account_balance_display)
             balance.add_css_class("value-label")
             balance.set_halign(Gtk.Align.START)
-            card.append(balance)
+            reference.append(balance)
 
-        for amount in model.amounts:
-            self._append_amount(card, amount)
+        card.append(reference)
 
-        actions = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
+        calculations = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
             spacing=6,
         )
-        actions.set_margin_top(10)
+        calculations.add_css_class("dashboard-calculations-section")
+        calculations.set_margin_top(4)
+        for amount in model.amounts:
+            self._append_amount(calculations, amount)
+        card.append(calculations)
+
+        actions = Gtk.FlowBox()
+        actions.set_selection_mode(Gtk.SelectionMode.NONE)
+        actions.set_column_spacing(6)
+        actions.set_row_spacing(6)
+        actions.set_margin_top(16)
+        actions.add_css_class("dashboard-actions-section")
         card.append(actions)
         for action in model.actions:
             if action.key not in {
@@ -253,11 +283,27 @@ class GtkDashboard:
             )
             actions.append(button)
 
-        grid.attach(card, column, row, 1, 1)
+        if span_full_row:
+            card.set_margin_start(3)
+            card.set_margin_end(3)
+            centered_row = Gtk.Grid()
+            centered_row.set_hexpand(True)
+            centered_row.set_halign(Gtk.Align.FILL)
+            centered_row.set_column_homogeneous(True)
+            leading_space = Gtk.Box()
+            trailing_space = Gtk.Box()
+            centered_row.attach(leading_space, 0, 0, 1, 1)
+            centered_row.attach(card, 1, 0, 2, 1)
+            centered_row.attach(trailing_space, 3, 0, 1, 1)
+            grid.attach(centered_row, 0, row, 2, 1)
+        else:
+            grid.attach(card, column, row, 1, 1)
 
     def _append_amount(self, card, model):
         amount = model.value
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        row = Gtk.Grid()
+        row.set_column_spacing(8)
+        row.set_column_homogeneous(False)
         row.add_css_class("amount-row")
         if amount is None:
             row.add_css_class("amount-row-unavailable")
@@ -265,28 +311,42 @@ class GtkDashboard:
         check = Gtk.CheckButton()
         check.set_tooltip_text("Додати суму до підсумку")
         check.set_sensitive(model.selectable and amount is not None)
-        row.append(check)
+        row.attach(check, 0, 0, 1, 1)
 
         title = Gtk.Label(label=f"{model.label}:")
         title.add_css_class("value-label")
-        row.append(title)
+        row.attach(title, 1, 0, 1, 1)
 
-        value = Gtk.Label(label=f" {model.display}")
-        value.add_css_class("bold-value")
-        value.set_hexpand(True)
-        value.set_halign(Gtk.Align.START)
-        row.append(value)
-
-        copy = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
-        copy.add_css_class("copy-amount-button")
-        copy.set_tooltip_text("Копіювати суму")
-        copy.set_sensitive(model.copyable and amount is not None)
-        if model.copyable and amount is not None:
-            copy.connect(
-                "clicked",
-                lambda _button, selected=amount:
-                    self._callbacks.copy_amount(selected),
+        copyable = model.copyable and amount is not None
+        copy = None
+        if amount is not None:
+            copy = Gtk.Button() if copyable else Gtk.Box()
+            copy.add_css_class("amount-copy-control")
+            if not copyable:
+                copy.add_css_class("amount-copy-unavailable")
+            copy.set_hexpand(True)
+            copy.set_halign(Gtk.Align.END)
+            copy_content = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=4,
             )
+            value = Gtk.Label(label=model.display)
+            value.add_css_class("bold-value")
+            copy_content.append(value)
+            if copyable:
+                copy.set_tooltip_text("Копіювати суму")
+                copy_icon = Gtk.Image.new_from_icon_name("edit-copy-symbolic")
+                copy_icon.add_css_class("amount-copy-icon")
+                copy_content.append(copy_icon)
+                copy.set_child(copy_content)
+                self._set_copy_accessible_label(copy, model.display)
+                copy.connect(
+                    "clicked",
+                    lambda _button, selected=amount:
+                        self._callbacks.copy_amount(selected),
+                )
+            else:
+                copy.append(copy_content)
         if model.selectable and amount is not None:
             check.connect(
                 "toggled",
@@ -296,12 +356,35 @@ class GtkDashboard:
             row_click = Gtk.GestureClick()
             row_click.connect(
                 "released",
-                lambda _gesture, _presses, _x, _y:
-                    check.set_active(not check.get_active()),
+                lambda _gesture, _presses, x, y:
+                    self._toggle_amount_row_at_target(
+                        row,
+                        copy if copyable else None,
+                        check,
+                        x,
+                        y,
+                    ),
             )
             row.add_controller(row_click)
-        row.append(copy)
+        if copy is not None:
+            row.attach(copy, 2, 0, 1, 1)
         card.append(row)
+
+    @staticmethod
+    def _toggle_amount_row_at_target(row, copy, check, x, y):
+        target = row.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while target is not None:
+            if target is copy or target is check:
+                return
+            target = target.get_parent()
+        check.set_active(not check.get_active())
+
+    @staticmethod
+    def _set_copy_accessible_label(copy, display):
+        copy.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            [f"Копіювати суму: {display}"],
+        )
 
     def _amount_toggled(self, check, group, amount):
         if check.get_active():

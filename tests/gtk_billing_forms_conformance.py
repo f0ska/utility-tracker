@@ -117,6 +117,16 @@ class GtkBilledFormConformanceTests(unittest.TestCase):
             buttons(locked.widget, "Зберегти")[0].get_sensitive()
         )
 
+    def test_billed_modal_uses_the_shared_outer_and_action_rhythm(self):
+        """The simple billed dialog must follow the same modal spacing contract."""
+        self.assertEqual(20, self.billed.widget.get_margin_start())
+        self.assertEqual(20, self.billed.widget.get_margin_end())
+        actions = next(
+            child for child in descendants(self.billed.widget)
+            if isinstance(child, Gtk.Box) and buttons(child, "Зберегти")
+        )
+        self.assertGreaterEqual(actions.get_margin_top(), 16)
+
 
 class GtkPaymentFormConformanceTests(unittest.TestCase):
     @classmethod

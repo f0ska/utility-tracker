@@ -88,29 +88,67 @@ class GtkTariffs:
         self._box.append(title)
 
         if isinstance(form, TariffForm) and form.groups and editor is None:
-            for group in form.groups:
+            grid = Gtk.Grid()
+            grid.set_row_spacing(18)
+            grid.set_column_spacing(18)
+            grid.set_column_homogeneous(True)
+            self._box.append(grid)
+            for index, group in enumerate(form.groups):
+                group_box = Gtk.Box(
+                    orientation=Gtk.Orientation.VERTICAL,
+                    spacing=8,
+                )
+                group_box.add_css_class("settings-section")
+                group_box.set_hexpand(True)
+                group_box.set_halign(Gtk.Align.FILL)
                 section = Gtk.Label(label=group.title)
                 section.set_halign(Gtk.Align.START)
-                self._box.append(section)
+                section.add_css_class("settings-section-title")
+                group_box.append(section)
                 for field in group.fields:
-                    self._box.append(Gtk.Label(label=f"{field.label}: {field.initial}"))
+                    value = Gtk.Label(label=f"{field.label}: {field.initial}")
+                    value.set_halign(Gtk.Align.START)
+                    value.add_css_class("value-label")
+                    group_box.append(value)
                 edit = Gtk.Button(label="Змінити")
+                edit.add_css_class("btn-secondary")
+                edit.set_halign(Gtk.Align.START)
                 edit.connect("clicked", self._open_group, group.account_key)
-                self._box.append(edit)
+                group_box.append(edit)
+                grid.attach(group_box, index % 2, index // 2, 1, 1)
             if form.quantity_defaults:
+                index = len(form.groups)
+                group_box = Gtk.Box(
+                    orientation=Gtk.Orientation.VERTICAL,
+                    spacing=8,
+                )
+                group_box.add_css_class("settings-section")
+                group_box.set_hexpand(True)
+                group_box.set_halign(Gtk.Align.FILL)
                 section = Gtk.Label(label="Типові обсяги")
                 section.set_halign(Gtk.Align.START)
-                self._box.append(section)
+                section.add_css_class("settings-section-title")
+                group_box.append(section)
                 for field in form.quantity_defaults:
-                    self._box.append(Gtk.Label(label=f"{field.label}: {field.initial}"))
+                    value = Gtk.Label(label=f"{field.label}: {field.initial}")
+                    value.set_halign(Gtk.Align.START)
+                    value.add_css_class("value-label")
+                    group_box.append(value)
                 defaults = Gtk.Button(label="Змінити обсяг")
+                defaults.add_css_class("btn-secondary")
+                defaults.set_halign(Gtk.Align.START)
                 defaults.connect("clicked", self._open_quantity_defaults)
-                self._box.append(defaults)
+                group_box.append(defaults)
+                grid.attach(group_box, index % 2, index // 2, 1, 1)
             return
 
         if isinstance(form, TariffForm):
             date_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            date_row.append(Gtk.Label(label="Дата дії тарифу:"))
+            date_label = Gtk.Label(label="Дата дії тарифу:")
+            date_label.set_halign(Gtk.Align.START)
+            date_label.set_wrap(True)
+            date_label.set_size_request(180, -1)
+            date_row.append(date_label)
             self._effective_date = Gtk.Entry()
             self._effective_date.set_name("tariff-effective-date")
             self._effective_date.set_text(normalize_effective_date(form.effective_date))
@@ -120,7 +158,10 @@ class GtkTariffs:
 
         grid = Gtk.Grid()
         grid.set_row_spacing(10)
-        grid.set_column_spacing(15)
+        grid.set_column_spacing(18)
+        grid.set_column_homogeneous(True)
+        grid.set_size_request(720, -1)
+        grid.set_halign(Gtk.Align.START)
         self._box.append(grid)
 
         for index, field in enumerate(form.fields):
@@ -129,9 +170,12 @@ class GtkTariffs:
                 label_text += f" ({field.unit})"
             label = Gtk.Label(label=f"{label_text}:")
             label.set_halign(Gtk.Align.START)
+            label.set_wrap(True)
+            label.set_size_request(180, -1)
             grid.attach(label, 0, index, 1, 1)
 
             entry = Gtk.Entry()
+            entry.set_size_request(220, -1)
             entry.set_text(
                 "" if field.initial is None else str(field.initial)
             )
@@ -144,6 +188,7 @@ class GtkTariffs:
         save = Gtk.Button(label=("Зберегти обсяг" if isinstance(form, QuantityDefaultsForm)
                                  else "Зберегти тарифи"))
         save.add_css_class("btn-primary")
+        save.set_halign(Gtk.Align.START)
         save.connect("clicked", self._submit)
         self._box.append(save)
 

@@ -158,12 +158,69 @@ class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
                     (period, service_key, calculated, billed, paid, status)
                 VALUES ('2026-06', 'electricity', '0.00', '100', '0', 0)
             """)
+            conn.execute("""
+                INSERT INTO account_payments(account_key, period, amount, paid_date)
+                VALUES ('electricity', '2026-06', '0', '2026-06-10')
+            """)
             conn.commit()
 
         result = self.ledger.get("electricity")
 
         self.assertEqual(Decimal("100"), result.periods[0].amount)
         self.assertEqual(SettlementStatus.OUTSTANDING, result.periods[0].status)
+
+    def test_shared_account_uses_mixed_totals_with_missing_alternates(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-08')")
+            conn.execute("""
+                UPDATE utility_services SET account_key = 'shared'
+                WHERE key IN ('water', 'garbage')
+            """)
+            conn.executemany("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES ('2026-08', ?, ?, ?, '0', 0)
+            """, (
+                ('water', '456.14', '456.12'),
+                ('garbage', None, '50.00'),
+            ))
+            conn.execute("""
+                INSERT INTO account_payments(account_key, period, amount, paid_date)
+                VALUES ('shared', '2026-08', '506.12', '2026-08-10')
+            """)
+            conn.commit()
+
+        result = self.ledger.get('shared')
+
+        august = result.periods[0]
+        self.assertEqual(Decimal('506.14'), august.amount)
+        self.assertEqual(Decimal('506.12'), august.payments)
+        self.assertEqual(SettlementStatus.SETTLED, august.status)
+        self.assertEqual(Decimal('0'), result.balance)
+
+    def test_payment_reversal_reprojects_the_remaining_active_facts(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-08')")
+            conn.execute("""
+                INSERT INTO charges
+                    (period, service_key, calculated, billed, paid, status)
+                VALUES ('2026-08', 'water', '456.14', '456.12', '0', 0)
+            """)
+            conn.commit()
+
+        self.ledger.append_payment('2026-08', 'water', '456.12', '2026-08-10')
+        self.assertEqual(Decimal('0'), self.ledger.get('water').balance)
+
+        payment = self.ledger.list_payments('2026-08', 'water')[0]
+        self.ledger.reverse_payment('2026-08', 'water', payment.id, 'correction')
+        reversed_result = self.ledger.get('water')
+        self.assertEqual(SettlementStatus.OUTSTANDING, reversed_result.periods[0].status)
+        self.assertEqual(Decimal('-456.14'), reversed_result.balance)
+
+        self.ledger.append_payment('2026-08', 'water', '456.14', '2026-08-11')
+        restored_result = self.ledger.get('water')
+        self.assertEqual(SettlementStatus.SETTLED, restored_result.periods[0].status)
+        self.assertEqual(Decimal('0'), restored_result.balance)
 
 
 if __name__ == "__main__":

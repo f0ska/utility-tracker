@@ -171,31 +171,56 @@ class SQLiteAccountLedger:
         grouped = {}
         for row in charge_rows:
             period = grouped.setdefault(
-                row["period"], {"amount": Decimal("0"), "all_skipped": True}
+                row["period"], {
+                    "amount": Decimal("0"),
+                    "all_skipped": True,
+                    "obligation_totals": {Decimal("0")},
+                }
             )
             skipped = bool(row["skipped"])
             period["all_skipped"] = period["all_skipped"] and skipped
             if skipped:
                 continue
-            preferred = row[row["obligation_basis"]]
+            calculated = row["calculated"]
             if (
-                row["obligation_basis"] == "calculated"
-                and preferred is not None
-                and Decimal(preferred) == 0
+                calculated is not None
+                and Decimal(calculated) == 0
                 and not row["has_previous_reading"]
             ):
-                preferred = None
-            fallback = (
+                calculated = None
+            preferred = (
+                calculated
+                if row["obligation_basis"] == "calculated"
+                else row["billed"]
+            )
+            alternate = (
                 row["billed"]
                 if row["obligation_basis"] == "calculated"
-                else row["calculated"]
+                else calculated
             )
-            obligation = preferred if preferred is not None else fallback
+            obligation = preferred if preferred is not None else alternate
             if obligation is not None:
                 period["amount"] += Decimal(obligation)
+            available = (
+                {Decimal(value) for value in (preferred, alternate)
+                 if value is not None}
+                or {Decimal("0")}
+            )
+            period["obligation_totals"] = {
+                total + amount
+                for total in period["obligation_totals"]
+                for amount in available
+            }
 
         charges = tuple(
-            AccountCharge(period, values["amount"], values["all_skipped"])
+            AccountCharge(
+                period,
+                values["amount"],
+                values["all_skipped"],
+                tuple(sorted(
+                    values["obligation_totals"] - {values["amount"]}
+                )),
+            )
             for period, values in grouped.items()
         )
         payments = tuple(

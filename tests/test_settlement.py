@@ -11,6 +11,94 @@ from core.settlement import (
 
 
 class AccountSettlementTests(unittest.TestCase):
+    def test_company_billed_alternative_settles_without_changing_display_amount(self):
+        result = settle_account(
+            charges=(
+                AccountCharge(
+                    "2026-08",
+                    Decimal("456.14"),
+                    alternate_amounts=(Decimal("456.12"),),
+                ),
+            ),
+            payments=(AccountPayment("2026-08", Decimal("456.12")),),
+        )
+
+        august = result.periods[0]
+        self.assertEqual(Decimal("456.14"), august.amount)
+        self.assertEqual(Decimal("456.12"), august.payments)
+        self.assertEqual(SettlementStatus.SETTLED, august.status)
+        self.assertEqual(Decimal("0"), august.balance_as_of_period)
+        self.assertEqual(Decimal("0"), result.balance)
+
+    def test_only_exact_legitimate_payment_totals_change_obligation(self):
+        for payment, status, balance in (
+            (Decimal("456.11"), SettlementStatus.OUTSTANDING, Decimal("-0.03")),
+            (Decimal("456.14"), SettlementStatus.SETTLED, Decimal("0")),
+        ):
+            with self.subTest(payment=payment):
+                result = settle_account(
+                    charges=(
+                        AccountCharge(
+                            "2026-08",
+                            Decimal("456.14"),
+                            alternate_amounts=(Decimal("456.12"),),
+                        ),
+                    ),
+                    payments=(AccountPayment("2026-08", payment),),
+                )
+
+                august = result.periods[0]
+                self.assertEqual(Decimal("456.14"), august.amount)
+                self.assertEqual(status, august.status)
+                self.assertEqual(balance, august.balance_as_of_period)
+                self.assertEqual(balance, result.balance)
+
+    def test_higher_alternative_requires_an_exact_same_period_payment(self):
+        for payment, expected_payments, balance in (
+            (Decimal("120"), Decimal("120"), Decimal("0")),
+            (Decimal("130"), Decimal("100"), Decimal("30")),
+        ):
+            with self.subTest(payment=payment):
+                result = settle_account(
+                    charges=(
+                        AccountCharge(
+                            "2026-08",
+                            Decimal("100"),
+                            alternate_amounts=(Decimal("120"),),
+                        ),
+                    ),
+                    payments=(AccountPayment("2026-08", payment),),
+                )
+
+                august = result.periods[0]
+                self.assertEqual(Decimal("100"), august.amount)
+                self.assertEqual(SettlementStatus.SETTLED, august.status)
+                self.assertEqual(expected_payments, august.payments)
+                self.assertEqual(balance, august.balance_as_of_period)
+                self.assertEqual(balance, result.balance)
+
+    def test_later_period_payment_stays_direct_after_alternate_settlement(self):
+        result = settle_account(
+            charges=(
+                AccountCharge(
+                    "2026-08", Decimal("100"),
+                    alternate_amounts=(Decimal("90"),),
+                ),
+                AccountCharge("2026-09", Decimal("40")),
+            ),
+            payments=(
+                AccountPayment("2026-08", Decimal("90")),
+                AccountPayment("2026-09", Decimal("40")),
+            ),
+        )
+
+        august, september = result.periods
+        self.assertEqual(SettlementStatus.SETTLED, august.status)
+        self.assertEqual(Decimal("90"), august.payments)
+        self.assertEqual(SettlementStatus.SETTLED, september.status)
+        self.assertEqual(Decimal("40"), september.payments)
+        self.assertEqual(Decimal("0"), result.balance)
+
     def test_overpayment_covers_next_period_and_keeps_remainder(self):
         result = settle_account(
             charges=(

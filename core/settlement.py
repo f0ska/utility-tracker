@@ -17,6 +17,7 @@ class AccountCharge:
     period: str
     amount: Decimal
     skipped: bool = False
+    alternate_amounts: tuple[Decimal, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,12 @@ def settle_account(
             payment_by_period.get(payment.period, Decimal("0")) + payment.amount
         )
     ordered_charges = sorted(charges, key=lambda item: item.period)
+    effective_amounts = tuple(
+        _effective_obligation(
+            charge, payment_by_period.get(charge.period, Decimal("0"))
+        )
+        for charge in ordered_charges
+    )
     positive_adjustments = tuple(
         item for item in adjustments if item.amount > 0
     )
@@ -103,7 +110,7 @@ def settle_account(
     negative_index = 0
 
     allocations: list[tuple[Decimal, Decimal, Decimal]] = []
-    for charge in ordered_charges:
+    for charge, effective_amount in zip(ordered_charges, effective_amounts):
         while (
             negative_index < len(negative_adjustments)
             and negative_adjustments[negative_index].period <= charge.period
@@ -116,7 +123,7 @@ def settle_account(
                 lot.available -= applied
                 debt_remaining -= applied
             negative_index += 1
-        remaining = Decimal("0") if charge.skipped else charge.amount
+        remaining = effective_amount
         direct_payments = Decimal("0")
         credit_applied = Decimal("0")
         for lot in payment_lots:
@@ -137,8 +144,9 @@ def settle_account(
     payment_index = 0
     adjustment_index = 0
     periods: list[PeriodSettlement] = []
-    for charge, allocation in zip(ordered_charges, allocations):
-        effective_amount = Decimal("0") if charge.skipped else charge.amount
+    for charge, effective_amount, allocation in zip(
+        ordered_charges, effective_amounts, allocations
+    ):
         allocated_payments, credit_applied, remaining = allocation
         while (
             payment_index < len(ordered_payments)
@@ -155,11 +163,11 @@ def settle_account(
         balance -= effective_amount
         if charge.skipped:
             status = SettlementStatus.SKIPPED
-        elif charge.amount == 0:
+        elif effective_amount == 0:
             status = SettlementStatus.NO_OBLIGATION
         elif remaining > 0:
             status = SettlementStatus.OUTSTANDING
-        elif credit_applied == charge.amount and allocated_payments == 0:
+        elif credit_applied == effective_amount and allocated_payments == 0:
             status = SettlementStatus.COVERED_BY_CREDIT
         else:
             status = SettlementStatus.SETTLED
@@ -177,7 +185,15 @@ def settle_account(
     ) + sum(
         (adjustment.amount for adjustment in adjustments), Decimal("0")
     ) - sum(
-        (Decimal("0") if charge.skipped else charge.amount for charge in charges),
+        effective_amounts,
         Decimal("0"),
     )
     return AccountSettlement(tuple(periods), final_balance)
+
+
+def _effective_obligation(charge: AccountCharge, payments: Decimal) -> Decimal:
+    if charge.skipped:
+        return Decimal("0")
+    if payments in charge.alternate_amounts or payments == charge.amount:
+        return payments
+    return charge.amount

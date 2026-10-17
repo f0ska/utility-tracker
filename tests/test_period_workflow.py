@@ -218,3 +218,56 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExplicitMeterQuantityTests(unittest.TestCase):
+    def definition(self, split=False):
+        rates = (TariffRateDefinition('2026-06-01', Decimal('2.005')),)
+        if split:
+            rates += (TariffRateDefinition('2026-06-16', Decimal('3.005')),)
+        return UtilityDefinition('test', 'Test', BillingMode.METERED,
+            channels=(MeterChannelDefinition('day', 'Day', 'u'), MeterChannelDefinition('night', 'Night', 'u')),
+            components=(
+                TariffComponentDefinition('supply', 'Supply', ChargeKind.METERED, channel_key='day', rates=rates),
+                TariffComponentDefinition('drain', 'Drain', ChargeKind.METERED, channel_key='day', rates=rates),
+                TariffComponentDefinition('night', 'Night', ChargeKind.METERED, channel_key='night', rates=rates),
+                TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, rates=rates),
+                TariffComponentDefinition('area', 'Area', ChargeKind.QUANTITY, rates=rates)))
+
+    def test_equal_complete_lines_for_shared_water_day_night_and_mixed_components(self):
+        for split in (False, True):
+            for quantity in (Decimal('27'), Decimal('0')):
+                definition = self.definition(split)
+                ordinary = (NamedValue('area', Decimal('4')),)
+                legacy = calculate_utility_period('2026-06', definition,
+                    UtilityPeriodInput('test', (NamedValue('day', 100 + quantity), NamedValue('night', Decimal('109'))), ordinary),
+                    (NamedValue('day', Decimal('100')), NamedValue('night', Decimal('100'))))
+                explicit = calculate_utility_period('2026-06', definition,
+                    UtilityPeriodInput('test', quantities=ordinary), metered_quantities=(
+                        NamedValue('supply', quantity), NamedValue('drain', quantity), NamedValue('night', Decimal('9'))))
+                self.assertEqual(explicit, legacy)
+                assert explicit is not None
+                self.assertEqual(explicit.lines[0].consumption, quantity / 2 if split else quantity)
+        split_result = calculate_utility_period('2026-06', self.definition(True), UtilityPeriodInput('test', quantities=(NamedValue('area', Decimal('4')),)),
+            metered_quantities=(NamedValue('supply', Decimal('27')), NamedValue('drain', Decimal('27')), NamedValue('night', Decimal('9'))))
+        assert split_result is not None
+        self.assertEqual([line.amount for line in split_result.lines[:2]], [Decimal('27.06'), Decimal('40.56')])
+
+    def test_explicit_contract_rejects_invalid_population_values_and_readings(self):
+        valid = tuple(NamedValue(key, Decimal('1')) for key in ('supply', 'drain', 'night'))
+        invalid = [(), valid[:-1], valid + (valid[0],), valid + (NamedValue('unknown', Decimal('1')),)]
+        for value in (None, 1, '2', Decimal('NaN'), Decimal('Infinity'), Decimal('-1')):
+            invalid.append((NamedValue('supply', value),) + valid[1:])  # pyright: ignore[reportArgumentType]
+        for values in invalid:
+            with self.subTest(values=values), self.assertRaises(PeriodCalculationError):
+                calculate_utility_period('2026-06', self.definition(), UtilityPeriodInput('test'), metered_quantities=values)
+        for current, previous in (((NamedValue('day', None),), ()), ((), (NamedValue('day', None),))):
+            with self.assertRaises(PeriodCalculationError):
+                calculate_utility_period('2026-06', self.definition(), UtilityPeriodInput('test', current), previous, metered_quantities=valid)
+
+    def test_billed_only_validates_explicit_contract_before_return(self):
+        definition = UtilityDefinition('test', 'Test', BillingMode.BILLED_ONLY)
+        self.assertIsNone(calculate_utility_period('2026-06', definition, UtilityPeriodInput('test'), metered_quantities=()))
+        self.assertIsNone(calculate_utility_period('2026-06', definition, UtilityPeriodInput('test', (NamedValue('unknown', None),))))
+        with self.assertRaises(PeriodCalculationError):
+            calculate_utility_period('2026-06', definition, UtilityPeriodInput('test'), metered_quantities=(NamedValue('unknown', Decimal('0')),))

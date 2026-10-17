@@ -150,11 +150,27 @@ def calculate_utility_period(
     definition: UtilityDefinition,
     period_input: UtilityPeriodInput,
     previous_readings: tuple[NamedValue, ...] = (),
+    *,
+    metered_quantities: tuple[NamedValue, ...] | None = None,
 ) -> BillCalculation | None:
     """Calculate one utility payment from catalog metadata and period values."""
     validate_period(period)
     if definition.key != period_input.service_key:
         raise PeriodCalculationError("Utility definition and input keys do not match")
+    explicit: dict[str, Decimal] | None = None
+    if metered_quantities is not None:
+        if period_input.readings or previous_readings:
+            raise PeriodCalculationError("Metered quantities and readings are ambiguous sources")
+        explicit = {}
+        for item in metered_quantities:
+            if item.key in explicit:
+                raise PeriodCalculationError(f"Duplicate metered quantity: {item.key}")
+            if not isinstance(item.value, Decimal) or not item.value.is_finite() or item.value < 0:
+                raise PeriodCalculationError(f"Metered quantity must be a finite nonnegative Decimal: {item.key}")
+            explicit[item.key] = item.value
+        expected = {component.key for component in definition.components if component.kind is ChargeKind.METERED}
+        if explicit.keys() != expected:
+            raise PeriodCalculationError("Metered quantities must cover exactly the metered components")
     if definition.billing_mode is BillingMode.BILLED_ONLY:
         return None
     if not definition.components:
@@ -203,6 +219,13 @@ def calculate_utility_period(
                 raise PeriodCalculationError(
                     f"Metered component has no channel: {component.key}"
                 )
+            if explicit is not None:
+                consumption = explicit[component.key]
+                if split:
+                    split_lines.extend(_split_component(component.key, consumption, intervals, False))
+                else:
+                    usage.append(UsageCharge(component.key, consumption, rate))
+                continue
             current = readings.get(component.channel_key)
             before = previous.get(component.channel_key)
             consumption = Decimal("0") if current is None or before is None else max(Decimal("0"), current - before)

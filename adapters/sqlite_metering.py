@@ -6,6 +6,9 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
 import db
+from adapters.sqlite_catalog import load_utility_definition
+from core.billing import BillCalculation
+from core.catalog import ChargeKind, UtilityDefinition
 from core.metering import (
     ChannelValue,
     MeasurementChannel,
@@ -16,6 +19,12 @@ from core.metering import (
     MonthlyConsumption,
     MonthlyReading,
     calculate_monthly_consumption,
+)
+from core.period_workflow import (
+    NamedValue,
+    PeriodCalculationError,
+    UtilityPeriodInput,
+    calculate_utility_period,
 )
 from db_metering import MeteringStorageError, initialize
 
@@ -70,6 +79,33 @@ class StreamSnapshot:
     stream: MeasurementStream
     episodes: tuple[MeterEpisode, ...]
     revision: int
+
+
+@dataclass(frozen=True)
+class MeteredServiceCalculation:
+    """Read-only preview with current catalog and exact measurement provenance."""
+
+    household_id: str
+    month: str
+    definition: UtilityDefinition
+    period_input: UtilityPeriodInput
+    binding: ServiceBinding
+    streams: tuple[StreamSnapshot, ...]
+    consumptions: tuple[MonthlyConsumption, ...]
+    metered_quantities: tuple[NamedValue, ...]
+    calculation: BillCalculation | None
+
+
+class IncompleteMeterQuantitiesError(PeriodCalculationError):
+    """Bound measurement endpoints are missing; no subtotal was priced."""
+
+    def __init__(self, consumptions: tuple[MonthlyConsumption, ...]):
+        super().__init__('Incomplete bound meter quantities')
+        self._consumptions = consumptions
+
+    @property
+    def consumptions(self) -> tuple[MonthlyConsumption, ...]:
+        return self._consumptions
 
 
 def _text(value: str) -> None:
@@ -196,6 +232,64 @@ class SQLiteMetering:
                 submission_supplier_account_id = excluded.submission_supplier_account_id''', (record.household_id, record.service_key, record.payment_supplier_account_id, record.submission_supplier_account_id))
             conn.execute('DELETE FROM metering_component_bindings WHERE household_id = ? AND service_key = ?', (record.household_id, record.service_key))
             conn.executemany('INSERT INTO metering_component_bindings VALUES (?, ?, ?, ?, ?)', [(record.household_id, record.service_key, item.component_id, item.stream_id, item.channel_id) for item in record.components])
+
+    def calculate_service_period(
+        self, household_id: str, month: str, period_input: UtilityPeriodInput,
+    ) -> MeteredServiceCalculation:
+        """Price explicitly bound stored quantities in one read transaction."""
+        if period_input.readings:
+            raise PeriodCalculationError('Stored quantities and readings are ambiguous sources')
+        with self._transaction() as conn:
+            self._identity_row(conn, 'households', 'household_id', household_id)
+            definition = load_utility_definition(conn, period_input.service_key)
+            if definition is None:
+                raise MeteringUnknownIdentityError('Unknown service')
+            binding = self._binding(conn, household_id, definition.key)
+            if binding is None:
+                raise MeteringUnknownIdentityError('Missing service binding')
+            for account in (binding.payment_supplier_account_id, binding.submission_supplier_account_id):
+                if account is not None:
+                    row = self._identity_row(conn, 'supplier_accounts', 'supplier_account_id', account)
+                    if row['household_id'] != household_id:
+                        raise MeteringStorageError('Account belongs to another household')
+            rows = {row['id']: row for row in conn.execute(
+                'SELECT * FROM tariff_components WHERE service_key = ? AND active = 1 AND charge_kind = ?',
+                (definition.key, ChargeKind.METERED.value),
+            )}
+            ids = [item.component_id for item in binding.components]
+            if len(set(ids)) != len(ids) or set(ids) != rows.keys():
+                raise MeteringStorageError('Bindings must cover exactly the active metered components')
+            streams = tuple(self._load(conn, identity) for identity in sorted({item.stream_id for item in binding.components}))
+            snapshots = {snapshot.stream.stream_id: snapshot for snapshot in streams}
+            sources: dict[int, tuple[str, str]] = {}
+            by_key: dict[str, ComponentBinding] = {}
+            for item in binding.components:
+                row = rows[item.component_id]
+                legacy = conn.execute('SELECT * FROM meter_channels WHERE id = ?', (row['channel_id'],)).fetchone()
+                snapshot = snapshots[item.stream_id]
+                channel = next((channel for channel in snapshot.stream.channels if channel.channel_id == item.channel_id), None)
+                if (legacy is None or not legacy['active'] or legacy['service_key'] != definition.key
+                        or snapshot.stream.household_id != household_id or channel is None
+                        or not legacy['unit'] or legacy['unit'] != channel.unit):
+                    raise MeteringStorageError('Incompatible component, stream, channel, service or unit')
+                source = (item.stream_id, item.channel_id)
+                if legacy['id'] in sources and sources[legacy['id']] != source:
+                    raise MeteringStorageError('Conflicting sources for one legacy channel')
+                sources[legacy['id']] = source
+                by_key[row['key']] = item
+            consumptions = tuple(calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month) for snapshot in streams)
+            quantities = {(result.stream_id, channel.channel_id): channel.quantity for result in consumptions for channel in result.channels}
+            resolved: list[NamedValue] = []
+            for component in definition.components:
+                if component.kind is ChargeKind.METERED:
+                    item = by_key[component.key]
+                    quantity = quantities[(item.stream_id, item.channel_id)]
+                    if quantity is None:
+                        raise IncompleteMeterQuantitiesError(consumptions)
+                    resolved.append(NamedValue(component.key, quantity))
+            metered_quantities = tuple(resolved)
+            calculation = calculate_utility_period(month, definition, period_input, metered_quantities=metered_quantities)
+            return MeteredServiceCalculation(household_id, month, definition, period_input, binding, streams, consumptions, metered_quantities, calculation)
 
     def create_stream(self, stream: MeasurementStream) -> StreamSnapshot:
         calculate_monthly_consumption(stream, (), '2000-01')

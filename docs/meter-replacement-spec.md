@@ -2,7 +2,7 @@
 
 ## Status and delivery boundary
 
-The implemented backend provides the framework-neutral domain foundation in `core/metering.py` and explicit SQLite persistence for identities, bindings, streams, episodes and monthly readings. It does not enable meter management in the desktop application. Runtime integration, desktop account management, reading prompts, history views and legacy migration remain future work.
+The implemented backend provides the framework-neutral domain foundation in `core/metering.py` and explicit SQLite persistence for identities, bindings, streams, episodes and monthly readings, plus opt-in read-only tariff pricing. It does not enable meter management in the desktop application. Runtime integration, desktop account management, reading prompts, history views and legacy migration remain future work.
 
 Installation and removal belong to billing months. An integer sequence orders operations within one stream and month; it represents order, not elapsed time. Exact dates, timestamps, removal reasons and verification workflows are not required. Returning a physical meter creates a new accounting episode with fresh opening readings. No persistent physical-device identity or device/register mapping is needed for this increment.
 
@@ -76,17 +76,23 @@ Only missing current endpoints of an active meter are current-reading prompts. M
 | Return after several months | Keep a temporary episode continuous until its removal month; create a fresh returned episode with its own new opening values. No return duration is assumed. |
 | Partial day/night input | Closed episode contributes day 10/night 4; new episode contributes day 3 but lacks night endpoint: day quantity 13, night known subtotal 4, night quantity `None`. |
 
-## Future tariff seam
+## Delivered tariff seam
 
-Calculate monthly channel quantities first, then pass complete quantities to the existing tariff mechanism. Future integration will introduce an explicit validated quantity input at the consumption-selection point in `core/period_workflow.py`, retaining the legacy reading path for existing callers. Bind stream/channel IDs explicitly to existing metered component channel keys, reject incomplete quantities before billing, and preserve `_rate_intervals`, `_split_component`, `calculate_bill`, fixed and quantity components, and existing rounding.
+`calculate_utility_period(period, definition, period_input, previous_readings=(), *, metered_quantities=None)` accepts an explicit immutable tuple of `NamedValue` entries keyed by metered tariff component. The tuple must cover exactly all METERED components, with finite nonnegative Decimal values; duplicate, missing, unknown and invalid values reject with `PeriodCalculationError`. Nonempty current or previous readings are ambiguous and reject, even when their values are None. Validation precedes the billed-only return. Omitting the argument preserves legacy behavior; ordinary QUANTITY inputs remain independent.
 
-Replacement boundaries do not become tariff effective dates. Do not encode a quantity as fictitious current/previous readings or persist synthetic endpoints. The additive storage adapter uses this module; billing and desktop consumers retain their existing behavior.
+`SQLiteMetering.calculate_service_period(household_id, month, period_input)` explicitly previews pricing in one read transaction. It resolves persistent component IDs against the active catalog, revalidates household/account/channel/unit ownership and complete bindings, and loads each distinct bound stream once. Components sharing a legacy channel must share one explicit measurement source. Each tariff component is priced once; fixed charges are independent of episode count. Unbound incomplete channels do not prevent complete bound quantities from being priced. Removed episodes retain their monthly contribution; a complete zero remains valid.
+
+`IncompleteMeterQuantitiesError`, a `PeriodCalculationError` subtype, exposes immutable `consumptions` with original missing-endpoint diagnostics. No partial subtotal or legacy fallback is returned. Provider-entered billed amounts and payment persistence remain available through existing independent operations.
+
+The frozen `MeteredServiceCalculation` contains `household_id`, `month`, `definition`, `period_input`, `binding`, `streams`, `consumptions`, `metered_quantities` and `calculation`. Streams and consumptions are ordered by stream ID; quantities follow catalog component order. This is an in-memory preview with exact stream revision/history and current catalog/input/binding provenance, not a persisted historical bill or an effective historical financial-ownership assertion. Billed-only calculations return None.
+
+Replacement boundaries do not become tariff effective dates. `_rate_intervals`, `_split_component`, `calculate_bill`, allocation and rounding are unchanged. No synthetic reading snapshots, charge rows, payments or settlement IDs are produced. Construction and pricing neither initialize tables nor migrate data; desktop and financial consumers retain their existing runtime behavior.
 
 ## Follow-on sequence
 
 1. Completed backend storage: persist households, suppliers, supplier accounts and stable streams, with explicit service bindings and separate payment/submission roles; preserve historical settlement identities across supplier/account changes.
 2. Completed backend storage: add episode endpoints and month-end storage with validated atomic transactions and deterministic stream/month sequence allocation. Preserve closed records and require complete install/remove endpoints.
-3. Integrate validated monthly quantities into the existing tariff workflow, with regressions for shared water quantities, separate day/night channels, incomplete input and unchanged tariff/rounding behavior.
+3. Completed opt-in backend pricing: integrate validated monthly quantities into the existing tariff workflow, with regressions for shared water quantities, separate day/night channels, incomplete input and unchanged tariff/rounding behavior.
 4. Add desktop household/account and meter management, install/remove actions, current-reading prompts and historical episode views using the shared application workflow.
 5. Plan legacy migration using explicitly reviewed data mapping, synthetic fixtures, backups and restore checks before touching real user data.
 
@@ -96,7 +102,7 @@ Reset/rollover policy, retrospective replacement corrections, independent-stream
 
 ## Verification
 
-The focused command is `.venv/bin/python -m unittest tests.test_metering tests.test_metering_storage -v`. Tests exercise the public calculation interface, the 27-unit example, deterministic ordering, continuous months, missing endpoints, zero/absent distinctions, removed-meter contributions, explicit multichannel bindings and malformed history rejection. Repository regression gates remain unittest discovery, GTK conformance, basedpyright and ruff as recorded in the accepted implementation plan.
+The focused command is `.venv/bin/python -m unittest tests.test_period_workflow tests.test_metering tests.test_metering_storage tests.test_metering_pricing -v`. Tests exercise the public calculation interface, the 27-unit example, deterministic ordering, continuous months, missing endpoints, zero/absent distinctions, removed-meter contributions, explicit multichannel bindings and malformed history rejection. Repository regression gates remain unittest discovery, GTK conformance, basedpyright and ruff as recorded in the accepted implementation plan.
 
 ## Explicit SQLite backend
 
@@ -134,6 +140,6 @@ closing month.
 
 This backend leaves existing financial snapshots, settlement keys and billing
 consumers unchanged. Effective historical ownership, catalog-edit compatibility
-for referenced entries, legacy cutover/opening values, tariff integration,
+for referenced entries, legacy cutover/opening values, persisted historical billing integration,
 desktop workflows and production migration remain deferred. Configured foreign
 keys may reject legacy deletion of referenced catalog entries.

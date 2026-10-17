@@ -21,6 +21,15 @@ class MeteringStorageTests(unittest.TestCase):
         self.store = SQLiteMetering(self.factory)
         self.store.initialize()
 
+    def test_preparation_loader_requires_explicit_owned_complete_scope(self):
+        self.home_stream()
+        before = self.store.load_stream('water')
+        with self.assertRaises(ValueError):
+            self.store.load_preparation_facts('home', 'water', lambda: datetime(2026, 9, 1))
+        self.assertEqual(self.store.load_stream('water'), before)
+        with self.assertRaises(ValueError):
+            self.store.load_preparation_facts('missing', 'water', lambda: datetime(2026, 9, 1))
+
     def test_identity_survives_restart_and_reinitialization(self):
         home = Household('home', 'Home', 'Address')
         self.store.create_household(home)
@@ -30,6 +39,72 @@ class MeteringStorageTests(unittest.TestCase):
         self.assertEqual(reopened.get_household('home'), home)
         with self.assertRaises(ValueError):
             reopened.create_household(home)
+
+    def test_management_lists_are_isolated_stable_and_read_only(self):
+        from contextlib import contextmanager
+
+        from adapters.sqlite_metering import Supplier, SupplierAccount
+        self.assertEqual(self.store.list_households(), ())
+        self.assertEqual(self.store.list_suppliers(), ())
+        for identity in ('z', 'a'):
+            self.store.create_household(Household(identity, 'Same name'))
+            self.store.create_supplier(Supplier(identity, 'Same supplier name'))
+            self.store.create_supplier_account(SupplierAccount(identity, identity, identity, '123'))
+        self.assertEqual(self.store.list_streams('z'), ())
+        self.home_stream(stream_id='z-first', household='z')
+        self.home_stream(stream_id='foreign', household='a')
+        self.store.install('z-first', 'old', '2026-06', self.values('10'), expected_revision=0)
+        self.store.remove('z-first', 'old', '2026-06', self.values('12'), expected_revision=1)
+        self.store.install('z-first', 'new', '2026-06', self.values('0'), expected_revision=2)
+        first = self.store.list_streams('z')
+        self.home_stream(stream_id='a-second', household='z')
+        with self.factory() as conn:
+            before = tuple(conn.iterdump())
+            @contextmanager
+            def read_only():
+                conn.execute('PRAGMA query_only = ON')
+                yield conn
+            reopened = SQLiteMetering(read_only)
+            self.assertEqual([home.household_id for home in reopened.list_households()], ['z', 'a'])
+            self.assertEqual([supplier.supplier_id for supplier in reopened.list_suppliers()], ['z', 'a'])
+            self.assertEqual(reopened.list_supplier_accounts('z'), (SupplierAccount('z', 'z', 'z', '123'),))
+            streams = reopened.list_streams('z')
+            self.assertEqual(streams[:1], first)
+            self.assertEqual([item.stream.stream_id for item in streams], ['z-first', 'a-second'])
+            self.assertEqual([item.episode_id for item in streams[0].episodes], ['old', 'new'])
+            self.assertIsNotNone(streams[0].episodes[0].closing)
+            self.assertTrue(reopened.list_catalog_choices())
+            self.assertEqual(tuple(conn.iterdump()), before)
+        for listing in (self.store.list_streams, self.store.list_supplier_accounts):
+            with self.assertRaises(ValueError):
+                listing('missing')
+
+    def test_catalog_choices_resolve_active_ids_channels_and_exact_units(self):
+        from dataclasses import FrozenInstanceError
+        choices = self.store.list_catalog_choices()
+        by_service = {choice.service_key: choice for choice in choices}
+        water = by_service['water']
+        self.assertEqual([component.key for component in water.components], ['supply', 'drainage'])
+        self.assertEqual({component.channel_key for component in water.components}, {'main'})
+        self.assertEqual({component.measurement_unit for component in water.components}, {'м³'})
+        self.assertEqual([channel.key for channel in by_service['electricity'].channels], ['night', 'day'])
+        self.assertEqual([component.channel_key for component in by_service['electricity'].components], ['night', 'day'])
+        catalog = self.catalog()
+        for service in choices:
+            for component in service.components:
+                stored = next(row for row in catalog if row['id'] == component.component_id)
+                self.assertEqual((stored['service_key'], stored['key'], stored['unit']),
+                                 (service.service_key, component.key, component.measurement_unit))
+        self.assertEqual(SQLiteMetering(self.factory).list_catalog_choices(), choices)
+        with self.assertRaises(FrozenInstanceError):
+            setattr(water, 'title', 'Changed')
+        with self.factory() as conn:
+            conn.execute("UPDATE tariff_components SET active = 0 WHERE service_key = 'water' AND key = 'drainage'")
+            conn.execute("UPDATE utility_services SET active = 0 WHERE key = 'gas'")
+            conn.commit()
+        filtered = {choice.service_key: choice for choice in self.store.list_catalog_choices()}
+        self.assertNotIn('gas', filtered)
+        self.assertEqual([component.key for component in filtered['water'].components], ['supply'])
 
     def home_stream(self, *, stream_id='water', household='home', channels=None):
         from core.metering import MeasurementChannel, MeasurementStream

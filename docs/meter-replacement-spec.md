@@ -141,5 +141,38 @@ closing month.
 This backend leaves existing financial snapshots, settlement keys and billing
 consumers unchanged. Effective historical ownership, catalog-edit compatibility
 for referenced entries, legacy cutover/opening values, persisted historical billing integration,
-desktop workflows and production migration remain deferred. Configured foreign
+production desktop integration and migration remain deferred. Configured foreign
 keys may reject legacy deletion of referenced catalog entries.
+
+
+## Automatic-month preparation
+
+`DesktopMeteringWorkflow(storage, clock)` now provides shared read-only
+`prepare_adoption(household_id, stream_id, meter_present)`,
+`prepare_operation(household_id, stream_id, action)` and
+`validate_preparation(form, values, baseline_confirmed=False)` entry points.
+The injected trusted clock is sampled once inside each adapter read transaction.
+Forms contain immutable facts, the derived current or preceding month, a warning
+when applicable, all declared endpoint fields and exact prior-month baseline
+suggestions. Available suggestions require explicit confirmation; missing values
+require manual entry. Adoption without a meter accepts no opening values.
+
+A saved preceding period always selects the current month. Otherwise, saved
+readings (including zero and incomplete channel sets) close eligibility when a
+meter is present; without a meter, effective positive settlement-account payments
+close it. Bill amounts and compatibility paid columns do not establish payment.
+Shared source bindings use one context. No user-selectable operation month exists.
+
+Validation reloads the entire context in one consistent transaction and rejects
+any relevant change, including clock rollover, even if the resulting month would
+stay equal. Invalid, missing or unknown endpoints and decreasing removal values
+are rejected without writes. A validated preparation carries parsed Decimal
+values; it is not a write authorization token. A later commit must reload and
+compare the context under its own write transaction.
+
+Preparation is implemented without production composition, activation persistence,
+endpoint commits, episode-aware period saving or GTK/Qt controls. Those remain
+pending. Existing financial and reading snapshots are unchanged by preparation.
+The focused preparation check is `.venv/bin/python -m unittest
+tests.test_desktop_metering_workflow tests.test_metering_storage
+tests.test_metering_pricing -v`; all databases in these checks are synthetic.

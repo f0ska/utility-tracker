@@ -2,7 +2,7 @@
 
 ## Status and delivery boundary
 
-This increment provides a framework-neutral domain foundation in `core/metering.py` and public-interface tests in `tests/test_metering.py`. It does not enable meter management in the desktop application. Persistence, account management, reading prompts, history views and migration remain future work.
+The implemented backend provides the framework-neutral domain foundation in `core/metering.py` and explicit SQLite persistence for identities, bindings, streams, episodes and monthly readings. It does not enable meter management in the desktop application. Runtime integration, desktop account management, reading prompts, history views and legacy migration remain future work.
 
 Installation and removal belong to billing months. An integer sequence orders operations within one stream and month; it represents order, not elapsed time. Exact dates, timestamps, removal reasons and verification workflows are not required. Returning a physical meter creates a new accounting episode with fresh opening readings. No persistent physical-device identity or device/register mapping is needed for this increment.
 
@@ -19,13 +19,13 @@ The existing runtime remains unchanged:
 | Services | Water supply and wastewater reuse one water channel; electricity has separate day/night channels (`core/service_presets.py`). |
 | Financial history | Saved charge lines retain quantities, rates, amounts and tariff intervals; the account ledger owns payments, skips, adjustments and reversals (ADR-0002). |
 
-Household and supplier entities are deferred identity work, not inferred from captions or private runtime data. No production database was inspected or migrated for this increment.
+Household and supplier identities are implemented in the explicit backend and are not inferred from captions or private runtime data. No production database was inspected or migrated for this increment.
 
 ## Ownership and identities
 
 A household is a stable property with a name and optional address. A supplier is an independent company identity. A supplier account belongs to one household and supplier, and several services may share it. Services retain distinct payment-account and reading-submission-account roles. Changing a supplier or account must not require reinstalling a meter or reassign historical financial ownership; existing settlement keys and saved financial snapshots must survive integration.
 
-A measurement stream belongs to a household and survives meter replacement. Its channels have stable explicit IDs, semantic roles and units. A service's metered component will explicitly bind to a stream/channel quantity. Water supply and wastewater can reuse one quantity; day and night remain separate channels of one meter record. Equal units do not imply shared identity or authorize aggregation. Parallel measurement belongs to separate streams.
+A measurement stream belongs to a household and survives meter replacement. Its channels have stable explicit IDs, semantic roles and units. A service's metered component explicitly binds to a stream/channel quantity in the backend. Water supply and wastewater can reuse one quantity; day and night remain separate channels of one meter record. Equal units do not imply shared identity or authorize aggregation. Parallel measurement belongs to separate streams.
 
 A meter episode is an accounting record for one installation-to-removal interval, with its own initial and final readings. A returned meter is a fresh episode even when the same physical object returns. Removed episodes remain historical inputs. The pure module accepts an opaque household ID and implements no household, supplier or account CRUD.
 
@@ -49,7 +49,7 @@ Opening and closing endpoints contain exactly one value for every stream channel
 
 Boundaries sort by month and sequence. All boundary positions in a stream are unique; opening is strictly before closing. Episodes cannot overlap, and an open-ended episode must be last. Tuple order has no semantic effect. Gaps are allowed and infer no consumption. A monthly reading represents the episode's month-end endpoint: it is allowed from its opening month while active at month end, but never in its closing month or outside its lifetime. Closing values are authoritative for removal months.
 
-The module owns no mutations, clock or sequence allocation. Later application transactions will allocate sequences and persist install/remove operations.
+The module owns no mutations, clock or sequence allocation. The SQLite storage adapter allocates sequences and persists install/remove operations.
 
 ## Monthly quantities and missing values
 
@@ -80,12 +80,12 @@ Only missing current endpoints of an active meter are current-reading prompts. M
 
 Calculate monthly channel quantities first, then pass complete quantities to the existing tariff mechanism. Future integration will introduce an explicit validated quantity input at the consumption-selection point in `core/period_workflow.py`, retaining the legacy reading path for existing callers. Bind stream/channel IDs explicitly to existing metered component channel keys, reject incomplete quantities before billing, and preserve `_rate_intervals`, `_split_component`, `calculate_bill`, fixed and quantity components, and existing rounding.
 
-Replacement boundaries do not become tariff effective dates. Do not encode a quantity as fictitious current/previous readings or persist synthetic endpoints. This increment adds no billing, catalog, persistence or desktop imports of the new module.
+Replacement boundaries do not become tariff effective dates. Do not encode a quantity as fictitious current/previous readings or persist synthetic endpoints. The additive storage adapter uses this module; billing and desktop consumers retain their existing behavior.
 
 ## Follow-on sequence
 
-1. Persist households, suppliers, supplier accounts and stable streams, with explicit service bindings and separate payment/submission roles; preserve historical settlement identities across supplier/account changes.
-2. Add episode endpoints and month-end storage with validated atomic transactions and deterministic stream/month sequence allocation. Preserve closed records and require complete install/remove endpoints.
+1. Completed backend storage: persist households, suppliers, supplier accounts and stable streams, with explicit service bindings and separate payment/submission roles; preserve historical settlement identities across supplier/account changes.
+2. Completed backend storage: add episode endpoints and month-end storage with validated atomic transactions and deterministic stream/month sequence allocation. Preserve closed records and require complete install/remove endpoints.
 3. Integrate validated monthly quantities into the existing tariff workflow, with regressions for shared water quantities, separate day/night channels, incomplete input and unchanged tariff/rounding behavior.
 4. Add desktop household/account and meter management, install/remove actions, current-reading prompts and historical episode views using the shared application workflow.
 5. Plan legacy migration using explicitly reviewed data mapping, synthetic fixtures, backups and restore checks before touching real user data.
@@ -96,4 +96,44 @@ Reset/rollover policy, retrospective replacement corrections, independent-stream
 
 ## Verification
 
-The focused command is `.venv/bin/python -m unittest tests.test_metering -v`. Tests exercise the public calculation interface, the 27-unit example, deterministic ordering, continuous months, missing endpoints, zero/absent distinctions, removed-meter contributions, explicit multichannel bindings and malformed history rejection. Repository regression gates remain unittest discovery, GTK conformance, basedpyright and ruff as recorded in the accepted implementation plan.
+The focused command is `.venv/bin/python -m unittest tests.test_metering tests.test_metering_storage -v`. Tests exercise the public calculation interface, the 27-unit example, deterministic ordering, continuous months, missing endpoints, zero/absent distinctions, removed-meter contributions, explicit multichannel bindings and malformed history rejection. Repository regression gates remain unittest discovery, GTK conformance, basedpyright and ruff as recorded in the accepted implementation plan.
+
+## Explicit SQLite backend
+
+Initialize the existing normalized database first, then explicitly call
+`SQLiteMetering(connection_factory).initialize()` from
+`adapters.sqlite_metering`. The default factory is `db.get_connection`;
+tests inject `db.connection_factory(path)`. Initialization is restart-safe and
+adds only `metering_*` tables with an independent version marker. Application
+startup does not activate it or adopt legacy readings.
+
+The adapter exports frozen `Household`, `Supplier`, `SupplierAccount`,
+`ComponentBinding`, `ServiceBinding`, and `StreamSnapshot` records.
+Identity creation and stream creation are insert-only. Supplier accounts belong
+to a household and supplier; service bindings independently select nullable
+payment and submission accounts. Binding replacement requires the complete
+expected prior binding. Components explicitly select a stream/channel owned by
+the same household. Multiple components may reuse one quantity, including water
+supply and drainage; day and night select separate channels. Measurement units
+come from the component's referenced legacy measurement channel, which must
+belong to the same service and match the new channel exactly. Component tariff
+units do not substitute for measurement units.
+
+`install`, `remove`, and `save_monthly_reading` require the caller's
+`expected_revision`; each successful command increments it once. Stale commands
+and replays raise `MeteringConflictError`; callers reload before retrying.
+`load_stream` returns an immutable snapshot of the complete history and revision;
+`calculate_monthly_consumption(stream_id, month)` calculates from one consistent
+stored snapshot. Values round-trip as Decimal text without float conversion.
+Each write uses one transaction and rolls back all rows and the revision on
+failure. Removal can supersede a same-month monthly reading only with final
+values at least as large as saved values. Persisted opening and closing boundaries
+and their values are immutable. Monthly readings may be replaced under complete-history
+validation and revision checks, including readings before a closed episode's
+closing month.
+
+This backend leaves existing financial snapshots, settlement keys and billing
+consumers unchanged. Effective historical ownership, catalog-edit compatibility
+for referenced entries, legacy cutover/opening values, tariff integration,
+desktop workflows and production migration remain deferred. Configured foreign
+keys may reject legacy deletion of referenced catalog entries.

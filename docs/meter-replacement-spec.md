@@ -1,0 +1,99 @@
+# Monthly meter accounting
+
+## Status and delivery boundary
+
+This increment provides a framework-neutral domain foundation in `core/metering.py` and public-interface tests in `tests/test_metering.py`. It does not enable meter management in the desktop application. Persistence, account management, reading prompts, history views and migration remain future work.
+
+Installation and removal belong to billing months. An integer sequence orders operations within one stream and month; it represents order, not elapsed time. Exact dates, timestamps, removal reasons and verification workflows are not required. Returning a physical meter creates a new accounting episode with fresh opening readings. No persistent physical-device identity or device/register mapping is needed for this increment.
+
+## Current runtime behavior
+
+The existing runtime remains unchanged:
+
+| Domain | Existing implementation and constraint |
+| --- | --- |
+| Accounts | `utility_services` stores payment `account_key`, separate `reading_account_key` and account-number text (`db_migrations.py`); logical settlement keys are already meaningful. |
+| Readings | The `(period, channel_id)` key stores one value per channel/month and cannot represent replacement endpoints. |
+| Consumption | `adapters/normalized_workflow.py` selects the latest earlier reading; `core/period_workflow.py` derives consumption before applying tariffs. Missing inputs and negative deltas retain their existing zero behavior on this legacy path. |
+| Tariffs | Existing effective-date intervals and calendar-day allocation remain owned by `core/period_workflow.py`; monetary rounding remains in `core/billing.py`. |
+| Services | Water supply and wastewater reuse one water channel; electricity has separate day/night channels (`core/service_presets.py`). |
+| Financial history | Saved charge lines retain quantities, rates, amounts and tariff intervals; the account ledger owns payments, skips, adjustments and reversals (ADR-0002). |
+
+Household and supplier entities are deferred identity work, not inferred from captions or private runtime data. No production database was inspected or migrated for this increment.
+
+## Ownership and identities
+
+A household is a stable property with a name and optional address. A supplier is an independent company identity. A supplier account belongs to one household and supplier, and several services may share it. Services retain distinct payment-account and reading-submission-account roles. Changing a supplier or account must not require reinstalling a meter or reassign historical financial ownership; existing settlement keys and saved financial snapshots must survive integration.
+
+A measurement stream belongs to a household and survives meter replacement. Its channels have stable explicit IDs, semantic roles and units. A service's metered component will explicitly bind to a stream/channel quantity. Water supply and wastewater can reuse one quantity; day and night remain separate channels of one meter record. Equal units do not imply shared identity or authorize aggregation. Parallel measurement belongs to separate streams.
+
+A meter episode is an accounting record for one installation-to-removal interval, with its own initial and final readings. A returned meter is a fresh episode even when the same physical object returns. Removed episodes remain historical inputs. The pure module accepts an opaque household ID and implements no household, supplier or account CRUD.
+
+## Implemented public contract
+
+`calculate_monthly_consumption(stream, episodes, month)` validates the entire supplied history before returning a result. Callers supply all episodes for that stream. Malformed input raises `MeteringError`, a `ValueError` subtype. Public records are frozen dataclasses; collection fields require tuples and readings require `Decimal` values.
+
+| Public record | Fields and meaning |
+| --- | --- |
+| `MeasurementChannel` | `channel_id`, semantic `role`, `unit`. |
+| `MeasurementStream` | `stream_id`, `household_id`, nonempty `channels` tuple. |
+| `MeterBoundary` | Calendar `month` in `YYYY-MM` (years 0001–9999), nonnegative integer `sequence`; booleans are rejected. |
+| `ChannelValue` | Explicit `channel_id` and finite nonnegative `Decimal` `value`. |
+| `MonthlyReading` | `month` and `values` tuple; channels may be omitted to represent incomplete input. |
+| `MeterEpisode` | Unique `episode_id`, `stream_id`, `opening`, complete `opening_values`, optional paired `closing`/complete `closing_values`, and monthly `readings`. |
+| `MonthlyConsumption` | `month`, `stream_id`, `channels`, `missing_endpoints`, and `active_episode_id` at month end or `None`. |
+| `ChannelConsumption` | `channel_id`, `known_subtotal` from complete episode-local differences, and complete `quantity` or `None`. |
+| `MissingEndpoint` | `episode_id`, `channel_id`, required `month`, and `kind` (`previous_month` or `current_month`). |
+
+Opening and closing endpoints contain exactly one value for every stream channel. Duplicate or empty identities, duplicate channel values or reading months, unknown channels, incompatible stream IDs, invalid months/sequences, mutable collection inputs, non-Decimal readings, NaN, infinity, negative values and decreasing readings are rejected. Supplied values are checked chronologically per episode/channel, including opening and closing values; no clamping, reset or rollover interpretation occurs.
+
+Boundaries sort by month and sequence. All boundary positions in a stream are unique; opening is strictly before closing. Episodes cannot overlap, and an open-ended episode must be last. Tuple order has no semantic effect. Gaps are allowed and infer no consumption. A monthly reading represents the episode's month-end endpoint: it is allowed from its opening month while active at month end, but never in its closing month or outside its lifetime. Closing values are authoritative for removal months.
+
+The module owns no mutations, clock or sequence allocation. Later application transactions will allocate sequences and persist install/remove operations.
+
+## Monthly quantities and missing values
+
+For each episode intersecting the requested month and each channel:
+
+1. Use its opening value if installed that month; otherwise require exactly the immediately preceding calendar month's reading from that episode.
+2. Use its closing value if removed that month; otherwise require the requested month's reading from that episode.
+3. Add end minus start only when both values exist. Never subtract values belonging to different episodes or substitute an older baseline.
+4. Report each missing endpoint, omit that incomplete difference from `known_subtotal`, and set only that channel's complete `quantity` to `None`.
+
+A known complete `Decimal("0")` is measured zero. A missing quantity is incomplete input. No episode intersecting a month yields complete zero measured quantities without requesting readings; this makes no assertion about unmetered household usage. `active_episode_id=None` independently means there is no active episode at month end. A removed episode still contributes in its removal month even when no meter remains active.
+
+Only missing current endpoints of an active meter are current-reading prompts. Missing historical baselines remain separately identifiable for later UI handling. When no meter is currently active, the future UI must not request current readings. Users enter provider bill amounts and pay through existing financial ownership during periods without a meter. No dated-gap attribution, inferred unmetered quantity or provider-assessment subsystem is required.
+
+## Worked scenarios
+
+| Scenario | Expected result |
+| --- | --- |
+| Same-month old → temporary → returned | Old opens 1000 and closes 1012; temporary opens 50 and closes 57; returned opens 1015 and ends month at 1023: `(1012−1000)+(57−50)+(1023−1015)=27`. Three episodes; return never uses 1012 as its baseline. |
+| Multiple same-month replacements | Close old at sequence 1, open temporary at 2, close it at 3, open returned at 4; reversed input tuple order gives the same result. |
+| Continuous episode | June opening 10, June month-end 15, July month-end 15, August month-end 19 gives 5, 0, 4. Month boundaries do not reinstall the meter. |
+| Missing preceding month | June reading 15, missing July, August reading 19 makes August incomplete; do not report 4 as August usage. |
+| Removal without replacement | Opening 1000 and closing 1012 in June gives June quantity 12 and no active meter; July needs no reading and has zero measured quantity. |
+| Return after several months | Keep a temporary episode continuous until its removal month; create a fresh returned episode with its own new opening values. No return duration is assumed. |
+| Partial day/night input | Closed episode contributes day 10/night 4; new episode contributes day 3 but lacks night endpoint: day quantity 13, night known subtotal 4, night quantity `None`. |
+
+## Future tariff seam
+
+Calculate monthly channel quantities first, then pass complete quantities to the existing tariff mechanism. Future integration will introduce an explicit validated quantity input at the consumption-selection point in `core/period_workflow.py`, retaining the legacy reading path for existing callers. Bind stream/channel IDs explicitly to existing metered component channel keys, reject incomplete quantities before billing, and preserve `_rate_intervals`, `_split_component`, `calculate_bill`, fixed and quantity components, and existing rounding.
+
+Replacement boundaries do not become tariff effective dates. Do not encode a quantity as fictitious current/previous readings or persist synthetic endpoints. This increment adds no billing, catalog, persistence or desktop imports of the new module.
+
+## Follow-on sequence
+
+1. Persist households, suppliers, supplier accounts and stable streams, with explicit service bindings and separate payment/submission roles; preserve historical settlement identities across supplier/account changes.
+2. Add episode endpoints and month-end storage with validated atomic transactions and deterministic stream/month sequence allocation. Preserve closed records and require complete install/remove endpoints.
+3. Integrate validated monthly quantities into the existing tariff workflow, with regressions for shared water quantities, separate day/night channels, incomplete input and unchanged tariff/rounding behavior.
+4. Add desktop household/account and meter management, install/remove actions, current-reading prompts and historical episode views using the shared application workflow.
+5. Plan legacy migration using explicitly reviewed data mapping, synthetic fixtures, backups and restore checks before touching real user data.
+
+Migration must preserve existing charge/payment snapshots, ledger facts and settlement keys without recalculation. Existing monthly readings cannot establish historical episode openings or replacement events: do not invent them from unavailable evidence. Review legacy-to-stream mapping and an explicit opening/cutover boundary before adopting episode accounting. Keep the existing runtime authoritative until that integration is implemented and verified.
+
+Reset/rollover policy, retrospective replacement corrections, independent-stream aggregation and production-data migration execution are outside this increment.
+
+## Verification
+
+The focused command is `.venv/bin/python -m unittest tests.test_metering -v`. Tests exercise the public calculation interface, the 27-unit example, deterministic ordering, continuous months, missing endpoints, zero/absent distinctions, removed-meter contributions, explicit multichannel bindings and malformed history rejection. Repository regression gates remain unittest discovery, GTK conformance, basedpyright and ruff as recorded in the accepted implementation plan.

@@ -88,13 +88,13 @@ The frozen `MeteredServiceCalculation` contains `household_id`, `month`, `defini
 
 Replacement boundaries do not become tariff effective dates. `_rate_intervals`, `_split_component`, `calculate_bill`, allocation and rounding are unchanged. No synthetic reading snapshots, charge rows, payments or settlement IDs are produced. Construction and pricing neither initialize tables nor migrate data; this preview remains separate from the atomic desktop period-save path described below.
 
-## Follow-on sequence
+## Remaining migration boundary
 
-1. Completed backend storage: persist households, suppliers, supplier accounts and stable streams, with explicit service bindings and separate payment/submission roles; preserve historical settlement identities across supplier/account changes.
-2. Completed backend storage: add episode endpoints and month-end storage with validated atomic transactions and deterministic stream/month sequence allocation. Preserve closed records and require complete install/remove endpoints.
-3. Completed opt-in backend pricing: integrate validated monthly quantities into the existing tariff workflow, with regressions for shared water quantities, separate day/night channels, incomplete input and unchanged tariff/rounding behavior.
-4. Completed desktop integration: both native shells use shared household/account and meter management, automatic-month adoption/install/remove, episode-aware period entry, saved facts and episode history.
-5. Plan legacy migration using explicitly reviewed data mapping, synthetic fixtures, backups and restore checks before touching real user data.
+Storage, opt-in pricing and both native desktop integrations described here are
+implemented. The remaining preparation and deferred product decisions are tracked
+in [remaining integration work](remaining-integration-work.md). Production legacy
+migration requires reviewed mapping, synthetic fixtures, backups and restore
+rehearsal before any separately authorized execution.
 
 Migration must preserve existing charge/payment snapshots, ledger facts and settlement keys without recalculation. Existing monthly readings cannot establish historical episode openings or replacement events: do not invent them from unavailable evidence. Review legacy-to-stream mapping and an explicit opening/cutover boundary before adopting episode accounting. Unadopted services keep their existing runtime authority; adoption uses explicit confirmed or manual opening values and never reconstructs historical replacements.
 

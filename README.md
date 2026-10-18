@@ -57,7 +57,7 @@ enabled for the already-clean core modules listed in `pyproject.toml`.
 The composition root exposes typed desktop capability contracts from
 `application.desktop_interfaces`; the concrete `DesktopWorkflow` satisfies
 their composite interface structurally. Screen adapters keep narrower local
-interfaces and Qt should follow the same pattern.
+interfaces in both GTK and Qt.
 Ruff enforces Python correctness checks and consistently organized imports.
 The GTK conformance suite is a separate required gate because GTK widgets need
 a virtual display and must not be silently skipped.
@@ -128,6 +128,9 @@ payment/report details remain in «Рахунки». Production legacy migration
 editing/deletion and retrospective episode correction remain deferred. See
 [the meter specification](docs/meter-replacement-spec.md) for the synthetic
 verification boundary and workflow details.
+
+Remaining integration boundaries and unaccepted product options are recorded in
+[remaining integration work](docs/remaining-integration-work.md).
 
 ## Install Desktop Shortcut
 

@@ -7,8 +7,8 @@ modules without the optional Addons package.
 PySide6 community wheels are offered under LGPLv3/GPLv3. Before publishing a
 packaged build:
 
-- choose and publish a project license compatible with the intended
-  distribution;
+- review the tracked MIT project license together with the intended
+  distribution and bundled dependency obligations;
 - include the applicable PySide6, Shiboken6 and Qt copyright and license
   notices;
 - preserve dynamic linking and the user's practical ability to replace or
@@ -32,8 +32,10 @@ artifact: `$XDG_DATA_HOME/utilitytracker-qt/utility_tracker.db` (or
 `%LOCALAPPDATA%/utilitytracker-qt/utility_tracker.db` on Windows. It has no temp,
 artifact, `APPDATA`, or home-root fallback. The adjacent lock is retained for
 the complete Qt event loop and is keyed by canonical pathname; hardlinks are
-unsupported. This verifies stable path and restart persistence only—installer
-update/reinstall behavior and native Windows locking remain release gates.
+unsupported. Native Windows lock lifecycle and portable ZIP re-extraction
+persistence checks are implemented in the delivery workflow described below.
+These checks cover the portable delivery model; they do not establish acceptance
+of an installer or a successful release run.
 
 ## Delivery implementation and CI gates
 
@@ -80,6 +82,13 @@ Pull requests build and test without publication. Branch pushes upload the
 tested artifacts for 14 days. Tags matching `v*` build, but only exact
 `vMAJOR.MINOR.PATCH` tags enter the release job; that job downloads the already
 tested artifacts and uploads them with clobber, without rebuilding.
+
+The workflow definitions establish implemented checks, not evidence that the
+latest run passed. Before publication, record the relevant CI run and artifact
+results, clean-machine manual acceptance (including export, clipboard, dialogs
+and desktop integration), and the final legal review. See
+[remaining integration work](remaining-integration-work.md) for this evidence
+boundary and other open integration decisions.
 
 Official references:
 

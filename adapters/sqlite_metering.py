@@ -27,7 +27,7 @@ from core.period_workflow import (
     UtilityPeriodInput,
     calculate_utility_period,
 )
-from db_metering import MeteringStorageError, initialize
+from db_metering import MeteringStorageError, enabled, initialize
 
 
 class MeteringConflictError(ValueError):
@@ -135,6 +135,7 @@ class PreparationFacts:
     previous_period_exists: bool
     legacy_readings: tuple[tuple[str, int, str], ...]
     payments: tuple[tuple[int, str, str], ...]
+    activation_facts: tuple[tuple[object, ...], ...] = ()
 
 
 class IncompleteMeterQuantitiesError(PeriodCalculationError):
@@ -292,6 +293,10 @@ class SQLiteMetering:
         if len({item.component_id for item in record.components}) != len(record.components):
             raise MeteringStorageError('Duplicate component binding')
         with self._transaction(write=True) as conn:
+            if conn.execute('SELECT 1 FROM metering_active_services WHERE service_key = ?', (record.service_key,)).fetchone():
+                if record != expected:
+                    raise MeteringStorageError('Activated measurement binding is pinned')
+                return
             if self._binding(conn, record.household_id, record.service_key) != expected:
                 raise MeteringConflictError('Service binding changed')
             for account in (record.payment_supplier_account_id, record.submission_supplier_account_id):
@@ -325,56 +330,59 @@ class SQLiteMetering:
         if period_input.readings:
             raise PeriodCalculationError('Stored quantities and readings are ambiguous sources')
         with self._transaction() as conn:
-            self._identity_row(conn, 'households', 'household_id', household_id)
-            definition = load_utility_definition(conn, period_input.service_key)
-            if definition is None:
-                raise MeteringUnknownIdentityError('Unknown service')
-            binding = self._binding(conn, household_id, definition.key)
-            if binding is None:
-                raise MeteringUnknownIdentityError('Missing service binding')
-            for account in (binding.payment_supplier_account_id, binding.submission_supplier_account_id):
-                if account is not None:
-                    row = self._identity_row(conn, 'supplier_accounts', 'supplier_account_id', account)
-                    if row['household_id'] != household_id:
-                        raise MeteringStorageError('Account belongs to another household')
-            rows = {row['id']: row for row in conn.execute(
-                'SELECT * FROM tariff_components WHERE service_key = ? AND active = 1 AND charge_kind = ?',
-                (definition.key, ChargeKind.METERED.value),
-            )}
-            ids = [item.component_id for item in binding.components]
-            if len(set(ids)) != len(ids) or set(ids) != rows.keys():
-                raise MeteringStorageError('Bindings must cover exactly the active metered components')
-            streams = tuple(self._load(conn, identity) for identity in sorted({item.stream_id for item in binding.components}))
-            snapshots = {snapshot.stream.stream_id: snapshot for snapshot in streams}
-            sources: dict[int, tuple[str, str]] = {}
-            by_key: dict[str, ComponentBinding] = {}
-            for item in binding.components:
-                row = rows[item.component_id]
-                legacy = conn.execute('SELECT * FROM meter_channels WHERE id = ?', (row['channel_id'],)).fetchone()
-                snapshot = snapshots[item.stream_id]
-                channel = next((channel for channel in snapshot.stream.channels if channel.channel_id == item.channel_id), None)
-                if (legacy is None or not legacy['active'] or legacy['service_key'] != definition.key
-                        or snapshot.stream.household_id != household_id or channel is None
-                        or not legacy['unit'] or legacy['unit'] != channel.unit):
-                    raise MeteringStorageError('Incompatible component, stream, channel, service or unit')
-                source = (item.stream_id, item.channel_id)
-                if legacy['id'] in sources and sources[legacy['id']] != source:
-                    raise MeteringStorageError('Conflicting sources for one legacy channel')
-                sources[legacy['id']] = source
-                by_key[row['key']] = item
-            consumptions = tuple(calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month) for snapshot in streams)
-            quantities = {(result.stream_id, channel.channel_id): channel.quantity for result in consumptions for channel in result.channels}
-            resolved: list[NamedValue] = []
-            for component in definition.components:
-                if component.kind is ChargeKind.METERED:
-                    item = by_key[component.key]
-                    quantity = quantities[(item.stream_id, item.channel_id)]
-                    if quantity is None:
-                        raise IncompleteMeterQuantitiesError(consumptions)
-                    resolved.append(NamedValue(component.key, quantity))
-            metered_quantities = tuple(resolved)
-            calculation = calculate_utility_period(month, definition, period_input, metered_quantities=metered_quantities)
-            return MeteredServiceCalculation(household_id, month, definition, period_input, binding, streams, consumptions, metered_quantities, calculation)
+            return self._calculate_service_period(conn, household_id, month, period_input)
+
+    def _calculate_service_period(self, conn: sqlite3.Connection, household_id: str, month: str, period_input: UtilityPeriodInput) -> MeteredServiceCalculation:
+        self._identity_row(conn, 'households', 'household_id', household_id)
+        definition = load_utility_definition(conn, period_input.service_key)
+        if definition is None:
+            raise MeteringUnknownIdentityError('Unknown service')
+        binding = self._binding(conn, household_id, definition.key)
+        if binding is None:
+            raise MeteringUnknownIdentityError('Missing service binding')
+        for account in (binding.payment_supplier_account_id, binding.submission_supplier_account_id):
+            if account is not None:
+                row = self._identity_row(conn, 'supplier_accounts', 'supplier_account_id', account)
+                if row['household_id'] != household_id:
+                    raise MeteringStorageError('Account belongs to another household')
+        rows = {row['id']: row for row in conn.execute(
+            'SELECT * FROM tariff_components WHERE service_key = ? AND active = 1 AND charge_kind = ?',
+            (definition.key, ChargeKind.METERED.value),
+        )}
+        ids = [item.component_id for item in binding.components]
+        if len(set(ids)) != len(ids) or set(ids) != rows.keys():
+            raise MeteringStorageError('Bindings must cover exactly the active metered components')
+        streams = tuple(self._load(conn, identity) for identity in sorted({item.stream_id for item in binding.components}))
+        snapshots = {snapshot.stream.stream_id: snapshot for snapshot in streams}
+        sources: dict[int, tuple[str, str]] = {}
+        by_key: dict[str, ComponentBinding] = {}
+        for item in binding.components:
+            row = rows[item.component_id]
+            legacy = conn.execute('SELECT * FROM meter_channels WHERE id = ?', (row['channel_id'],)).fetchone()
+            snapshot = snapshots[item.stream_id]
+            channel = next((channel for channel in snapshot.stream.channels if channel.channel_id == item.channel_id), None)
+            if (legacy is None or not legacy['active'] or legacy['service_key'] != definition.key
+                    or snapshot.stream.household_id != household_id or channel is None
+                    or not legacy['unit'] or legacy['unit'] != channel.unit):
+                raise MeteringStorageError('Incompatible component, stream, channel, service or unit')
+            source = (item.stream_id, item.channel_id)
+            if legacy['id'] in sources and sources[legacy['id']] != source:
+                raise MeteringStorageError('Conflicting sources for one legacy channel')
+            sources[legacy['id']] = source
+            by_key[row['key']] = item
+        consumptions = tuple(calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month) for snapshot in streams)
+        quantities = {(result.stream_id, channel.channel_id): channel.quantity for result in consumptions for channel in result.channels}
+        resolved: list[NamedValue] = []
+        for component in definition.components:
+            if component.kind is ChargeKind.METERED:
+                item = by_key[component.key]
+                quantity = quantities[(item.stream_id, item.channel_id)]
+                if quantity is None:
+                    raise IncompleteMeterQuantitiesError(consumptions)
+                resolved.append(NamedValue(component.key, quantity))
+        metered_quantities = tuple(resolved)
+        calculation = calculate_utility_period(month, definition, period_input, metered_quantities=metered_quantities)
+        return MeteredServiceCalculation(household_id, month, definition, period_input, binding, streams, consumptions, metered_quantities, calculation)
 
     def load_preparation_facts(
         self, household_id: str, stream_id: str, clock: Callable[[], date],
@@ -443,7 +451,8 @@ class SQLiteMetering:
             WHERE p.period = ? AND r.payment_id IS NULL ORDER BY p.id""", (previous,))
             if row['account_key'] in accounts and Decimal(row['amount']) > 0)
         exists = conn.execute('SELECT 1 FROM periods WHERE period = ?', (previous,)).fetchone() is not None
-        return PreparationFacts(current, previous, snapshot, tuple(bindings), tuple(catalog), tuple(mappings), exists, readings, payments)
+        return PreparationFacts(current, previous, snapshot, tuple(bindings), tuple(catalog), tuple(mappings), exists, readings, payments,
+                                self._activation_facts(conn, stream_id))
 
     def create_stream(self, stream: MeasurementStream) -> StreamSnapshot:
         calculate_monthly_consumption(stream, (), '2000-01')
@@ -537,50 +546,156 @@ class SQLiteMetering:
     def install(self, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], *, expected_revision: int) -> StreamSnapshot:
         _text(episode_id)
         with self._transaction(write=True) as conn:
-            old = self._expected(conn, stream_id, expected_revision)
-            if conn.execute('SELECT 1 FROM metering_episodes WHERE episode_id = ?', (episode_id,)).fetchone():
-                raise MeteringConflictError('Episode identity already used')
-            if any(episode.closing is None for episode in old.episodes):
-                raise MeteringStorageError('Stream already has an open episode')
-            episode = MeterEpisode(episode_id, stream_id, self._boundary(old, month), values)
-            candidate = self._candidate(old, old.episodes + (episode,), month)
-            conn.execute('INSERT INTO metering_episodes VALUES (?, ?, ?, ?, NULL, NULL)', (episode_id, stream_id, month, episode.opening.sequence))
-            self._write_values(conn, episode, 'opening', month, values)
-            self._advance(conn, candidate)
+            self._reject_activated(conn, stream_id)
+            return self._install(conn, stream_id, episode_id, month, values, expected_revision)
+
+    def _install(self, conn: sqlite3.Connection, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], expected_revision: int) -> StreamSnapshot:
+        self._mutable_month(conn, stream_id, month)
+        old = self._expected(conn, stream_id, expected_revision)
+        if conn.execute('SELECT 1 FROM metering_episodes WHERE episode_id = ?', (episode_id,)).fetchone():
+            raise MeteringConflictError('Episode identity already used')
+        if any(episode.closing is None for episode in old.episodes):
+            raise MeteringStorageError('Stream already has an open episode')
+        episode = MeterEpisode(episode_id, stream_id, self._boundary(old, month), values)
+        candidate = self._candidate(old, old.episodes + (episode,), month)
+        conn.execute('INSERT INTO metering_episodes VALUES (?, ?, ?, ?, NULL, NULL)', (episode_id, stream_id, month, episode.opening.sequence))
+        self._write_values(conn, episode, 'opening', month, values)
+        self._advance(conn, candidate)
         return candidate
 
     def remove(self, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], *, expected_revision: int) -> StreamSnapshot:
         with self._transaction(write=True) as conn:
-            old = self._expected(conn, stream_id, expected_revision)
-            episode = next((item for item in old.episodes if item.episode_id == episode_id and item.closing is None), None)
-            if episode is None:
-                raise MeteringStorageError('Removal requires the named open episode')
-            boundary = self._boundary(old, month)
-            closed = replace(episode, closing=boundary, closing_values=values, readings=tuple(reading for reading in episode.readings if reading.month != month))
-            candidate = self._candidate(old, tuple(closed if item.episode_id == episode_id else item for item in old.episodes), month)
-            final = {value.channel_id: value.value for value in values}
-            for reading in episode.readings:
-                if reading.month == month:
-                    for value in reading.values:
-                        if value.channel_id not in final or final[value.channel_id] < value.value:
-                            raise MeteringStorageError('Final reading precedes saved month-end reading')
-            conn.execute('DELETE FROM metering_episode_values WHERE episode_id = ? AND kind = ? AND month = ?', (episode_id, 'monthly', month))
-            conn.execute('DELETE FROM metering_reading_months WHERE episode_id = ? AND month = ?', (episode_id, month))
-            conn.execute('UPDATE metering_episodes SET closing_month = ?, closing_sequence = ? WHERE episode_id = ?', (month, boundary.sequence, episode_id))
-            self._write_values(conn, closed, 'closing', month, values)
-            self._advance(conn, candidate)
+            self._reject_activated(conn, stream_id)
+            return self._remove(conn, stream_id, episode_id, month, values, expected_revision)
+
+    def _remove(self, conn: sqlite3.Connection, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], expected_revision: int) -> StreamSnapshot:
+        self._mutable_month(conn, stream_id, month)
+        old = self._expected(conn, stream_id, expected_revision)
+        episode = next((item for item in old.episodes if item.episode_id == episode_id and item.closing is None), None)
+        if episode is None:
+            raise MeteringStorageError('Removal requires the named open episode')
+        boundary = self._boundary(old, month)
+        closed = replace(episode, closing=boundary, closing_values=values, readings=tuple(reading for reading in episode.readings if reading.month != month))
+        candidate = self._candidate(old, tuple(closed if item.episode_id == episode_id else item for item in old.episodes), month)
+        final = {value.channel_id: value.value for value in values}
+        for reading in episode.readings:
+            if reading.month == month:
+                for value in reading.values:
+                    if value.channel_id not in final or final[value.channel_id] < value.value:
+                        raise MeteringStorageError('Final reading precedes saved month-end reading')
+        conn.execute('DELETE FROM metering_episode_values WHERE episode_id = ? AND kind = ? AND month = ?', (episode_id, 'monthly', month))
+        conn.execute('DELETE FROM metering_reading_months WHERE episode_id = ? AND month = ?', (episode_id, month))
+        conn.execute('UPDATE metering_episodes SET closing_month = ?, closing_sequence = ? WHERE episode_id = ?', (month, boundary.sequence, episode_id))
+        self._write_values(conn, closed, 'closing', month, values)
+        self._advance(conn, candidate)
         return candidate
 
     def save_monthly_reading(self, stream_id: str, episode_id: str, reading: MonthlyReading, *, expected_revision: int) -> StreamSnapshot:
         with self._transaction(write=True) as conn:
-            old = self._expected(conn, stream_id, expected_revision)
-            episode = next((item for item in old.episodes if item.episode_id == episode_id), None)
-            if episode is None:
-                raise MeteringUnknownIdentityError('Unknown episode for stream')
-            updated = replace(episode, readings=tuple(sorted(tuple(item for item in episode.readings if item.month != reading.month) + (reading,), key=lambda item: item.month)))
-            candidate = self._candidate(old, tuple(updated if item.episode_id == episode_id else item for item in old.episodes), reading.month)
-            conn.execute('DELETE FROM metering_episode_values WHERE episode_id = ? AND kind = ? AND month = ?', (episode_id, 'monthly', reading.month))
-            conn.execute('INSERT OR IGNORE INTO metering_reading_months VALUES (?, ?)', (episode_id, reading.month))
-            self._write_values(conn, updated, 'monthly', reading.month, reading.values)
-            self._advance(conn, candidate)
+            self._reject_activated(conn, stream_id)
+            return self._save_monthly_reading(conn, stream_id, episode_id, reading, expected_revision)
+
+    def _save_monthly_reading(self, conn: sqlite3.Connection, stream_id: str, episode_id: str, reading: MonthlyReading, expected_revision: int) -> StreamSnapshot:
+        self._mutable_month(conn, stream_id, reading.month)
+        old = self._expected(conn, stream_id, expected_revision)
+        episode = next((item for item in old.episodes if item.episode_id == episode_id), None)
+        if episode is None:
+            raise MeteringUnknownIdentityError('Unknown episode for stream')
+        updated = replace(episode, readings=tuple(sorted(tuple(item for item in episode.readings if item.month != reading.month) + (reading,), key=lambda item: item.month)))
+        candidate = self._candidate(old, tuple(updated if item.episode_id == episode_id else item for item in old.episodes), reading.month)
+        conn.execute('DELETE FROM metering_episode_values WHERE episode_id = ? AND kind = ? AND month = ?', (episode_id, 'monthly', reading.month))
+        conn.execute('INSERT OR IGNORE INTO metering_reading_months VALUES (?, ?)', (episode_id, reading.month))
+        self._write_values(conn, updated, 'monthly', reading.month, reading.values)
+        self._advance(conn, candidate)
         return candidate
+
+
+    @staticmethod
+    def _activation_facts(conn: sqlite3.Connection, stream_id: str) -> tuple[tuple[object, ...], ...]:
+        if not enabled(conn):
+            return ()
+        return tuple(tuple(row) for table, order in (('activations', 'stream_id'), ('active_services', 'service_key'), ('legacy_channels', 'legacy_channel_id'))
+                     for row in conn.execute(f'SELECT * FROM metering_{table} WHERE stream_id = ? ORDER BY {order}', (stream_id,)))
+
+    @staticmethod
+    def _reject_activated(conn: sqlite3.Connection, stream_id: str) -> None:
+        if enabled(conn) and conn.execute('SELECT 1 FROM metering_activations WHERE stream_id = ?', (stream_id,)).fetchone():
+            raise MeteringStorageError('Activated stream requires the trusted operation or period workflow')
+
+    @staticmethod
+    def _mutable_month(conn: sqlite3.Connection, stream_id: str, month: str) -> None:
+        if not enabled(conn):
+            return
+        activation = conn.execute('SELECT first_month FROM metering_activations WHERE stream_id = ?', (stream_id,)).fetchone()
+        if activation and (month < activation['first_month'] or conn.execute('SELECT 1 FROM periods WHERE period = ?', (month,)).fetchone()):
+            raise MeteringStorageError('Activated submitted months are immutable')
+
+    def _activate(self, conn: sqlite3.Connection, facts: PreparationFacts, month: str, source: str) -> None:
+        stream = facts.snapshot.stream
+        if facts.activation_facts or facts.snapshot.episodes:
+            raise MeteringConflictError('Stream already adopted or has history')
+        if conn.execute('SELECT 1 FROM periods WHERE period = ?', (month,)).fetchone():
+            raise MeteringConflictError('First accounting month already submitted')
+        if any(item.stream_id != stream.stream_id for binding in facts.bindings for item in binding.components):
+            raise MeteringStorageError('Adoption requires one complete stream per service')
+        selected = {item.legacy_channel_id: item for item in facts.mappings}
+        # Global charge/channel identities cannot belong to two households.
+        for binding in facts.bindings:
+            active_ids = {row[0] for row in conn.execute('SELECT id FROM meter_channels WHERE service_key = ? AND active = 1', (binding.service_key,))}
+            if active_ids != {m.legacy_channel_id for m in facts.mappings if m.service_key == binding.service_key}:
+                raise MeteringStorageError('Adoption requires complete active channel closure')
+            if conn.execute('SELECT 1 FROM metering_active_services WHERE service_key = ?', (binding.service_key,)).fetchone():
+                raise MeteringConflictError('Service already adopted')
+        if len(selected) != len(stream.channels):
+            raise MeteringStorageError('Channel mapping must be one to one')
+        for item in selected.values():
+            row = conn.execute('SELECT key, title, unit FROM meter_channels WHERE id = ?', (item.legacy_channel_id,)).fetchone()
+            channel = next(c for c in stream.channels if c.channel_id == item.channel_id)
+            if channel.role not in (row['key'], row['title']) or channel.unit != row['unit']:
+                raise MeteringStorageError('Channel roles or units do not match')
+        conn.execute('INSERT INTO metering_activations VALUES (?, ?, ?, ?)', (stream.stream_id, stream.household_id, month, source))
+        conn.executemany('INSERT INTO metering_active_services VALUES (?, ?, ?)', [(b.service_key, stream.household_id, stream.stream_id) for b in facts.bindings])
+        conn.executemany('INSERT INTO metering_legacy_channels VALUES (?, ?, ?, ?)', [(m.legacy_channel_id, m.service_key, m.stream_id, m.channel_id) for m in selected.values()])
+
+    @staticmethod
+    def applicable(conn: sqlite3.Connection, period: str) -> tuple[sqlite3.Row, ...]:
+        if not enabled(conn):
+            return ()
+        return tuple(conn.execute('''SELECT s.service_key, a.* FROM metering_active_services s
+            JOIN metering_activations a ON a.stream_id=s.stream_id WHERE a.first_month <= ? ORDER BY s.service_key''', (period,)))
+
+    @staticmethod
+    def month_end(snapshot: StreamSnapshot, period: str) -> MeterEpisode | None:
+        return next((e for e in snapshot.episodes if e.opening.month <= period and (e.closing is None or e.closing.month > period)), None)
+
+    def period_context(self, conn: sqlite3.Connection, period: str, clock: Callable[[], date]) -> tuple[object, ...] | None:
+        rows = self.applicable(conn, period)
+        if not rows:
+            return None
+        identities = sorted({row['stream_id'] for row in rows})
+        services = {row['service_key'] for row in rows}
+        catalog = tuple(tuple(row) for table, order in (('utility_services', 'key'), ('meter_channels', 'id'), ('tariff_components', 'id'))
+                        for row in conn.execute(f'SELECT * FROM {table} ORDER BY {order}')
+                        if (row['key'] if table == 'utility_services' else row['service_key']) in services)
+        rates = tuple(tuple(row) for row in conn.execute('SELECT r.* FROM tariff_rates r JOIN tariff_components t ON t.id=r.component_id ORDER BY r.component_id,r.effective_from') if conn.execute('SELECT service_key FROM tariff_components WHERE id=?', (row['component_id'],)).fetchone()[0] in services)
+        defaults = tuple(tuple(row) for row in conn.execute('SELECT q.* FROM quantity_defaults q JOIN tariff_components t ON t.id=q.component_id ORDER BY q.component_id') if conn.execute('SELECT service_key FROM tariff_components WHERE id=?', (row['component_id'],)).fetchone()[0] in services)
+        return (period, clock().strftime('%Y-%m'), tuple(tuple(row) for row in rows),
+                tuple((self._load(conn, identity), self._activation_facts(conn, identity)) for identity in identities), catalog, rates, defaults,
+                tuple(self._binding(conn, row['household_id'], row['service_key']) for row in rows))
+
+
+@contextmanager
+def authorized_write(conn: sqlite3.Connection, period: str, services: tuple[str, ...], purpose: str) -> Iterator[None]:
+    """Only an already-held write transaction can own these transient SQL rows."""
+    if not conn.in_transaction:
+        raise MeteringStorageError('Metering scope requires an open transaction')
+    if not enabled(conn):
+        yield
+        return
+    if conn.execute('SELECT 1 FROM metering_write_scope').fetchone():
+        raise MeteringStorageError('Unexpected persisted or nested metering write scope')
+    conn.executemany('INSERT INTO metering_write_scope VALUES (?, ?, ?)', [(key, period, purpose) for key in services])
+    try:
+        yield
+    finally:
+        conn.execute('DELETE FROM metering_write_scope')

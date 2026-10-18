@@ -176,3 +176,50 @@ pending. Existing financial and reading snapshots are unchanged by preparation.
 The focused preparation check is `.venv/bin/python -m unittest
 tests.test_desktop_metering_workflow tests.test_metering_storage
 tests.test_metering_pricing -v`; all databases in these checks are synthetic.
+
+## Backend activation and saved monthly facts
+
+The opt-in backend boundary is now `DesktopMeteringWorkflow.commit_preparation`.
+Callers first obtain `prepare_adoption` or `prepare_operation`, retain that complete
+immutable form, and submit all returned channel fields. Commit rechecks the form
+under the same SQLite write transaction that creates activation or transitions.
+Each channel whose supplied value equals its exact prior-month candidate requires
+explicit confirmation, including when other channels are entered manually. The
+activation source is `confirmed_legacy` when every opening value reuses a candidate,
+`mixed_confirmed_legacy` when only some do, and `manual` when none do, regardless of
+whether confirmation was supplied. Adoption without a meter records `absent` and persists activation
+without creating a synthetic episode. Legacy service/channel ownership is exclusive
+and the adopted measurement bindings remain pinned.
+
+`SQLiteMetering.initialize` explicitly upgrades metering schema v1 to v2 without
+adopting services or rewriting existing charges. Activated streams reject the
+standalone install/remove/monthly-reading methods. Operation-month selection still
+comes from the trusted clock and submitted-period/payment facts; replay, stale
+forms and month rollover conflict before any commit.
+
+The shared period editor and desktop form carry `expected_metering_context` through
+`PeriodForm.submission` into `SQLiteNormalizedPeriodWorkflow.save`. Callers must
+return the displayed context unchanged. Activated period saves require every
+applicable stream's complete month-end endpoint, while absent streams require no
+endpoint and retain removed-episode consumption. All endpoints, revisions, ordinary
+quantities, calculated charge lines and versioned provenance commit together.
+Legacy channel keys remain input aliases; saved provenance retains the actual
+stream, episode and channel identities. Activated endpoints never enter legacy
+`meter_readings`.
+
+Tariff correction dispatches on each charge's saved provenance. Episode charges
+use saved explicit quantities and saved ordinary quantity inputs, even after later
+meter replacement. Legacy charges retain the legacy correction path. Unknown or
+malformed episode provenance rejects correction. Historical details expose typed
+`episode_provenance`; submission reports contain only real submitted month-end
+endpoints, with no synthetic cross-device cumulative reading. Absent meters produce
+no reading fields or missing-reading reminders.
+
+Persistent ordinary-SQL guards reject old-writer attempts to change activated
+legacy inputs, calculated amounts, quantities or charge lines. Authorized period
+save/correction owns exact transaction-local rows in `metering_write_scope`, removes
+them before commit, and rolls the whole transaction back on failure. SQLite writer
+serialization prevents another connection from borrowing uncommitted scope.
+Provider billed amounts and account-ledger payments retain their existing paths.
+These guards protect against accidental older writers; older readers do not gain
+episode-aware presentation. Native widget enablement remains a later increment.

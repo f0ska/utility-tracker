@@ -91,6 +91,26 @@ class MeterPreparationTests(unittest.TestCase):
         self.now = date(2026, 10, 1)
         self.assertEqual(self.workflow.prepare_adoption('h', 'water', True).baseline_candidates, ())
 
+    def test_each_reused_candidate_requires_confirmation(self):
+        self.configure('electricity')
+        self.execute("INSERT INTO periods VALUES ('2026-07')")
+        with self.factory() as conn:
+            channels = dict(conn.execute("SELECT key, id FROM meter_channels WHERE service_key='electricity'"))
+        self.execute("INSERT INTO meter_readings VALUES ('2026-07', ?, '42')", (channels['day'],))
+        for complete in (False, True):
+            if complete:
+                self.execute("INSERT INTO meter_readings VALUES ('2026-07', ?, '15')", (channels['night'],))
+            form = self.workflow.prepare_adoption('h', 'electricity', True)
+            before = self.dump()
+            for values in ({'day': '42.0', 'night': '20'}, {'day': '42', 'night': '15'}):
+                with self.subTest(complete=complete, values=values):
+                    with self.assertRaises(ValidationError):
+                        self.workflow.validate_preparation(form, values)
+                    self.workflow.validate_preparation(form, values, True)
+            for confirmed in (False, True):
+                self.workflow.validate_preparation(form, {'day': '43', 'night': '20'}, confirmed)
+            self.assertEqual(self.dump(), before)
+
     def test_zero_and_incomplete_readings_close_previous_month(self):
         self.install()
         form = self.workflow.prepare_operation('h', 'water', 'remove')

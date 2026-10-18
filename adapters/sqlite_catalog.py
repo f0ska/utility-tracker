@@ -276,6 +276,15 @@ def _assert_historical_definition_compatible(conn, definition):
     existing = load_utility_definition(conn, definition.key)
     if not existing:
         return
+    from db_metering import enabled
+    adopted = enabled(conn) and conn.execute('SELECT 1 FROM metering_active_services WHERE service_key=?', (definition.key,)).fetchone() is not None
+    if adopted:
+        old_sources = tuple((c.key, c.kind, c.channel_key, c.unit) for c in existing.components)
+        new_sources = tuple((c.key, c.kind, c.channel_key, c.unit) for c in definition.components)
+        if (not definition.active or existing.channels != definition.channels or old_sources != new_sources
+                or existing.account_key != (definition.account_key or definition.key)
+                or existing.billing_mode != definition.billing_mode):
+            raise ValueError('Activated measurement bindings are pinned')
     has_charges = conn.execute(
         "SELECT 1 FROM charges WHERE service_key = ? LIMIT 1", (definition.key,)
     ).fetchone()

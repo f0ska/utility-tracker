@@ -65,6 +65,8 @@ def build_quick_report(details):
         utility = by_key.get(service_key)
         if not utility:
             continue
+        if getattr(utility, 'episode_provenance', None) is not None and not utility.readings:
+            continue
         items = []
         if reading_account(utility):
             items.append(QuickReportItem(account_label, reading_account(utility)))

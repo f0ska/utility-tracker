@@ -27,6 +27,7 @@ class UtilityPeriodEditor:
     billed_editable: bool = False
     can_edit: bool = True
     exists_in_period: bool = False
+    episode_accounting: bool = False
 
 
 @dataclass(frozen=True)
@@ -36,3 +37,4 @@ class PeriodEditor:
     utilities: tuple[UtilityPeriodEditor, ...]
     period_pattern: str = "YYYY-MM"
     meter_groups_must_be_complete: bool = True
+    expected_metering_context: tuple[object, ...] | None = None

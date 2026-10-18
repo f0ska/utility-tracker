@@ -2,6 +2,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 import db
+from adapters.metering_provenance import read_episode
 from core.account_ledger import BalanceAdjustmentFact, PaymentFact
 from core.settlement import (
     AccountAdjustment,
@@ -121,7 +122,7 @@ class SQLiteAccountLedger:
             if payment_through else (account_key,)
         )
         charge_rows = conn.execute(f"""
-            SELECT charge.period, charge.calculated, charge.billed,
+            SELECT charge.period, charge.service_key, charge.calculated, charge.billed,
                    utility.obligation_basis,
                    EXISTS(
                        SELECT 1
@@ -186,6 +187,7 @@ class SQLiteAccountLedger:
                 calculated is not None
                 and Decimal(calculated) == 0
                 and not row["has_previous_reading"]
+                and read_episode(conn, row["period"], row["service_key"]) is None
             ):
                 calculated = None
             preferred = (

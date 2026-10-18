@@ -17,6 +17,7 @@ from core.billing import (
     calculate_bill,
 )
 from core.catalog import ChargeKind, TariffRateDefinition, UtilityDefinition
+from core.metering import MeasurementStream, MeterEpisode
 from core.services import BillingMode
 from core.tariff_dates import normalize_effective_date
 
@@ -62,6 +63,23 @@ class MeterReadingSnapshot:
     previous: Decimal | None = None
 
 
+@dataclass(frozen=True)
+class EpisodeChargeProvenance:
+    household_id: str
+    stream: MeasurementStream
+    episodes: tuple[MeterEpisode, ...]
+    first_month: str
+    revision: int
+    # component id, key, kind, measurement channel id
+    components: tuple[tuple[int, str, str, int | None, str | None], ...]
+    # legacy id, input key, title, unit, stream channel id
+    channel_aliases: tuple[tuple[int, str, str, str, str], ...]
+    channel_quantities: tuple[NamedValue, ...]
+    metered_quantities: tuple[NamedValue, ...]
+    submission_episode_id: str | None
+    submission_readings: tuple[MeterReadingSnapshot, ...]
+
+
 class CalculationDetailsStatus(Enum):
     SNAPSHOT = "snapshot"
     NOT_APPLICABLE = "not_applicable"
@@ -90,6 +108,7 @@ class UtilityBillDetails:
     account_key: str = ""
     reading_account_number: str = ""
     reading_account_key: str = ""
+    episode_provenance: EpisodeChargeProvenance | None = None
 
 
 @dataclass(frozen=True)

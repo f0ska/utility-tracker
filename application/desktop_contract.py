@@ -99,6 +99,7 @@ class SubmitPeriod:
     period: str
     mode: PeriodFormMode
     values: Mapping[str, str]
+    expected_metering_context: tuple[object, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -106,10 +107,11 @@ class PeriodForm:
     period: str
     mode: PeriodFormMode
     groups: tuple[UtilityFieldGroup, ...]
+    expected_metering_context: tuple[object, ...] | None = None
 
     def submission(self, values: Mapping[str, str]) -> SubmitPeriod:
         return SubmitPeriod(
-            self.period, self.mode, MappingProxyType(dict(values)),
+            self.period, self.mode, MappingProxyType(dict(values)), self.expected_metering_context,
         )
 
 

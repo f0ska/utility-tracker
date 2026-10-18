@@ -310,7 +310,7 @@ class MeteringStorageTests(unittest.TestCase):
         with self.assertRaises(MeteringStorageError):
             SQLiteMetering(db.connection_factory(blank_path)).initialize()
         with self.factory() as conn:
-            conn.execute('UPDATE metering_schema_versions SET version = 2')
+            conn.execute('UPDATE metering_schema_versions SET version = 3')
             conn.commit()
         with self.assertRaises(MeteringStorageError):
             self.store.initialize()

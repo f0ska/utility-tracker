@@ -1,6 +1,9 @@
+from datetime import date
 from decimal import Decimal
 
 import db
+from adapters.metering_provenance import read_episode
+from adapters.sqlite_metering import SQLiteMetering
 from core.period_editor import PeriodEditor, PeriodField, UtilityPeriodEditor
 from core.period_workflow import validate_period
 from core.services import BillingMode
@@ -9,18 +12,22 @@ from core.services import BillingMode
 class SQLitePeriodEditor:
     """Build a framework-neutral, catalog-driven period entry projection."""
 
-    def __init__(self, connection_factory=db.get_connection):
+    def __init__(self, connection_factory=db.get_connection, clock=date.today):
         self.connection_factory = connection_factory
+        self.clock = clock
+        self.metering = SQLiteMetering(connection_factory)
 
     def load(self, period):
         validate_period(period)
         with self.connection_factory() as conn:
+            conn.execute("BEGIN")
+            context = self.metering.period_context(conn, period, self.clock)
             services = conn.execute("""
                 SELECT * FROM utility_services
                 WHERE active = 1 ORDER BY sort_order, key
             """).fetchall()
             utilities = tuple(self._utility(conn, period, row) for row in services)
-        return PeriodEditor(period, period, utilities)
+        return PeriodEditor(period, period, utilities, expected_metering_context=context)
 
     @staticmethod
     def _utility(conn, period, service):
@@ -54,8 +61,19 @@ class SQLitePeriodEditor:
             or any(row["current_value"] is not None for row in channels)
             or any(row["current_value"] is not None for row in components)
         )
+        activation = next((row for row in SQLiteMetering.applicable(conn, period) if row['service_key'] == service['key']), None)
+        episode_accounting = activation is not None
+        saved = read_episode(conn, period, service['key']) if charge else None
+        if activation and not charge:
+            snapshot = SQLiteMetering._load(conn, activation['stream_id'])
+            if SQLiteMetering.month_end(snapshot, period) is None:
+                channels = []
+        if saved is not None:
+            keys = {r.channel_key for r in saved.submission_readings}
+            channels = [row for row in channels if row['key'] in keys]
         readings = tuple(PeriodField(
-            row["key"], row["title"], row["unit"], _decimal(row["current_value"]),
+            row["key"], row["title"], row["unit"],
+            next((r.value for r in saved.submission_readings if r.channel_key == row["key"]), None) if saved is not None else _decimal(row["current_value"]),
             required=True,
             editable=not exists_in_period and not bool(row["has_later"]),
             lock_reason=(
@@ -81,6 +99,7 @@ class SQLitePeriodEditor:
             billed_editable=mode is BillingMode.BILLED_ONLY,
             can_edit=can_edit,
             exists_in_period=exists_in_period,
+            episode_accounting=episode_accounting,
         )
 
 

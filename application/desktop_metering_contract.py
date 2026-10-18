@@ -1,7 +1,7 @@
 """Immutable, read-only meter preparation contracts; no activation token."""
 from dataclasses import dataclass
 
-from adapters.sqlite_metering import PreparationFacts
+from adapters.sqlite_metering import PreparationFacts, StreamSnapshot
 from core.metering import ChannelValue, MeasurementChannel
 
 
@@ -24,3 +24,9 @@ class MeterPreparation:
 class ValidatedMeterPreparation:
     form: MeterPreparation
     values: tuple[ChannelValue, ...]
+
+
+@dataclass(frozen=True)
+class MeterCommitResult:
+    snapshot: StreamSnapshot
+    activation_facts: tuple[tuple[object, ...], ...]

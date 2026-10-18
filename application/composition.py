@@ -36,8 +36,8 @@ def build_desktop_workflow(
         connection_factory = db.connection_factory(database)
     return DesktopWorkflow(
         period_reader=NormalizedPeriodReader(connection_factory),
-        period_editor=SQLitePeriodEditor(connection_factory),
-        period_workflow=SQLiteNormalizedPeriodWorkflow(connection_factory),
+        period_editor=SQLitePeriodEditor(connection_factory, clock),
+        period_workflow=SQLiteNormalizedPeriodWorkflow(connection_factory, clock),
         tariff_settings=SQLiteTariffSettingsReader(connection_factory),
         tariff_workflow=SQLiteNormalizedTariffWorkflow(connection_factory, clock),
         quantity_defaults=SQLiteQuantityDefaults(connection_factory),
@@ -59,8 +59,8 @@ def build_desktop_application(
         db.init_db(database, now=initialization_now)
         connection_factory = db.connection_factory(database)
     period_reader = NormalizedPeriodReader(connection_factory)
-    period_editor = SQLitePeriodEditor(connection_factory)
-    period_workflow = SQLiteNormalizedPeriodWorkflow(connection_factory)
+    period_editor = SQLitePeriodEditor(connection_factory, clock)
+    period_workflow = SQLiteNormalizedPeriodWorkflow(connection_factory, clock)
     tariff_settings = SQLiteTariffSettingsReader(connection_factory)
     tariff_workflow = SQLiteNormalizedTariffWorkflow(connection_factory, clock)
     quantity_defaults = SQLiteQuantityDefaults(connection_factory)

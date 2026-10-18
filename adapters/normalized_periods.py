@@ -2,6 +2,8 @@ from datetime import datetime
 from decimal import Decimal
 
 import db
+from adapters.metering_provenance import read_episode
+from adapters.sqlite_metering import SQLiteMetering
 from core.catalog import ChargeKind
 from core.period_workflow import (
     CalculationDetailsStatus,
@@ -114,6 +116,15 @@ class NormalizedPeriodReader:
                 HAVING COUNT(mr.channel_id) < COUNT(mc.id)
                 ORDER BY s.sort_order
             """, (previous_period,))]
+            immutable = conn.execute('SELECT 1 FROM periods WHERE period=?', (previous_period,)).fetchone() is not None
+            for activation in SQLiteMetering.applicable(conn, previous_period):
+                snapshot = SQLiteMetering._load(conn, activation['stream_id'])
+                title = conn.execute('SELECT title FROM utility_services WHERE key=?', (activation['service_key'],)).fetchone()[0]
+                if title in missing_titles:
+                    missing_titles.remove(title)
+                active = SQLiteMetering.month_end(snapshot, previous_period)
+                if not immutable and active and not any(r.month == previous_period and len(r.values) == len(snapshot.stream.channels) for r in active.readings):
+                    missing_titles.append(title)
 
         reminders = []
         if missing_titles:
@@ -179,6 +190,10 @@ class NormalizedPeriodReader:
                 ORDER BY mc.sort_order
             """, (period, service_key))
         )
+        provenance = read_episode(conn, period, service_key)
+        if provenance is not None:
+            readings = provenance.submission_readings
+            active_channel_keys = tuple(r.channel_key for r in readings)
         lines = tuple(
             ChargeLineSnapshot(
                 component_key=row["component_key"], title=row["title"],
@@ -214,6 +229,7 @@ class NormalizedPeriodReader:
                 service["reading_account_key"], ""
             ),
             reading_account_key=service["reading_account_key"],
+            episode_provenance=provenance,
         )
 
     def _project(self, conn, period, service, accounts):
@@ -245,6 +261,9 @@ class NormalizedPeriodReader:
             unit = f" {quantity['unit']}" if quantity["unit"] else ""
             values.append(f"{quantity['value']}{unit}")
 
+        provenance = read_episode(conn, period, service['key'])
+        if provenance is not None:
+            values = [f"{q.value} {next(c.unit for c in provenance.stream.channels if c.channel_id == q.key)}" for q in provenance.channel_quantities]
         caption = service["reading_caption"]
         description = " ".join(part for part in (caption, " | ".join(values)) if part) if values else service["empty_description"]
         mode = BillingMode(service["catalog_mode"])

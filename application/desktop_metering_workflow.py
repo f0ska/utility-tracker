@@ -3,10 +3,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
-from adapters.sqlite_metering import PreparationFacts, SQLiteMetering
+from adapters.sqlite_metering import (
+    MeteringConflictError,
+    PreparationFacts,
+    SQLiteMetering,
+)
 from application.desktop_contract import ConflictError, ValidationError
 from application.desktop_metering_contract import (
+    MeterCommitResult,
     MeterPreparation,
     ValidatedMeterPreparation,
 )
@@ -48,7 +54,7 @@ class DesktopMeteringWorkflow:
         episodes = snapshot.episodes
         opened = next((episode for episode in episodes if episode.closing is None), None)
         if action == 'adoption':
-            if episodes or type(presence) is not bool:
+            if facts.activation_facts or episodes or type(presence) is not bool:
                 raise ValidationError('Початкова підготовка потребує порожньої історії та відповіді про лічильник')
             relevant_present = presence
             saved = any(month == facts.previous_month for month, _, _ in facts.legacy_readings)
@@ -67,6 +73,8 @@ class DesktopMeteringWorkflow:
         reading_months = [r.month for e in episodes for r in e.readings]
         if boundaries + reading_months and month < max(boundaries + reading_months):
             raise ValidationError('Місяць передує збереженій історії')
+        if facts.activation_facts and month < str(facts.activation_facts[0][2]):
+            raise ValidationError('Місяць передує активації')
         warning = None
         if month == facts.previous_month:
             warning = ('Збереження показників за попередній місяць спочатку перенесе дію на поточний місяць.'
@@ -101,10 +109,18 @@ class DesktopMeteringWorkflow:
             raise ConflictError('Стан змінився; відкрийте форму знову') from error
         if fresh != form:
             raise ConflictError('Стан змінився; відкрийте форму знову')
+        return self._validate_values(fresh, values, baseline_confirmed)
+
+    @staticmethod
+    def _reused_candidates(form: MeterPreparation, values: tuple[ChannelValue, ...]) -> int:
+        candidates = {candidate.channel_id: candidate.value for candidate in form.baseline_candidates}
+        return sum(value.channel_id in candidates and value.value == candidates[value.channel_id]
+                   for value in values)
+
+    @staticmethod
+    def _validate_values(fresh: MeterPreparation, values: Mapping[str, str], baseline_confirmed: bool) -> ValidatedMeterPreparation:
         if set(values) != {field.channel_id for field in fresh.fields}:
             raise ValidationError('Потрібні всі й лише визначені показники')
-        if fresh.baseline_confirmation_required and baseline_confirmed is not True:
-            raise ValidationError('Підтвердьте початкові показники')
         parsed: list[ChannelValue] = []
         for field in fresh.fields:
             raw = values[field.channel_id]
@@ -114,6 +130,9 @@ class DesktopMeteringWorkflow:
             if value is None:
                 raise ValidationError('Введіть показник')
             parsed.append(ChannelValue(field.channel_id, value))
+        if (DesktopMeteringWorkflow._reused_candidates(fresh, tuple(parsed))
+                and baseline_confirmed is not True):
+            raise ValidationError('Підтвердьте початкові показники')
         if fresh.action == 'remove':
             snapshot = fresh.expected_context.snapshot
             episode = next(e for e in snapshot.episodes if e.closing is None)
@@ -134,3 +153,37 @@ class DesktopMeteringWorkflow:
             except MeteringError as error:
                 raise ValidationError(str(error)) from error
         return ValidatedMeterPreparation(fresh, tuple(parsed))
+
+
+    def commit_preparation(self, form: MeterPreparation, values: Mapping[str, str], baseline_confirmed: bool = False) -> MeterCommitResult:
+        """Revalidate the displayed form and mutate under the same write lock."""
+        try:
+            with self.storage._transaction(write=True) as conn:
+                try:
+                    facts = self.storage._preparation_facts(conn, form.household_id, form.stream_id, self.clock)
+                    fresh = self._form(facts, form.action, form.meter_present)
+                except (MeteringStorageError, MeteringError, ValidationError) as error:
+                    raise ConflictError('Стан змінився; відкрийте форму знову') from error
+                if fresh != form:
+                    raise ConflictError('Стан змінився; відкрийте форму знову')
+                validated = self._validate_values(fresh, values, baseline_confirmed)
+                snapshot = facts.snapshot
+                if form.action == 'adoption':
+                    reused = self._reused_candidates(fresh, validated.values)
+                    source = ('absent' if not form.meter_present else
+                              'confirmed_legacy' if reused == len(validated.values) else
+                              'mixed_confirmed_legacy' if reused else 'manual')
+                    self.storage._activate(conn, facts, form.operation_month, source)
+                    if not form.meter_present:
+                        snapshot = replace(snapshot, revision=snapshot.revision + 1)
+                        self.storage._advance(conn, snapshot)
+                if form.action == 'install' or (form.action == 'adoption' and form.meter_present):
+                    snapshot = self.storage._install(conn, form.stream_id, uuid4().hex, form.operation_month, validated.values, snapshot.revision)
+                elif form.action == 'remove':
+                    episode = next(e for e in snapshot.episodes if e.closing is None)
+                    snapshot = self.storage._remove(conn, form.stream_id, episode.episode_id, form.operation_month, validated.values, snapshot.revision)
+                return MeterCommitResult(snapshot, self.storage._activation_facts(conn, form.stream_id))
+        except MeteringConflictError as error:
+            raise ConflictError(str(error)) from error
+        except (MeteringStorageError, MeteringError) as error:
+            raise ValidationError(str(error)) from error

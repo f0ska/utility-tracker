@@ -53,16 +53,18 @@ class DesktopPeriodWorkflow:
                 )
                 for field in utility.quantities
             )
-            if fields:
+            if fields or utility.episode_accounting:
                 groups.append(UtilityFieldGroup(
                     utility.service_key, utility.title, fields, utility.can_edit,
                 ))
-        return PeriodForm(period, mode, tuple(groups))
+        return PeriodForm(period, mode, tuple(groups), projection.expected_metering_context)
 
     def submit_period(self, command):
         form = self.period_form(
             command.period if command.mode is PeriodFormMode.AMEND else None
         )
+        if form.expected_metering_context != command.expected_metering_context:
+            raise ConflictError('Стан лічильників змінився; відкрийте форму знову')
         if form.period != command.period:
             raise ValidationError("Період не відповідає поточній формі")
         known = {field.key for group in form.groups for field in group.fields}
@@ -112,7 +114,7 @@ class DesktopPeriodWorkflow:
                 value = parse_decimal(raw, field.key)
                 item = NamedValue(field.key.rsplit(".", 1)[-1], value)
                 (readings if ".reading." in field.key else quantities).append(item)
-            if readings or quantities:
+            if readings or quantities or (not group.fields and form.expected_metering_context is not None):
                 utilities.append(UtilityPeriodInput(
                     group.service_key, tuple(readings), tuple(quantities),
                 ))
@@ -125,10 +127,10 @@ class DesktopPeriodWorkflow:
                 utilities.extend(
                     UtilityPeriodInput(service.service_key)
                     for service in automatic_services
-                    if service.billing_mode is not BillingMode.METERED
+                    if (service.billing_mode is not BillingMode.METERED or service.episode_accounting)
                     and service.service_key not in submitted_services
                 )
-                self._period_workflow.save(command.period, tuple(utilities))
+                self._period_workflow.save(command.period, tuple(utilities), expected_metering_context=command.expected_metering_context)
         except PeriodCalculationError as error:
             if str(error).startswith("Unknown period:"):
                 raise NotFoundError(f"Період {command.period} не знайдено") from error

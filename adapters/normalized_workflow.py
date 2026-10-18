@@ -1,24 +1,33 @@
+from datetime import date
 from decimal import Decimal
 
 import db
+from adapters.metering_provenance import encode_episode, read_episode
 from adapters.sqlite_catalog import load_utility_definition
+from adapters.sqlite_metering import SQLiteMetering, authorized_write
+from core.metering import ChannelValue, MonthlyReading
 from core.period_workflow import (
+    EpisodeChargeProvenance,
+    MeterReadingSnapshot,
     NamedValue,
     PeriodCalculationError,
     UtilityPeriodInput,
     calculate_utility_period,
     validate_period,
 )
+from db_metering import enabled
 from db_migrations import decimal_text
 
 
 class SQLiteNormalizedPeriodWorkflow:
     """Calculate and atomically persist partial normalized period updates."""
 
-    def __init__(self, connection_factory=db.get_connection):
+    def __init__(self, connection_factory=db.get_connection, clock=date.today):
         self.connection_factory = connection_factory
+        self.clock = clock
+        self.metering = SQLiteMetering(connection_factory)
 
-    def save(self, period, utilities):
+    def save(self, period, utilities, *, expected_metering_context=None):
         validate_period(period)
         utilities = tuple(utilities)
         self._validate_unique_inputs(utilities)
@@ -29,7 +38,16 @@ class SQLiteNormalizedPeriodWorkflow:
                     "SELECT 1 FROM periods WHERE period = ?", (period,)
                 ).fetchone():
                     raise PeriodCalculationError(f"Period already exists: {period}")
-                results = self._save_inputs(conn, period, utilities)
+                context = self.metering.period_context(conn, period, self.clock)
+                if context != expected_metering_context:
+                    raise PeriodCalculationError('Missing or stale metering form context')
+                activated = self.metering.applicable(conn, period)
+                self._save_endpoints(conn, period, utilities, activated)
+                supplied = {item.service_key: item for item in utilities}
+                for row in activated:
+                    supplied.setdefault(row['service_key'], UtilityPeriodInput(row['service_key']))
+                with authorized_write(conn, period, tuple(supplied), 'episode_save'):
+                    results = self._save_inputs(conn, period, tuple(supplied.values()))
                 conn.commit()
                 return results
             except Exception:
@@ -66,9 +84,9 @@ class SQLiteNormalizedPeriodWorkflow:
             raise PeriodCalculationError(
                 f"Unknown utility charge: {period}/{service_key}"
             )
-        return self._persist_utility(
-            conn, period, UtilityPeriodInput(service_key)
-        )
+        provenance = read_episode(conn, period, service_key)
+        with authorized_write(conn, period, (service_key,), 'provenance_correction'):
+            return self._persist_utility(conn, period, UtilityPeriodInput(service_key), correction=True, provenance=provenance)
 
     def add_to_latest_period(self, conn, service_key):
         """Add a newly configured non-metered utility to the active period."""
@@ -118,7 +136,7 @@ class SQLiteNormalizedPeriodWorkflow:
                 f"Unknown utility charge: {period}/{service_key}"
             )
 
-    def _persist_utility(self, conn, period, period_input):
+    def _persist_utility(self, conn, period, period_input, *, correction=False, provenance=None):
         _validate_update_values(period_input)
         definition = load_utility_definition(conn, period_input.service_key)
         if not definition or not definition.active:
@@ -138,10 +156,13 @@ class SQLiteNormalizedPeriodWorkflow:
                 WHERE service_key = ? AND active = 1
             """, (period_input.service_key,))
         }
-        current_readings = self._current_readings(conn, period, channel_ids)
+        activation = next((row for row in self.metering.applicable(conn, period) if row['service_key'] == period_input.service_key), None)
+        episode_source = provenance is not None or (not correction and activation is not None)
+        current_readings = {} if episode_source else self._current_readings(conn, period, channel_ids)
         current_quantities = self._current_quantities(conn, period, component_ids)
         defaults = self._quantity_defaults(conn, component_ids)
-        current_readings.update(_input_values(period_input.readings))
+        if not episode_source:
+            current_readings.update(_input_values(period_input.readings))
         current_quantities.update(_input_values(period_input.quantities))
         for key, value in defaults.items():
             current_quantities.setdefault(key, value)
@@ -152,13 +173,40 @@ class SQLiteNormalizedPeriodWorkflow:
             quantities=tuple(NamedValue(key, value) for key, value in current_quantities.items()),
             billed=period_input.billed,
         )
-        calculation = calculate_utility_period(
-            period, definition, effective_input,
-            tuple(NamedValue(key, value) for key, value in previous.items()),
-        )
+        if episode_source:
+            if correction:
+                assert provenance is not None
+                components = self._component_identity(conn, period_input.service_key, provenance)
+                if components != provenance.components:
+                    raise PeriodCalculationError('Saved measurement source is incompatible with correction')
+                calculation = calculate_utility_period(period, definition, effective_input, metered_quantities=provenance.metered_quantities)
+            else:
+                assert activation is not None
+                preview = self.metering._calculate_service_period(conn, activation['household_id'], period, effective_input)
+                calculation = preview.calculation
+                snapshot = preview.streams[0]
+                active = self.metering.month_end(snapshot, period)
+                endpoint = () if active is None else next((r.values for r in active.readings if r.month == period), ())
+                aliases = tuple((row['id'], row['key'], row['title'], row['unit'], row['channel_id']) for row in conn.execute(
+                    'SELECT c.id,c.key,c.title,c.unit,l.channel_id FROM metering_legacy_channels l JOIN meter_channels c ON c.id=l.legacy_channel_id WHERE l.service_key=? ORDER BY c.sort_order,c.id', (period_input.service_key,)))
+                by_source = {alias[4]: alias for alias in aliases}
+                provenance = EpisodeChargeProvenance(
+                    activation['household_id'], snapshot.stream, snapshot.episodes, activation['first_month'], snapshot.revision,
+                    self._component_identity(conn, period_input.service_key),
+                    aliases,
+                    tuple(NamedValue(c.channel_id, c.quantity) for c in preview.consumptions[0].channels),
+                    preview.metered_quantities, active.episode_id if active else None,
+                    tuple(MeterReadingSnapshot(by_source[v.channel_id][1], by_source[v.channel_id][2], by_source[v.channel_id][3], v.value) for v in endpoint),
+                )
+        else:
+            calculation = calculate_utility_period(
+                period, definition, effective_input,
+                tuple(NamedValue(key, value) for key, value in previous.items()),
+            )
 
         conn.execute("INSERT OR IGNORE INTO periods(period) VALUES (?)", (period,))
-        self._write_values(conn, period, "meter_readings", "channel_id", channel_ids, period_input.readings)
+        if not episode_source:
+            self._write_values(conn, period, "meter_readings", "channel_id", channel_ids, period_input.readings)
         self._write_values(
             conn, period, "charge_quantities", "component_id", component_ids,
             effective_input.quantities,
@@ -178,7 +226,44 @@ class SQLiteNormalizedPeriodWorkflow:
             decimal_text(billed), int(period_input.billed is not None),
         ))
         self._write_charge_lines(conn, period, definition, calculation)
+        if enabled(conn) and not correction:
+            payload = encode_episode(provenance, period) if provenance is not None else '{}'
+            conn.execute('INSERT INTO metering_charge_provenance VALUES (?, ?, ?, 1, ?)',
+                         (period, period_input.service_key, 'episodes' if episode_source else 'legacy',
+                          payload))
         return calculation
+
+    @staticmethod
+    def _component_identity(conn, service_key, provenance=None):
+        if provenance is None:
+            sources = {row['component_id']: row['channel_id'] for row in conn.execute(
+                'SELECT c.* FROM metering_component_bindings c JOIN metering_active_services s ON s.service_key=c.service_key AND s.household_id=c.household_id WHERE c.service_key=?', (service_key,))}
+        else:
+            sources = {item[0]: item[4] for item in provenance.components}
+        return tuple((row['id'], row['key'], row['charge_kind'], row['channel_id'], sources.get(row['id']))
+                     for row in conn.execute('SELECT * FROM tariff_components WHERE service_key=? AND active=1 ORDER BY id', (service_key,)))
+
+    def _save_endpoints(self, conn, period, utilities, activated):
+        supplied = {item.service_key: item for item in utilities}
+        endpoints = {}
+        for row in activated:
+            snapshot = self.metering._load(conn, row['stream_id'])
+            active = self.metering.month_end(snapshot, period)
+            item = supplied.get(row['service_key'], UtilityPeriodInput(row['service_key']))
+            _validate_update_values(item)
+            values = _input_values(item.readings)
+            channels = {m['key']:m['channel_id'] for m in conn.execute('SELECT l.channel_id, c.key FROM metering_legacy_channels l JOIN meter_channels c ON c.id=l.legacy_channel_id WHERE l.service_key=?', (row['service_key'],))}
+            expected = set(channels) if active else set()
+            if set(values) != expected or any(v is None for v in values.values()):
+                raise PeriodCalculationError('Complete current episode endpoints required')
+            if active:
+                parsed = tuple(ChannelValue(c.channel_id, values[next(key for key, identity in channels.items() if identity == c.channel_id)]) for c in snapshot.stream.channels)
+                prior = endpoints.get(row['stream_id'])
+                if prior is not None and prior[1] != parsed:
+                    raise PeriodCalculationError('Conflicting aliases for shared stream')
+                endpoints[row['stream_id']] = (snapshot, parsed, active)
+        for stream_id, (snapshot, values, active) in endpoints.items():
+            self.metering._save_monthly_reading(conn, stream_id, active.episode_id, MonthlyReading(period, values), snapshot.revision)
 
     @staticmethod
     def _write_charge_lines(conn, period, definition, calculation):

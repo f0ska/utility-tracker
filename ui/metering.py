@@ -30,13 +30,34 @@ def button(box, text, callback):
     return widget
 
 
-def choices(combo, items, selected=None):
-    old = selected if selected is not None else combo.get_active_id()
-    combo.remove_all()
-    for key, caption in items:
-        combo.append(key, caption)
-    if not old or not combo.set_active_id(old):
-        combo.set_active(0)
+class KeyDropDown(Gtk.DropDown):
+    """Native caption selection with stable, opaque application keys."""
+
+    def __init__(self):
+        super().__init__()
+        self._keys = []
+        self._model = Gtk.StringList.new([])
+        self.set_model(self._model)
+
+    def get_selected_key(self):
+        position = self.get_selected()
+        return self._keys[position] if 0 <= position < len(self._keys) else None
+
+    def set_selected_key(self, key):
+        try:
+            position = self._keys.index(key)
+        except ValueError:
+            return False
+        self.set_selected(position)
+        return True
+
+    def replace_choices(self, items, selected=None):
+        previous = self.get_selected_key() if selected is None else selected
+        items = list(items)
+        self._keys = [key for key, _caption in items]
+        self._model.splice(0, self._model.get_n_items(), [caption for _key, caption in items])
+        if not self.set_selected_key(previous):
+            self.set_selected(0 if items else Gtk.INVALID_LIST_POSITION)
 
 
 class GtkMeteringEditor:
@@ -78,21 +99,21 @@ class GtkMeteringEditor:
             old = {c.component_id: (c.stream_id, c.channel_id) for c in form.expected.components} if form.expected else {}
             for component in form.components:
                 self.widget.append(label(component.title))
-                combo = Gtk.ComboBoxText()
+                combo = KeyDropDown()
                 values = {str(i): (s.stream_id, s.channel_id) for i, s in enumerate(form.sources) if s.unit == component.measurement_unit}
                 captions = {str(i): s.label for i, s in enumerate(form.sources)}
                 selected = next((key for key, value in values.items() if value == old.get(component.component_id)), '')
-                choices(combo, [('', 'Оберіть джерело')] + [(key, captions[key]) for key in values], selected)
+                combo.replace_choices([('', 'Оберіть джерело')] + [(key, captions[key]) for key in values], selected)
                 combo.set_sensitive(not form.sources_pinned)
                 self.widget.append(combo)
                 self.sources[component.component_id] = combo
                 self.source_values[component.component_id] = values
-            self.payment = Gtk.ComboBoxText()
-            self.submission = Gtk.ComboBoxText()
+            self.payment = KeyDropDown()
+            self.submission = KeyDropDown()
             for combo, title, value in ((self.payment, 'Рахунок для оплати', form.expected.payment_supplier_account_id if form.expected else None),
                                          (self.submission, 'Рахунок для подання', form.expected.submission_supplier_account_id if form.expected else None)):
                 self.widget.append(label(title))
-                choices(combo, [('', 'Не задано')] + [(a.key, a.label) for a in form.accounts], value or '')
+                combo.replace_choices([('', 'Не задано')] + [(a.key, a.label) for a in form.accounts], value or '')
                 self.widget.append(combo)
         self.error = label('')
         self.widget.append(self.error)
@@ -105,11 +126,11 @@ class GtkMeteringEditor:
                 result = self.workflows.submit_metering_preparation(SubmitMeteringPreparation(
                     self.form, {key: entry.get_text() for key, entry in self.entries.items()}, self.confirm.get_active()))
             else:
-                selections = {key: self.source_values[key].get(combo.get_active_id()) for key, combo in self.sources.items()}
+                selections = {key: self.source_values[key].get(combo.get_selected_key()) for key, combo in self.sources.items()}
                 if any(source is None for source in selections.values()):
                     self.error.set_text('Оберіть джерело для кожної складової')
                     return
-                result = self.workflows.submit_metering_binding(self.form.submission(selections, self.payment.get_active_id() or None, self.submission.get_active_id() or None))
+                result = self.workflows.submit_metering_binding(self.form.submission(selections, self.payment.get_selected_key() or None, self.submission.get_selected_key() or None))
         except DesktopWorkflowError as error:
             self.error.set_text(str(error))
             if isinstance(error, ConflictError):
@@ -128,29 +149,29 @@ class GtkMetering:
         self.widget = Gtk.ScrolledWindow()
         self.layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.widget.set_child(self.layout)
-        self.households = Gtk.ComboBoxText()
+        self.households = KeyDropDown()
         self.layout.append(label('Оселя'))
         self.layout.append(self.households)
         self._refreshing = False
-        self.households.connect('changed', self._select_household)
+        self.households.connect('notify::selected', self._select_household)
         self.name = self._entry('Назва нової оселі')
         self.address = self._entry('Адреса (необов’язково)')
         self.create_household = self._mutation('Створити оселю', lambda: self.workflows.create_metering_household(self.name.get_text(), self.address.get_text()))
         self.supplier_name = self._entry('Назва постачальника')
         self.create_supplier = self._mutation('Створити постачальника', lambda: self.workflows.create_metering_supplier(self.supplier_name.get_text()))
-        self.suppliers = Gtk.ComboBoxText()
+        self.suppliers = KeyDropDown()
         self.layout.append(self.suppliers)
         self.account_number = self._entry('Особовий рахунок')
-        self.create_account = self._mutation('Створити особовий рахунок', lambda: self.workflows.create_metering_account(self.household_id or '', self.suppliers.get_active_id() or '', self.account_number.get_text()))
+        self.create_account = self._mutation('Створити особовий рахунок', lambda: self.workflows.create_metering_account(self.household_id or '', self.suppliers.get_selected_key() or '', self.account_number.get_text()))
         self.accounts = label('')
         self.layout.append(self.accounts)
-        self.services = Gtk.ComboBoxText()
+        self.services = KeyDropDown()
         self.layout.append(label('Шаблон послуги / налаштування зв’язків'))
         self.layout.append(self.services)
-        self.create_stream = self._mutation('Створити потік', lambda: self.workflows.create_metering_stream(self.household_id or '', self.services.get_active_id() or ''))
+        self.create_stream = self._mutation('Створити потік', lambda: self.workflows.create_metering_stream(self.household_id or '', self.services.get_selected_key() or ''))
         self.bind = button(self.layout, 'Налаштувати джерела та ролі рахунків', self._binding)
-        self.streams = Gtk.ComboBoxText()
-        self.streams.connect('changed', lambda _combo: self._show_stream() if not self._refreshing else None)
+        self.streams = KeyDropDown()
+        self.streams.connect('notify::selected', lambda _combo, _pspec: self._show_stream() if not self._refreshing else None)
         self.layout.append(self.streams)
         self.state = label('')
         self.layout.append(self.state)
@@ -183,10 +204,12 @@ class GtkMetering:
         self.refresh()
         self.on_success(result)
 
-    def _select_household(self, _combo):
-        if not self._refreshing:
-            self.household_id = self.households.get_active_id()
-            self.refresh()
+    def _select_household(self, _combo, _pspec):
+        selected = self.households.get_selected_key()
+        if self._refreshing or selected == self.household_id:
+            return
+        self.household_id = selected
+        self.refresh()
 
     def refresh(self):
         screen = self.workflows.metering_screen(self.household_id)
@@ -194,17 +217,17 @@ class GtkMetering:
         self.household_id = screen.household_id
         self._refreshing = True
         try:
-            choices(self.households, [(h.key, h.label) for h in screen.households], screen.household_id)
-            choices(self.suppliers, [(s.key, s.label) for s in screen.suppliers])
-            choices(self.services, [(s.key, s.label) for s in screen.services])
-            choices(self.streams, [(s.snapshot.stream.stream_id, s.label) for s in screen.streams])
+            self.households.replace_choices([(h.key, h.label) for h in screen.households], screen.household_id)
+            self.suppliers.replace_choices([(s.key, s.label) for s in screen.suppliers])
+            self.services.replace_choices([(s.key, s.label) for s in screen.services])
+            self.streams.replace_choices([(s.snapshot.stream.stream_id, s.label) for s in screen.streams])
         finally:
             self._refreshing = False
         self.accounts.set_text('Особові рахунки: ' + '; '.join(a.label for a in screen.accounts))
         self._show_stream()
 
     def _show_stream(self):
-        view = next((s for s in self.screen.streams if s.snapshot.stream.stream_id == self.streams.get_active_id()), None)
+        view = next((s for s in self.screen.streams if s.snapshot.stream.stream_id == self.streams.get_selected_key()), None)
         for control in (self.adopt_present, self.adopt_absent, self.install, self.remove):
             control.set_visible(False)
         if view is None:
@@ -244,8 +267,8 @@ class GtkMetering:
         self.on_success(result)
 
     def _binding(self):
-        self._open(lambda: self.workflows.metering_binding_form(self.household_id or '', self.services.get_active_id() or ''))
+        self._open(lambda: self.workflows.metering_binding_form(self.household_id or '', self.services.get_selected_key() or ''))
 
     def _prepare(self, action, presence):
-        self._open(lambda: self.workflows.prepare_adoption(self.household_id or '', self.streams.get_active_id() or '', presence)
-                   if action == 'adoption' else self.workflows.prepare_operation(self.household_id or '', self.streams.get_active_id() or '', action))
+        self._open(lambda: self.workflows.prepare_adoption(self.household_id or '', self.streams.get_selected_key() or '', presence)
+                   if action == 'adoption' else self.workflows.prepare_operation(self.household_id or '', self.streams.get_selected_key() or '', action))

@@ -17,7 +17,7 @@ from tests.parity.metering_cases import MeteringCases
 from ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from ui.dashboard import GtkDashboard
 from ui.details import GtkDetails
-from ui.metering import GtkMetering
+from ui.metering import GtkMetering, KeyDropDown
 from ui.period_form import GtkPeriodForm
 from ui.reporting_forms import GtkQuickReport
 
@@ -84,7 +84,7 @@ class GtkMeteringConformanceTests(MeteringCases, unittest.TestCase):
 
     @staticmethod
     def select(combo, value):
-        combo.set_active_id(value or '')
+        combo.set_selected_key(value or '')
 
     def select_source(self, editor, component, value):
         key = next((k for k, source in editor.source_values[component].items() if source == value), '')
@@ -166,3 +166,72 @@ class GtkMeteringConformanceTests(MeteringCases, unittest.TestCase):
         dashboard.refresh()
         self.present(dashboard.widget)
         return dashboard.widget
+
+
+class KeyDropDownTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        Gtk.init()
+
+    def test_selection_callback_can_repopulate_identical_or_reordered_choices(self):
+        for replacement in ([('a', 'A'), ('b', 'B')], [('b', 'B'), ('a', 'A')]):
+            with self.subTest(replacement=replacement):
+                control = KeyDropDown()
+                control.replace_choices([('a', 'A'), ('b', 'B')])
+                selected = 'a'
+                selections = []
+
+                def repopulate(widget, _pspec):
+                    nonlocal selected
+                    key = widget.get_selected_key()
+                    if key == selected:
+                        return
+                    selected = key
+                    selections.append(key)
+                    # Bound a regression instead of letting repeated native
+                    # notifications hang the conformance suite indefinitely.
+                    if len(selections) < 4:
+                        widget.replace_choices(replacement, selected)
+
+                control.connect('notify::selected', repopulate)
+                control.set_selected_key('b')
+                self.assertEqual(selections, ['b'])
+                self.assertEqual(control.get_selected_key(), 'b')
+
+    def test_opaque_keys_duplicate_captions_and_native_selection(self):
+        control = KeyDropDown()
+        control.replace_choices([('key:/one', 'Same'), ('key:/two', 'Same')])
+        self.assertIsInstance(control, Gtk.DropDown)
+        self.assertTrue(control.set_selected_key('key:/two'))
+        self.assertEqual(control.get_selected(), 1)
+        self.assertEqual(control.get_selected_key(), 'key:/two')
+        control.set_selected(0)
+        self.assertEqual(control.get_selected_key(), 'key:/one')
+        self.assertFalse(control.set_selected_key('missing'))
+        self.assertEqual(control.get_selected_key(), 'key:/one')
+
+    def test_replacement_retains_key_and_handles_missing_or_empty_choices(self):
+        control = KeyDropDown()
+        control.replace_choices([('a', 'A'), ('b', 'B')], 'b')
+        control.replace_choices([('b', 'Renamed'), ('a', 'A')])
+        self.assertEqual(control.get_selected_key(), 'b')
+        self.assertEqual(control.get_selected(), 0)
+        control.replace_choices([('a', 'A'), ('b', 'B')], 'a')
+        self.assertEqual(control.get_selected_key(), 'a')
+        control.replace_choices([('b', 'B')])
+        self.assertEqual(control.get_selected_key(), 'b')
+        control.replace_choices([('a', 'A'), ('b', 'B')], 'missing')
+        self.assertEqual(control.get_selected_key(), 'a')
+        control.replace_choices([])
+        self.assertEqual(control.get_selected(), Gtk.INVALID_LIST_POSITION)
+        self.assertIsNone(control.get_selected_key())
+
+    def test_empty_account_key_is_a_real_choice_and_survives_reordering(self):
+        control = KeyDropDown()
+        control.replace_choices([('account', 'Account'), ('', 'Не задано')], '')
+        self.assertEqual(control.get_selected(), 1)
+        self.assertEqual(control.get_selected_key(), '')
+        control.replace_choices([('', 'Не задано'), ('account', 'Account')])
+        self.assertEqual(control.get_selected_key(), '')
+        control.set_selected(Gtk.INVALID_LIST_POSITION)
+        self.assertIsNone(control.get_selected_key())

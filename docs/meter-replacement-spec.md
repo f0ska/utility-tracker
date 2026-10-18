@@ -2,19 +2,19 @@
 
 ## Status and delivery boundary
 
-The implemented backend provides the framework-neutral domain foundation in `core/metering.py` and explicit SQLite persistence for identities, bindings, streams, episodes and monthly readings, plus opt-in read-only tariff pricing. It does not enable meter management in the desktop application. Runtime integration, desktop account management, reading prompts, history views and legacy migration remain future work.
+Both GTK and Qt expose the shared meter workflow through «Лічильники»: explicit household, supplier and account creation, service-template streams, component bindings, adoption, installation/removal and read-only episode history. Episode-aware monthly saving, prompts, saved details and submission reports are integrated. Verification uses isolated synthetic databases; no production database was inspected or migrated. Production legacy mapping and migration execution remain deferred.
 
 Installation and removal belong to billing months. An integer sequence orders operations within one stream and month; it represents order, not elapsed time. Exact dates, timestamps, removal reasons and verification workflows are not required. Returning a physical meter creates a new accounting episode with fresh opening readings. No persistent physical-device identity or device/register mapping is needed for this increment.
 
 ## Current runtime behavior
 
-The existing runtime remains unchanged:
+Services remain on the legacy path until explicit adoption. The integrated runtime preserves these boundaries:
 
 | Domain | Existing implementation and constraint |
 | --- | --- |
 | Accounts | `utility_services` stores payment `account_key`, separate `reading_account_key` and account-number text (`db_migrations.py`); logical settlement keys are already meaningful. |
-| Readings | The `(period, channel_id)` key stores one value per channel/month and cannot represent replacement endpoints. |
-| Consumption | `adapters/normalized_workflow.py` selects the latest earlier reading; `core/period_workflow.py` derives consumption before applying tariffs. Missing inputs and negative deltas retain their existing zero behavior on this legacy path. |
+| Readings | Unadopted services retain `(period, channel_id)` legacy readings. Adopted services persist episode endpoints and immutable saved calculation provenance. |
+| Consumption | Adopted services sum episode-local quantities before the existing tariff calculation. Unadopted services retain the latest-earlier-reading legacy calculation and its existing missing-input behavior. |
 | Tariffs | Existing effective-date intervals and calendar-day allocation remain owned by `core/period_workflow.py`; monetary rounding remains in `core/billing.py`. |
 | Services | Water supply and wastewater reuse one water channel; electricity has separate day/night channels (`core/service_presets.py`). |
 | Financial history | Saved charge lines retain quantities, rates, amounts and tariff intervals; the account ledger owns payments, skips, adjustments and reversals (ADR-0002). |
@@ -62,7 +62,7 @@ For each episode intersecting the requested month and each channel:
 
 A known complete `Decimal("0")` is measured zero. A missing quantity is incomplete input. No episode intersecting a month yields complete zero measured quantities without requesting readings; this makes no assertion about unmetered household usage. `active_episode_id=None` independently means there is no active episode at month end. A removed episode still contributes in its removal month even when no meter remains active.
 
-Only missing current endpoints of an active meter are current-reading prompts. Missing historical baselines remain separately identifiable for later UI handling. When no meter is currently active, the future UI must not request current readings. Users enter provider bill amounts and pay through existing financial ownership during periods without a meter. No dated-gap attribution, inferred unmetered quantity or provider-assessment subsystem is required.
+Only missing current endpoints of an active meter are current-reading prompts. Missing historical baselines remain separately identifiable for later UI handling. When no meter is active at the selected month end, both native period forms omit current reading fields and explain that provider amounts and payments remain available. Users enter provider bill amounts and pay through existing financial ownership during periods without a meter. No dated-gap attribution, inferred unmetered quantity or provider-assessment subsystem is required.
 
 ## Worked scenarios
 
@@ -86,17 +86,17 @@ Only missing current endpoints of an active meter are current-reading prompts. M
 
 The frozen `MeteredServiceCalculation` contains `household_id`, `month`, `definition`, `period_input`, `binding`, `streams`, `consumptions`, `metered_quantities` and `calculation`. Streams and consumptions are ordered by stream ID; quantities follow catalog component order. This is an in-memory preview with exact stream revision/history and current catalog/input/binding provenance, not a persisted historical bill or an effective historical financial-ownership assertion. Billed-only calculations return None.
 
-Replacement boundaries do not become tariff effective dates. `_rate_intervals`, `_split_component`, `calculate_bill`, allocation and rounding are unchanged. No synthetic reading snapshots, charge rows, payments or settlement IDs are produced. Construction and pricing neither initialize tables nor migrate data; desktop and financial consumers retain their existing runtime behavior.
+Replacement boundaries do not become tariff effective dates. `_rate_intervals`, `_split_component`, `calculate_bill`, allocation and rounding are unchanged. No synthetic reading snapshots, charge rows, payments or settlement IDs are produced. Construction and pricing neither initialize tables nor migrate data; this preview remains separate from the atomic desktop period-save path described below.
 
 ## Follow-on sequence
 
 1. Completed backend storage: persist households, suppliers, supplier accounts and stable streams, with explicit service bindings and separate payment/submission roles; preserve historical settlement identities across supplier/account changes.
 2. Completed backend storage: add episode endpoints and month-end storage with validated atomic transactions and deterministic stream/month sequence allocation. Preserve closed records and require complete install/remove endpoints.
 3. Completed opt-in backend pricing: integrate validated monthly quantities into the existing tariff workflow, with regressions for shared water quantities, separate day/night channels, incomplete input and unchanged tariff/rounding behavior.
-4. Add desktop household/account and meter management, install/remove actions, current-reading prompts and historical episode views using the shared application workflow.
+4. Completed desktop integration: both native shells use shared household/account and meter management, automatic-month adoption/install/remove, episode-aware period entry, saved facts and episode history.
 5. Plan legacy migration using explicitly reviewed data mapping, synthetic fixtures, backups and restore checks before touching real user data.
 
-Migration must preserve existing charge/payment snapshots, ledger facts and settlement keys without recalculation. Existing monthly readings cannot establish historical episode openings or replacement events: do not invent them from unavailable evidence. Review legacy-to-stream mapping and an explicit opening/cutover boundary before adopting episode accounting. Keep the existing runtime authoritative until that integration is implemented and verified.
+Migration must preserve existing charge/payment snapshots, ledger facts and settlement keys without recalculation. Existing monthly readings cannot establish historical episode openings or replacement events: do not invent them from unavailable evidence. Review legacy-to-stream mapping and an explicit opening/cutover boundary before adopting episode accounting. Unadopted services keep their existing runtime authority; adoption uses explicit confirmed or manual opening values and never reconstructs historical replacements.
 
 Reset/rollover policy, retrospective replacement corrections, independent-stream aggregation and production-data migration execution are outside this increment.
 
@@ -110,8 +110,9 @@ Initialize the existing normalized database first, then explicitly call
 `SQLiteMetering(connection_factory).initialize()` from
 `adapters.sqlite_metering`. The default factory is `db.get_connection`;
 tests inject `db.connection_factory(path)`. Initialization is restart-safe and
-adds only `metering_*` tables with an independent version marker. Application
-startup does not activate it or adopt legacy readings.
+adds only `metering_*` tables with an independent version marker. Both desktop builders initialize the additive schema at startup. Initialization
+creates no household, stream, activation, reading or financial facts; users adopt
+services explicitly.
 
 The adapter exports frozen `Household`, `Supplier`, `SupplierAccount`,
 `ComponentBinding`, `ServiceBinding`, and `StreamSnapshot` records.
@@ -139,9 +140,10 @@ validation and revision checks, including readings before a closed episode's
 closing month.
 
 This backend leaves existing financial snapshots, settlement keys and billing
-consumers unchanged. Effective historical ownership, catalog-edit compatibility
-for referenced entries, legacy cutover/opening values, persisted historical billing integration,
-production desktop integration and migration remain deferred. Configured foreign
+consumers unchanged. Historical financial ownership remains with existing settlement keys and saved
+snapshots. Activated catalog measurement sources are protected; period saves retain
+explicit quantities and provenance. Production legacy mapping and migration execution
+remain deferred. Configured foreign
 keys may reject legacy deletion of referenced catalog entries.
 
 
@@ -170,9 +172,10 @@ are rejected without writes. A validated preparation carries parsed Decimal
 values; it is not a write authorization token. A later commit must reload and
 compare the context under its own write transaction.
 
-Preparation is implemented without production composition, activation persistence,
-endpoint commits, episode-aware period saving or GTK/Qt controls. Those remain
-pending. Existing financial and reading snapshots are unchanged by preparation.
+Both desktop builders inject the trusted clock into this preparation owner. GTK
+and Qt display its fixed month, warning and candidate source month and submit the
+complete retained preparation to the atomic commit path. Preparing a form alone
+changes no financial or reading snapshots.
 The focused preparation check is `.venv/bin/python -m unittest
 tests.test_desktop_metering_workflow tests.test_metering_storage
 tests.test_metering_pricing -v`; all databases in these checks are synthetic.
@@ -222,4 +225,39 @@ them before commit, and rolls the whole transaction back on failure. SQLite writ
 serialization prevents another connection from borrowing uncommitted scope.
 Provider billed amounts and account-ledger payments retain their existing paths.
 These guards protect against accidental older writers; older readers do not gain
-episode-aware presentation. Native widget enablement remains a later increment.
+episode-aware presentation. Both native widgets consume these episode-aware projections.
+
+
+## Native management and verification
+
+Open «Лічильники», create/select an оселя, optionally create a постачальник and
+особовий рахунок, then create a stream from the service template and explicitly
+bind every metered component. Water supply and drainage select the same source;
+electricity retains separate day/night fields. Payment and submission roles are
+independent and can be unset. After adoption, source bindings are pinned while
+account-role changes remain available without reinstalling a meter. These roles
+configure metering only: existing payment/report account settings remain in
+«Рахунки» and saved financial ownership never moves silently.
+
+Explicit adoption asks whether a meter is present. Candidate opening values begin
+unconfirmed; missing values require manual entry. Installation/removal capture all
+channel endpoints and show the automatically selected current or eligible preceding
+month without a month picker. A returned meter starts a new episode. History shows
+opening/closing months and all endpoints, including removed episodes. Identity
+editing/deletion and retrospective episode corrections/deletion are deferred.
+
+Validation preserves entered values and offers a retry. A conflicting binding,
+preparation or period context preserves values for inspection and disables stale
+submission; close and reopen to load fresh facts. Successful mutations refresh the
+meter screen and relevant existing destinations without changing open forms.
+
+Focused shared integration checks:
+`.venv/bin/python -m unittest tests.test_metering_desktop_integration tests.test_metering_activation tests.test_desktop_metering_workflow -q`.
+Native lifecycle checks:
+`xvfb-run -a .venv/bin/python -m unittest tests.gtk_metering_conformance -q` and
+`QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest tests.qt_metering_conformance -q`.
+Both exercise real creation/selection/click controls, confirmed/manual/mixed/absent
+adoption, same-month replacement and a real period submission yielding 27, removed
+month quantity 12, later absence, provider bill/payment controls, stale forms and
+rendered saved details/report endpoints after restart. Synthetic checks do not
+certify production migration. GTK requires a working native display environment.

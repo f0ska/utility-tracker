@@ -27,7 +27,7 @@ class DefaultCompositionStorageTests(unittest.TestCase):
     def test_default_builders_bind_one_selected_database_path(self):
         selected = Path("selected.sqlite3")
         factory = object()
-        with patch("db.init_db") as init, patch("db.connection_factory", return_value=factory) as connections:
+        with patch("application.composition.SQLiteMetering.initialize"), patch("db.init_db") as init, patch("db.connection_factory", return_value=factory) as connections:
             build_desktop_workflow(database=selected)
             build_desktop_application(database=selected)
         self.assertEqual(2, init.call_count)
@@ -39,7 +39,7 @@ class DefaultCompositionStorageTests(unittest.TestCase):
         for builder in (build_desktop_workflow, build_desktop_application):
             with self.subTest(builder=builder.__name__):
                 clock = Mock(return_value=initialization_now)
-                with patch("db.init_db") as init, patch("db.connection_factory", return_value=object()):
+                with patch("application.composition.SQLiteMetering.initialize"), patch("db.init_db") as init, patch("db.connection_factory", return_value=object()):
                     builder(database=selected, clock=clock)
                 self.assertEqual([call(selected, now=initialization_now)], init.call_args_list)
                 self.assertEqual(1, clock.call_count)

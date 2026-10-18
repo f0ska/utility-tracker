@@ -62,6 +62,9 @@ class GtkPeriodForm:
             heading.set_halign(Gtk.Align.START)
             heading.add_css_class("heading")
             self._root.append(heading)
+            if group.reading_status:
+                message = Gtk.Label(label=group.reading_status, wrap=True, xalign=0)
+                self._root.append(message)
             for field in group.fields:
                 self._append_field(field)
 
@@ -72,6 +75,7 @@ class GtkPeriodForm:
         buttons.set_halign(Gtk.Align.START)
         buttons.set_margin_top(16)
         save = Gtk.Button(label="Зберегти")
+        self._save = save
         save.add_css_class("btn-primary")
         save.connect("clicked", self._submit)
         cancel = Gtk.Button(label="Скасувати")
@@ -87,6 +91,9 @@ class GtkPeriodForm:
     @property
     def widget(self):
         return self._root
+
+    def mark_stale(self):
+        self._save.set_sensitive(False)
 
     def focus_field(self, key: str) -> bool:
         entry = self._entries.get(key)

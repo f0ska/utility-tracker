@@ -1,7 +1,14 @@
 """Immutable, read-only meter preparation contracts; no activation token."""
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
-from adapters.sqlite_metering import PreparationFacts, StreamSnapshot
+from adapters.sqlite_metering import (
+    MeteringComponentChoice,
+    PreparationFacts,
+    ServiceBinding,
+    StreamSnapshot,
+)
 from core.metering import ChannelValue, MeasurementChannel
 
 
@@ -30,3 +37,73 @@ class ValidatedMeterPreparation:
 class MeterCommitResult:
     snapshot: StreamSnapshot
     activation_facts: tuple[tuple[object, ...], ...]
+
+
+@dataclass(frozen=True)
+class MeteringChoice:
+    key: str
+    label: str
+
+
+@dataclass(frozen=True)
+class MeteringSource:
+    stream_id: str
+    channel_id: str
+    label: str
+    unit: str
+
+
+@dataclass(frozen=True)
+class MeteringStreamView:
+    snapshot: StreamSnapshot
+    label: str
+    activated: bool
+    first_month: str | None
+    baseline_source: str | None
+
+
+@dataclass(frozen=True)
+class MeteringScreen:
+    households: tuple[MeteringChoice, ...]
+    household_id: str | None
+    suppliers: tuple[MeteringChoice, ...]
+    accounts: tuple[MeteringChoice, ...]
+    services: tuple[MeteringChoice, ...]
+    streams: tuple[MeteringStreamView, ...]
+
+
+@dataclass(frozen=True)
+class MeteringBindingForm:
+    household_id: str
+    service_key: str
+    title: str
+    expected: ServiceBinding | None
+    components: tuple[MeteringComponentChoice, ...]
+    sources: tuple[MeteringSource, ...]
+    accounts: tuple[MeteringChoice, ...]
+    sources_pinned: bool
+
+    def submission(self, components: Mapping[int, tuple[str, str]],
+                   payment_account: str | None, submission_account: str | None) -> "SubmitMeteringBinding":
+        return SubmitMeteringBinding(self, MappingProxyType(dict(components)), payment_account, submission_account)
+
+
+@dataclass(frozen=True)
+class SubmitMeteringBinding:
+    form: MeteringBindingForm
+    components: Mapping[int, tuple[str, str]]
+    payment_account: str | None
+    submission_account: str | None
+
+    def __post_init__(self):
+        object.__setattr__(self, 'components', MappingProxyType(dict(self.components)))
+
+
+@dataclass(frozen=True)
+class SubmitMeteringPreparation:
+    form: MeterPreparation
+    values: Mapping[str, str]
+    baseline_confirmed: bool = False
+
+    def __post_init__(self):
+        object.__setattr__(self, 'values', MappingProxyType(dict(self.values)))

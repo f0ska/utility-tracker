@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from application.desktop_contract import (
     ActionKey,
+    ConflictError,
     DesktopWorkflowError,
     ExportArtifact,
     LegacySubmitTariffs,
@@ -37,6 +38,7 @@ from application.desktop_contract import (
 )
 from application.desktop_interfaces import (
     DesktopBillingWorkflows,
+    DesktopMeteringWorkflows,
     DesktopPeriodWorkflows,
     DesktopReadWorkflows,
     DesktopSettingsWorkflows,
@@ -52,6 +54,7 @@ from qt_ui.ledger_forms import (
     QtBalanceAdjustmentForm,
     QtPaymentCancellationForm,
 )
+from qt_ui.metering import QtMetering
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.reporting_forms import QtExportForm, QtQuickReport
 from qt_ui.styles import QT_STYLE
@@ -75,6 +78,7 @@ class ShellEffects(Protocol):
 
 
 class ShellWorkflows(
+    DesktopMeteringWorkflows,
     DesktopReadWorkflows,
     DesktopPeriodWorkflows,
     DesktopBillingWorkflows,
@@ -136,6 +140,8 @@ class QtShell(QMainWindow):
         self.details = QtDetails(self)
         self.tariffs = QtTariffs(workflows, self)
         self.accounts = QtAccounts(workflows, self)
+        self.meters = QtMetering(workflows, lambda result: self._apply_refreshes(result.refresh))
+        self._meters_index = self._stack.addWidget(self.meters.widget)
         self._dashboard_index = self._stack.addWidget(self.dashboard.widget)
         self._history_index = self._stack.addWidget(self.history.widget)
         self._details_index = self._stack.addWidget(self.details.widget)
@@ -183,6 +189,10 @@ class QtShell(QMainWindow):
             lambda _checked=False: self.show_accounts()
         )
         layout.addWidget(accounts)
+        meters = QPushButton("Лічильники")
+        meters.setObjectName("route-meters")
+        meters.clicked.connect(self.show_meters)
+        layout.addWidget(meters)
         layout.addStretch(1)
         readings = QPushButton("Показники")
         readings.setObjectName("open-period-form")
@@ -227,6 +237,15 @@ class QtShell(QMainWindow):
             return
         self._route = "tariffs"
         self._stack.setCurrentIndex(self._tariffs_index)
+
+    def show_meters(self) -> None:
+        try:
+            self.meters.refresh()
+        except DesktopWorkflowError as error:
+            self._dialogs.show_error(self, 'Помилка', str(error))
+            return
+        self._route = 'meters'
+        self._stack.setCurrentIndex(self._meters_index)
 
     def show_accounts(self) -> None:
         try:
@@ -301,6 +320,8 @@ class QtShell(QMainWindow):
         try:
             result = self._workflows.submit_period(command)
         except DesktopWorkflowError as error:
+            if isinstance(error, ConflictError):
+                dialog.mark_stale()
             if isinstance(error, ValidationError):
                 for problem in error.fields:
                     if dialog.focus_field(problem.field):
@@ -316,6 +337,8 @@ class QtShell(QMainWindow):
         tariff_refresh=None,
     ) -> None:
         requested = set(targets)
+        if RefreshTarget.METERS in requested:
+            self.meters.refresh()
         if RefreshTarget.ACCOUNTS in requested:
             try:
                 self.accounts.refresh()

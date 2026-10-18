@@ -1,7 +1,14 @@
 """Compatibility facade for framework-neutral desktop workflows."""
-
 from application.desktop_billing_workflow import DesktopBillingWorkflow
 from application.desktop_contract import *  # Re-export the established desktop API.
+from application.desktop_metering_contract import (
+    MeteringBindingForm,
+    MeteringScreen,
+    MeterPreparation,
+    SubmitMeteringBinding,
+    SubmitMeteringPreparation,
+)
+from application.desktop_metering_workflow import DesktopMeteringWorkflow
 from application.desktop_period_workflow import DesktopPeriodWorkflow
 from application.desktop_read_workflow import DesktopReadWorkflow
 from application.desktop_settings_workflow import DesktopSettingsWorkflow
@@ -14,8 +21,9 @@ class DesktopWorkflow:
     def __init__(
         self, period_reader, period_editor, period_workflow,
         tariff_settings, tariff_workflow, quantity_defaults, accounts,
-        account_ledger, export_builder, clock,
+        account_ledger, export_builder, clock, metering: DesktopMeteringWorkflow | None = None,
     ):
+        self._metering = metering
         self._period = DesktopPeriodWorkflow(period_editor, period_workflow, clock)
         self._billing = DesktopBillingWorkflow(
             period_reader, period_workflow, accounts, account_ledger, clock,
@@ -137,3 +145,38 @@ class DesktopWorkflow:
 
     def build_export(self, command: SubmitExport) -> ExportArtifact:
         return self._read_workflow.build_export(command)
+
+    def _meters(self) -> DesktopMeteringWorkflow:
+        if self._metering is None:
+            raise ValidationError('Керування лічильниками недоступне')
+        return self._metering
+
+    def metering_screen(self, household_id: str | None = None) -> MeteringScreen:
+        return self._meters().metering_screen(household_id)
+
+    def create_metering_household(self, name: str, address: str = '') -> MutationResult:
+        return self._meters().create_metering_household(name, address)
+
+    def create_metering_supplier(self, name: str) -> MutationResult:
+        return self._meters().create_metering_supplier(name)
+
+    def create_metering_account(self, household_id: str, supplier_id: str, account_number: str) -> MutationResult:
+        return self._meters().create_metering_account(household_id, supplier_id, account_number)
+
+    def create_metering_stream(self, household_id: str, service_key: str) -> MutationResult:
+        return self._meters().create_metering_stream(household_id, service_key)
+
+    def metering_binding_form(self, household_id: str, service_key: str) -> MeteringBindingForm:
+        return self._meters().metering_binding_form(household_id, service_key)
+
+    def submit_metering_binding(self, command: SubmitMeteringBinding) -> MutationResult:
+        return self._meters().submit_metering_binding(command)
+
+    def prepare_adoption(self, household_id: str, stream_id: str, meter_present: bool) -> MeterPreparation:
+        return self._meters().prepare_adoption(household_id, stream_id, meter_present)
+
+    def prepare_operation(self, household_id: str, stream_id: str, action: str) -> MeterPreparation:
+        return self._meters().prepare_operation(household_id, stream_id, action)
+
+    def submit_metering_preparation(self, command: SubmitMeteringPreparation) -> MutationResult:
+        return self._meters().submit_metering_preparation(command)

@@ -44,6 +44,7 @@ class ActionKey(Enum):
 
 
 class RefreshTarget(Enum):
+    METERS = "meters"
     ACCOUNTS = "accounts"
     DASHBOARD = "dashboard"
     DETAILS = "details"
@@ -92,6 +93,7 @@ class UtilityFieldGroup:
     title: str
     fields: tuple[DecimalField, ...]
     can_edit: bool
+    reading_status: str | None = None
 
 
 @dataclass(frozen=True)

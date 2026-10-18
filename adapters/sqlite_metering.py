@@ -250,6 +250,13 @@ class SQLiteMetering:
             return tuple(self._load(conn, row['stream_id']) for row in conn.execute(
                 'SELECT stream_id FROM metering_streams WHERE household_id = ? ORDER BY rowid', (household_id,)))
 
+    def list_activations(self, household_id: str) -> tuple[tuple[str, str, str], ...]:
+        """Immutable activation summaries for the selected household."""
+        with self._transaction() as conn:
+            self._identity_row(conn, 'households', 'household_id', household_id)
+            return tuple((row['stream_id'], row['first_month'], row['baseline_source']) for row in conn.execute(
+                'SELECT a.* FROM metering_activations a JOIN metering_streams s USING(stream_id) WHERE s.household_id = ? ORDER BY s.rowid', (household_id,)))
+
     def list_catalog_choices(self) -> tuple[MeteringServiceChoice, ...]:
         """Active metered components and channel templates, with storage IDs resolved here."""
         with self._transaction() as conn:
@@ -293,17 +300,20 @@ class SQLiteMetering:
         if len({item.component_id for item in record.components}) != len(record.components):
             raise MeteringStorageError('Duplicate component binding')
         with self._transaction(write=True) as conn:
-            if conn.execute('SELECT 1 FROM metering_active_services WHERE service_key = ?', (record.service_key,)).fetchone():
-                if record != expected:
-                    raise MeteringStorageError('Activated measurement binding is pinned')
-                return
-            if self._binding(conn, record.household_id, record.service_key) != expected:
+            actual = self._binding(conn, record.household_id, record.service_key)
+            if actual != expected:
                 raise MeteringConflictError('Service binding changed')
             for account in (record.payment_supplier_account_id, record.submission_supplier_account_id):
                 if account is not None:
                     row = self._identity_row(conn, 'supplier_accounts', 'supplier_account_id', account)
                     if row['household_id'] != record.household_id:
                         raise MeteringStorageError('Account belongs to another household')
+            if conn.execute('SELECT 1 FROM metering_active_services WHERE service_key = ?', (record.service_key,)).fetchone():
+                if actual is None or record.components != actual.components:
+                    raise MeteringStorageError('Activated measurement binding is pinned')
+                conn.execute('UPDATE metering_service_bindings SET payment_supplier_account_id = ?, submission_supplier_account_id = ? WHERE household_id = ? AND service_key = ?',
+                             (record.payment_supplier_account_id, record.submission_supplier_account_id, record.household_id, record.service_key))
+                return
             for item in record.components:
                 if type(item.component_id) is not int:
                     raise MeteringStorageError('Component identity must be an integer')

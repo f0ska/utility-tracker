@@ -29,6 +29,7 @@ from application import (
     build_desktop_application,
 )
 from application.composition import kyiv_clock
+from application.desktop_contract import ConflictError
 from application.gtk_startup import GtkStartupCoordinator
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
@@ -44,6 +45,7 @@ from ui.ledger_forms import (
     GtkBalanceAdjustmentForm,
     GtkPaymentCancellationForm,
 )
+from ui.metering import GtkMetering
 from ui.onboarding import GtkInitialConfiguration
 from ui.period_form import GtkPeriodForm
 from ui.refresh import apply_refreshes
@@ -227,7 +229,11 @@ class UtilityTrackerApp(Gtk.Application):
         
         self.btn_accs = create_sidebar_btn("view-list-symbolic", "Рахунки")
         self.btn_accs.connect("clicked", lambda x: self.switch_tab("accounts"))
+        self.btn_meters = Gtk.Button(label="Лічильники")
+        self.btn_meters.add_css_class("sidebar-button")
+        self.btn_meters.connect("clicked", lambda _button: self.switch_tab("meters"))
         sidebar_box.append(self.btn_accs)
+        sidebar_box.append(self.btn_meters)
         
         # Spacer to push action button to the bottom (like LocalSend)
         spacer = Gtk.Box()
@@ -274,6 +280,8 @@ class UtilityTrackerApp(Gtk.Application):
         self.build_history_view()
         self.build_tariffs_view()
         self.build_accounts_view()
+        self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh))
+        self.stack.add_named(self.meters.widget, "meters")
         self.build_details_view()
         
         # Initial refresh
@@ -357,8 +365,12 @@ class UtilityTrackerApp(Gtk.Application):
         self.btn_hist.remove_css_class("sidebar-button-active")
         self.btn_tariffs.remove_css_class("sidebar-button-active")
         self.btn_accs.remove_css_class("sidebar-button-active")
+        self.btn_meters.remove_css_class("sidebar-button-active")
         
-        if tab_name == "dashboard":
+        if tab_name == "meters":
+            self.btn_meters.add_css_class("sidebar-button-active")
+            self.refresh_meters()
+        elif tab_name == "dashboard":
             self.btn_dash.add_css_class("sidebar-button-active")
             self.refresh_dashboard()
         elif tab_name == "history":
@@ -542,6 +554,8 @@ class UtilityTrackerApp(Gtk.Application):
             try:
                 result = self.workflows.submit_period(command)
             except DesktopWorkflowError as error:
+                if isinstance(error, ConflictError):
+                    period_form.mark_stale()
                 if isinstance(error, ValidationError):
                     for problem in error.fields:
                         if period_form.focus_field(problem.field):
@@ -771,6 +785,9 @@ class UtilityTrackerApp(Gtk.Application):
     # ==========================================
     # ACCOUNTS VIEW
     # ==========================================
+    def refresh_meters(self):
+        self.meters.refresh()
+
     def build_accounts_view(self):
         self.accounts = GtkAccounts(self.workflows, self)
         self.stack.add_named(self.accounts.widget, "accounts")

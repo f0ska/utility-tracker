@@ -168,7 +168,7 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         self.assertEqual("Показники збережено", result.notice)
         self.assertEqual(
             frozenset({
-                RefreshTarget.DASHBOARD, RefreshTarget.HISTORY,
+                RefreshTarget.DASHBOARD, RefreshTarget.HISTORY, RefreshTarget.METERS,
             }),
             result.refresh,
         )

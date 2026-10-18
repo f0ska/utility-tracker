@@ -1,4 +1,4 @@
-"""Shared automatic-month forms, deliberately disconnected from production UI."""
+"""Shared metering management and retained automatic-month forms."""
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import date, timedelta
@@ -6,19 +6,38 @@ from decimal import Decimal
 from uuid import uuid4
 
 from adapters.sqlite_metering import (
+    ComponentBinding,
+    Household,
     MeteringConflictError,
     PreparationFacts,
+    ServiceBinding,
     SQLiteMetering,
+    Supplier,
+    SupplierAccount,
 )
-from application.desktop_contract import ConflictError, ValidationError
+from application.desktop_contract import (
+    ConflictError,
+    MutationResult,
+    RefreshTarget,
+    ValidationError,
+)
 from application.desktop_metering_contract import (
     MeterCommitResult,
+    MeteringBindingForm,
+    MeteringChoice,
+    MeteringScreen,
+    MeteringSource,
+    MeteringStreamView,
     MeterPreparation,
+    SubmitMeteringBinding,
+    SubmitMeteringPreparation,
     ValidatedMeterPreparation,
 )
 from application.desktop_support import parse_decimal
 from core.metering import (
     ChannelValue,
+    MeasurementChannel,
+    MeasurementStream,
     MeterBoundary,
     MeteringError,
     calculate_monthly_consumption,
@@ -30,6 +49,112 @@ class DesktopMeteringWorkflow:
     def __init__(self, storage: SQLiteMetering, clock: Callable[[], date]):
         self.storage = storage
         self.clock = clock
+
+    @staticmethod
+    def _required(value: str, label: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValidationError(f'Заповніть поле «{label}»')
+        return value.strip()
+
+    @staticmethod
+    def _result(transitions: bool = False) -> MutationResult:
+        targets = {RefreshTarget.METERS}
+        if transitions:
+            targets.update((RefreshTarget.DASHBOARD, RefreshTarget.HISTORY, RefreshTarget.DETAILS))
+        return MutationResult('Збережено', frozenset(targets))
+
+    def metering_screen(self, household_id: str | None = None) -> MeteringScreen:
+        households = self.storage.list_households()
+        selected = household_id if any(h.household_id == household_id for h in households) else (households[0].household_id if households else None)
+        suppliers = self.storage.list_suppliers()
+        supplier_names = {item.supplier_id: item.name for item in suppliers}
+        accounts = self.storage.list_supplier_accounts(selected) if selected else ()
+        activations = {stream: (month, source) for stream, month, source in self.storage.list_activations(selected)} if selected else {}
+        streams = tuple(MeteringStreamView(snapshot,
+            f"Потік {number}: " + ', '.join(c.role for c in snapshot.stream.channels),
+            snapshot.stream.stream_id in activations,
+            activations.get(snapshot.stream.stream_id, (None, None))[0],
+            activations.get(snapshot.stream.stream_id, (None, None))[1])
+            for number, snapshot in enumerate(self.storage.list_streams(selected) if selected else (), 1))
+        return MeteringScreen(tuple(MeteringChoice(h.household_id, h.name + (f' — {h.address}' if h.address else '')) for h in households), selected,
+            tuple(MeteringChoice(s.supplier_id, s.name) for s in suppliers),
+            tuple(MeteringChoice(a.supplier_account_id, f'{supplier_names[a.supplier_id]} — {a.account_number}') for a in accounts),
+            tuple(MeteringChoice(c.service_key, c.title) for c in self.storage.list_catalog_choices()), streams)
+
+    def create_metering_household(self, name: str, address: str = '') -> MutationResult:
+        self.storage.create_household(Household(uuid4().hex, self._required(name, 'Назва оселі'), address.strip() or None))
+        return self._result()
+
+    def create_metering_supplier(self, name: str) -> MutationResult:
+        self.storage.create_supplier(Supplier(uuid4().hex, self._required(name, 'Постачальник')))
+        return self._result()
+
+    def create_metering_account(self, household_id: str, supplier_id: str, account_number: str) -> MutationResult:
+        number = self._required(account_number, 'Особовий рахунок')
+        try:
+            self.storage.get_household(household_id)
+            self.storage.get_supplier(supplier_id)
+            self.storage.create_supplier_account(SupplierAccount(uuid4().hex, household_id, supplier_id, number))
+        except MeteringStorageError as error:
+            raise ValidationError('Оберіть оселю та постачальника') from error
+        return self._result()
+
+    def create_metering_stream(self, household_id: str, service_key: str) -> MutationResult:
+        choice = next((c for c in self.storage.list_catalog_choices() if c.service_key == service_key), None)
+        if choice is None or not choice.channels:
+            raise ValidationError('Оберіть послугу з каналами вимірювання')
+        try:
+            self.storage.get_household(household_id)
+            self.storage.create_stream(MeasurementStream(uuid4().hex, household_id,
+                tuple(MeasurementChannel(c.key, c.title, c.unit) for c in choice.channels)))
+        except MeteringStorageError as error:
+            raise ValidationError('Оберіть оселю') from error
+        return self._result()
+
+    def metering_binding_form(self, household_id: str, service_key: str) -> MeteringBindingForm:
+        screen = self.metering_screen(household_id)
+        if screen.household_id != household_id:
+            raise ValidationError('Оберіть оселю')
+        choice = next((c for c in self.storage.list_catalog_choices() if c.service_key == service_key), None)
+        if choice is None:
+            raise ValidationError('Оберіть послугу')
+        binding = self.storage.get_service_binding(household_id, service_key)
+        pinned = bool(binding and any(s.activated and any(c.stream_id == s.snapshot.stream.stream_id for c in binding.components) for s in screen.streams))
+        return MeteringBindingForm(household_id, service_key, choice.title, binding, choice.components,
+            tuple(MeteringSource(s.snapshot.stream.stream_id, c.channel_id, f'{s.label} / {c.role} ({c.unit})', c.unit)
+                  for s in screen.streams for c in s.snapshot.stream.channels), screen.accounts, pinned)
+
+    def submit_metering_binding(self, command: SubmitMeteringBinding) -> MutationResult:
+        form = command.form
+        fresh = self.metering_binding_form(form.household_id, form.service_key)
+        if fresh != form:
+            raise ConflictError('Налаштування змінилися; відкрийте форму знову')
+        if set(command.components) != {c.component_id for c in form.components}:
+            raise ValidationError('Оберіть джерело для кожної складової')
+        shared: dict[str, tuple[str, str]] = {}
+        for component in form.components:
+            source = command.components[component.component_id]
+            if not any((s.stream_id, s.channel_id) == source and s.unit == component.measurement_unit for s in form.sources):
+                raise ValidationError('Джерело має належати оселі й мати відповідну одиницю')
+            if component.channel_key in shared and shared[component.channel_key] != source:
+                raise ValidationError('Спільний канал потребує одного джерела')
+            shared[component.channel_key] = source
+        allowed = {a.key for a in form.accounts} | {None}
+        if command.payment_account not in allowed or command.submission_account not in allowed:
+            raise ValidationError('Рахунок має належати оселі')
+        record = ServiceBinding(form.household_id, form.service_key, command.payment_account, command.submission_account,
+            tuple(sorted((ComponentBinding(key, *source) for key, source in command.components.items()), key=lambda c: c.component_id)))
+        try:
+            self.storage.save_service_binding(record, expected=form.expected)
+        except MeteringConflictError as error:
+            raise ConflictError('Налаштування змінилися; відкрийте форму знову') from error
+        except MeteringStorageError as error:
+            raise ValidationError('Джерела активованого лічильника змінювати не можна') from error
+        return self._result()
+
+    def submit_metering_preparation(self, command: SubmitMeteringPreparation) -> MutationResult:
+        self.commit_preparation(command.form, command.values, command.baseline_confirmed)
+        return self._result(True)
 
     def prepare_adoption(self, household_id: str, stream_id: str, meter_present: bool) -> MeterPreparation:
         if type(meter_present) is not bool:

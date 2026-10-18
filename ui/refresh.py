@@ -9,6 +9,8 @@ class RefreshHost(Protocol):
     details_period: str | None
     details_origin: str
 
+    def refresh_meters(self) -> None: ...
+
     def refresh_accounts(self) -> None: ...
 
     def refresh_dashboard(self) -> None: ...
@@ -26,6 +28,8 @@ def apply_refreshes(
 ) -> None:
     """Apply workflow refresh effects once, in a stable shell-level order."""
     requested = frozenset(targets)
+    if RefreshTarget.METERS in requested:
+        host.refresh_meters()
     handlers = (
         (RefreshTarget.ACCOUNTS, host.refresh_accounts),
         (RefreshTarget.DASHBOARD, host.refresh_dashboard),

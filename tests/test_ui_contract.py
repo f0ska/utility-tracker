@@ -13,6 +13,9 @@ class RecordingRefreshHost:
         self.details_origin = "history"
         self.calls = []
 
+    def refresh_meters(self):
+        self.calls.append("meters")
+
     def refresh_accounts(self):
         self.calls.append("accounts")
 
@@ -61,6 +64,7 @@ class GtkPresentationContractTests(unittest.TestCase):
         apply_refreshes(host, set(RefreshTarget))
 
         self.assertEqual([
+            "meters",
             "accounts",
             "dashboard",
             "history",

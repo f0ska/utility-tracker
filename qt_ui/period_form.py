@@ -44,6 +44,10 @@ class QtPeriodForm(QDialog):
         for group in form.groups:
             box = QGroupBox(group.title)
             fields = QFormLayout(box)
+            if group.reading_status:
+                message = QLabel(group.reading_status)
+                message.setWordWrap(True)
+                fields.addRow(message)
             for field in group.fields:
                 entry = QLineEdit(
                     "" if field.initial is None else str(field.initial)
@@ -63,11 +67,15 @@ class QtPeriodForm(QDialog):
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         save.setObjectName("period-submit")
+        self._save = save
         cancel = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         cancel.setText("Скасувати")
         buttons.accepted.connect(self._submit)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def mark_stale(self):
+        self._save.setEnabled(False)
 
     def focus_field(self, key: str) -> bool:
         entry = self._entries.get(key)

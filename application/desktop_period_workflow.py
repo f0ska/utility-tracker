@@ -11,6 +11,7 @@ from application.desktop_contract import (
     ValidationError,
 )
 from application.desktop_support import parse_decimal, previous_period
+from core.metering import MeteringError
 from core.period_workflow import (
     NamedValue,
     PeriodCalculationError,
@@ -56,6 +57,8 @@ class DesktopPeriodWorkflow:
             if fields or utility.episode_accounting:
                 groups.append(UtilityFieldGroup(
                     utility.service_key, utility.title, fields, utility.can_edit,
+                    ("Поточні показники лічильника не потрібні. Нарахування постачальника та оплата доступні."
+                     if utility.episode_accounting and not utility.readings else None),
                 ))
         return PeriodForm(period, mode, tuple(groups), projection.expected_metering_context)
 
@@ -131,11 +134,15 @@ class DesktopPeriodWorkflow:
                     and service.service_key not in submitted_services
                 )
                 self._period_workflow.save(command.period, tuple(utilities), expected_metering_context=command.expected_metering_context)
+        except MeteringError as error:
+            raise ValidationError("Показники лічильника некоректні або зменшуються") from error
         except PeriodCalculationError as error:
+            if str(error) == "Complete current episode endpoints required":
+                raise ValidationError("Заповніть усі поточні показники лічильника") from error
             if str(error).startswith("Unknown period:"):
                 raise NotFoundError(f"Період {command.period} не знайдено") from error
             raise ConflictError("Не вдалося зберегти показники через конфлікт даних") from error
         return MutationResult(
             "Показники збережено",
-            frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
+            frozenset({RefreshTarget.METERS, RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
         )

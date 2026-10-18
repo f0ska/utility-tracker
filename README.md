@@ -100,8 +100,9 @@ On a missing production database entry, GTK and Qt show the same one-time
 setup: select from the five built-in service presets and optionally enter
 account numbers. It creates no readings, baselines, periods, charges, or
 payments; built-in catalog and tariff defaults are system seed data, not user
-financial facts. Start by entering readings for the previous month. Custom presets,
-service activation lifecycle, and meter replacement are future work.
+financial facts. Start by entering readings for the previous month. Custom presets remain future work. The separate «Лічильники» screen in both
+GTK and Qt provides explicit household, supplier/account and stream setup,
+service bindings, adoption, installation/removal and episode history.
 
 Source Qt mode (`--local-database`) opens exactly the same local database as
 GTK and takes the same process-lifetime writer lock, so close any running GTK
@@ -113,6 +114,20 @@ export, create/amend period entry, provider amounts, payments, skips, and
 immutable payment reversals. Tariff and account settings are also live,
 including tariff recalculation confirmation. Balance adjustments and their
 immutable reversals are live as well.
+
+For meter replacement, create a stream and bind the service in «Лічильники»,
+then explicitly start accounting with confirmed prior-month or manual opening
+readings (or choose that no meter is present). Operations show an automatically
+selected current or eligible previous month. Returning a meter creates a fresh
+episode. Monthly entry sums episode quantities; when no meter is active at month
+end it requests no meter reading, while provider amounts and payments remain
+available. Saved details and reports retain the real saved quantities/endpoints.
+Conflicting forms must be closed and reopened; validation errors preserve inputs.
+Payment and submission account roles are independent metering settings; existing
+payment/report details remain in «Рахунки». Production legacy migration, identity
+editing/deletion and retrospective episode correction remain deferred. See
+[the meter specification](docs/meter-replacement-spec.md) for the synthetic
+verification boundary and workflow details.
 
 ## Install Desktop Shortcut
 

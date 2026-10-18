@@ -10,8 +10,10 @@ from adapters.period_editor import SQLitePeriodEditor
 from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from adapters.sqlite_accounts import SQLiteAccounts
 from adapters.sqlite_defaults import SQLiteQuantityDefaults
+from adapters.sqlite_metering import SQLiteMetering
 from adapters.tariff_settings import SQLiteTariffSettingsReader
 from application.desktop_interfaces import DesktopWorkflows
+from application.desktop_metering_workflow import DesktopMeteringWorkflow
 from application.desktop_workflow import DesktopWorkflow
 
 
@@ -34,7 +36,10 @@ def build_desktop_workflow(
         initialization_now = clock()
         db.init_db(database, now=initialization_now)
         connection_factory = db.connection_factory(database)
+    metering = SQLiteMetering(connection_factory)
+    metering.initialize()
     return DesktopWorkflow(
+        metering=DesktopMeteringWorkflow(metering, clock),
         period_reader=NormalizedPeriodReader(connection_factory),
         period_editor=SQLitePeriodEditor(connection_factory, clock),
         period_workflow=SQLiteNormalizedPeriodWorkflow(connection_factory, clock),
@@ -58,6 +63,8 @@ def build_desktop_application(
         initialization_now = clock()
         db.init_db(database, now=initialization_now)
         connection_factory = db.connection_factory(database)
+    metering = SQLiteMetering(connection_factory)
+    metering.initialize()
     period_reader = NormalizedPeriodReader(connection_factory)
     period_editor = SQLitePeriodEditor(connection_factory, clock)
     period_workflow = SQLiteNormalizedPeriodWorkflow(connection_factory, clock)
@@ -67,6 +74,7 @@ def build_desktop_application(
     accounts = SQLiteAccounts(connection_factory)
     account_ledger = SQLiteAccountLedger(connection_factory)
     workflows = DesktopWorkflow(
+        metering=DesktopMeteringWorkflow(metering, clock),
         period_reader=period_reader,
         period_editor=period_editor,
         period_workflow=period_workflow,

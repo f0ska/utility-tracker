@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import db
 from adapters.metering_provenance import encode_episode, read_episode
-from adapters.sqlite_catalog import load_utility_definition
+from adapters.sqlite_catalog_reader import load_utility_definition
 from adapters.sqlite_metering import SQLiteMetering, authorized_write
 from core.metering import ChannelValue, MonthlyReading
 from core.period_workflow import (

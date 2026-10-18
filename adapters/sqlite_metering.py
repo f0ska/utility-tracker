@@ -2,14 +2,14 @@
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 import db
-from adapters.sqlite_catalog import load_utility_definition
-from core.billing import BillCalculation
-from core.catalog import ChargeKind, MeterChannelDefinition, UtilityDefinition
+from adapters.sqlite_catalog_reader import load_utility_definition
+from application.metering_storage import MeterOperationResult, PreparedMeterOperation
+from core.catalog import ChargeKind, MeterChannelDefinition
 from core.metering import (
     ChannelValue,
     MeasurementChannel,
@@ -21,121 +21,29 @@ from core.metering import (
     MonthlyReading,
     calculate_monthly_consumption,
 )
+from core.metering_records import (
+    ComponentBinding,
+    Household,
+    MeteredServiceCalculation,
+    MeteringComponentChoice,
+    MeteringConflictError,
+    MeteringServiceChoice,
+    MeteringStorageError,
+    MeteringUnknownIdentityError,
+    PreparationFacts,
+    PreparationMapping,
+    ServiceBinding,
+    StreamSnapshot,
+    Supplier,
+    SupplierAccount,
+)
 from core.period_workflow import (
     NamedValue,
     PeriodCalculationError,
     UtilityPeriodInput,
     calculate_utility_period,
 )
-from db_metering import MeteringStorageError, enabled, initialize
-
-
-class MeteringConflictError(ValueError):
-    """The caller's expected state is stale or a command was replayed."""
-
-
-class MeteringUnknownIdentityError(MeteringStorageError):
-    """A requested metering identity does not exist."""
-
-
-@dataclass(frozen=True)
-class Household:
-    household_id: str
-    name: str
-    address: str | None = None
-
-
-@dataclass(frozen=True)
-class Supplier:
-    supplier_id: str
-    name: str
-
-
-@dataclass(frozen=True)
-class SupplierAccount:
-    supplier_account_id: str
-    household_id: str
-    supplier_id: str
-    account_number: str
-
-
-@dataclass(frozen=True)
-class ComponentBinding:
-    component_id: int
-    stream_id: str
-    channel_id: str
-
-
-@dataclass(frozen=True)
-class ServiceBinding:
-    household_id: str
-    service_key: str
-    payment_supplier_account_id: str | None
-    submission_supplier_account_id: str | None
-    components: tuple[ComponentBinding, ...]
-
-
-@dataclass(frozen=True)
-class StreamSnapshot:
-    stream: MeasurementStream
-    episodes: tuple[MeterEpisode, ...]
-    revision: int
-
-
-@dataclass(frozen=True)
-class MeteringComponentChoice:
-    component_id: int
-    key: str
-    title: str
-    channel_key: str
-    measurement_unit: str
-
-
-@dataclass(frozen=True)
-class MeteringServiceChoice:
-    service_key: str
-    title: str
-    channels: tuple[MeterChannelDefinition, ...]
-    components: tuple[MeteringComponentChoice, ...]
-
-
-@dataclass(frozen=True)
-class MeteredServiceCalculation:
-    """Read-only preview with current catalog and exact measurement provenance."""
-
-    household_id: str
-    month: str
-    definition: UtilityDefinition
-    period_input: UtilityPeriodInput
-    binding: ServiceBinding
-    streams: tuple[StreamSnapshot, ...]
-    consumptions: tuple[MonthlyConsumption, ...]
-    metered_quantities: tuple[NamedValue, ...]
-    calculation: BillCalculation | None
-
-
-@dataclass(frozen=True)
-class PreparationMapping:
-    service_key: str
-    component_id: int
-    legacy_channel_id: int
-    stream_id: str
-    channel_id: str
-    account_key: str
-
-
-@dataclass(frozen=True)
-class PreparationFacts:
-    calendar_month: str
-    previous_month: str
-    snapshot: StreamSnapshot
-    bindings: tuple[ServiceBinding, ...]
-    catalog: tuple[tuple[object, ...], ...]
-    mappings: tuple[PreparationMapping, ...]
-    previous_period_exists: bool
-    legacy_readings: tuple[tuple[str, int, str], ...]
-    payments: tuple[tuple[int, str, str], ...]
-    activation_facts: tuple[tuple[object, ...], ...] = ()
+from db_metering import enabled, initialize
 
 
 class IncompleteMeterQuantitiesError(PeriodCalculationError):
@@ -393,6 +301,57 @@ class SQLiteMetering:
         metered_quantities = tuple(resolved)
         calculation = calculate_utility_period(month, definition, period_input, metered_quantities=metered_quantities)
         return MeteredServiceCalculation(household_id, month, definition, period_input, binding, streams, consumptions, metered_quantities, calculation)
+
+    def commit_preparation(
+        self, household_id: str, stream_id: str, clock: Callable[[], date],
+        decide: Callable[[PreparationFacts], PreparedMeterOperation],
+    ) -> MeterOperationResult:
+        """Run data-only policy once with fresh facts under the write lock."""
+        with self._transaction(write=True) as conn:
+            try:
+                facts = self._preparation_facts(conn, household_id, stream_id, clock)
+            except (MeteringStorageError, MeteringError) as error:
+                raise MeteringConflictError('Стан змінився; відкрийте форму знову') from error
+            operation = decide(facts)
+            if not isinstance(operation, PreparedMeterOperation):
+                raise MeteringStorageError('Invalid prepared operation')
+            adoption = operation.action == 'adoption'
+            installing = operation.action == 'install' or (adoption and operation.meter_present is True)
+            if (operation.action not in ('adoption', 'install', 'remove')
+                    or (type(operation.meter_present) is not bool if adoption else operation.meter_present is not None)
+                    or (operation.baseline_source not in ('absent', 'manual', 'confirmed_legacy', 'mixed_confirmed_legacy') if adoption else operation.baseline_source is not None)
+                    or (adoption and ((operation.meter_present is False) != (operation.baseline_source == 'absent')))
+                    or (not isinstance(operation.values, tuple))
+                    or (adoption and not operation.meter_present and operation.values)
+                    or (not installing and operation.new_episode_id is not None)):
+                raise MeteringStorageError('Invalid prepared operation')
+            try:
+                if not isinstance(operation.operation_month, str) or len(operation.operation_month) != 7:
+                    raise ValueError
+                date.fromisoformat(operation.operation_month + '-01')
+            except ValueError as error:
+                raise MeteringStorageError('Invalid prepared operation') from error
+            if installing:
+                if operation.new_episode_id is None:
+                    raise MeteringStorageError('Invalid prepared operation')
+                _text(operation.new_episode_id)
+            snapshot = facts.snapshot
+            if adoption:
+                assert operation.baseline_source is not None
+                self._activate(conn, facts, operation.operation_month, operation.baseline_source)
+                if not operation.meter_present:
+                    snapshot = replace(snapshot, revision=snapshot.revision + 1)
+                    self._advance(conn, snapshot)
+            if installing:
+                assert operation.new_episode_id is not None
+                snapshot = self._install(conn, stream_id, operation.new_episode_id, operation.operation_month, operation.values, snapshot.revision)
+            elif operation.action == 'remove':
+                episode = next((e for e in snapshot.episodes if e.closing is None), None)
+                if episode is None:
+                    raise MeteringStorageError('No active meter episode')
+                snapshot = self._remove(conn, stream_id, episode.episode_id, operation.operation_month, operation.values, snapshot.revision)
+            result = MeterOperationResult(snapshot, self._activation_facts(conn, stream_id))
+        return result
 
     def load_preparation_facts(
         self, household_id: str, stream_id: str, clock: Callable[[], date],

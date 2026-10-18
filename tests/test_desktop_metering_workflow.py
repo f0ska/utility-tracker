@@ -8,12 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import db
-from adapters.sqlite_metering import (
-    ComponentBinding,
-    Household,
-    ServiceBinding,
-    SQLiteMetering,
-)
+from adapters.sqlite_metering import SQLiteMetering
 from application.desktop_contract import ConflictError, ValidationError
 from application.desktop_metering_workflow import DesktopMeteringWorkflow
 from core.metering import (
@@ -22,6 +17,7 @@ from core.metering import (
     MeasurementStream,
     MonthlyReading,
 )
+from core.metering_records import ComponentBinding, Household, ServiceBinding
 
 
 class MeterPreparationTests(unittest.TestCase):
@@ -138,11 +134,19 @@ class MeterPreparationTests(unittest.TestCase):
         self.execute("INSERT INTO account_payments(account_key, period, amount) VALUES ('water', '2026-08', '10')")
         with self.assertRaises(ConflictError):
             self.workflow.validate_preparation(form, {})
+        before = self.dump()
+        with self.assertRaises(ConflictError):
+            self.workflow.commit_preparation(form, {})
+        self.assertEqual(self.dump(), before)
         paid = self.workflow.prepare_adoption('h', 'water', False)
         self.assertEqual(paid.expected_context.payments[0][2], '10')
         self.execute("INSERT INTO account_payment_reversals(payment_id, reason) SELECT id, 'test' FROM account_payments WHERE period = '2026-08'")
         with self.assertRaises(ConflictError):
             self.workflow.validate_preparation(paid, {})
+        before = self.dump()
+        with self.assertRaises(ConflictError):
+            self.workflow.commit_preparation(paid, {})
+        self.assertEqual(self.dump(), before)
         self.assertEqual(self.workflow.prepare_adoption('h', 'water', False).expected_context.payments, ())
 
     def test_ordered_payment_policy_independent_of_period_guard(self):
@@ -198,6 +202,8 @@ class MeterPreparationTests(unittest.TestCase):
         before = self.dump()
         with self.assertRaises(ConflictError):
             workflow.validate_preparation(form, {})
+        with self.assertRaises(ConflictError):
+            workflow.commit_preparation(form, {})
         self.assertEqual(self.dump(), before)
 
     def test_validation_errors_and_decreasing_removal_never_write(self):
@@ -249,6 +255,8 @@ class MeterPreparationTests(unittest.TestCase):
             before = self.dump()
             with self.assertRaises(ConflictError):
                 self.workflow.validate_preparation(form, {'main': '0'})
+            with self.assertRaises(ConflictError):
+                self.workflow.commit_preparation(form, {'main': '0'})
             self.assertEqual(self.dump(), before)
         form = self.workflow.prepare_operation('h', 'water', 'remove')
         self.now = date(2026, 10, 1)
@@ -286,3 +294,70 @@ class MeterPreparationTests(unittest.TestCase):
         workflow = DesktopMeteringWorkflow(SQLiteMetering(read_only), lambda: self.now)
         self.assertEqual(workflow.prepare_adoption('h', 'water', True), form)
         workflow.validate_preparation(form, {'main': '1'})
+        self.workflow.commit_preparation(form, {'main': '1'})
+
+
+class RecordingStorage:
+    """Only the public storage operations are available to application policy."""
+    def __init__(self, facts):
+        self.facts = facts
+        self.commands = []
+        self.commits = 0
+        self.result = None
+
+    def load_preparation_facts(self, household_id, stream_id, clock):
+        return self.facts
+
+    def commit_preparation(self, household_id, stream_id, clock, decide):
+        from application.metering_storage import MeterOperationResult
+        self.commits += 1
+        command = decide(self.facts)
+        self.commands.append(command)
+        self.result = MeterOperationResult(replace(self.facts.snapshot, revision=1), (('activation',),))
+        return self.result
+
+    def unused(self, *args, **kwargs):
+        raise AssertionError('Unexpected storage operation')
+
+    list_households = list_suppliers = list_supplier_accounts = unused
+    list_streams = list_activations = list_catalog_choices = unused
+    create_household = create_supplier = create_supplier_account = unused
+    create_stream = get_household = get_supplier = unused
+    get_service_binding = save_service_binding = unused
+
+
+class StorageBoundaryPolicyTests(unittest.TestCase):
+    def setUp(self):
+        from core.metering_records import PreparationFacts, StreamSnapshot
+        self.facts = PreparationFacts(
+            '2026-09', '2026-08',
+            StreamSnapshot(MeasurementStream('water', 'h', (MeasurementChannel('main', 'Main', 'm3'),)), (), 0),
+            (), (), (), False, (), (),
+        )
+        self.store = RecordingStorage(self.facts)
+        self.workflow = DesktopMeteringWorkflow(self.store, lambda: date(2026, 9, 3))
+
+    def test_successful_command_and_result_mapping_without_sqlite(self):
+        form = self.workflow.prepare_adoption('h', 'water', True)
+        result = self.workflow.commit_preparation(form, {'main': '0'})
+        self.assertEqual(self.store.commits, 1)
+        command, = self.store.commands
+        self.assertEqual((command.action, command.meter_present, command.operation_month,
+                          command.values, command.baseline_source),
+                         ('adoption', True, '2026-08', (ChannelValue('main', Decimal('0')),), 'manual'))
+        self.assertEqual(len(command.new_episode_id), 32)
+        assert self.store.result is not None
+        self.assertEqual(result.snapshot, self.store.result.snapshot)
+        self.assertEqual(result.activation_facts, self.store.result.activation_facts)
+
+    def test_rejected_stale_and_invalid_values_do_not_produce_commands(self):
+        form = self.workflow.prepare_adoption('h', 'water', True)
+        with self.assertRaises(ValidationError):
+            self.workflow.commit_preparation(form, {'main': '-1'})
+        self.assertEqual(self.store.commits, 1)
+        self.assertEqual(self.store.commands, [])
+        self.store.facts = replace(self.facts, calendar_month='2026-10', previous_month='2026-09')
+        with self.assertRaises(ConflictError):
+            self.workflow.commit_preparation(form, {'main': '0'})
+        self.assertEqual(self.store.commits, 2)
+        self.assertEqual(self.store.commands, [])

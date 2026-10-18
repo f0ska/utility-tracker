@@ -44,6 +44,7 @@ python -m unittest discover -s tests
 xvfb-run -a python -m unittest discover -s tests -p 'gtk_*_conformance.py' -q
 basedpyright
 ruff check .
+lint-imports --no-cache
 ```
 
 The type-checking scope covers framework-neutral code and tests.
@@ -59,6 +60,12 @@ The composition root exposes typed desktop capability contracts from
 their composite interface structurally. Screen adapters keep narrower local
 interfaces in both GTK and Qt.
 Ruff enforces Python correctness checks and consistently organized imports.
+Import Linter checks four bounded dependency contracts: persistence-independent
+metering application modules, core-owned metering records, an independent catalog
+reader, and no return path from period or metering persistence to the catalog
+writer. The architecture tests complement these checks with the complete
+production-module graph and guarded runtime imports, including package
+initialization and standalone database-module paths.
 The GTK conformance suite is a separate required gate because GTK widgets need
 a virtual display and must not be silently skipped.
 

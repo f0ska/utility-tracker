@@ -10,14 +10,7 @@ from unittest.mock import patch
 
 import db
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
-from adapters.sqlite_metering import (
-    ComponentBinding,
-    Household,
-    IncompleteMeterQuantitiesError,
-    MeteringStorageError,
-    ServiceBinding,
-    SQLiteMetering,
-)
+from adapters.sqlite_metering import IncompleteMeterQuantitiesError, SQLiteMetering
 from core.catalog import (
     ChargeKind,
     MeterChannelDefinition,
@@ -30,6 +23,12 @@ from core.metering import (
     MeasurementChannel,
     MeasurementStream,
     MonthlyReading,
+)
+from core.metering_records import (
+    ComponentBinding,
+    Household,
+    MeteringStorageError,
+    ServiceBinding,
 )
 from core.period_workflow import (
     NamedValue,
@@ -205,7 +204,7 @@ class MeteringPricingTests(unittest.TestCase):
                     self.store.calculate_service_period('home', '2026-06', UtilityPeriodInput('sample'))
 
     def test_account_household_revalidated(self):
-        from adapters.sqlite_metering import Supplier, SupplierAccount
+        from core.metering_records import Supplier, SupplierAccount
         self.store.create_household(Household('other', 'Other'))
         self.store.create_supplier(Supplier('supplier', 'Supplier'))
         self.store.create_supplier_account(SupplierAccount('account', 'other', 'supplier', '123'))

@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import db
-from adapters.sqlite_metering import Household, SQLiteMetering
+from adapters.sqlite_metering import SQLiteMetering
+from core.metering_records import Household
 
 
 class MeteringStorageTests(unittest.TestCase):
@@ -43,7 +44,7 @@ class MeteringStorageTests(unittest.TestCase):
     def test_management_lists_are_isolated_stable_and_read_only(self):
         from contextlib import contextmanager
 
-        from adapters.sqlite_metering import Supplier, SupplierAccount
+        from core.metering_records import Supplier, SupplierAccount
         self.assertEqual(self.store.list_households(), ())
         self.assertEqual(self.store.list_suppliers(), ())
         for identity in ('z', 'a'):
@@ -143,8 +144,8 @@ class MeteringStorageTests(unittest.TestCase):
             reopened.install('water', 'old', '2026-07', self.values('0'), expected_revision=6)
 
     def test_stale_commands_and_replays_leave_snapshot_unchanged(self):
-        from adapters.sqlite_metering import MeteringConflictError
         from core.metering import MonthlyReading
+        from core.metering_records import MeteringConflictError
         self.home_stream()
         other = SQLiteMetering(self.factory)
         before = other.load_stream('water')
@@ -305,7 +306,7 @@ class MeteringStorageTests(unittest.TestCase):
         self.assertEqual(before, after)
 
     def test_prerequisite_future_and_incomplete_schema_rejection(self):
-        from db_metering import MeteringStorageError
+        from core.metering_records import MeteringStorageError
         blank_path = Path(self.temp.name) / 'blank.sqlite'
         with self.assertRaises(MeteringStorageError):
             SQLiteMetering(db.connection_factory(blank_path)).initialize()
@@ -347,14 +348,14 @@ class MeteringStorageTests(unittest.TestCase):
             return [dict(row) for row in conn.execute('SELECT t.id, t.service_key, t.key, t.charge_kind, t.unit AS component_unit, c.unit, t.channel_id FROM tariff_components t LEFT JOIN meter_channels c ON c.id = t.channel_id ORDER BY t.id')]
 
     def test_accounts_and_explicit_shared_quantity_bindings(self):
-        from adapters.sqlite_metering import (
+        from core.metering import MeasurementChannel, MeasurementStream
+        from core.metering_records import (
             ComponentBinding,
             MeteringConflictError,
             ServiceBinding,
             Supplier,
             SupplierAccount,
         )
-        from core.metering import MeasurementChannel, MeasurementStream
         self.store.create_household(Household('home', 'Home'))
         self.store.create_household(Household('other', 'Other'))
         self.store.create_supplier(Supplier('company', 'Company'))
@@ -393,13 +394,13 @@ class MeteringStorageTests(unittest.TestCase):
         self.assertEqual(self.store.load_stream('water'), before)
 
     def test_binding_rejects_wrong_ownership_service_kind_unit_and_channel(self):
-        from adapters.sqlite_metering import (
+        from core.metering import MeasurementChannel, MeasurementStream
+        from core.metering_records import (
             ComponentBinding,
             ServiceBinding,
             Supplier,
             SupplierAccount,
         )
-        from core.metering import MeasurementChannel, MeasurementStream
         self.store.create_household(Household('home', 'Home'))
         self.store.create_household(Household('other', 'Other'))
         self.store.create_supplier(Supplier('supplier', 'Supplier'))
@@ -440,8 +441,8 @@ class MeteringStorageTests(unittest.TestCase):
     def test_day_night_components_bind_separate_channels(self):
         from decimal import Decimal
 
-        from adapters.sqlite_metering import ComponentBinding, ServiceBinding
         from core.metering import MeasurementChannel, MonthlyReading
+        from core.metering_records import ComponentBinding, ServiceBinding
         components = [next(row for row in self.catalog() if (row['service_key'], row['key']) == pair)
                       for pair in (('electricity', 'night'), ('electricity', 'day'))]
         self.assertTrue(all(row['component_unit'] == '' for row in components))
@@ -459,8 +460,8 @@ class MeteringStorageTests(unittest.TestCase):
         self.assertEqual([channel.quantity for channel in quantity.channels], [Decimal('3'), Decimal('4')])
 
     def test_binding_resolves_only_legacy_measurement_unit_and_preserves_prior(self):
-        from adapters.sqlite_metering import ComponentBinding, ServiceBinding
         from core.metering import MeasurementChannel
+        from core.metering_records import ComponentBinding, ServiceBinding
         self.home_stream(channels=(MeasurementChannel('gas', 'gas', 'м³'),))
         component = next(row for row in self.catalog() if (row['service_key'], row['key']) == ('gas', 'usage'))
         binding = ServiceBinding('home', 'gas', None, None, (ComponentBinding(component['id'], 'water', 'gas'),))
@@ -496,12 +497,12 @@ class MeteringStorageTests(unittest.TestCase):
                     conn.commit()
 
     def test_invalid_identity_stream_and_unknown_identity(self):
-        from adapters.sqlite_metering import (
+        from core.metering import MeasurementChannel, MeasurementStream
+        from core.metering_records import (
             MeteringUnknownIdentityError,
             Supplier,
             SupplierAccount,
         )
-        from core.metering import MeasurementChannel, MeasurementStream
         for home in (Household('', 'Home'), Household('home', ' ')):
             with self.assertRaises(ValueError):
                 self.store.create_household(home)

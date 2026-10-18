@@ -15,12 +15,7 @@ from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from adapters.period_editor import SQLitePeriodEditor
 from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from adapters.sqlite_catalog import SQLiteUtilityCatalog
-from adapters.sqlite_metering import (
-    ComponentBinding,
-    Household,
-    ServiceBinding,
-    SQLiteMetering,
-)
+from adapters.sqlite_metering import SQLiteMetering
 from application.composition import build_desktop_workflow
 from application.desktop_contract import ConflictError, ValidationError
 from application.desktop_metering_workflow import DesktopMeteringWorkflow
@@ -33,6 +28,12 @@ from core.metering import (
     MeasurementStream,
     MonthlyReading,
 )
+from core.metering_records import (
+    ComponentBinding,
+    Household,
+    MeteringStorageError,
+    ServiceBinding,
+)
 from core.period_workflow import (
     BilledUpdate,
     NamedValue,
@@ -40,7 +41,6 @@ from core.period_workflow import (
     UtilityPeriodInput,
 )
 from core.tariff_workflow import RateUpdate
-from db_metering import MeteringStorageError
 from presentation.quick_report import build_quick_report
 
 
@@ -464,3 +464,90 @@ class ActivationTests(unittest.TestCase):
         assert updated is not None
         self.assertEqual(updated.calculated, Decimal('143'))
         self.assertEqual(updated.episode_provenance, detail.episode_provenance)
+
+    def test_public_atomic_callback_runs_once_under_write_lock_with_one_clock_sample(self):
+        from unittest.mock import Mock
+
+        from application.metering_storage import PreparedMeterOperation
+        from core.metering_records import PreparationFacts
+
+        clock = Mock(return_value=self.now)
+        calls = []
+
+        def decide(facts):
+            self.assertIsInstance(facts, PreparationFacts)
+            calls.append(facts)
+            # A second connection cannot acquire a write transaction while policy runs.
+            with self.factory() as other:
+                other.execute('PRAGMA busy_timeout = 0')
+                with self.assertRaises(sqlite3.OperationalError):
+                    other.execute('BEGIN IMMEDIATE')
+            return PreparedMeterOperation('adoption', False, '2026-08', (), 'absent', None)
+
+        result = self.store.commit_preparation('h', 'water', clock, decide)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(clock.call_count, 1)
+        self.assertEqual(result.snapshot.revision, 1)
+        self.assertEqual(self.store.list_activations('h'), (('water', '2026-08', 'absent'),))
+
+    def test_public_atomic_callback_failure_and_partial_write_failure_roll_back(self):
+        from application.metering_storage import PreparedMeterOperation
+
+        before = self.dump()
+
+        def reject(_facts):
+            raise ValidationError('callback rejected')
+
+        with self.assertRaisesRegex(ValidationError, 'callback rejected'):
+            self.store.commit_preparation('h', 'water', lambda: self.now, reject)
+        self.assertEqual(self.dump(), before)
+        command = PreparedMeterOperation('adoption', True, '2026-08',
+                                         (ChannelValue('main', Decimal('0')),), 'manual', 'new')
+        original = self.store._install
+
+        def fail_after_install(*args):
+            original(*args)
+            raise RuntimeError('after episode write')
+
+        with patch.object(self.store, '_install', side_effect=fail_after_install):
+            with self.assertRaisesRegex(RuntimeError, 'after episode write'):
+                self.store.commit_preparation('h', 'water', lambda: self.now, lambda _: command)
+        self.assertEqual(self.dump(), before)
+
+    def test_public_atomic_result_collection_failure_rolls_back(self):
+        from application.metering_storage import PreparedMeterOperation
+        command = PreparedMeterOperation('adoption', False, '2026-08', (), 'absent', None)
+        before = self.dump()
+        original = self.store._activation_facts
+        calls = 0
+
+        def collect(conn, stream):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError('result collection failed')
+            return original(conn, stream)
+
+        with patch.object(self.store, '_activation_facts', side_effect=collect):
+            with self.assertRaisesRegex(RuntimeError, 'result collection failed'):
+                self.store.commit_preparation('h', 'water', lambda: self.now, lambda _: command)
+        self.assertEqual(self.dump(), before)
+
+    def test_public_atomic_rejects_invalid_command_shapes_without_writes(self):
+        from application.metering_storage import PreparedMeterOperation
+        valid = PreparedMeterOperation('adoption', False, '2026-08', (), 'absent', None)
+        invalid = (
+            replace(valid, action='unknown'), replace(valid, meter_present=None),
+            replace(valid, baseline_source='manual'), replace(valid, baseline_source=None),
+            replace(valid, new_episode_id='unexpected'), replace(valid, operation_month='2026-99'),
+            replace(valid, values=(ChannelValue('main', Decimal('0')),)),
+            replace(valid, meter_present=True, baseline_source='manual'),
+            replace(valid, action='install', meter_present=None, baseline_source='manual', new_episode_id='e'),
+            replace(valid, action='remove', meter_present=None, baseline_source=None, new_episode_id='e'),
+        )
+        for command in invalid:
+            with self.subTest(command=command):
+                before = self.dump()
+                with self.assertRaises(MeteringStorageError):
+                    self.store.commit_preparation('h', 'water', lambda: self.now, lambda _: command)
+                self.assertEqual(self.dump(), before)

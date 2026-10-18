@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -26,7 +27,7 @@ class TariffSettingsReaderTests(unittest.TestCase):
         self.original_path = db.DB_PATH
         self.temp_dir = tempfile.TemporaryDirectory()
         db.DB_PATH = Path(self.temp_dir.name) / "settings.sqlite3"
-        db.init_db()
+        db.init_db(now=datetime(2026, 7, 15))
 
     def tearDown(self):
         db.DB_PATH = self.original_path

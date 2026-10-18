@@ -125,3 +125,49 @@ class DefaultCompositionStorageTests(unittest.TestCase):
                 )]
         self.assertEqual(before, after)
         self.assertEqual(["2026-06-01"] * 8, periods)
+
+
+class PackageImportTests(unittest.TestCase):
+    def run_script(self, script):
+        import subprocess
+        import sys
+        result = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_both_storage_import_orders(self):
+        for script in (
+            'import adapters.sqlite_metering; import application.composition',
+            'import application.metering_storage; import adapters.sqlite_metering',
+        ):
+            with self.subTest(script=script):
+                self.run_script(script)
+
+    def test_lazy_exports_preserve_identity_and_public_population(self):
+        self.run_script('''
+import sys
+import application
+import application.metering_storage
+import application.desktop_metering_contract
+import application.desktop_metering_workflow
+assert 'application.composition' not in sys.modules
+expected = {'ActionKey', 'ActionTone', 'DesktopApplication', 'DesktopWorkflow',
+'DesktopBillingWorkflows', 'DesktopPeriodWorkflows', 'DesktopReadWorkflows',
+'DesktopSettingsWorkflows', 'DesktopWorkflows', 'DesktopWorkflowError',
+'RefreshTarget', 'RecalculationRequest', 'ReminderTone', 'RowRole', 'StatusTone',
+'ValidationError', 'build_desktop_application', 'build_desktop_workflow',
+'CompleteInitialConfiguration', 'OnboardingError', 'OnboardingState', 'OnboardingWorkflow'}
+assert set(application.__all__) == expected
+from application import DesktopApplication, build_desktop_application, build_desktop_workflow
+from application import composition
+namespace = {}
+exec('from application import *', namespace)
+for name in ('DesktopApplication', 'build_desktop_application', 'build_desktop_workflow'):
+    assert getattr(application, name) is getattr(composition, name)
+    assert namespace[name] is getattr(composition, name)
+try:
+    application.unknown_export
+except AttributeError:
+    pass
+else:
+    raise AssertionError('unknown export accepted')
+''')

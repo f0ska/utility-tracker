@@ -109,3 +109,44 @@ known-first-party = [
 "tests/gtk_reporting_forms_conformance.py" = ["E402"]
 "tests/gtk_shell_effects_conformance.py" = ["E402"]
 "tests/gtk_tariffs_conformance.py" = ["E402"]
+
+[tool.importlinter]
+root_packages = ["core", "application", "adapters", "presentation", "ui", "qt_ui"]
+include_external_packages = true
+exclude_type_checking_imports = false
+
+[[tool.importlinter.contracts]]
+id = "metering-application-persistence"
+name = "Metering application is persistence independent"
+type = "forbidden"
+as_packages = true
+allow_indirect_imports = false
+source_modules = ["application.desktop_metering_contract", "application.desktop_metering_workflow", "application.metering_storage"]
+forbidden_modules = ["adapters", "db", "db_metering", "sqlite3"]
+
+[[tool.importlinter.contracts]]
+id = "metering-records-neutrality"
+name = "Metering records remain core owned"
+type = "forbidden"
+as_packages = true
+allow_indirect_imports = false
+source_modules = ["core.metering_records"]
+forbidden_modules = ["application", "adapters", "db", "db_metering", "ui", "qt_ui", "gi", "PySide6", "sqlite3"]
+
+[[tool.importlinter.contracts]]
+id = "catalog-reader-independence"
+name = "Catalog reader does not depend on writers or workflows"
+type = "forbidden"
+as_packages = true
+allow_indirect_imports = false
+source_modules = ["adapters.sqlite_catalog_reader"]
+forbidden_modules = ["adapters.sqlite_catalog", "adapters.normalized_workflow", "adapters.sqlite_metering", "application"]
+
+[[tool.importlinter.contracts]]
+id = "catalog-no-return-path"
+name = "Period and metering persistence do not return to catalog writer"
+type = "forbidden"
+as_packages = true
+allow_indirect_imports = false
+source_modules = ["adapters.normalized_workflow", "adapters.sqlite_metering"]
+forbidden_modules = ["adapters.sqlite_catalog"]

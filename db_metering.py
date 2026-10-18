@@ -1,10 +1,7 @@
 """Opt-in monthly meter schema and persistent accidental-writer guards."""
 import sqlite3
 
-
-class MeteringStorageError(ValueError):
-    """Invalid storage input or inconsistent persisted metering state."""
-
+from core.metering_records import MeteringStorageError
 
 # Individual statements keep SQLite DDL inside the initializer's transaction.
 _TABLES = {

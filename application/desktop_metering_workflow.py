@@ -5,16 +5,6 @@ from datetime import date, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
-from adapters.sqlite_metering import (
-    ComponentBinding,
-    Household,
-    MeteringConflictError,
-    PreparationFacts,
-    ServiceBinding,
-    SQLiteMetering,
-    Supplier,
-    SupplierAccount,
-)
 from application.desktop_contract import (
     ConflictError,
     MutationResult,
@@ -34,6 +24,7 @@ from application.desktop_metering_contract import (
     ValidatedMeterPreparation,
 )
 from application.desktop_support import parse_decimal
+from application.metering_storage import MeteringStorage, PreparedMeterOperation
 from core.metering import (
     ChannelValue,
     MeasurementChannel,
@@ -42,11 +33,20 @@ from core.metering import (
     MeteringError,
     calculate_monthly_consumption,
 )
-from db_metering import MeteringStorageError
+from core.metering_records import (
+    ComponentBinding,
+    Household,
+    MeteringConflictError,
+    MeteringStorageError,
+    PreparationFacts,
+    ServiceBinding,
+    Supplier,
+    SupplierAccount,
+)
 
 
 class DesktopMeteringWorkflow:
-    def __init__(self, storage: SQLiteMetering, clock: Callable[[], date]):
+    def __init__(self, storage: MeteringStorage, clock: Callable[[], date]):
         self.storage = storage
         self.clock = clock
 
@@ -282,32 +282,27 @@ class DesktopMeteringWorkflow:
 
     def commit_preparation(self, form: MeterPreparation, values: Mapping[str, str], baseline_confirmed: bool = False) -> MeterCommitResult:
         """Revalidate the displayed form and mutate under the same write lock."""
+        def decide(facts: PreparationFacts) -> PreparedMeterOperation:
+            try:
+                fresh = self._form(facts, form.action, form.meter_present)
+            except ValidationError as error:
+                raise ConflictError('Стан змінився; відкрийте форму знову') from error
+            if fresh != form:
+                raise ConflictError('Стан змінився; відкрийте форму знову')
+            validated = self._validate_values(fresh, values, baseline_confirmed)
+            source = None
+            if form.action == 'adoption':
+                reused = self._reused_candidates(fresh, validated.values)
+                source = ('absent' if not form.meter_present else
+                          'confirmed_legacy' if reused == len(validated.values) else
+                          'mixed_confirmed_legacy' if reused else 'manual')
+            installing = form.action == 'install' or (form.action == 'adoption' and form.meter_present)
+            return PreparedMeterOperation(form.action, form.meter_present, form.operation_month,
+                                          validated.values, source, uuid4().hex if installing else None)
+
         try:
-            with self.storage._transaction(write=True) as conn:
-                try:
-                    facts = self.storage._preparation_facts(conn, form.household_id, form.stream_id, self.clock)
-                    fresh = self._form(facts, form.action, form.meter_present)
-                except (MeteringStorageError, MeteringError, ValidationError) as error:
-                    raise ConflictError('Стан змінився; відкрийте форму знову') from error
-                if fresh != form:
-                    raise ConflictError('Стан змінився; відкрийте форму знову')
-                validated = self._validate_values(fresh, values, baseline_confirmed)
-                snapshot = facts.snapshot
-                if form.action == 'adoption':
-                    reused = self._reused_candidates(fresh, validated.values)
-                    source = ('absent' if not form.meter_present else
-                              'confirmed_legacy' if reused == len(validated.values) else
-                              'mixed_confirmed_legacy' if reused else 'manual')
-                    self.storage._activate(conn, facts, form.operation_month, source)
-                    if not form.meter_present:
-                        snapshot = replace(snapshot, revision=snapshot.revision + 1)
-                        self.storage._advance(conn, snapshot)
-                if form.action == 'install' or (form.action == 'adoption' and form.meter_present):
-                    snapshot = self.storage._install(conn, form.stream_id, uuid4().hex, form.operation_month, validated.values, snapshot.revision)
-                elif form.action == 'remove':
-                    episode = next(e for e in snapshot.episodes if e.closing is None)
-                    snapshot = self.storage._remove(conn, form.stream_id, episode.episode_id, form.operation_month, validated.values, snapshot.revision)
-                return MeterCommitResult(snapshot, self.storage._activation_facts(conn, form.stream_id))
+            result = self.storage.commit_preparation(form.household_id, form.stream_id, self.clock, decide)
+            return MeterCommitResult(result.snapshot, result.activation_facts)
         except MeteringConflictError as error:
             raise ConflictError(str(error)) from error
         except (MeteringStorageError, MeteringError) as error:

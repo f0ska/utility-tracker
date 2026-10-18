@@ -348,5 +348,72 @@ class SQLiteUtilityCatalogTests(unittest.TestCase):
         self.assertEqual("building", loaded.account_key)
 
 
+    def test_enrollment_predicates_and_latest_period(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
+
+        definition = UtilityDefinition('new_billed', 'New billed', BillingMode.BILLED_ONLY)
+        # Saving with no period writes a complete definition without creating a period.
+        self.catalog.save(definition)
+        with db.get_connection() as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM periods').fetchone()[0], 0)
+            conn.executemany('INSERT INTO periods(period) VALUES (?)', [('2026-06',), ('2026-08',), ('2026-07',)])
+            conn.commit()
+        with patch.object(SQLiteNormalizedPeriodWorkflow, 'add_to_latest_period') as enroll:
+            self.catalog.save(replace(definition, title='Edited'))
+            self.catalog.save(UtilityDefinition('inactive', 'Inactive', BillingMode.BILLED_ONLY, active=False))
+            enroll.assert_not_called()
+        self.catalog.save(UtilityDefinition('latest_billed', 'Latest', BillingMode.BILLED_ONLY))
+        with db.get_connection() as conn:
+            rows = conn.execute("SELECT period, calculated, billed FROM charges WHERE service_key='latest_billed'").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [('2026-08', None, None)])
+            before = tuple(conn.iterdump())
+            self.assertIsNone(SQLiteNormalizedPeriodWorkflow().add_to_latest_period(conn, 'latest_billed'))
+            self.assertEqual(tuple(conn.iterdump()), before)
+
+    def test_failure_after_enrollment_rolls_back_complete_definition_on_borrowed_connection(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+
+        from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
+
+        definition = UtilityDefinition('atomic_catalog', 'Atomic', BillingMode.FIXED,
+            account_number='A-1', channels=(MeterChannelDefinition('extra', 'Extra', 'm3'),),
+            components=(TariffComponentDefinition('fee', 'Fee', ChargeKind.FIXED,
+                rates=(TariffRateDefinition('2026-01', Decimal('12.34')),)),))
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO periods(period) VALUES ('2026-08')")
+            conn.commit()
+            before = tuple(conn.iterdump())
+            @contextmanager
+            def borrowed():
+                yield conn
+            original = SQLiteNormalizedPeriodWorkflow.add_to_latest_period
+            def fail(workflow, supplied, key):
+                self.assertIs(supplied, conn)
+                original(workflow, supplied, key)
+                self.assertIsNotNone(conn.execute("SELECT 1 FROM charges WHERE service_key='atomic_catalog'").fetchone())
+                raise RuntimeError('after enrollment')
+            with patch.object(SQLiteNormalizedPeriodWorkflow, 'add_to_latest_period', fail):
+                with self.assertRaisesRegex(RuntimeError, 'after enrollment'):
+                    SQLiteUtilityCatalog(borrowed).save(definition)
+            self.assertEqual(tuple(conn.iterdump()), before)
+
+    def test_reader_missing_key_and_exact_ordered_gap_rates(self):
+        from adapters.sqlite_catalog_reader import load_utility_definition
+        definition = UtilityDefinition('ordered', 'Ordered', BillingMode.METERED,
+            account_number='exact-account', channels=(MeterChannelDefinition('z', 'Z', 'm3'), MeterChannelDefinition('a', 'A', 'm3')),
+            components=(TariffComponentDefinition('usage', 'Usage', ChargeKind.METERED, channel_key='z',
+                rates=(TariffRateDefinition('2026-01-01', Decimal('0.123456789')), TariffRateDefinition('2026-02-01', None))),))
+        self.catalog.save(definition)
+        loaded = self.catalog.get('ordered')
+        self.assertEqual(loaded, definition)
+        self.assertIn(definition, self.catalog.list())
+        with db.get_connection() as conn:
+            self.assertIsNone(load_utility_definition(conn, 'missing'))
+
+
 if __name__ == "__main__":
     unittest.main()

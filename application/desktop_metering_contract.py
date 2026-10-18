@@ -3,13 +3,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from adapters.sqlite_metering import (
+from core.metering import ChannelValue, MeasurementChannel
+from core.metering_records import (
     MeteringComponentChoice,
     PreparationFacts,
     ServiceBinding,
     StreamSnapshot,
 )
-from core.metering import ChannelValue, MeasurementChannel
 
 
 @dataclass(frozen=True)

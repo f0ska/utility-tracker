@@ -26,6 +26,18 @@ class RecordingDashboardCallbacks:
     def __init__(self):
         self.calls: list[tuple[object, ...]] = []
 
+    def open_retained_dashboard_details(self, period, context):
+        self.retained = (period, context)
+        self.open_dashboard_details(period)
+
+    def open_retained_quick_report(self, period, context):
+        self.retained = (period, context)
+        self.open_quick_report(period)
+
+    def copy_retained_amount(self, amount, context):
+        self.retained = (amount, context)
+        self.copy_amount(amount)
+
     def perform_dashboard_action(
         self,
         key: ActionKey,

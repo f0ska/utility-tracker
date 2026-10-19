@@ -1,6 +1,6 @@
 # pyright: reportMissingImports=false
 
-from typing import Protocol
+from typing import Protocol, cast
 
 import gi
 
@@ -52,6 +52,17 @@ class GtkAccounts:
         return self._root
 
     def refresh(self):
+        from application.desktop_interfaces import DesktopWorkflows
+        from ui.households import GtkHouseholdAccounts, household_mode
+        if household_mode(self._workflows):
+            if not hasattr(self, 'household'):
+                self.household = GtkHouseholdAccounts(cast(DesktopWorkflows, self._workflows), self.refresh)
+            self._clear_container(self._box)
+            if self.household.widget.get_parent() is not None:
+                self.household.widget.unparent()
+            self._box.append(self.household.widget)
+            self.household.refresh()
+            return
         form = self._workflows.account_form()
         keys = [field.key for field in form.fields]
         if len(keys) != len(set(keys)):

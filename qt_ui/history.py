@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from application.desktop_contract import ActionKey, HistoryScreen
+from core.households import HouseholdContext
 
 
 class HistoryReader(Protocol):
@@ -19,9 +20,9 @@ class HistoryReader(Protocol):
 
 
 class HistoryCallbacks(Protocol):
-    def open_history_details(self, period: str) -> None: ...
+    def open_retained_history_details(self, period: str, context: HouseholdContext | None) -> None: ...
 
-    def open_history_export(self) -> None: ...
+    def open_retained_history_export(self, context: HouseholdContext | None) -> None: ...
 
 
 class QtHistory:
@@ -65,7 +66,7 @@ class QtHistory:
         export = QPushButton(screen.export_label)
         export.setObjectName("history-export")
         export.clicked.connect(
-            lambda _checked=False: self._callbacks.open_history_export()
+            lambda _checked=False, context=screen.context: self._callbacks.open_retained_history_export(context)
         )
         header.addWidget(export)
         layout.addLayout(header)
@@ -100,8 +101,9 @@ class QtHistory:
                     button.setToolTip(action.disabled_reason)
                 if action.enabled:
                     button.clicked.connect(
-                        lambda _checked=False, selected=period.period:
-                            self._callbacks.open_history_details(selected)
+                        lambda _checked=False, retained_period=action.command.period if action.command else period.period,
+                        context=action.command.context if action.command else screen.context:
+                            self._callbacks.open_retained_history_details(retained_period, context)
                     )
                 top.addWidget(button)
             card_layout.addLayout(top)

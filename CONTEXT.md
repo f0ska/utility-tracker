@@ -15,9 +15,20 @@ Preset є майбутнім розширенням, не частиною v1.
 
 **Початкова конфігурація**:
 
-Одноразове створення нової інсталяції з вибраними шаблонами та необов’язковими
-особовими рахунками. Воно не створює періодів, показників, нарахувань чи
-платежів.
+New-installation setup explicitly creates a selected household and repeatable named
+preset instances, optional accounts, complete rates and manual meter openings (or
+an absent meter). It creates no periods, charges, payments or monetary opening facts.
+Legacy provisioning remains available for compatibility callers.
+
+**Household workspace and service instance**:
+
+A stable household owns business periods, services, financial accounts, charges,
+ledger facts and outputs. A preset classifies an instance; it is not the instance ID.
+Suppliers and tariff plans are shared configuration. Selection is explicit and
+survives restart; selecting an existing metering household does not adopt legacy
+services or money. Account assignments and activity are month-effective; saved
+charge identity remains frozen and old accounts remain separately payable.
+See [the household contract](docs/household-integration-spec.md).
 
 **Налаштована інсталяція**:
 

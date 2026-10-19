@@ -2,12 +2,14 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping, Protocol
+from typing import Literal, Mapping, Protocol
 
+from core.households import HouseholdContext
 from core.payments import PaymentAmountChoice
 from presentation.quick_report import QuickReportCard
 
 __all__ = [
+    "DesktopActionCommand", "HouseholdFinancialForm", "SubmitHouseholdFinancial",
     "PeriodFormMode", "ActionKey", "RefreshTarget", "ReminderTone",
     "ActionTone", "StatusTone", "RowRole", "DecimalField",
     "UtilityFieldGroup", "SubmitPeriod", "PeriodForm", "MutationResult", "TariffRefreshContext",
@@ -102,6 +104,7 @@ class SubmitPeriod:
     mode: PeriodFormMode
     values: Mapping[str, str]
     expected_metering_context: tuple[object, ...] | None = None
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
@@ -110,10 +113,11 @@ class PeriodForm:
     mode: PeriodFormMode
     groups: tuple[UtilityFieldGroup, ...]
     expected_metering_context: tuple[object, ...] | None = None
+    context: HouseholdContext | None = None
 
     def submission(self, values: Mapping[str, str]) -> SubmitPeriod:
         return SubmitPeriod(
-            self.period, self.mode, MappingProxyType(dict(values)), self.expected_metering_context,
+            self.period, self.mode, MappingProxyType(dict(values)), self.expected_metering_context, self.context,
         )
 
 
@@ -135,6 +139,8 @@ class SubmitBilled:
     period: str
     service_key: str
     amount: str
+    context: HouseholdContext | None = None
+    financial_state: "HouseholdFinancialForm | None" = None
 
 
 @dataclass(frozen=True)
@@ -143,9 +149,11 @@ class BilledForm:
     service_key: str
     utility_title: str
     amount: DecimalField
+    context: HouseholdContext | None = None
+    financial_state: "HouseholdFinancialForm | None" = None
 
     def submission(self, amount: str) -> SubmitBilled:
-        return SubmitBilled(self.period, self.service_key, amount)
+        return SubmitBilled(self.period, self.service_key, amount, self.context, self.financial_state)
 
 
 @dataclass(frozen=True)
@@ -164,6 +172,8 @@ class SubmitPayment:
     service_key: str
     choice: PaymentAmountChoice
     custom_amount: str = ""
+    context: HouseholdContext | None = None
+    financial_state: "HouseholdFinancialForm | None" = None
 
 
 @dataclass(frozen=True)
@@ -173,18 +183,20 @@ class PaymentForm:
     utility_title: str
     options: tuple[PaymentChoiceOption, ...]
     custom_amount: DecimalField
+    context: HouseholdContext | None = None
+    financial_state: "HouseholdFinancialForm | None" = None
 
     def submission(
         self, choice: PaymentAmountChoice, custom_amount: str = "",
     ) -> SubmitPayment:
         return SubmitPayment(
-            self.period, self.service_key, choice, custom_amount,
+            self.period, self.service_key, choice, custom_amount, self.context, self.financial_state,
         )
 
 
 @dataclass(frozen=True)
 class PaymentCancellationItem:
-    id: int
+    id: int | str
     amount: Decimal
     paid_date: str | None
 
@@ -193,8 +205,10 @@ class PaymentCancellationItem:
 class SubmitPaymentCancellation:
     period: str
     service_key: str
-    payment_id: int
+    payment_id: int | str
     reason: str
+    context: HouseholdContext | None = None
+    financial_state: "HouseholdFinancialForm | None" = None
 
 
 @dataclass(frozen=True)
@@ -203,10 +217,12 @@ class PaymentCancellationForm:
     service_key: str
     utility_title: str
     payments: tuple[PaymentCancellationItem, ...]
+    context: HouseholdContext | None = None
+    financial_state: "HouseholdFinancialForm | None" = None
 
     def submission(self, payment_id, reason):
         return SubmitPaymentCancellation(
-            self.period, self.service_key, payment_id, reason,
+            self.period, self.service_key, payment_id, reason, self.context, self.financial_state,
         )
 
 
@@ -222,11 +238,13 @@ class SubmitBalanceAdjustment:
     kind: str
     amount: str
     reason: str
+    context: HouseholdContext | None = None
+    financial_state: "HouseholdFinancialForm | None" = None
 
 
 @dataclass(frozen=True)
 class BalanceAdjustmentItem:
-    id: int
+    id: int | str
     period: str
     amount: Decimal
     reason: str
@@ -235,8 +253,10 @@ class BalanceAdjustmentItem:
 @dataclass(frozen=True)
 class SubmitBalanceAdjustmentCancellation:
     account_key: str
-    adjustment_id: int
+    adjustment_id: int | str
     reason: str
+    context: HouseholdContext | None = None
+    financial_state: "HouseholdFinancialForm | None" = None
 
 
 @dataclass(frozen=True)
@@ -246,6 +266,8 @@ class BalanceAdjustmentForm:
     current_balance: Decimal
     effective_period: str
     adjustments: tuple[BalanceAdjustmentItem, ...]
+    context: HouseholdContext | None = None
+    financial_state: "HouseholdFinancialForm | None" = None
 
     def submission(self, kind, amount, reason, effective_period=None):
         return SubmitBalanceAdjustment(
@@ -255,12 +277,12 @@ class BalanceAdjustmentForm:
                 if effective_period is None
                 else effective_period
             ),
-            kind, amount, reason,
+            kind, amount, reason, self.context, self.financial_state,
         )
 
     def cancellation(self, adjustment_id, reason):
         return SubmitBalanceAdjustmentCancellation(
-            self.account_key, adjustment_id, reason,
+            self.account_key, adjustment_id, reason, self.context, self.financial_state,
         )
 
 
@@ -272,6 +294,7 @@ class SubmitTariffs:
     values: Mapping[str, str]
     baseline: Mapping[str, Decimal | None]
     snapshots: Mapping[str, object]
+    context: HouseholdContext | None = None
 
     @property
     def effective_period(self) -> str:
@@ -285,6 +308,7 @@ class LegacySubmitTariffs:
     effective_date: str
     values: Mapping[str, str]
     baseline: Mapping[str, Decimal | None]
+    context: HouseholdContext | None = None
 
     @property
     def effective_period(self) -> str:
@@ -299,12 +323,14 @@ class TariffForm:
     quantity_defaults: tuple[DecimalField, ...] = ()
     account_key: str | None = None
     snapshots: Mapping[str, object] | None = None
+    context: HouseholdContext | None = None
 
     def submission(self, values: Mapping[str, str]) -> SubmitTariffs | LegacySubmitTariffs:
         if not self.account_key:
             return LegacySubmitTariffs(
                 self.effective_date, MappingProxyType(dict(values)),
                 MappingProxyType({field.key: field.initial for field in self.fields}),
+                self.context,
             )
         submitted = dict(values)
         for field in self.fields:
@@ -317,7 +343,7 @@ class TariffForm:
             tuple(field.key for field in self.fields),
             MappingProxyType(submitted),
             MappingProxyType({field.key: field.initial for field in self.fields}),
-            MappingProxyType(dict(self.snapshots or {})),
+            MappingProxyType(dict(self.snapshots or {})), self.context,
         )
 
     @property
@@ -338,16 +364,18 @@ class TariffGroup:
 class SubmitQuantityDefaults:
     values: Mapping[str, str]
     baseline: Mapping[str, Decimal | None]
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
 class QuantityDefaultsForm:
     fields: tuple[DecimalField, ...]
+    context: HouseholdContext | None = None
 
     def submission(self, values: Mapping[str, str]) -> SubmitQuantityDefaults:
         return SubmitQuantityDefaults(
             MappingProxyType(dict(values)),
-            MappingProxyType({field.key: field.initial for field in self.fields}),
+            MappingProxyType({field.key: field.initial for field in self.fields}), self.context,
         )
 
 
@@ -372,16 +400,18 @@ class TextField:
 class SubmitAccounts:
     values: Mapping[str, str]
     baseline: Mapping[str, str]
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
 class AccountForm:
     fields: tuple[TextField, ...]
+    context: HouseholdContext | None = None
 
     def submission(self, values: Mapping[str, str]) -> SubmitAccounts:
         return SubmitAccounts(
             MappingProxyType(dict(values)),
-            MappingProxyType({field.key: field.initial for field in self.fields}),
+            MappingProxyType({field.key: field.initial for field in self.fields}), self.context,
         )
 
 
@@ -408,6 +438,7 @@ class DashboardAction:
     key: ActionKey
     label: str
     tone: ActionTone
+    command: "DesktopActionCommand | None" = None
 
 
 @dataclass(frozen=True)
@@ -421,6 +452,7 @@ class DashboardCard:
     status_tone: StatusTone
     amounts: tuple[DashboardAmount, ...]
     actions: tuple[DashboardAction, ...]
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
@@ -434,6 +466,7 @@ class DashboardScreen:
     empty_message: str | None
     selection_policy: str
     selection_summary_label: str
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
@@ -450,6 +483,7 @@ class HistoryAction:
     tone: ActionTone
     enabled: bool = True
     disabled_reason: str | None = None
+    command: "DesktopActionCommand | None" = None
 
 
 @dataclass(frozen=True)
@@ -459,6 +493,7 @@ class HistoryPeriod:
     paid_total_display: str
     services: tuple[HistoryServiceSummary, ...]
     actions: tuple[HistoryAction, ...]
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
@@ -467,6 +502,7 @@ class HistoryScreen:
     periods: tuple[HistoryPeriod, ...]
     empty_message: str | None
     export_label: str
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
@@ -503,6 +539,7 @@ class DetailsScreen:
     settlements: DataTable
     utilities: tuple[UtilityDetailsTab, ...]
     back_label: str
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
@@ -513,12 +550,14 @@ class QuickReportScreen:
     cards: tuple[QuickReportCard, ...]
     copy_label: str
     copied_label: str
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
 class SubmitExport:
     start_period: str
     end_period: str
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
@@ -530,9 +569,10 @@ class ExportForm:
     default_end: str
     format_text: str
     export_label: str
+    context: HouseholdContext | None = None
 
     def submission(self, start_period: str, end_period: str) -> SubmitExport:
-        return SubmitExport(start_period, end_period)
+        return SubmitExport(start_period, end_period, self.context)
 
 
 @dataclass(frozen=True)
@@ -567,3 +607,30 @@ class NotFoundError(DesktopWorkflowError):
 
 class ConflictError(DesktopWorkflowError):
     pass
+
+
+@dataclass(frozen=True)
+class HouseholdFinancialForm:
+    context: HouseholdContext
+    account_id: str
+    expected_revision: int
+    month: str
+    service_id: str | None = None
+
+
+@dataclass(frozen=True)
+class SubmitHouseholdFinancial:
+    form: HouseholdFinancialForm
+    action: Literal['payment', 'skip', 'cancel_skip', 'billed', 'adjustment', 'reverse_payment', 'reverse_adjustment']
+    amount: Decimal | None = None
+    paid_date: str | None = None
+    fact_id: str | None = None
+    reason: str = ''
+
+
+@dataclass(frozen=True)
+class DesktopActionCommand:
+    context: HouseholdContext
+    action: ActionKey
+    period: str
+    service_key: str

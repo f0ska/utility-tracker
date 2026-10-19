@@ -8,10 +8,18 @@ import db
 from adapters.sqlite_metering import SQLiteMetering
 from application.composition import build_desktop_application, build_desktop_workflow
 from application.desktop_contract import ConflictError, ValidationError
-from application.desktop_metering_contract import SubmitMeteringPreparation
+from application.desktop_metering_contract import (
+    MeteringScreen,
+    SubmitMeteringPreparation,
+)
 
 
 class MeteringDesktopIntegrationTests(unittest.TestCase):
+    def legacy_screen(self, household_id=None) -> MeteringScreen:
+        screen = self.desktop.metering_screen(household_id)
+        assert isinstance(screen, MeteringScreen)
+        return screen
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -28,7 +36,7 @@ class MeteringDesktopIntegrationTests(unittest.TestCase):
 
     def configure(self, service='water'):
         self.desktop.create_metering_household('Home')
-        household = self.desktop.metering_screen().household_id
+        household = self.legacy_screen().household_id
         assert household is not None
         self.desktop.create_metering_stream(household, service)
         form = self.desktop.metering_binding_form(household, service)
@@ -37,10 +45,10 @@ class MeteringDesktopIntegrationTests(unittest.TestCase):
         return household, form.sources[0].stream_id
 
     def test_both_builders_restart_empty_and_never_adopt(self):
-        self.assertEqual(self.desktop.metering_screen().households, ())
+        self.assertEqual(self.legacy_screen().households, ())
         before = self.dump()
         rebuilt = build_desktop_application(self.factory, clock=lambda: self.now)
-        self.assertEqual(rebuilt.workflows.metering_screen(), self.desktop.metering_screen())
+        self.assertEqual(rebuilt.workflows.metering_screen(), self.legacy_screen())
         self.assertEqual(self.dump(), before)
         with self.factory() as conn:
             for table in ('metering_households', 'metering_streams', 'metering_activations', 'charges', 'account_payments'):
@@ -57,8 +65,8 @@ class MeteringDesktopIntegrationTests(unittest.TestCase):
             self.assertEqual(self.dump(), before)
         household, stream = self.configure()
         self.desktop.create_metering_household('Other')
-        other = next(h.key for h in self.desktop.metering_screen().households if h.key != household)
-        self.assertEqual(self.desktop.metering_screen(other).streams, ())
+        other = next(h.key for h in self.legacy_screen().households if h.key != household)
+        self.assertEqual(self.legacy_screen(other).streams, ())
         form = self.desktop.metering_binding_form(other, 'water')
         with self.assertRaises(ValidationError):
             self.desktop.submit_metering_binding(form.submission({c.component_id: (stream, 'main') for c in form.components}, None, None))
@@ -66,7 +74,7 @@ class MeteringDesktopIntegrationTests(unittest.TestCase):
     def test_activated_account_roles_change_without_measurement_or_financial_mutation(self):
         household, stream = self.configure()
         self.desktop.create_metering_supplier('Supplier')
-        supplier = self.desktop.metering_screen().suppliers[0].key
+        supplier = self.legacy_screen().suppliers[0].key
         for number in ('PAY', 'SUBMIT'):
             self.desktop.create_metering_account(household, supplier, number)
         preparation = self.desktop.prepare_adoption(household, stream, True)

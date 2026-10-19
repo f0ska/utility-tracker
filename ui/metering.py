@@ -1,6 +1,7 @@
 """GTK controls for the shared metering capability."""
 # pyright: reportMissingImports=false
 from collections.abc import Callable
+from typing import cast
 
 from gi.repository import Gtk
 
@@ -8,13 +9,16 @@ from application.desktop_contract import (
     ConflictError,
     DesktopWorkflowError,
     MutationResult,
+    RefreshTarget,
 )
 from application.desktop_interfaces import DesktopMeteringWorkflows
 from application.desktop_metering_contract import (
     MeteringBindingForm,
+    MeteringScreen,
     MeterPreparation,
     SubmitMeteringPreparation,
 )
+from ui.dialogs import ModalWindow
 
 
 def label(text):
@@ -66,10 +70,8 @@ class GtkMeteringEditor:
         self.workflows = workflows
         self.form = form
         self.on_success = on_success
-        self.window = Gtk.Window(title='Лічильники', modal=True)
-        if parent:
-            self.window.set_transient_for(parent)
-        self.window.set_default_size(600, 500)
+        self.window = ModalWindow(title='Лічильники', transient_for=parent)
+        getattr(self.window, 'set_default_size')(600, 500)
         scroll = Gtk.ScrolledWindow()
         self.window.set_child(scroll)
         self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -144,6 +146,7 @@ class GtkMetering:
     def __init__(self, workflows: DesktopMeteringWorkflows, on_success: Callable[[MutationResult], None]):
         self.workflows = workflows
         self.on_success = on_success
+        creation_context = getattr(workflows, 'context', None)
         self.household_id = None
         self.dialogs = []
         self.widget = Gtk.ScrolledWindow()
@@ -156,19 +159,19 @@ class GtkMetering:
         self.households.connect('notify::selected', self._select_household)
         self.name = self._entry('Назва нової оселі')
         self.address = self._entry('Адреса (необов’язково)')
-        self.create_household = self._mutation('Створити оселю', lambda: self.workflows.create_metering_household(self.name.get_text(), self.address.get_text()))
+        self.create_household = self._mutation('Створити оселю', lambda: self.workflows.create_metering_household(self.name.get_text(), self.address.get_text(), context=creation_context))
         self.supplier_name = self._entry('Назва постачальника')
-        self.create_supplier = self._mutation('Створити постачальника', lambda: self.workflows.create_metering_supplier(self.supplier_name.get_text()))
+        self.create_supplier = self._mutation('Створити постачальника', lambda: self.workflows.create_metering_supplier(self.supplier_name.get_text(), context=creation_context))
         self.suppliers = KeyDropDown()
         self.layout.append(self.suppliers)
         self.account_number = self._entry('Особовий рахунок')
-        self.create_account = self._mutation('Створити особовий рахунок', lambda: self.workflows.create_metering_account(self.household_id or '', self.suppliers.get_selected_key() or '', self.account_number.get_text()))
+        self.create_account = self._mutation('Створити особовий рахунок', lambda: self.workflows.create_metering_account(self.household_id or '', self.suppliers.get_selected_key() or '', self.account_number.get_text(), context=creation_context))
         self.accounts = label('')
         self.layout.append(self.accounts)
         self.services = KeyDropDown()
         self.layout.append(label('Шаблон послуги / налаштування зв’язків'))
         self.layout.append(self.services)
-        self.create_stream = self._mutation('Створити потік', lambda: self.workflows.create_metering_stream(self.household_id or '', self.services.get_selected_key() or ''))
+        self.create_stream = self._mutation('Створити потік', lambda: self.workflows.create_metering_stream(self.household_id or '', self.services.get_selected_key() or '', context=creation_context))
         self.bind = button(self.layout, 'Налаштувати джерела та ролі рахунків', self._binding)
         self.streams = KeyDropDown()
         self.streams.connect('notify::selected', lambda _combo, _pspec: self._show_stream() if not self._refreshing else None)
@@ -212,7 +215,17 @@ class GtkMetering:
         self.refresh()
 
     def refresh(self):
+        from application.desktop_interfaces import DesktopWorkflows
+        from ui.households import GtkHouseholdMeters, household_mode
+        if household_mode(self.workflows):
+            if not hasattr(self, 'household'):
+                self.household = GtkHouseholdMeters(cast(DesktopWorkflows, self.workflows), lambda: self.on_success(MutationResult('Збережено', frozenset(RefreshTarget))))
+            self.widget.set_child(self.household.widget)
+            self.household.refresh()
+            return
+        self.widget.set_child(self.layout)
         screen = self.workflows.metering_screen(self.household_id)
+        assert isinstance(screen, MeteringScreen)
         self.screen = screen
         self.household_id = screen.household_id
         self._refreshing = True

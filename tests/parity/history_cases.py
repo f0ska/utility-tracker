@@ -21,6 +21,14 @@ class RecordingHistoryCallbacks:
     def __init__(self):
         self.calls: list[tuple[str, ...]] = []
 
+    def open_retained_history_details(self, period, context):
+        self.retained = (period, context)
+        self.open_history_details(period)
+
+    def open_retained_history_export(self, context):
+        self.retained = context
+        self.open_history_export()
+
     def open_history_details(self, period: str) -> None:
         self.calls.append(("details", period))
 

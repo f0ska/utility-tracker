@@ -12,6 +12,7 @@ from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from adapters.sqlite_metering import SQLiteMetering
 from application.composition import build_desktop_workflow
 from application.desktop_contract import ConflictError, RefreshTarget, ValidationError
+from application.desktop_metering_contract import MeteringScreen
 from core.catalog import ChargeKind
 from core.period_workflow import NamedValue, UtilityPeriodInput
 
@@ -46,6 +47,11 @@ class MeteringCases:
         render_dashboard: Callable[..., Any]
         submit_billed_control: Callable[..., Any]
         submit_payment_control: Callable[..., Any]
+
+    def legacy_screen(self, household_id=None) -> MeteringScreen:
+        screen = self.workflows.metering_screen(household_id)
+        assert isinstance(screen, MeteringScreen)
+        return screen
 
     def setUp(self):
         temp = TemporaryDirectory()
@@ -88,12 +94,12 @@ class MeteringCases:
             channel = component.channel_key
             source = next(s for s in editor.form.sources if s.channel_id == channel)
             self.select_source(editor, component.component_id, (source.stream_id, source.channel_id))
-        accounts = self.workflows.metering_screen().accounts
+        accounts = self.legacy_screen().accounts
         self.select(editor.payment, accounts[0].key)
         self.select(editor.submission, accounts[1].key)
         self.click(editor.save)
         self.assertEqual('', self.text(editor.error))
-        screen = self.workflows.metering_screen()
+        screen = self.legacy_screen()
         assert screen.household_id is not None
         self.household = screen.household_id
         self.stream = screen.streams[-1].snapshot.stream.stream_id
@@ -371,14 +377,14 @@ class MeteringCases:
         self.assertIsNotNone(binding.submission_supplier_account_id)
         self.click(self.page.bind)
         stale = self.page.dialogs[-1]
-        self.workflows.create_metering_account(self.household, self.workflows.metering_screen().suppliers[0].key, 'NEW')
+        self.workflows.create_metering_account(self.household, self.legacy_screen().suppliers[0].key, 'NEW')
         before = self.dump()
         self.click(stale.save)
         self.assertFalse(self.enabled(stale.save))
         self.assertEqual(self.dump(), before)
         self.fill(self.page.name, 'Other')
         self.click(self.page.create_household)
-        other = next(h.key for h in self.workflows.metering_screen().households if h.key != self.household)
+        other = next(h.key for h in self.legacy_screen().households if h.key != self.household)
         self.select(self.page.households, other)
         self.assertEqual(self.page.household_id, other)
         self.page.refresh()

@@ -36,19 +36,14 @@ from application.desktop_contract import (
     SubmitTariffs,
     ValidationError,
 )
-from application.desktop_interfaces import (
-    DesktopBillingWorkflows,
-    DesktopMeteringWorkflows,
-    DesktopPeriodWorkflows,
-    DesktopReadWorkflows,
-    DesktopSettingsWorkflows,
-)
+from application.desktop_interfaces import DesktopWorkflows
 from qt_ui.accounts import QtAccounts
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
 from qt_ui.effects import QtShellEffects
 from qt_ui.history import QtHistory
+from qt_ui.households import QtHouseholdServices, QtHouseholdShell
 from qt_ui.ledger_forms import (
     QtBalanceAdjustmentCancellationForm,
     QtBalanceAdjustmentForm,
@@ -77,16 +72,8 @@ class ShellEffects(Protocol):
     ) -> None: ...
 
 
-class ShellWorkflows(
-    DesktopMeteringWorkflows,
-    DesktopReadWorkflows,
-    DesktopPeriodWorkflows,
-    DesktopBillingWorkflows,
-    DesktopSettingsWorkflows,
-    Protocol,
-):
+class ShellWorkflows(DesktopWorkflows, Protocol):
     pass
-
 
 class QtMessageDialogs:
     def show_info(
@@ -149,7 +136,29 @@ class QtShell(QMainWindow):
         self._accounts_index = self._stack.addWidget(self.accounts.widget)
         root_layout.addWidget(self._stack, 1)
         self.setCentralWidget(root)
+        self.services = QtHouseholdServices(workflows, self._household_changed)
+        self._services_index = self._stack.addWidget(self.services.widget)
         self.refresh_dashboard()
+
+    def _household_changed(self):
+        self.household_shell.refresh()
+        self.services.refresh()
+        self.accounts.refresh()
+        self.tariffs.refresh()
+        if self.meters._creation_context != getattr(self._workflows, 'context', None):
+            old = self.meters
+            index = self._stack.indexOf(old.widget)
+            self._stack.removeWidget(old.widget)
+            self.meters = QtMetering(self._workflows, lambda result: self._apply_refreshes(result.refresh))
+            self._meters_index = self._stack.insertWidget(index, self.meters.widget)
+        self.meters.refresh()
+        self.history.refresh()
+        self.show_dashboard()
+
+    def show_services(self):
+        self.services.refresh()
+        self._route = 'services'
+        self._stack.setCurrentIndex(self._services_index)
 
     @property
     def current_route(self) -> str:
@@ -164,6 +173,14 @@ class QtShell(QMainWindow):
         title = QLabel("UtilityTracker")
         title.setProperty("role", "sidebar-title")
         layout.addWidget(title)
+        if hasattr(self._workflows, 'list_households'):
+            self.household_shell = QtHouseholdShell(self._workflows, self._household_changed)
+            self.household_shell.refresh()
+            layout.addWidget(self.household_shell.widget)
+            services = QPushButton('Послуги')
+            services.setObjectName('route-services')
+            services.clicked.connect(self.show_services)
+            layout.addWidget(services)
 
         dashboard = QPushButton("Панель")
         dashboard.setObjectName("route-dashboard")
@@ -256,6 +273,34 @@ class QtShell(QMainWindow):
         self._route = "accounts"
         self._stack.setCurrentIndex(self._accounts_index)
 
+    def _validate_retained_context(self, context):
+        try:
+            self._workflows.validate_context(context)
+        except DesktopWorkflowError as error:
+            self._dialogs.show_error(self, "Помилка", str(error))
+            return False
+        return True
+
+    def open_retained_dashboard_details(self, period, context):
+        if self._validate_retained_context(context):
+            self.open_dashboard_details(period)
+
+    def open_retained_history_details(self, period, context):
+        if self._validate_retained_context(context):
+            self.open_history_details(period)
+
+    def open_retained_quick_report(self, period, context):
+        if self._validate_retained_context(context):
+            self.open_quick_report(period)
+
+    def open_retained_history_export(self, context):
+        if self._validate_retained_context(context):
+            self.open_history_export()
+
+    def copy_retained_amount(self, amount, context):
+        if self._validate_retained_context(context):
+            self.copy_amount(amount)
+
     def open_dashboard_details(self, period: str) -> None:
         self._open_details(period, "dashboard")
 
@@ -283,7 +328,13 @@ class QtShell(QMainWindow):
     def open_quick_report(self, period: str) -> None:
         try:
             screen = self._workflows.quick_report(period)
-            dialog = QtQuickReport(screen, self._effects.copy, self)
+            context = screen.context
+            def copy(text):
+                if not self._validate_retained_context(context):
+                    return False
+                self._effects.copy(text)
+                return True
+            dialog = QtQuickReport(screen, copy, self)
         except DesktopWorkflowError as error:
             self._dialogs.show_error(self, "Помилка", str(error))
             return
@@ -389,6 +440,19 @@ class QtShell(QMainWindow):
     def _forget_dialog(self, dialog: QWidget) -> None:
         if dialog in self._dialogs_in_use:
             self._dialogs_in_use.remove(dialog)
+
+    def perform_retained_dashboard_action(self, command):
+        try:
+            if command.context != self._workflows.context:
+                raise ConflictError('Робочий простір змінився; відкрийте форму знову')
+            if command.action in (ActionKey.SKIP, ActionKey.CANCEL_SKIP):
+                result = self._workflows.execute_action(command)
+                self._apply_refreshes(result.refresh)
+                return
+        except DesktopWorkflowError as error:
+            self._dialogs.show_error(self, 'Помилка', str(error))
+            return
+        self.perform_dashboard_action(command.action, command.period, command.service_key)
 
     def perform_dashboard_action(
         self,
@@ -659,7 +723,7 @@ class QtShell(QMainWindow):
         self,
         parent_dialog: QtBalanceAdjustmentForm,
         account_key: str,
-        adjustment_id: int,
+        adjustment_id: int | str,
     ) -> None:
         try:
             form = self._workflows.balance_adjustment_form(account_key)

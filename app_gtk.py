@@ -29,7 +29,7 @@ from application import (
     build_desktop_application,
 )
 from application.composition import kyiv_clock
-from application.desktop_contract import ConflictError
+from application.desktop_contract import ActionKey, ConflictError
 from application.gtk_startup import GtkStartupCoordinator
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
@@ -40,6 +40,7 @@ from ui.dashboard_actions import apply_dashboard_action
 from ui.details import GtkDetails
 from ui.dialogs import ModalWindow
 from ui.history import GtkHistory
+from ui.households import GtkHouseholdServices, GtkHouseholdShell
 from ui.ledger_forms import (
     GtkBalanceAdjustmentCancellationForm,
     GtkBalanceAdjustmentForm,
@@ -64,6 +65,7 @@ class UtilityTrackerApp(Gtk.Application):
         self._startup = None if desktop is not None else GtkStartupCoordinator(
             database, self._build_desktop,
             before_build=self._promote_writer_lock,
+            household_setup=True,
         )
         self._defer_onboarding = self._startup is not None and self._startup.needs_onboarding
         desktop = None if self._defer_onboarding else (desktop or self._startup.desktop())
@@ -235,6 +237,13 @@ class UtilityTrackerApp(Gtk.Application):
         sidebar_box.append(self.btn_accs)
         sidebar_box.append(self.btn_meters)
         
+        self.btn_services = create_sidebar_btn("view-list-symbolic", "Послуги")
+        self.btn_services.connect("clicked", lambda _button: self.switch_tab("services"))
+        sidebar_box.append(self.btn_services)
+        self.household_shell = GtkHouseholdShell(self.workflows, self._workspace_changed)
+        self.household_shell.refresh()
+        sidebar_box.append(self.household_shell.widget)
+
         # Spacer to push action button to the bottom (like LocalSend)
         spacer = Gtk.Box()
         spacer.set_vexpand(True)
@@ -283,11 +292,32 @@ class UtilityTrackerApp(Gtk.Application):
         self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh))
         self.stack.add_named(self.meters.widget, "meters")
         self.build_details_view()
+        self.services = GtkHouseholdServices(self.workflows, self._household_changed)
+        self.stack.add_named(self.services.widget, "services")
         
         # Initial refresh
         self.refresh_dashboard()
         self.refresh_log_banner()
         GLib.timeout_add_seconds(3, self.refresh_log_banner)
+
+    def _household_changed(self):
+        self.refresh_dashboard()
+        self.refresh_history()
+
+    def _workspace_changed(self):
+        self.details_period = None
+        self.active_tab = "dashboard"
+        self.household_shell.refresh()
+        self.refresh_dashboard()
+        self.refresh_history()
+        self.refresh_accounts()
+        self.refresh_tariffs()
+        self.stack.remove(self.meters.widget)
+        self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh))
+        self.stack.add_named(self.meters.widget, "meters")
+        self.refresh_meters()
+        self.services.refresh()
+        self.stack.set_visible_child_name("dashboard")
 
     def create_log_banner(self):
         banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -367,7 +397,11 @@ class UtilityTrackerApp(Gtk.Application):
         self.btn_accs.remove_css_class("sidebar-button-active")
         self.btn_meters.remove_css_class("sidebar-button-active")
         
-        if tab_name == "meters":
+        self.btn_services.remove_css_class("sidebar-button-active")
+        if tab_name == "services":
+            self.btn_services.add_css_class("sidebar-button-active")
+            self.services.refresh()
+        elif tab_name == "meters":
             self.btn_meters.add_css_class("sidebar-button-active")
             self.refresh_meters()
         elif tab_name == "dashboard":
@@ -399,8 +433,49 @@ class UtilityTrackerApp(Gtk.Application):
     def open_quick_report(self, period):
         self.show_report_modal(period)
 
+    def _validate_retained_context(self, context):
+        try:
+            self.workflows.validate_context(context)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return False
+        return True
+
+    def open_retained_dashboard_details(self, period, context):
+        if self._validate_retained_context(context):
+            self.open_dashboard_details(period)
+
+    def open_retained_history_details(self, period, context):
+        if self._validate_retained_context(context):
+            self.open_history_details(period)
+
+    def open_retained_quick_report(self, period, context):
+        if self._validate_retained_context(context):
+            self.open_quick_report(period)
+
+    def open_retained_history_export(self, context):
+        if self._validate_retained_context(context):
+            self.open_history_export()
+
+    def copy_retained_amount(self, amount, context):
+        if self._validate_retained_context(context):
+            self.copy_amount(amount)
+
     def open_dashboard_details(self, period):
         self.show_details_view(period, origin="dashboard")
+
+    def perform_retained_dashboard_action(self, command):
+        try:
+            if command.context != self.workflows.context:
+                raise ConflictError("Робочий простір змінився; відкрийте форму знову")
+            if command.action in (ActionKey.SKIP, ActionKey.CANCEL_SKIP):
+                result = self.workflows.execute_action(command)
+                self._apply_refreshes(result.refresh)
+                return
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        apply_dashboard_action(self, command.action, command.period, command.service_key)
 
     def perform_dashboard_action(self, key, period, service_key):
         apply_dashboard_action(self, key, period, service_key)
@@ -711,10 +786,13 @@ class UtilityTrackerApp(Gtk.Application):
         )
         dialog.set_default_size(550, 690)
         
-        report = GtkQuickReport(
-            screen,
-            self.effects.copy,
-        )
+        context = screen.context
+        def copy(text):
+            if not self._validate_retained_context(context):
+                return False
+            self.effects.copy(text)
+            return True
+        report = GtkQuickReport(screen, copy)
         dialog.get_content_area().append(report.widget)
 
         dialog.present()

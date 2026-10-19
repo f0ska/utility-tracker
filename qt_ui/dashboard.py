@@ -22,6 +22,7 @@ from application.desktop_contract import (
     DashboardCard,
     DashboardScreen,
 )
+from core.households import HouseholdContext
 
 
 class DashboardReader(Protocol):
@@ -36,11 +37,11 @@ class DashboardCallbacks(Protocol):
         service_key: str,
     ) -> None: ...
 
-    def open_dashboard_details(self, period: str) -> None: ...
+    def open_retained_dashboard_details(self, period: str, context: HouseholdContext | None) -> None: ...
 
-    def open_quick_report(self, period: str) -> None: ...
+    def open_retained_quick_report(self, period: str, context: HouseholdContext | None) -> None: ...
 
-    def copy_amount(self, amount: Decimal) -> None: ...
+    def copy_retained_amount(self, amount: Decimal, context: HouseholdContext | None) -> None: ...
 
 
 class QtDashboard:
@@ -131,16 +132,16 @@ class QtDashboard:
             report = QPushButton("Швидкий звіт")
             report.setObjectName("quick-report")
             report.clicked.connect(
-                lambda _checked=False, period=screen.period:
-                    self._callbacks.open_quick_report(period)
+                lambda _checked=False, period=screen.period, context=screen.context:
+                    self._callbacks.open_retained_quick_report(period, context)
             )
             header.addWidget(report)
         if screen.show_details:
             details = QPushButton("Детально")
             details.setObjectName("details")
             details.clicked.connect(
-                lambda _checked=False, period=screen.period:
-                    self._callbacks.open_dashboard_details(period)
+                lambda _checked=False, period=screen.period, context=screen.context:
+                    self._callbacks.open_retained_dashboard_details(period, context)
             )
             header.addWidget(details)
         layout.addLayout(header)
@@ -156,7 +157,7 @@ class QtDashboard:
         cards.setSpacing(12)
         for index, card_model in enumerate(screen.cards):
             cards.addWidget(
-                self._build_card(screen.period, card_model),
+                self._build_card(screen.period, card_model, screen.context),
                 index // 2,
                 index % 2,
             )
@@ -166,7 +167,7 @@ class QtDashboard:
         layout.addStretch(1)
         return content
 
-    def _build_card(self, period: str, model: DashboardCard) -> QFrame:
+    def _build_card(self, period: str, model: DashboardCard, context: HouseholdContext | None) -> QFrame:
         card = QFrame()
         card.setProperty("role", "card")
         card_layout = QVBoxLayout(card)
@@ -191,7 +192,7 @@ class QtDashboard:
             card_layout.addWidget(QLabel(model.account_balance_display))
 
         for amount in model.amounts:
-            card_layout.addWidget(self._build_amount(amount))
+            card_layout.addWidget(self._build_amount(amount, context))
 
         actions = QHBoxLayout()
         for action in model.actions:
@@ -199,20 +200,23 @@ class QtDashboard:
             button.setProperty("tone", action.tone.value)
             button.setProperty("actionKey", action.key.value)
             button.clicked.connect(
-                lambda _checked=False, key=action.key,
+                lambda _checked=False, retained=action,
                 service_key=model.service_key:
-                    self._callbacks.perform_dashboard_action(
-                        key,
-                        period,
-                        service_key,
-                    )
+                    self._perform_action(retained, period, service_key)
             )
             actions.addWidget(button)
         actions.addStretch(1)
         card_layout.addLayout(actions)
         return card
 
-    def _build_amount(self, model: DashboardAmount) -> QWidget:
+    def _perform_action(self, action, period, service):
+        retained = getattr(self._callbacks, 'perform_retained_dashboard_action', None)
+        if retained is not None and action.command is not None:
+            retained(action.command)
+        else:
+            self._callbacks.perform_dashboard_action(action.key, period, service)
+
+    def _build_amount(self, model: DashboardAmount, context: HouseholdContext | None) -> QWidget:
         amount = model.value
         row = QWidget()
         row.setProperty(
@@ -239,13 +243,13 @@ class QtDashboard:
 
         if model.copyable and amount is not None:
             copy.clicked.connect(
-                lambda _checked=False, selected=amount:
-                    self._callbacks.copy_amount(selected)
+                lambda _checked=False, selected=amount, retained_context=context:
+                    self._callbacks.copy_retained_amount(selected, retained_context)
             )
         if model.selectable and amount is not None:
             check.toggled.connect(
                 lambda active, selected_check=check,
-                group=model.selection_group, selected=amount:
+                group=model.selection_group, selected=amount, retained_context=context:
                     self._amount_toggled(
                         selected_check,
                         group,

@@ -1,0 +1,195 @@
+"""Household-owned meter history; no legacy activation/adoption writes."""
+import sqlite3
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import date, timedelta
+from uuid import uuid4
+
+from adapters.sqlite_households import (
+    SQLiteHouseholds,
+    close_dormant_stream,
+    stream_collecting,
+)
+from adapters.sqlite_metering import SQLiteMetering
+from application.household_storage import (
+    HouseholdMeterPreparation,
+    HouseholdResumePreparation,
+)
+from core.households import (
+    HouseholdConflictError,
+    HouseholdError,
+    resolve_effective,
+    validate_month,
+)
+from core.metering import ChannelValue, MeasurementStream, MonthlyReading
+from core.metering_records import StreamSnapshot
+
+
+class HouseholdMetering:
+    def __init__(self, households: SQLiteHouseholds, clock: Callable[[], date] = date.today):
+        self.households = households
+        self.clock = clock
+        self.meters = SQLiteMetering(households.connection_factory)
+
+    @staticmethod
+    def owned(conn: sqlite3.Connection, household_id: str, stream_id: str) -> StreamSnapshot:
+        snapshot = SQLiteMetering._load(conn, stream_id)
+        if snapshot.stream.household_id != household_id:
+            raise HouseholdError('Foreign stream')
+        SQLiteMetering._reject_activated(conn, stream_id)
+        return snapshot
+
+    def create_stream(self, stream: MeasurementStream) -> StreamSnapshot:
+        return self.meters.create_stream(stream)
+
+    def list_streams(self, household_id: str) -> tuple[StreamSnapshot, ...]:
+        with self.households.transaction() as conn:
+            return tuple(self.owned(conn, household_id, row[0]) for row in conn.execute('SELECT stream_id FROM metering_streams WHERE household_id=? AND stream_id NOT IN (SELECT stream_id FROM metering_activations) ORDER BY rowid', (household_id,)))
+
+    collecting = staticmethod(stream_collecting)
+
+    @staticmethod
+    def configuration(conn: sqlite3.Connection, household_id: str, stream_id: str) -> tuple[tuple[object, ...], ...]:
+        return tuple(tuple(row) for row in conn.execute('''SELECT b.service_id,b.component_key,b.channel_id,s.revision,a.effective_month,a.active,a.revision
+            FROM household_component_bindings b JOIN household_services s USING(household_id,service_id)
+            JOIN household_activity a USING(household_id,service_id)
+            WHERE b.household_id=? AND b.stream_id=? ORDER BY b.service_id,b.component_key,a.effective_month''', (household_id, stream_id)))
+
+    def _prepare(self, conn: sqlite3.Connection, household_id: str, stream_id: str, action: str) -> HouseholdMeterPreparation:
+        if action not in ('install', 'remove'):
+            raise HouseholdError('Unknown meter action')
+        snapshot = self.owned(conn, household_id, stream_id)
+        today = self.clock()
+        current = today.strftime('%Y-%m')
+        previous = (today.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
+        relevant = next((e for e in snapshot.episodes if e.opening.month <= previous and (e.closing is None or e.closing.month > previous)), None)
+        saved = relevant is not None and any(r.month == previous and r.values for r in relevant.readings)
+        period = conn.execute('SELECT 1 FROM household_periods WHERE household_id=? AND month=?', (household_id, previous)).fetchone() is not None
+        paid = conn.execute('SELECT 1 FROM household_payments p JOIN household_component_bindings b ON b.household_id=p.household_id JOIN household_assignments a ON a.household_id=b.household_id AND a.service_id=b.service_id AND a.account_id=p.account_id WHERE b.household_id=? AND b.stream_id=? AND p.effective_month=?', (household_id, stream_id, previous)).fetchone() is not None
+        closed = period or (saved if relevant is not None else paid)
+        month = current if closed else previous
+        if not self.collecting(conn, household_id, stream_id, month):
+            raise HouseholdError('Stream is inactive; use lifecycle resumption')
+        opened = next((e for e in snapshot.episodes if e.closing is None), None)
+        if (action == 'install' and opened is not None) or (action == 'remove' and opened is None):
+            raise HouseholdError('Action incompatible with meter state')
+        SQLiteMetering._boundary(snapshot, month)
+        self._assert_mutable(conn, household_id, stream_id, month)
+        return HouseholdMeterPreparation(household_id, stream_id, action, current, month, snapshot, self.configuration(conn, household_id, stream_id), closed)
+
+    @staticmethod
+    def _assert_mutable(conn: sqlite3.Connection, household_id: str, stream_id: str, month: str) -> None:
+        if conn.execute('SELECT 1 FROM household_charges c JOIN household_component_bindings b USING(household_id,service_id) WHERE c.household_id=? AND b.stream_id=? AND c.month>=?', (household_id, stream_id, month)).fetchone():
+            raise HouseholdError('Saved measurement months are immutable')
+
+    def prepare(self, household_id: str, stream_id: str, action: str) -> HouseholdMeterPreparation:
+        with self.households.transaction() as conn:
+            return self._prepare(conn, household_id, stream_id, action)
+
+    def commit(self, expected: HouseholdMeterPreparation, values: tuple[ChannelValue, ...]) -> StreamSnapshot:
+        with self.households.transaction(write=True) as conn:
+            if self._prepare(conn, expected.household_id, expected.stream_id, expected.action) != expected:
+                raise HouseholdConflictError('Meter preparation changed')
+            snapshot = expected.snapshot
+            if expected.action == 'install':
+                return self.meters._install(conn, expected.stream_id, uuid4().hex, expected.operation_month, values, snapshot.revision)
+            opened = next(e for e in snapshot.episodes if e.closing is None)
+            return self.meters._remove(conn, expected.stream_id, opened.episode_id, expected.operation_month, values, snapshot.revision)
+
+    def close_dormant(self, conn: sqlite3.Connection, household_id: str, stream_id: str, final_month: str) -> StreamSnapshot:
+        return close_dormant_stream(conn, household_id, stream_id, final_month)
+
+    def _continue_contiguous(self, conn: sqlite3.Connection, snapshot: StreamSnapshot, previous: str) -> None:
+        dormant = conn.execute('SELECT dormant_after_month FROM household_stream_collection WHERE stream_id=?', (snapshot.stream.stream_id,)).fetchone()
+        if dormant is None or dormant[0] != previous:
+            return
+        episode = snapshot.episodes[-1] if snapshot.episodes else None
+        if episode is None or episode.closing is None or episode.closing.month != previous:
+            return
+        readings = episode.readings + (MonthlyReading(previous, episode.closing_values or ()),)
+        continued = replace(episode, closing=None, closing_values=None, readings=readings)
+        candidate = self.meters._candidate(snapshot, snapshot.episodes[:-1] + (continued,), previous)
+        conn.execute("DELETE FROM metering_episode_values WHERE episode_id=? AND kind='closing'", (episode.episode_id,))
+        conn.execute('UPDATE metering_episodes SET closing_month=NULL,closing_sequence=NULL WHERE episode_id=?', (episode.episode_id,))
+        conn.execute('INSERT INTO metering_reading_months VALUES (?,?)', (episode.episode_id, previous))
+        self.meters._write_values(conn, continued, 'monthly', previous, episode.closing_values or ())
+        self.meters._advance(conn, candidate)
+        conn.execute('UPDATE household_stream_collection SET dormant_after_month=NULL,revision=revision+1 WHERE stream_id=?', (snapshot.stream.stream_id,))
+
+    def _resume_preparation(self, conn: sqlite3.Connection, household_id: str, service_id: str, month: str) -> HouseholdResumePreparation:
+        validate_month(month)
+        service = self.households._service(conn, household_id, service_id)
+        bindings = self.households._bindings(conn, household_id, service_id)
+        streams = tuple(self.owned(conn, household_id, stream) for stream in sorted({b.stream_id for b in bindings}))
+        configuration = tuple(row for stream in streams for row in self.configuration(conn, household_id, stream.stream.stream_id))
+        previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
+        required = tuple(snapshot.stream.stream_id for snapshot in streams
+                         if not self.collecting(conn, household_id, snapshot.stream.stream_id, previous)
+                         and not any(e.closing is None and e.opening.month == month for e in snapshot.episodes))
+        return HouseholdResumePreparation(household_id, service_id, month, service.revision, required, streams, configuration)
+
+    def prepare_resume(self, household_id: str, service_id: str, month: str) -> HouseholdResumePreparation:
+        with self.households.transaction() as conn:
+            return self._resume_preparation(conn, household_id, service_id, month)
+
+    def resume(self, household_id: str, service_id: str, month: str, openings: tuple[tuple[str, tuple[ChannelValue, ...]], ...], *, expected_revision: int):
+        expected = self.prepare_resume(household_id, service_id, month)
+        if expected.service_revision != expected_revision:
+            raise HouseholdConflictError('Service revision changed')
+        return self.commit_resume(expected, openings)
+
+    def commit_resume(self, expected: HouseholdResumePreparation, openings: tuple[tuple[str, tuple[ChannelValue, ...]], ...]):
+        household_id, service_id, month = expected.household_id, expected.service_id, expected.month
+        expected_revision = expected.service_revision
+        validate_month(month)
+        if len({stream for stream, _ in openings}) != len(openings):
+            raise HouseholdError('Duplicate opening stream')
+        with self.households.transaction(write=True) as conn:
+            if self._resume_preparation(conn, household_id, service_id, month) != expected:
+                raise HouseholdConflictError('Resumption preparation changed')
+            required_ids = set(expected.required_opening_stream_ids)
+            supplied_ids = {stream for stream, _ in openings}
+            if required_ids - supplied_ids:
+                raise HouseholdError('Complete explicit resumption opening required')
+            if supplied_ids - required_ids:
+                raise HouseholdError('Unexpected resumption opening')
+            service = self.households._service(conn, household_id, service_id)
+            self.households._revision(service, expected_revision)
+            _, history = self.households._histories(conn, household_id, service_id)
+            state = resolve_effective(history, household_id, service_id, month)
+            previous_month = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
+            if state.active and (previous_month < history[0].effective_month or resolve_effective(history, household_id, service_id, previous_month).active):
+                raise HouseholdError('Service is already active')
+            following = min((a.effective_month for a in history if a.effective_month > month), default=None)
+            if self.households._saved_affected(conn, household_id, service_id, month, following):
+                raise HouseholdError('Resumption affects saved charges')
+            bindings = self.households._bindings(conn, household_id, service_id)
+            supplied = dict(openings)
+            required: set[str] = set()
+            # Find the most recent active collection month from event boundaries.
+            for stream_id in sorted({b.stream_id for b in bindings}):
+                snapshot = self.owned(conn, household_id, stream_id)
+                previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
+                if self.collecting(conn, household_id, stream_id, previous):
+                    self._continue_contiguous(conn, snapshot, previous)
+                    continue
+                events = sorted({str(r[0]) for r in conn.execute('SELECT DISTINCT a.effective_month FROM household_activity a JOIN household_component_bindings b USING(household_id,service_id) WHERE b.household_id=? AND b.stream_id=? AND a.effective_month<?', (household_id, stream_id, month))}, reverse=True)
+                final = next(((date.fromisoformat(event + '-01') - timedelta(days=1)).strftime('%Y-%m') for event in events if self.collecting(conn, household_id, stream_id, (date.fromisoformat(event + '-01') - timedelta(days=1)).strftime('%Y-%m'))), None)
+                if final is None:
+                    raise HouseholdError('Missing final collection month')
+                # Another consumer may already have resumed the shared stream.
+                if stream_id not in required_ids:
+                    continue
+                snapshot = self.close_dormant(conn, household_id, stream_id, final)
+                required.add(stream_id)
+                if stream_id not in supplied:
+                    raise HouseholdError('Complete explicit resumption opening required')
+                self.meters._install(conn, stream_id, uuid4().hex, month, supplied[stream_id], snapshot.revision)
+            if set(supplied) != required:
+                raise HouseholdError('Unexpected resumption opening')
+            revision = service.revision + 1
+            conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET active=1,revision=excluded.revision', (household_id, service_id, month, 1, revision))
+            conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household_id, service_id))
+            for stream_id in required:
+                conn.execute('UPDATE household_stream_collection SET last_active_month=?,dormant_after_month=NULL,revision=revision+1 WHERE stream_id=?', (month, stream_id))
+            return self.households._service(conn, household_id, service_id)

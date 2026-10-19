@@ -1,5 +1,6 @@
 """Qt controls for the shared metering capability."""
 from collections.abc import Callable
+from typing import cast
 
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -18,10 +19,12 @@ from application.desktop_contract import (
     ConflictError,
     DesktopWorkflowError,
     MutationResult,
+    RefreshTarget,
 )
 from application.desktop_interfaces import DesktopMeteringWorkflows
 from application.desktop_metering_contract import (
     MeteringBindingForm,
+    MeteringScreen,
     MeterPreparation,
     SubmitMeteringPreparation,
 )
@@ -119,6 +122,8 @@ class QtMetering:
         self.widget = QScrollArea()
         self.widget.setWidgetResizable(True)
         body = QWidget()
+        self.legacy_body = body
+        self._creation_context = getattr(workflows, "context", None)
         self.widget.setWidget(body)
         self.layout = QVBoxLayout(body)
         self.households = QComboBox()
@@ -127,20 +132,20 @@ class QtMetering:
         self.households.activated.connect(self._select_household)
         self.name = self._entry('Назва нової оселі')
         self.address = self._entry('Адреса (необов’язково)')
-        self.create_household = self._button('Створити оселю', lambda: self.workflows.create_metering_household(self.name.text(), self.address.text()))
+        self.create_household = self._button('Створити оселю', lambda: self.workflows.create_metering_household(self.name.text(), self.address.text(), context=self._creation_context))
         self.supplier_name = self._entry('Назва постачальника')
-        self.create_supplier = self._button('Створити постачальника', lambda: self.workflows.create_metering_supplier(self.supplier_name.text()))
+        self.create_supplier = self._button('Створити постачальника', lambda: self.workflows.create_metering_supplier(self.supplier_name.text(), context=self._creation_context))
         self.suppliers = QComboBox()
         self.layout.addWidget(self.suppliers)
         self.account_number = self._entry('Особовий рахунок')
-        self.create_account = self._button('Створити особовий рахунок', lambda: self.workflows.create_metering_account(self.household_id or '', self.suppliers.currentData() or '', self.account_number.text()))
+        self.create_account = self._button('Створити особовий рахунок', lambda: self.workflows.create_metering_account(self.household_id or '', self.suppliers.currentData() or '', self.account_number.text(), context=self._creation_context))
         self.accounts = QLabel()
         self.accounts.setWordWrap(True)
         self.layout.addWidget(self.accounts)
         self.services = QComboBox()
         self.layout.addWidget(QLabel('Шаблон послуги / налаштування зв’язків'))
         self.layout.addWidget(self.services)
-        self.create_stream = self._button('Створити потік', lambda: self.workflows.create_metering_stream(self.household_id or '', self.services.currentData() or ''))
+        self.create_stream = self._button('Створити потік', lambda: self.workflows.create_metering_stream(self.household_id or '', self.services.currentData() or '', context=self._creation_context))
         self.bind = QPushButton('Налаштувати джерела та ролі рахунків')
         self.bind.clicked.connect(self._binding)
         self.layout.addWidget(self.bind)
@@ -179,6 +184,8 @@ class QtMetering:
 
     def _mutate(self, mutation):
         try:
+            if self._creation_context != getattr(self.workflows, "context", None):
+                raise ConflictError("Робочий простір змінився; відкрийте форму знову")
             result = mutation()
         except DesktopWorkflowError as error:
             self.error.setText(str(error))
@@ -200,7 +207,21 @@ class QtMetering:
         combo.setCurrentIndex(max(0, combo.findData(old)) if combo.count() else -1)
 
     def refresh(self):
+        from application.desktop_interfaces import DesktopWorkflows
+        from qt_ui.households import QtHouseholdMeters, household_mode
+        if household_mode(self.workflows):
+            if not hasattr(self, 'household'):
+                self.household = QtHouseholdMeters(cast(DesktopWorkflows, self.workflows), lambda: self.on_success(MutationResult('Збережено', frozenset(RefreshTarget))))
+            if self.widget.widget() is not self.household.widget:
+                self.widget.takeWidget()
+                self.widget.setWidget(self.household.widget)
+            self.household.refresh()
+            return
+        if self.widget.widget() is not self.legacy_body:
+            self.widget.takeWidget()
+            self.widget.setWidget(self.legacy_body)
         screen = self.workflows.metering_screen(self.household_id)
+        assert isinstance(screen, MeteringScreen)
         self.screen = screen
         self.household_id = screen.household_id
         self._choices(self.households, screen.households, screen.household_id)

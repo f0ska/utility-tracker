@@ -38,7 +38,7 @@ class QtPaymentCancellationForm(QDialog):
             raise ValueError("Payment cancellation form has duplicate IDs")
         self._form = form
         self._on_submit = on_submit
-        self._payments: dict[int, QRadioButton] = {}
+        self._payments: dict[int | str, QRadioButton] = {}
         self.setWindowTitle(f"Скасувати оплату — {form.utility_title}")
         layout = QVBoxLayout(self)
         group = QButtonGroup(self)
@@ -88,7 +88,7 @@ class QtBalanceAdjustmentForm(QDialog):
         self,
         form: BalanceAdjustmentForm,
         on_submit: Callable[[SubmitBalanceAdjustment], None],
-        on_reverse: Callable[[int], None],
+        on_reverse: Callable[[int | str], None],
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -184,7 +184,7 @@ class QtBalanceAdjustmentCancellationForm(QDialog):
     def __init__(
         self,
         form: BalanceAdjustmentForm,
-        adjustment_id: int,
+        adjustment_id: int | str,
         on_submit: Callable[
             [SubmitBalanceAdjustmentCancellation],
             None,

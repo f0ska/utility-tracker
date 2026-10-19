@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from application.desktop_contract import (
     ActionKey,
+    ConflictError,
     FieldProblem,
     MutationResult,
     PeriodFormMode,
@@ -42,6 +43,10 @@ from tests.parity.settings_form_cases import account_form, tariff_form
 
 
 class StubReadWorkflow(StubDashboardWorkflow):
+    def validate_context(self, context):
+        if context is not None:
+            raise ConflictError('Stale test context')
+
     def __init__(self):
         super().__init__(maximal_dashboard_screen())
         self.details_periods: list[str] = []

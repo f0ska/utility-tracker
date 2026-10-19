@@ -109,7 +109,7 @@ class GtkBalanceAdjustmentForm:
         form: BalanceAdjustmentForm,
         on_submit: Callable[[SubmitBalanceAdjustment], None],
         on_cancel: Callable[[], None],
-        on_reverse: Callable[[int], None],
+        on_reverse: Callable[[int | str], None],
     ):
         ids = [adjustment.id for adjustment in form.adjustments]
         if len(ids) != len(set(ids)):
@@ -221,7 +221,7 @@ class GtkBalanceAdjustmentCancellationForm:
     def __init__(
         self,
         form: BalanceAdjustmentForm,
-        adjustment_id: int,
+        adjustment_id: int | str,
         on_submit: Callable[
             [SubmitBalanceAdjustmentCancellation],
             None,

@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from core.period_workflow import MeterReadingSnapshot
 from presentation.quick_report import build_quick_report
+from tests.test_household_periods import HouseholdFixture
 
 
 class Utility:
@@ -146,3 +147,13 @@ class QuickReportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SavedHouseholdQuickReportTests(HouseholdFixture):
+    def test_actual_saved_bound_roles_use_literal_night_day_payload(self):
+        from adapters.household_periods import HouseholdPeriodReader
+        household, _, _, _ = self.saved_role_fixture()
+        details = HouseholdPeriodReader(self.periods, household).get_period_details('2026-01')
+        card = build_quick_report(details)[0]
+        self.assertEqual('Реквізити + показники (Ніч/День):', card.items[0].label)
+        self.assertEqual('RPT-1 100 250', card.items[0].text)

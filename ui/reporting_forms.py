@@ -33,7 +33,7 @@ class GtkQuickReport:
     def __init__(
         self,
         screen: QuickReportScreen,
-        on_copy: Callable[[str], None],
+        on_copy: Callable[[str], bool | None],
     ):
         self._screen = screen
         self._on_copy = on_copy
@@ -103,7 +103,8 @@ class GtkQuickReport:
         card.append(item)
 
     def _copy(self, button, text: str):
-        self._on_copy(text)
+        if self._on_copy(text) is False:
+            return
         button.set_label(self._screen.copied_label)
         GLib.timeout_add(
             1500,

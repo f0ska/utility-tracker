@@ -1,0 +1,559 @@
+"""Desktop facade ownership, restart and command isolation against real adapters."""
+from dataclasses import replace
+from datetime import datetime
+from decimal import Decimal
+from unittest.mock import Mock
+
+from application.composition import build_desktop_workflow
+from application.desktop_contract import (
+    ActionKey,
+    ConflictError,
+    DesktopActionCommand,
+    LegacySubmitTariffs,
+    SubmitAccounts,
+    SubmitBalanceAdjustmentCancellation,
+    SubmitExport,
+    SubmitHouseholdFinancial,
+    SubmitQuantityDefaults,
+    SubmitTariffs,
+)
+from application.desktop_household_contract import SharedRateEdit
+from core.households import HouseholdConflictError, HouseholdError
+from core.payments import PaymentAmountChoice
+from tests.test_household_periods import HouseholdFixture
+
+
+class HouseholdDesktopTests(HouseholdFixture):
+    def build(self):
+        return build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 2, 21))
+
+    def prepared(self):
+        self.install(self.a, 'a')
+        self.install(self.b, 'b')
+        self.save(self.a, '2026-01', '110')
+        self.save(self.b, '2026-01', '107')
+        workflow = self.build()
+        workflow.select_household(self.a)
+        return workflow
+
+    def facts(self):
+        tables = [r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'household_%' OR name IN ('charges','payments','accounts','tariff_rates')) AND name != 'household_workspace_state'")]
+        return {t: tuple(tuple(r) for r in self.conn.execute(f'SELECT * FROM {t} ORDER BY rowid')) for t in tables}
+
+    def test_financial_blank_custom_and_stale_revision_cross_desktop_seam(self):
+        from application.desktop_contract import ValidationError
+        workflow = self.prepared()
+        service = self.services[self.a].service_id
+        payment = workflow.payment_form('2026-01', service)
+        before = self.facts()
+        with self.assertRaises(ValidationError) as caught:
+            workflow.submit_payment(payment.submission(PaymentAmountChoice.CUSTOM, ' '))
+        self.assertEqual('payment.custom_amount', caught.exception.fields[0].field)
+        self.assertEqual(before, self.facts())
+        workflow.submit_billed(workflow.billed_form('2026-01', service).submission('125'))
+        before = self.facts()
+        with self.assertRaises(ConflictError):
+            workflow.submit_payment(payment.submission(PaymentAmountChoice.CUSTOM, '25'))
+        self.assertEqual(before, self.facts())
+
+    def test_financial_field_rejections_preserve_complete_facts(self):
+        from application.desktop_contract import ValidationError
+        workflow = self.prepared()
+        service, account = self.services[self.a].service_id, self.accounts[self.a].account_id
+        payment = workflow.payment_form('2026-01', service)
+        adjustment = workflow.balance_adjustment_form(account)
+        billed = workflow.billed_form('2026-01', service)
+        commands = [(lambda value=value: workflow.submit_payment(payment.submission(PaymentAmountChoice.CUSTOM, value)), 'payment.custom_amount') for value in ('', ' ', 'bad', '-1', 'NaN', 'Infinity')]
+        commands += [(lambda: workflow.submit_billed(billed.submission(' ')), 'billed.amount'),
+                     (lambda: workflow.submit_balance_adjustment(adjustment.submission('credit', '0', 'reason')), 'balance_adjustment.amount'),
+                     (lambda: workflow.submit_balance_adjustment(adjustment.submission('credit', '10', ' ')), 'balance_adjustment.reason'),
+                     (lambda: workflow.submit_balance_adjustment(adjustment.submission('credit', '10', 'reason', '2026-13')), 'balance_adjustment.period'),
+                     (lambda: workflow.submit_balance_adjustment(adjustment.submission('unknown', '10', 'reason')), None)]
+        before = self.facts()
+        for action, field in commands:
+            with self.subTest(field=field), self.assertRaises(ValidationError) as caught:
+                action()
+            if field:
+                self.assertEqual(field, caught.exception.fields[0].field)
+            self.assertEqual(before, self.facts())
+        with self.assertRaises(ConflictError):
+            workflow.submit_payment(payment.submission(PaymentAmountChoice.BILLED, ''))
+        self.assertEqual(before, self.facts())
+        workflow.submit_payment(payment.submission(PaymentAmountChoice.CUSTOM, '25'))
+        cancellation = workflow.payment_cancellation_form('2026-01', service)
+        before = self.facts()
+        with self.assertRaises(ValidationError) as caught:
+            workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, ' '))
+        self.assertEqual('payment_cancellation.reason', caught.exception.fields[0].field)
+        self.assertEqual(before, self.facts())
+        workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, ' Duplicate '))
+        workflow.submit_balance_adjustment(adjustment.submission('debt', '10', ' Debt '))
+        self.assertEqual(Decimal('-133'), workflow.account_settlement(account).balance)
+        adjustment = workflow.balance_adjustment_form(account)
+        before = self.facts()
+        with self.assertRaises(ValidationError) as caught:
+            workflow.cancel_balance_adjustment(adjustment.cancellation(adjustment.adjustments[0].id, ' '))
+        self.assertEqual('balance_adjustment.cancellation_reason', caught.exception.fields[0].field)
+        self.assertEqual(before, self.facts())
+        workflow.cancel_balance_adjustment(adjustment.cancellation(adjustment.adjustments[0].id, ' Correction '))
+        self.assertEqual(Decimal('-123'), workflow.account_settlement(account).balance)
+
+    def test_financial_dispatch_domain_errors_and_retained_authority(self):
+        from unittest.mock import patch
+
+        from adapters.household_ledger import HouseholdLedger
+        from application.desktop_contract import ValidationError
+        workflow = self.prepared()
+        service, account = self.services[self.a].service_id, self.accounts[self.a].account_id
+        payment = workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '25')
+        before = self.facts()
+        context = workflow.context
+        assert payment.financial_state is not None and context is not None
+        for command in (replace(payment, financial_state=None), replace(payment, financial_state=replace(payment.financial_state, service_id='foreign'))):
+            with self.assertRaises(ValidationError):
+                workflow.submit_payment(command)
+            self.assertEqual(before, self.facts())
+        with patch.object(HouseholdLedger, 'submit', side_effect=HouseholdConflictError('Late revision')):
+            for action in (lambda: workflow.submit_payment(payment), lambda: workflow.submit_financial(SubmitHouseholdFinancial(workflow.financial_form('2026-01', account_id=account), 'payment', Decimal('1'), '2026-02-21')), lambda: workflow.execute_action(DesktopActionCommand(context, ActionKey.SKIP, '2026-01', service)), lambda: workflow.cancel_skip('2026-01', service, workflow.context)):
+                with self.assertRaises(ConflictError):
+                    action()
+                self.assertEqual(before, self.facts())
+        with patch.object(HouseholdLedger, 'financial_form_state', side_effect=HouseholdError('Invalid financial data')):
+            for action in (lambda: workflow.payment_form('2026-01', service), lambda: workflow.financial_form('2026-01', account_id=account)):
+                with self.assertRaises(ValidationError):
+                    action()
+                self.assertEqual(before, self.facts())
+        for method in ('account_settlement', 'account_payments', 'account_adjustments'):
+            with self.subTest(method=method), self.assertRaises(ValidationError):
+                if method == 'account_settlement':
+                    getattr(workflow, method)('foreign')
+                else:
+                    getattr(workflow, method)(workflow.context, 'foreign')
+        self.assertEqual(before, self.facts())
+
+    def test_direct_financial_action_population_uses_desktop_errors(self):
+        from application.desktop_contract import ValidationError
+        workflow = self.prepared()
+        account, service = self.accounts[self.a].account_id, self.services[self.a].service_id
+        form = workflow.financial_form('2026-01', account_id=account)
+        before = self.facts()
+        invalid = (
+            SubmitHouseholdFinancial(form, 'payment', Decimal('-1'), '2026-02-21'),
+            SubmitHouseholdFinancial(form, 'adjustment', Decimal('0'), reason='reason'),
+            SubmitHouseholdFinancial(form, 'reverse_payment', fact_id='foreign', reason='reason'),
+            SubmitHouseholdFinancial(form, 'reverse_adjustment', fact_id='foreign', reason='reason'),
+            SubmitHouseholdFinancial(form, 'skip'), SubmitHouseholdFinancial(form, 'cancel_skip'),
+            SubmitHouseholdFinancial(form, 'billed', Decimal('1')),
+        )
+        for command in invalid:
+            with self.subTest(action=command.action), self.assertRaises(ValidationError):
+                workflow.submit_financial(command)
+            self.assertEqual(before, self.facts())
+        adjustment = workflow.balance_adjustment_form(account)
+        self.conn.execute('UPDATE household_accounts SET revision=revision+1 WHERE account_id=?', (account,))
+        self.conn.commit()
+        before = self.facts()
+        with self.assertRaises(ConflictError):
+            workflow.submit_balance_adjustment(adjustment.submission('credit', '10', 'reason'))
+        self.assertEqual(before, self.facts())
+        payment = workflow.payment_form('2026-01', service)
+        workflow.submit_payment(payment.submission(PaymentAmountChoice.CUSTOM, '25'))
+        cancellation = workflow.payment_cancellation_form('2026-01', service)
+        workflow.submit_billed(workflow.billed_form('2026-01', service).submission('125'))
+        before = self.facts()
+        with self.assertRaises(ConflictError):
+            workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, 'reason'))
+        self.assertEqual(before, self.facts())
+
+    def test_financial_late_errors_cover_all_existing_and_direct_dispatches(self):
+        import sqlite3
+        from unittest.mock import patch
+
+        from adapters.household_ledger import HouseholdLedger
+        from application.desktop_contract import FieldProblem, ValidationError
+        workflow = self.prepared()
+        service, account = self.services[self.a].service_id, self.accounts[self.a].account_id
+        workflow.submit_payment(workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '25'))
+        workflow.submit_balance_adjustment(workflow.balance_adjustment_form(account).submission('credit', '10', 'reason'))
+        payment = workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '10')
+        billed = workflow.billed_form('2026-01', service).submission('125')
+        cancellation = workflow.payment_cancellation_form('2026-01', service)
+        adjustment = workflow.balance_adjustment_form(account)
+        finance = workflow.financial_form('2026-01', account_id=account)
+        mutations = (
+            lambda: workflow.submit_billed(billed), lambda: workflow.submit_payment(payment),
+            lambda: workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, 'reason')),
+            lambda: workflow.submit_balance_adjustment(adjustment.submission('credit', '10', 'reason')),
+            lambda: workflow.cancel_balance_adjustment(adjustment.cancellation(adjustment.adjustments[0].id, 'reason')),
+            lambda: workflow.skip_payment('2026-01', service, workflow.context),
+            lambda: workflow.cancel_skip('2026-01', service, workflow.context),
+            lambda: workflow.submit_financial(SubmitHouseholdFinancial(finance, 'payment', Decimal('10'), '2026-02-21')),
+        )
+        before = self.facts()
+        for action in mutations:
+            with patch.object(HouseholdLedger, 'submit', side_effect=HouseholdConflictError('Late revision')), self.assertRaises(ConflictError):
+                action()
+            self.assertEqual(before, self.facts())
+        reads = (
+            ('get', lambda: workflow.account_settlement(account)),
+            ('get', lambda: workflow.balance_adjustment_form(account)),
+            ('list_payments', lambda: workflow.account_payments(workflow.context, account)),
+            ('list_adjustments', lambda: workflow.account_adjustments(workflow.context, account)),
+        )
+        for method, action in reads:
+            with patch.object(HouseholdLedger, method, side_effect=HouseholdError('Invalid data')), self.assertRaises(ValidationError):
+                action()
+            self.assertEqual(before, self.facts())
+        for action in (lambda: workflow.billed_form('2026-01', service), lambda: workflow.payment_form('2026-01', service), lambda: workflow.payment_cancellation_form('2026-01', service)):
+            with patch.object(workflow._billing._period_reader, 'get_utility_details', side_effect=HouseholdError('Invalid saved data')), self.assertRaises(ValidationError):
+                action()
+            self.assertEqual(before, self.facts())
+        retained = ValidationError('Specific field', (FieldProblem('payment.custom_amount', 'specific'),))
+        for error in (retained, ValueError('Programming failure'), TypeError('Programming failure'), sqlite3.OperationalError('Environment failure')):
+            with patch.object(HouseholdLedger, 'submit', side_effect=error), self.assertRaises(type(error)) as caught:
+                workflow.submit_payment(payment)
+            self.assertIs(error, caught.exception)
+            self.assertEqual(before, self.facts())
+        # Both adjustment submission and reversal retain the original account revision.
+        self.conn.execute('UPDATE household_accounts SET revision=revision+1 WHERE account_id=?', (account,))
+        self.conn.commit()
+        before = self.facts()
+        with self.assertRaises(ConflictError):
+            workflow.cancel_balance_adjustment(adjustment.cancellation(adjustment.adjustments[0].id, 'reason'))
+        self.assertEqual(before, self.facts())
+
+    def test_decreasing_endpoint_crosses_desktop_error_seam_and_recovers(self):
+        from application.desktop_contract import ValidationError
+
+        self.install(self.a, 'a')
+        workflow = self.build()
+        workflow.select_household(self.a)
+        form = workflow.period_form('2026-01')
+        values = {f.key: '90' for g in form.groups for f in g.fields}
+        before = self.facts()
+        with self.assertRaises(ValidationError):
+            workflow.submit_period(form.submission(values))
+        self.assertEqual(before, self.facts())
+        workflow.submit_period(form.submission({key: '110' for key in values}))
+        self.assertEqual('123.00 грн', workflow.details('2026-01').summary.rows[-1].values[3])
+
+    def test_period_domain_errors_during_build_rebuild_and_submit(self):
+        from unittest.mock import patch
+
+        from application.desktop_contract import ValidationError
+        from core.period_workflow import PeriodCalculationError
+        self.install(self.a, 'a')
+        workflow = self.build()
+        workflow.select_household(self.a)
+        form = workflow.period_form('2026-01')
+        command = form.submission({f.key: '110' for g in form.groups for f in g.fields})
+        before = self.facts()
+        for invalid in (replace(command, expected_metering_context=()), replace(command, period='2026-02')):
+            with self.assertRaises(ValidationError):
+                workflow.submit_period(invalid)
+        with patch.object(workflow.household, 'month_form', side_effect=PeriodCalculationError('Configuration changed')):
+            with self.assertRaises(ConflictError):
+                workflow.period_form('2026-01')
+            with self.assertRaises(ConflictError):
+                workflow.submit_period(command)
+        with patch.object(workflow.household, 'submit_month', side_effect=HouseholdConflictError('Late revision')):
+            with self.assertRaises(ConflictError):
+                workflow.submit_period(command)
+        with patch.object(workflow.household, 'submit_month', side_effect=PeriodCalculationError('Complete current episode endpoints required')):
+            with self.assertRaises(ValidationError):
+                workflow.submit_period(command)
+        self.assertEqual(before, self.facts())
+
+    def test_validate_context_rejects_every_selection_roundtrip(self):
+        workflow = self.prepared()
+        retained = workflow.context
+        workflow.validate_context(retained)
+        before = self.facts()
+        for select in (lambda: workflow.select_household(self.b), lambda: workflow.select_household(self.a), workflow.select_legacy, lambda: workflow.select_household(self.a)):
+            select()
+            with self.assertRaises(ConflictError):
+                workflow.validate_context(retained)
+            with self.assertRaises(ConflictError):
+                workflow.validate_context(None)
+            workflow.validate_context(workflow.context)
+        self.assertEqual(before, self.facts())
+
+    def test_quantity_form_defaults_freshness_and_saved_override(self):
+        from core.catalog import TariffRateDefinition
+        from core.period_workflow import NamedValue
+
+        workflow = self.prepared()
+        plan = workflow.create_plan(workflow.context, 'gas_dist', 'Quantity', rates={'distribution': (TariffRateDefinition('2026-02-01', Decimal('1')),)})
+        service = workflow.create_service(workflow.context, 'gas_dist', 'Quantity', '2026-02', self.accounts[self.a].account_id, plan.plan_id)
+        workflow.submit_defaults(workflow.defaults_form(service.service_id), (NamedValue('distribution', Decimal('7')),))
+        retained = workflow.period_form('2026-02')
+        key = service.service_id + '.quantity.distribution'
+        self.assertEqual(Decimal('7'), next(f.initial for g in retained.groups for f in g.fields if f.key == key))
+        workflow.submit_defaults(workflow.defaults_form(service.service_id), (NamedValue('distribution', Decimal('9')),))
+        before = self.facts()
+        with self.assertRaises(ConflictError):
+            workflow.submit_period(retained.submission({f.key: '120' if f.key.startswith('stream.') else '13' for g in retained.groups for f in g.fields}))
+        self.assertEqual(before, self.facts())
+        fresh = workflow.period_form('2026-02')
+        self.assertEqual(Decimal('9'), next(f.initial for g in fresh.groups for f in g.fields if f.key == key))
+        workflow.submit_period(fresh.submission({f.key: '120' if f.key.startswith('stream.') else '13' for g in fresh.groups for f in g.fields}))
+        workflow.submit_defaults(workflow.defaults_form(service.service_id), (NamedValue('distribution', Decimal('99')),))
+        saved = workflow.period_form('2026-02')
+        field = next(f for g in saved.groups for f in g.fields if f.key == key)
+        self.assertEqual(Decimal('13'), field.initial)
+        self.assertFalse(field.editable)
+
+    def test_scoped_destinations_restart_and_session_generation(self):
+        workflow = self.prepared()
+        self.assertEqual('123.00 грн', workflow.details('2026-01').summary.rows[-1].values[3])
+        for screen in (workflow.dashboard(), workflow.history(), workflow.details('2026-01'), workflow.quick_report('2026-01'), workflow.export_form()):
+            self.assertEqual(workflow.context, screen.context)
+        action = workflow.dashboard().cards[0].actions[0].command
+        assert action is not None
+        self.assertEqual(workflow.context, action.context)
+        action = workflow.history().periods[0].actions[0].command
+        assert action is not None
+        self.assertEqual(workflow.context, action.context)
+        reopened = self.build()
+        assert reopened.context is not None
+        self.assertEqual(self.a, reopened.context.household_id)
+        self.assertEqual(0, reopened.context.selection_generation)
+        reopened.select_household(self.b)
+        self.assertEqual('87.00 грн', reopened.details('2026-01').summary.rows[-1].values[3])
+        reopened.select_legacy()
+        restarted = self.build()
+        assert restarted.context is not None
+        self.assertEqual('legacy', restarted.context.workspace_kind)
+
+    def test_existing_financial_forms_use_household_ledger_and_frozen_account(self):
+        workflow = self.prepared()
+        service = self.services[self.a].service_id
+        workflow.submit_billed(workflow.billed_form('2026-01', service).submission('125'))
+        workflow.submit_payment(workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '50'))
+        self.assertEqual(Decimal('-73'), workflow.account_settlement(self.accounts[self.a].account_id).balance)
+        cancellation = workflow.payment_cancellation_form('2026-01', service)
+        workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, 'test correction'))
+        self.assertEqual(Decimal('-123'), workflow.account_settlement(self.accounts[self.a].account_id).balance)
+        adjustment = workflow.balance_adjustment_form(self.accounts[self.a].account_id)
+        workflow.submit_balance_adjustment(adjustment.submission('credit', '10', 'opening correction'))
+        adjustment = workflow.balance_adjustment_form(self.accounts[self.a].account_id)
+        workflow.cancel_balance_adjustment(adjustment.cancellation(adjustment.adjustments[0].id, 'test correction'))
+        self.assertEqual(Decimal('-123'), workflow.account_settlement(self.accounts[self.a].account_id).balance)
+        workflow.select_household(self.b)
+        self.assertEqual(Decimal('-87'), workflow.account_settlement(self.accounts[self.b].account_id).balance)
+
+    def test_stale_forms_and_all_retained_command_families_reject_without_facts(self):
+        workflow = self.prepared()
+        service = self.services[self.a].service_id
+        context = workflow.context
+        assert context is not None
+        account = self.accounts[self.a].account_id
+        finance = workflow.financial_form('2026-01', service_id=service)
+        account_finance = workflow.financial_form('2026-01', account_id=account)
+        billed = workflow.billed_form('2026-01', service).submission('99')
+        payment = workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '10')
+        workflow.submit_payment(payment)
+        cancellation = workflow.payment_cancellation_form('2026-01', service)
+        cancellation = cancellation.submission(cancellation.payments[0].id, 'test')
+        adjustment = workflow.balance_adjustment_form(account).submission('credit', '10', 'test')
+        assignment = workflow.assignment_form(service, '2026-02')
+        activity = workflow.activity_form(service, '2026-02', active=False)
+        resume = workflow.resume_form(service, '2026-02')
+        meter = workflow.meter_form('a', 'remove')
+        defaults = workflow.defaults_form(service)
+        plan = workflow.plan_form(self.plan.plan_id)
+        preview = workflow.preview_plan(plan, (SharedRateEdit('supply', '2026-02-01', Decimal('11')),))
+        month = workflow.period_form('2026-02').submission({})
+        export = workflow.export_form().submission('2026-01', '2026-01')
+        workflow.select_household(self.b)
+        before = self.facts()
+        attempts = [
+            lambda: workflow.submit_billed(billed), lambda: workflow.submit_payment(payment),
+            lambda: workflow.cancel_payment(cancellation), lambda: workflow.submit_balance_adjustment(adjustment),
+            lambda: workflow.cancel_balance_adjustment(SubmitBalanceAdjustmentCancellation(account, 'foreign', 'test', context, account_finance)),
+            lambda: workflow.submit_financial(SubmitHouseholdFinancial(finance, 'skip')),
+            lambda: workflow.submit_assignment(assignment), lambda: workflow.submit_activity(activity),
+            lambda: workflow.submit_resume(resume, ()), lambda: workflow.submit_meter(meter, ()),
+            lambda: workflow.submit_defaults(defaults, ()), lambda: workflow.preview_plan(plan, ()),
+            lambda: workflow.confirm_plan(preview), lambda: workflow.cancel_plan(preview),
+            lambda: workflow.copy_plan(plan, 'copy'), lambda: workflow.submit_period(month),
+            lambda: workflow.build_export(export), lambda: workflow.execute_action(DesktopActionCommand(context, ActionKey.SKIP, '2026-01', service)),
+            lambda: workflow.skip_payment('2026-01', service), lambda: workflow.cancel_skip('2026-01', service),
+            lambda: workflow.create_household(context, 'stale'), lambda: workflow.create_supplier(context, 'stale'),
+            lambda: workflow.create_account(context, 'stale'), lambda: workflow.create_supplier_account(context, 'foreign', 'x'),
+            lambda: workflow.create_plan(context, 'water', 'stale'),
+            lambda: workflow.create_service(context, 'water', 'stale', '2026-03', account, self.plan.plan_id),
+            lambda: workflow.replace_service_bindings(context, service, (), expected_revision=0),
+            lambda: workflow.create_stream(context, ()),
+        ]
+        for attempt in attempts:
+            with self.subTest(attempt=attempts.index(attempt)):
+                with self.assertRaises((ConflictError, HouseholdConflictError)):
+                    attempt()
+                self.assertEqual(before, self.facts())
+
+    def test_legacy_settings_family_rejects_before_dependencies_and_has_replacements(self):
+        workflow = self.prepared()
+        legacy = workflow._legacy_workflows[2]
+        workflow._settings = Mock(side_effect=AssertionError('legacy settings accessed'))
+        context = workflow.context
+        assert context is not None
+        commands = [
+            lambda: workflow.tariff_form(), lambda: workflow.quantity_defaults_form(), lambda: workflow.account_form(),
+            lambda: workflow.submit_tariffs(SubmitTariffs('legacy', '2026-02-01', (), {}, {}, {}, context)),
+            lambda: workflow.submit_tariffs(LegacySubmitTariffs('2026-02-01', {}, {}, context)),
+            lambda: workflow.submit_quantity_defaults(SubmitQuantityDefaults({}, {}, context)),
+            lambda: workflow.submit_accounts(SubmitAccounts({}, {}, context)),
+            lambda: workflow.resolve_tariff_recalculation('legacy-token', True),
+            lambda: workflow.cancel_confirmation('legacy-token'),
+        ]
+        before = self.facts()
+        for command in commands:
+            with self.assertRaises(ConflictError):
+                command()
+            self.assertEqual(before, self.facts())
+        workflow._settings.assert_not_called()
+        workflow._settings = legacy
+        account = workflow.create_account(context, 'New account')
+        assignment = workflow.assignment_form(self.services[self.a].service_id, '2026-02')
+        workflow.submit_assignment(replace(assignment, account_id=account.account_id))
+        copy = workflow.copy_plan(workflow.plan_form(self.plan.plan_id), 'Independent')
+        self.assertIn(copy.plan_id, {p.plan_id for p in workflow.list_plans()})
+        defaults = workflow.defaults_form(self.services[self.a].service_id)
+        workflow.submit_defaults(defaults, ())
+        self.assertEqual({self.accounts[self.a].account_id, account.account_id}, {a.account_id for a in workflow.list_accounts()})
+
+    def test_foreign_ids_rejected_across_charge_account_stream_service_and_export(self):
+        workflow = self.prepared()
+        before = self.facts()
+        foreign = self.services[self.b].service_id
+        context = workflow.context
+        assert context is not None
+        attempts = [lambda: workflow.billed_form('2026-01', foreign), lambda: workflow.payment_form('2026-01', foreign), lambda: workflow.assignment_form(foreign, '2026-02'), lambda: workflow.activity_form(foreign, '2026-02', active=False), lambda: workflow.resume_form(foreign, '2026-02'), lambda: workflow.defaults_form(foreign), lambda: workflow.meter_form('b', 'remove'), lambda: workflow.account_settlement(self.accounts[self.b].account_id), lambda: workflow.financial_form('2026-01', account_id=self.accounts[self.b].account_id), lambda: workflow.build_export(SubmitExport('2026-01', '2026-01', replace(context, household_id=self.b)))]
+        for attempt in attempts:
+            with self.assertRaises((ValueError, LookupError)):
+                attempt()
+        self.assertEqual(before, self.facts())
+
+    def test_invalid_workspace_does_not_change_selection_or_persisted_state(self):
+        workflow = self.prepared()
+        context = workflow.context
+        assert context is not None
+        with self.assertRaises(HouseholdError):
+            workflow.select_household('foreign')
+        self.assertEqual(context, workflow.context)
+        restarted = self.build()
+        assert restarted.context is not None
+        self.assertEqual(self.a, restarted.context.household_id)
+
+
+    def test_metering_screen_and_nine_legacy_methods_never_access_legacy_dependencies(self):
+        from application.desktop_metering_contract import HouseholdMeteringScreen
+        workflow = self.prepared()
+        workflow._metering = Mock()
+        before = self.facts()
+        screen = workflow.metering_screen()
+        assert isinstance(screen, HouseholdMeteringScreen)
+        self.assertEqual(self.a, screen.household_id)
+        self.assertEqual(workflow.context, screen.context)
+        self.assertEqual({self.services[self.a].service_id}, {s.service.service_id for s in screen.services})
+        self.assertEqual({'a'}, {s.stream.stream_id for s in screen.streams})
+        with self.assertRaises(ConflictError):
+            workflow.metering_screen(self.b)
+        calls = [lambda: workflow.create_metering_household('x'), lambda: workflow.create_metering_supplier('x'), lambda: workflow.create_metering_account(self.a, 'x', 'x'), lambda: workflow.create_metering_stream(self.a, 'water'), lambda: workflow.metering_binding_form(self.a, 'water'), lambda: workflow.submit_metering_binding(Mock()), lambda: workflow.prepare_adoption(self.a, 'a', True), lambda: workflow.prepare_operation(self.a, 'a', 'remove'), lambda: workflow.submit_metering_preparation(Mock())]
+        for call in calls:
+            with self.assertRaises(ConflictError):
+                call()
+            self.assertEqual(before, self.facts())
+        self.assertEqual([], workflow._metering.mock_calls)
+
+    def test_missing_meter_provider_billing_payment_and_manual_install_remove(self):
+        workflow = self.build()
+        context = workflow.select_household(self.a)
+        self.assertEqual((), workflow.list_streams()[0].episodes)
+        workflow.submit_period(workflow.period_form('2026-01').submission({}))
+        service = self.services[self.a].service_id
+        workflow.submit_billed(workflow.billed_form('2026-01', service).submission('42'))
+        workflow.submit_payment(workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '42'))
+        self.assertEqual(Decimal('0'), workflow.account_settlement(self.accounts[self.a].account_id).balance)
+        from core.metering import ChannelValue, MeasurementChannel
+        stream = workflow.create_stream(context, (MeasurementChannel('main', 'main', 'м³'),))
+        workflow.create_service(context, 'water', 'Manual meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', stream.stream.stream_id, 'main'), ('drainage', stream.stream.stream_id, 'main')))
+        opened = workflow.submit_meter(workflow.meter_form(stream.stream.stream_id, 'install'), (ChannelValue('main', Decimal('100')),))
+        self.assertEqual('2026-02', opened.episodes[0].opening.month)
+        self.assertEqual(Decimal('100'), opened.episodes[0].opening_values[0].value)
+        closed = workflow.submit_meter(workflow.meter_form(stream.stream.stream_id, 'remove'), (ChannelValue('main', Decimal('105')),))
+        assert closed.episodes[0].closing is not None
+        self.assertEqual('2026-02', closed.episodes[0].closing.month)
+        self.assertEqual(0, self.conn.execute('SELECT count(*) FROM metering_activations').fetchone()[0])
+
+    def test_legacy_commands_and_tokens_stay_invalid_after_round_trip(self):
+        workflow = self.build()
+        period = workflow.period_form('2026-01').submission({})
+        self.conn.commit()
+        defaults = workflow.quantity_defaults_form().submission({})
+        self.conn.commit()
+        workflow._settings._confirmations['retained-token'] = object()
+        workflow.select_household(self.a)
+        self.assertEqual({}, workflow._legacy_workflows[2]._confirmations)
+        workflow.select_legacy()
+        for call in (lambda: workflow.submit_period(period), lambda: workflow.submit_quantity_defaults(defaults), lambda: workflow.resolve_tariff_recalculation('retained-token', True)):
+            with self.assertRaises(ConflictError):
+                call()
+
+    def test_public_facade_and_protocol_accounting_matches_accepted_families(self):
+        from inspect import getmro
+
+        from application.desktop_interfaces import DesktopWorkflows
+        from application.desktop_workflow import DesktopWorkflow
+        expected = set("""validate_context select_household select_legacy financial_form submit_financial execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period cancel_confirmation billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip tariff_form submit_tariffs quantity_defaults_form submit_quantity_defaults resolve_tariff_recalculation account_form submit_accounts dashboard history details quick_report export_form build_export metering_screen create_metering_household create_metering_supplier create_metering_account create_metering_stream metering_binding_form submit_metering_binding prepare_adoption prepare_operation submit_metering_preparation list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
+        actual = {name for name, value in vars(DesktopWorkflow).items() if not name.startswith('_') and callable(value)}
+        protocol = {name for base in getmro(DesktopWorkflows) for name, value in vars(base).items() if not name.startswith('_') and callable(value)}
+        self.assertEqual(expected, actual)
+        self.assertEqual(expected, protocol)
+
+    def legacy_meter_fixture(self):
+        from tests import test_desktop_metering_workflow as meter_tests
+        fixture = meter_tests.MeterPreparationTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        workflow = build_desktop_workflow(fixture.factory, clock=lambda: datetime(2026, 9, 3))
+        return fixture, workflow
+
+    def test_context_tagged_legacy_binding_and_preparation_round_trip(self):
+        from application.desktop_metering_contract import SubmitMeteringPreparation
+        fixture, workflow = self.legacy_meter_fixture()
+        form = workflow.metering_binding_form('h', 'water')
+        self.assertEqual(workflow.context, form.context)
+        workflow.submit_metering_binding(form.submission({c.component_id: ('water', c.channel_key) for c in form.components}, None, None))
+        preparation = workflow.prepare_adoption('h', 'water', True)
+        assert workflow._metering is not None
+        validated = workflow._metering.validate_preparation(preparation, {'main': '12'})
+        self.assertEqual(Decimal('12'), validated.values[0].value)
+        workflow.submit_metering_preparation(SubmitMeteringPreparation(preparation, {'main': '12'}))
+        self.assertEqual(Decimal('12'), fixture.store.load_stream('water').episodes[0].opening_values[0].value)
+
+    def test_context_tagged_legacy_meter_forms_keep_context_and_fact_rejections(self):
+        from application.desktop_metering_contract import SubmitMeteringPreparation
+        fixture, workflow = self.legacy_meter_fixture()
+        binding = workflow.metering_binding_form('h', 'water')
+        command = binding.submission({c.component_id: ('water', c.channel_key) for c in binding.components}, None, None)
+        preparation = workflow.prepare_adoption('h', 'water', True)
+        submission = SubmitMeteringPreparation(preparation, {'main': '12'})
+        workflow.select_household('h')
+        for action in (lambda: workflow.submit_metering_binding(command), lambda: workflow.submit_metering_preparation(submission)):
+            with self.assertRaises(ConflictError):
+                action()
+        workflow.select_legacy()
+        for action in (lambda: workflow.submit_metering_binding(command), lambda: workflow.submit_metering_preparation(submission)):
+            with self.assertRaises(ConflictError):
+                action()
+        preparation = workflow.prepare_adoption('h', 'water', True)
+        fixture.execute("UPDATE metering_streams SET revision=revision+1 WHERE stream_id='water'")
+        before = fixture.dump()
+        assert workflow._metering is not None
+        with self.assertRaises(ConflictError):
+            workflow._metering.validate_preparation(preparation, {'main': '12'})
+        with self.assertRaises(ConflictError):
+            workflow.submit_metering_preparation(SubmitMeteringPreparation(preparation, {'main': '12'}))
+        self.assertEqual(before, fixture.dump())

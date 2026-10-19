@@ -1,7 +1,7 @@
 # Remaining integration work
 
 This is the contributor decision list after reconciling the integration plans
-against the tracked implementation. GTK and Qt workflows, onboarding v1, meter
+against the tracked implementation. GTK and Qt workflows, household onboarding, meter
 episodes and native delivery automation already exist. The items below distinguish
 confirmed integration boundaries from product options that have not been accepted.
 No production database, external CI result or clean-machine acceptance was inspected.
@@ -23,20 +23,21 @@ without recalculation. Completion evidence is a reviewed mapping and repeatable
 synthetic migration/restore results with those assertions. Production execution
 requires separate authorization. See the [meter contract](meter-replacement-spec.md).
 
-### Household and account integration
+### Delivered household and account integration
 
-Metering already creates and selects households, suppliers and supplier accounts.
-It separates nullable payment and submission roles. Existing payment/report
-settings still live in «Рахунки»; metering selection is not whole-application
-household scoping (`application/desktop_metering_workflow.py`,
-`application/desktop_settings_workflow.py`, `presentation/quick_report.py`).
+Explicit household workspaces now scope services, periods, charges, payments,
+reminders, history, reports and Excel in both GTK and Qt. Suppliers and tariff
+plans are shared; named service instances, financial accounts and independent
+submission-account assignments belong to their household. Month-effective account
+changes retain old-account balances and saved ownership. Shared-rate corrections
+require a complete explicit preview. Service disable/resume preserves stream
+continuity or requires fresh manual openings after a collection gap.
 
-The next decision is whether and how to scope services, periods, payments and
-reports to a household, reusing those identities. Settle ownership, supplier/tariff
-plan reuse and historical account/cutover semantics before changing global behavior
-or existing settlement keys. Payment and submission roles must remain separate.
-Completion evidence is an accepted ownership/mapping contract with examples of
-household switching and account changes that preserve saved financial history.
+New onboarding publishes an explicitly configured household workspace atomically.
+Existing legacy workspaces remain legacy until explicitly switched; creating or
+selecting an empty household performs no migration. Production mapping, opening/
+cutover facts, rehearsal, execution and eventual legacy removal remain separate.
+See the [household contract and evidence matrix](household-integration-spec.md).
 
 ## Unaccepted product options
 
@@ -47,14 +48,10 @@ water and garbage. Generic report formatting already accepts one/two/three-zone
 electricity inputs; that does not provide a user-configurable service/zone editor
 (`core/service_presets.py`, `presentation/quick_report.py`).
 
-Select the required service semantics before implementing a configuration editor.
-Candidates include one/two/three-zone selection, hot water with optional subscription,
-fixed or area-based housing charges, metered apartment heating, billed-only building
-heating, custom presets/components and effective-dated disable/reactivate. Decide
-history preservation, effective periods, same-meter reading continuity and tariff
-selection on reactivation. Completion evidence for this decision is an accepted
-service/lifecycle contract and examples covering old saved periods; these wishes
-are not an accepted implementation backlog.
+Named repeatable built-in instances and whole-month disable/reactivate are delivered.
+Custom component/zone editors, custom presets, area-based charges and new heating
+service kinds remain unaccepted. Any extension needs an explicit service contract,
+historical compatibility and fixed examples before implementation.
 
 ### Report comparison and selected-charge payment
 

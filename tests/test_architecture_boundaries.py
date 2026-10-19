@@ -75,13 +75,16 @@ import core.metering_records
 import application.metering_storage
 import application.desktop_metering_contract
 import application.desktop_metering_workflow
+import application.desktop_household_workflow
+import application.household_storage
+import application.desktop_workflow
 assert 'application.composition' not in sys.modules
 '''
         result = subprocess.run([sys.executable, '-c', script], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_neutral_source_import_ownership(self):
-        neutral = ('application.desktop_metering_contract', 'application.desktop_metering_workflow', 'application.metering_storage')
+        neutral = ('application.desktop_metering_contract', 'application.desktop_metering_workflow', 'application.metering_storage', 'application.household_storage', 'application.desktop_household_contract', 'application.desktop_household_workflow', 'application.desktop_workflow', 'application.desktop_billing_workflow', 'application.desktop_settings_workflow', 'application.desktop_period_workflow', 'application.desktop_read_workflow')
         for module in neutral:
             path, tree = self.sources[module]
             for node, target, _ in imports(module, path, tree):

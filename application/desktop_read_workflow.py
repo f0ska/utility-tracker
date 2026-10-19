@@ -1,3 +1,4 @@
+from dataclasses import replace
 from decimal import Decimal
 
 from application.desktop_contract import (
@@ -11,6 +12,7 @@ from application.desktop_contract import (
     DashboardScreen,
     DataRow,
     DataTable,
+    DesktopActionCommand,
     DetailsScreen,
     ExportArtifact,
     ExportForm,
@@ -38,11 +40,12 @@ from presentation.quick_report import build_quick_report
 class DesktopReadWorkflow:
     """Read-side projections and exports for the desktop application."""
 
-    def __init__(self, period_reader, account_ledger, export_builder, clock):
+    def __init__(self, period_reader, account_ledger, export_builder, clock, context=None):
         self._period_reader = period_reader
         self._account_ledger = account_ledger
         self._export_builder = export_builder
         self._clock = clock
+        self.context = context
 
     def dashboard(self):
         now = self._clock()
@@ -88,6 +91,7 @@ class DesktopReadWorkflow:
                     ), None),
                     settlements[utility.account_key],
                     now,
+                    self.context,
                 )
                 for utility in utilities
             ),
@@ -101,6 +105,7 @@ class DesktopReadWorkflow:
             ),
             selection_policy="one_per_service",
             selection_summary_label="Обрано до оплати",
+            context=self.context,
         )
 
     def history(self):
@@ -115,9 +120,10 @@ class DesktopReadWorkflow:
         }
         return HistoryScreen(
             title="Історія платежів та показників",
-            periods=tuple(_history_period(details, settlements) for details in periods),
+            periods=tuple(_history_period(details, settlements, self.context) for details in periods),
             empty_message=None if periods else "Історія порожня.",
             export_label="Експорт",
+            context=self.context,
         )
 
     def details(self, period):
@@ -163,6 +169,7 @@ class DesktopReadWorkflow:
             ), tuple(settlement_rows)),
             utilities=utilities,
             back_label="← Назад",
+            context=self.context,
         )
 
     def quick_report(self, period):
@@ -176,6 +183,7 @@ class DesktopReadWorkflow:
             cards=build_quick_report(details),
             copy_label="Копіювати",
             copied_label="Скопійовано! ✓",
+            context=self.context,
         )
 
     def export_form(self):
@@ -190,6 +198,7 @@ class DesktopReadWorkflow:
             default_end=periods[-1],
             format_text="Формат файлу: універсальний Excel v2 (.xlsx)",
             export_label="Експортувати",
+            context=self.context,
         )
 
     def build_export(self, command):
@@ -247,6 +256,12 @@ class DesktopReadWorkflow:
                     balance=period_settlement.balance_as_of_period,
                     status=period_settlement.status,
                 ))
+        if self.context and self.context.household_id:
+            present = {(s.account_key, s.period) for s in settlements}
+            for account_id, account in self._account_ledger.accounts():
+                for item in account.periods:
+                    if command.start_period <= item.period <= command.end_period and (account_id, item.period) not in present:
+                        settlements.append(AccountPeriodSettlementView(item.period, account_id, 'Історичний рахунок', '', item.amount, item.recorded_payments, item.credit_applied, item.balance_as_of_period, item.status))
         try:
             workbook = self._export_builder(
                 periods, tuple(settlements), command.start_period, command.end_period,
@@ -256,7 +271,7 @@ class DesktopReadWorkflow:
         return ExportArtifact(
             workbook=workbook,
             suggested_filename=(
-                f"Комуналка_експорт_{command.start_period}_to_"
+                f"Комуналка_експорт_{getattr(periods[0], 'household_id', '') + '_' if self.context and self.context.household_id else ''}{command.start_period}_to_"
                 f"{command.end_period}.xlsx"
             ),
         )
@@ -270,7 +285,7 @@ def _period_name(period):
         return period
 
 
-def _dashboard_card(utility, settlement, account_settlement, now):
+def _dashboard_card(utility, settlement, account_settlement, now, context=None):
     statuses = {
         SettlementStatus.NO_OBLIGATION: ("Немає нарахування", StatusTone.NEUTRAL),
         SettlementStatus.SETTLED: ("Сплачено", StatusTone.PAID),
@@ -315,7 +330,8 @@ def _dashboard_card(utility, settlement, account_settlement, now):
         amounts=(
             _dashboard_amount("calculated", "Розраховано програмою", utility.calculated, utility.key),
             _dashboard_amount("billed", "Нараховано компанією", utility.billed, utility.key),
-        ), actions=tuple(actions),
+        ), actions=tuple(replace(action, command=DesktopActionCommand(context, action.key, settlement.period, utility.key)) if context else action for action in actions),
+        context=context,
     )
 
 
@@ -350,7 +366,7 @@ def _dashboard_amount(key, label, value, selection_group):
     )
 
 
-def _history_period(details, settlements):
+def _history_period(details, settlements, context=None):
     account_groups = {}
     for utility in details.utilities:
         account_groups.setdefault(utility.account_key or utility.service_key, []).append(utility)
@@ -374,7 +390,8 @@ def _history_period(details, settlements):
             _history_account(account_groups[account_key], period_settlements[account_key])
             for account_key in account_groups
         ),
-        actions=(HistoryAction(ActionKey.DETAILS, "Детально", ActionTone.SECONDARY),),
+        actions=(HistoryAction(ActionKey.DETAILS, "Детально", ActionTone.SECONDARY, command=DesktopActionCommand(context, ActionKey.DETAILS, details.period, "") if context else None),),
+        context=context,
     )
 
 
@@ -420,12 +437,14 @@ def _utility_details_tab(utility):
 def _utility_account_text(utility):
     reading_account_key = getattr(utility, "reading_account_key", "")
     reading_account_number = getattr(utility, "reading_account_number", "")
-    if reading_account_key and reading_account_key != utility.account_key:
+    if getattr(utility, 'submission_account_explicit', False) or (reading_account_key and reading_account_key != utility.account_key):
         lines = []
         if utility.account_number:
             lines.append(f"Платіжний особовий рахунок: {utility.account_number}")
         if reading_account_number:
             lines.append("Особовий рахунок подання показників: " + reading_account_number)
+        if not reading_account_number:
+            lines.append('Особовий рахунок подання показників не вказаний')
         return "\n".join(lines) or None
     if utility.account_number:
         return f"Особовий рахунок: {utility.account_number}"

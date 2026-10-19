@@ -6,6 +6,8 @@ class AccountSetting:
     key: str
     title: str
     account_number: str
+    household_id: str | None = None
+    account_id: str | None = None
 
 
 @dataclass(frozen=True)

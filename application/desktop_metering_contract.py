@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from core.households import HouseholdContext, HouseholdService
 from core.metering import ChannelValue, MeasurementChannel
 from core.metering_records import (
     MeteringComponentChoice,
@@ -10,6 +11,7 @@ from core.metering_records import (
     ServiceBinding,
     StreamSnapshot,
 )
+from core.service_presets import ServicePreset
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,7 @@ class MeterPreparation:
     baseline_candidates: tuple[ChannelValue, ...]
     baseline_confirmation_required: bool
     expected_context: PreparationFacts
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,7 @@ class MeteringScreen:
     accounts: tuple[MeteringChoice, ...]
     services: tuple[MeteringChoice, ...]
     streams: tuple[MeteringStreamView, ...]
+    context: HouseholdContext | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,7 @@ class MeteringBindingForm:
     sources: tuple[MeteringSource, ...]
     accounts: tuple[MeteringChoice, ...]
     sources_pinned: bool
+    context: HouseholdContext | None = None
 
     def submission(self, components: Mapping[int, tuple[str, str]],
                    payment_account: str | None, submission_account: str | None) -> "SubmitMeteringBinding":
@@ -107,3 +112,18 @@ class SubmitMeteringPreparation:
 
     def __post_init__(self):
         object.__setattr__(self, 'values', MappingProxyType(dict(self.values)))
+
+
+@dataclass(frozen=True)
+class HouseholdMeterService:
+    service: HouseholdService
+    preset: ServicePreset
+
+
+@dataclass(frozen=True)
+class HouseholdMeteringScreen:
+    context: HouseholdContext
+    household_id: str
+    services: tuple[HouseholdMeterService, ...]
+    streams: tuple[StreamSnapshot, ...]
+    sources: tuple[MeteringSource, ...]

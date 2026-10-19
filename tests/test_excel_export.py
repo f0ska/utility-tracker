@@ -15,6 +15,7 @@ from core.period_workflow import (
 )
 from core.services import BillingMode
 from core.settlement import AccountPeriodSettlementView, SettlementStatus
+from tests.test_household_periods import HouseholdFixture
 
 
 class ExcelExportTests(unittest.TestCase):
@@ -128,3 +129,14 @@ class ExcelExportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SavedHouseholdExcelTests(HouseholdFixture):
+    def test_actual_saved_bound_roles_export_only_literal_night_day_rows(self):
+        from adapters.household_periods import HouseholdPeriodReader
+        household, _, _, _ = self.saved_role_fixture()
+        details = HouseholdPeriodReader(self.periods, household).get_period_details('2026-01')
+        workbook = build_periods_workbook((details,), (), '2026-01', '2026-01')
+        self.assertEqual(6, workbook['Показники'].max_row)
+        self.assertEqual([('night', 'Ніч', 100, 90), ('day', 'День', 250, 230)], list(workbook['Показники'].iter_rows(min_row=5, min_col=4, max_col=7, values_only=True)))
+        self.assertEqual(50, workbook['Періоди']['B5'].value)

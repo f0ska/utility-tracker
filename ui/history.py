@@ -1,8 +1,9 @@
 # pyright: reportMissingImports=false
-
 from typing import Protocol
 
 import gi
+
+from core.households import HouseholdContext
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango
@@ -18,9 +19,9 @@ class HistoryReader(Protocol):
 
 
 class HistoryCallbacks(Protocol):
-    def open_history_details(self, period: str) -> None: ...
+    def open_retained_history_details(self, period: str, context: HouseholdContext | None) -> None: ...
 
-    def open_history_export(self) -> None: ...
+    def open_retained_history_export(self, context: HouseholdContext | None) -> None: ...
 
 
 class GtkHistory:
@@ -68,7 +69,7 @@ class GtkHistory:
         export.set_valign(Gtk.Align.CENTER)
         export.connect(
             "clicked",
-            lambda _button: self._callbacks.open_history_export(),
+            lambda _button, context=screen.context: self._callbacks.open_retained_history_export(context),
         )
         header.append(export)
         self._box.append(header)
@@ -78,9 +79,9 @@ class GtkHistory:
             return
 
         for period in screen.periods:
-            self._append_period(period)
+            self._append_period(period, screen.context)
 
-    def _append_period(self, model):
+    def _append_period(self, model, context):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         card.add_css_class("card")
 
@@ -118,8 +119,9 @@ class GtkHistory:
             if action.enabled:
                 button.connect(
                     "clicked",
-                    lambda _button, period=model.period:
-                        self._callbacks.open_history_details(period),
+                    lambda _button, period=action.command.period if action.command else model.period,
+                    retained_context=action.command.context if action.command else context:
+                        self._callbacks.open_retained_history_details(period, retained_context),
                 )
             actions.append(button)
 

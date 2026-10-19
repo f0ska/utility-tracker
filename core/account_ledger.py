@@ -17,3 +17,14 @@ class BalanceAdjustmentFact:
     period: str
     amount: Decimal
     reason: str
+
+
+@dataclass(frozen=True)
+class HouseholdLedgerFact:
+    fact_id: str
+    month: str
+    amount: Decimal
+    paid_date: str | None = None
+    source_month: str | None = None
+    service_id: str | None = None
+    reason: str | None = None

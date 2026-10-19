@@ -127,6 +127,7 @@ class DesktopMeteringWorkflow:
     def submit_metering_binding(self, command: SubmitMeteringBinding) -> MutationResult:
         form = command.form
         fresh = self.metering_binding_form(form.household_id, form.service_key)
+        fresh = replace(fresh, context=form.context)
         if fresh != form:
             raise ConflictError('Налаштування змінилися; відкрийте форму знову')
         if set(command.components) != {c.component_id for c in form.components}:
@@ -232,6 +233,7 @@ class DesktopMeteringWorkflow:
             fresh = self._prepare(form.household_id, form.stream_id, form.action, form.meter_present)
         except ValidationError as error:
             raise ConflictError('Стан змінився; відкрийте форму знову') from error
+        fresh = replace(fresh, context=form.context)
         if fresh != form:
             raise ConflictError('Стан змінився; відкрийте форму знову')
         return self._validate_values(fresh, values, baseline_confirmed)
@@ -287,6 +289,7 @@ class DesktopMeteringWorkflow:
                 fresh = self._form(facts, form.action, form.meter_present)
             except ValidationError as error:
                 raise ConflictError('Стан змінився; відкрийте форму знову') from error
+            fresh = replace(fresh, context=form.context)
             if fresh != form:
                 raise ConflictError('Стан змінився; відкрийте форму знову')
             validated = self._validate_values(fresh, values, baseline_confirmed)
@@ -307,3 +310,24 @@ class DesktopMeteringWorkflow:
             raise ConflictError(str(error)) from error
         except (MeteringStorageError, MeteringError) as error:
             raise ValidationError(str(error)) from error
+
+
+class DesktopHouseholdMeteringProjection:
+    """Household meter navigation reads only the shared household capabilities."""
+    def __init__(self, selection):
+        self.selection = selection
+
+    def screen(self, household_id=None):
+        from application.desktop_metering_contract import (
+            HouseholdMeteringScreen,
+            HouseholdMeterService,
+        )
+        from core.service_presets import BUILT_IN_PRESETS
+
+        selected = self.selection.require_context(self.selection.context)
+        if household_id is not None and household_id != selected:
+            raise ConflictError('Оберіть оселю через перемикач робочого простору')
+        streams = self.selection.list_streams()
+        return HouseholdMeteringScreen(self.selection.context, selected,
+            tuple(HouseholdMeterService(service, BUILT_IN_PRESETS.get(service.preset_key)) for service in self.selection.list_services()),
+            streams, tuple(MeteringSource(s.stream.stream_id, c.channel_id, f'{c.role} ({c.unit})', c.unit) for s in streams for c in s.stream.channels))

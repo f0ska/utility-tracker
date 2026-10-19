@@ -48,27 +48,7 @@ class SQLiteInitialConfiguration:
                 self._init_database(staging)
             else:
                 self._init_database(staging, now=self._now)
-            with sqlite3.connect(staging) as conn:
-                conn.execute("PRAGMA foreign_keys = ON")
-                conn.execute("BEGIN IMMEDIATE")
-                completed = conn.execute("SELECT value FROM normalized_state WHERE key = 'initial_configuration'").fetchone()
-                if completed:
-                    raise OnboardingPersistenceError("Початкове налаштування вже завершено")
-                keys = set(selected_keys)
-                conn.execute("UPDATE utility_services SET active = 0")
-                conn.executemany("UPDATE utility_services SET active = 1 WHERE key = ?", ((key,) for key in keys))
-                for preset in registry.all():
-                    conn.execute("UPDATE utility_services SET account_number = ? WHERE account_key = ?", (accounts.get(preset.account_key, ""), preset.account_key))
-                    if preset.key in keys:
-                        conn.execute("INSERT INTO normalized_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (f"preset_version:{preset.key}", str(preset.version)))
-                conn.execute("INSERT INTO normalized_state(key, value) VALUES ('initial_configuration', 'completed')")
-                conn.execute("INSERT INTO normalized_state(key, value) VALUES ('database_origin', 'initial_configuration')")
-                if self._after_configuration is not None:
-                    self._after_configuration(conn)
-                conn.commit()
-                integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
-                if integrity != "ok":
-                    raise OnboardingPersistenceError("Перевірка цілісності бази не пройшла")
+            self._configure_staging(staging, selected_keys, accounts, registry)
             # link is no-clobber and the publication linearization point.
             try:
                 self._link(staging, self.target)
@@ -103,3 +83,76 @@ class SQLiteInitialConfiguration:
                     raise OnboardingPersistenceError(
                         "Не вдалося прибрати тимчасову базу"
                     ) from cleanup_error
+
+    def _configure_staging(self, staging, selected_keys, accounts, registry):
+        with sqlite3.connect(staging) as conn:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("BEGIN IMMEDIATE")
+            completed = conn.execute("SELECT value FROM normalized_state WHERE key = 'initial_configuration'").fetchone()
+            if completed:
+                raise OnboardingPersistenceError("Початкове налаштування вже завершено")
+            keys = set(selected_keys)
+            conn.execute("UPDATE utility_services SET active = 0")
+            conn.executemany("UPDATE utility_services SET active = 1 WHERE key = ?", ((key,) for key in keys))
+            for preset in registry.all():
+                conn.execute("UPDATE utility_services SET account_number = ? WHERE account_key = ?", (accounts.get(preset.account_key, ""), preset.account_key))
+                if preset.key in keys:
+                    conn.execute("INSERT INTO normalized_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (f"preset_version:{preset.key}", str(preset.version)))
+            conn.execute("INSERT INTO normalized_state(key, value) VALUES ('initial_configuration', 'completed')")
+            conn.execute("INSERT INTO normalized_state(key, value) VALUES ('database_origin', 'initial_configuration')")
+            if self._after_configuration is not None:
+                self._after_configuration(conn)
+            conn.commit()
+            integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            if integrity != "ok":
+                raise OnboardingPersistenceError("Перевірка цілісності бази не пройшла")
+
+
+class SQLiteHouseholdInitialConfiguration(SQLiteInitialConfiguration):
+    """Build only explicit household facts before atomic no-clobber publication."""
+
+    def _configure_staging(self, staging, selected_keys, accounts, registry):
+        from decimal import Decimal
+        from uuid import uuid4
+
+        from adapters.household_metering import HouseholdMetering
+        from adapters.sqlite_households import SQLiteHouseholds
+        from adapters.sqlite_metering import SQLiteMetering
+        from core.catalog import TariffRateDefinition
+        from core.households import HouseholdContext
+        from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
+
+        command = selected_keys
+        connections = db.connection_factory(staging)
+        metering = SQLiteMetering(connections)
+        metering.initialize()
+        storage = SQLiteHouseholds(connections)
+        storage.initialize()
+        household = storage.create_household(command.name, command.address.strip() or None)
+        meters = HouseholdMetering(storage, lambda: self._now or datetime.now())
+        for order, service in enumerate(command.services):
+            preset = registry.get(service.preset_key)
+            supplier_account = None
+            if service.account_number.strip():
+                supplier = storage.create_supplier(service.title)
+                supplier_account = storage.create_supplier_account(household.household_id, supplier.supplier_id, service.account_number.strip())
+            account = storage.create_account(household.household_id, service.title, supplier_account.supplier_account_id if supplier_account else None)
+            plan = storage.create_plan(preset.key, service.title, rates={key: (TariffRateDefinition(command.effective_month + '-01', Decimal(value)),) for key, value in service.rates})
+            stream = None
+            bindings = ()
+            if preset.channels:
+                stream = MeasurementStream(uuid4().hex, household.household_id, tuple(MeasurementChannel(c.key, c.key, c.unit) for c in preset.channels))
+                meters.create_stream(stream)
+                bindings = tuple((c.key, stream.stream_id, c.channel_key) for c in preset.components if c.channel_key is not None)
+            storage.create_service(household.household_id, preset.key, service.title, command.effective_month, account.account_id, plan.plan_id, submission_supplier_account_id=supplier_account.supplier_account_id if supplier_account else None, bindings=bindings, sort_order=order)
+            if stream is not None and service.opening_values is not None:
+                meters.commit(meters.prepare(household.household_id, stream.stream_id, 'install'), tuple(ChannelValue(key, Decimal(value)) for key, value in service.opening_values))
+        storage.save_workspace(HouseholdContext('household', household.household_id, 0))
+        with sqlite3.connect(staging) as conn:
+            conn.execute("INSERT INTO normalized_state(key,value) VALUES ('initial_configuration','completed')")
+            conn.execute("INSERT INTO normalized_state(key,value) VALUES ('database_origin','household_initial_configuration')")
+            if self._after_configuration is not None:
+                self._after_configuration(conn)
+            conn.commit()
+            if conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                raise OnboardingPersistenceError('Перевірка цілісності бази не пройшла')

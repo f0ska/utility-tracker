@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import PeriodForm, SubmitPeriod
+from application.desktop_contract import PeriodForm, PeriodFormMode, SubmitPeriod
 
 
 class QtPeriodForm(QDialog):
@@ -68,6 +68,8 @@ class QtPeriodForm(QDialog):
         )
         save.setObjectName("period-submit")
         self._save = save
+        if form.context is not None and form.context.workspace_kind == "household":
+            save.setEnabled(form.mode is PeriodFormMode.CREATE)
         cancel = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         cancel.setText("Скасувати")
         buttons.accepted.connect(self._submit)
@@ -101,6 +103,7 @@ class QtPeriodForm(QDialog):
             raise ValueError("Period form contains duplicate field keys")
         if any(
             group.can_edit != any(field.editable for field in group.fields)
+            and not (form.context is not None and form.context.workspace_kind == "household" and not group.fields)
             for group in form.groups
         ):
             raise ValueError("Period form contains inconsistent group editability")

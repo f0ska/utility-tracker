@@ -7,7 +7,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
-from application.desktop_contract import PeriodForm, SubmitPeriod
+from application.desktop_contract import PeriodForm, PeriodFormMode, SubmitPeriod
 
 
 class GtkPeriodForm:
@@ -33,6 +33,7 @@ class GtkPeriodForm:
             raise ValueError("Period form contains duplicate field keys")
         if any(
             group.can_edit != any(field.editable for field in group.fields)
+            and not (form.context is not None and form.context.workspace_kind == "household" and not group.fields)
             for group in form.groups
         ):
             raise ValueError("Period form contains inconsistent group editability")
@@ -76,6 +77,8 @@ class GtkPeriodForm:
         buttons.set_margin_top(16)
         save = Gtk.Button(label="Зберегти")
         self._save = save
+        if form.context is not None and form.context.workspace_kind == "household":
+            save.set_sensitive(form.mode is PeriodFormMode.CREATE)
         save.add_css_class("btn-primary")
         save.connect("clicked", self._submit)
         cancel = Gtk.Button(label="Скасувати")

@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, cast
 
 from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
@@ -61,6 +61,16 @@ class QtTariffs:
         return self._root
 
     def refresh(self) -> None:
+        from application.desktop_interfaces import DesktopWorkflows
+        from qt_ui.households import QtHouseholdTariffs, household_mode
+        if household_mode(self._workflows):
+            if not hasattr(self, 'household'):
+                self.household = QtHouseholdTariffs(cast(DesktopWorkflows, self._workflows), self.refresh)
+            if self._root.widget() is not self.household.widget:
+                self._root.takeWidget()
+                self._root.setWidget(self.household.widget)
+            self.household.refresh()
+            return
         form = self._workflows.tariff_form()
         self._render(form)
 
@@ -97,7 +107,7 @@ class QtTariffs:
             layout.addStretch(1)
             previous = self._root.takeWidget()
             self._root.setWidget(content)
-            if previous is not None:
+            if previous is not None and previous is not getattr(getattr(self, 'household', None), 'widget', None):
                 previous.deleteLater()
             self._form = form
             self._entries = {}
@@ -133,7 +143,7 @@ class QtTariffs:
 
         previous = self._root.takeWidget()
         self._root.setWidget(content)
-        if previous is not None:
+        if previous is not None and previous is not getattr(getattr(self, 'household', None), 'widget', None):
             previous.deleteLater()
         self._form = form
         self._entries = entries

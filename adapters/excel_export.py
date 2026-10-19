@@ -87,10 +87,23 @@ def build_periods_workbook(periods, settlements, start_period, end_period):
     ], decimal_columns={9, 11}, money_columns={12})
 
     about = workbook.create_sheet("Про експорт")
-    about.append(["Формат експорту", "4"])
+    household_id = getattr(periods[0], 'household_id', None)
+    if household_id and any(getattr(p, 'household_id', None) != household_id for p in periods):
+        raise ValueError('Mixed household export')
+    about.append(["Формат експорту", "5" if household_id else "4"])
     about.append(["Період від", start_period])
     about.append(["Період до", end_period])
-    about.append(["Примітка", "Назви послуг та особові рахунки є поточними даними каталогу."])
+    if household_id:
+        about.append(['Оселя ID', household_id])
+        about.append(['Оселя', _excel_value(periods[0].household_name)])
+        about.append(['Примітка', 'Назви, особові рахунки та тарифні плани нарахувань збережені історично.'])
+        identities = workbook.create_sheet('Ідентичності')
+        identities.append(['Період', 'Оселя ID', 'Послуга ID', 'Тип послуги', 'Рахунок ID', 'План ID', 'Рахунок подання показників'])
+        for period in periods:
+            for utility in period.utilities:
+                identities.append([_excel_value(v) for v in (period.period, household_id, utility.service_key, utility.preset_key, utility.account_key, utility.plan_id, utility.reading_account_number)])
+    else:
+        about.append(["Примітка", "Назви послуг та особові рахунки є поточними даними каталогу."])
     about.append(["Примітка", "Рядки нарахувань є збереженими історичними snapshots."])
     return workbook
 

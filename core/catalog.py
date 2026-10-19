@@ -50,6 +50,10 @@ class UtilityDefinition:
     channels: tuple[MeterChannelDefinition, ...] = ()
     components: tuple[TariffComponentDefinition, ...] = ()
 
+    preset_key: str | None = None
+    preset_version: int | None = None
+    household_id: str | None = None
+
     def __post_init__(self):
         if not self.account_key:
             object.__setattr__(self, "account_key", self.key)

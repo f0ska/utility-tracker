@@ -103,13 +103,19 @@ creates backup files. Packaged Qt holds an adjacent, pathname-keyed writer lock
 for its complete event loop; hardlink aliases are unsupported. Storage errors
 are shown as actionable startup errors and the process exits nonzero.
 
-On a missing production database entry, GTK and Qt show the same one-time
-setup: select from the five built-in service presets and optionally enter
-account numbers. It creates no readings, baselines, periods, charges, or
-payments; built-in catalog and tariff defaults are system seed data, not user
-financial facts. Start by entering readings for the previous month. Custom presets remain future work. The separate «Лічильники» screen in both
-GTK and Qt provides explicit household, supplier/account and stream setup,
-service bindings, adoption, installation/removal and episode history.
+On a missing production database entry, GTK and Qt configure a new household:
+name/address, repeatable named built-in service instances, optional account numbers,
+complete tariff rates and explicit meter presence/manual opening values. A missing
+meter creates no episode. Setup publishes through restrictive staging and the shared
+writer lock, creating no period, charge, payment or opening-money fact.
+
+The workspace selector explicitly switches between legacy data and a household;
+the choice survives restart. Creating a household leaves selection unchanged and
+never imports legacy data. «Послуги», «Рахунки», «Тарифи» and «Лічильники» provide
+instance configuration, historical-account settlement, shared-plan preview/correction,
+defaults and month-effective lifecycle operations. Household reports/Excel retain
+frozen saved identities and exclude other households. See the
+[household contract](docs/household-integration-spec.md).
 
 Source Qt mode (`--local-database`) opens exactly the same local database as
 GTK and takes the same process-lifetime writer lock, so close any running GTK
@@ -122,19 +128,18 @@ immutable payment reversals. Tariff and account settings are also live,
 including tariff recalculation confirmation. Balance adjustments and their
 immutable reversals are live as well.
 
-For meter replacement, create a stream and bind the service in «Лічильники»,
-then explicitly start accounting with confirmed prior-month or manual opening
-readings (or choose that no meter is present). Operations show an automatically
-selected current or eligible previous month. Returning a meter creates a fresh
-episode. Monthly entry sums episode quantities; when no meter is active at month
-end it requests no meter reading, while provider amounts and payments remain
-available. Saved details and reports retain the real saved quantities/endpoints.
-Conflicting forms must be closed and reopened; validation errors preserve inputs.
-Payment and submission account roles are independent metering settings; existing
-payment/report details remain in «Рахунки». Production legacy migration, identity
-editing/deletion and retrospective episode correction remain deferred. See
-[the meter specification](docs/meter-replacement-spec.md) for the synthetic
-verification boundary and workflow details.
+In a household workspace, create/select an owned stream and bind the explicit
+service instance in «Лічильники». Install/remove uses manual complete channel values
+and a trusted automatic operation month. «Послуги» disables after the final active
+month and resumes at an explicit month; a collection gap requires fresh openings,
+while an actively shared stream preserves its episode. Provider bills/payments stay
+available without an installed meter. Payment and submission accounts change through
+separate month-effective assignments; old accounts retain their own debt/credit.
+
+Legacy mode retains its explicit adoption/confirmed-baseline workflow and existing
+financial restrictions. Production legacy migration/removal, identity editing/deletion
+and retrospective episode correction remain deferred. See
+[the meter specification](docs/meter-replacement-spec.md).
 
 Remaining integration boundaries and unaccepted product options are recorded in
 [remaining integration work](docs/remaining-integration-work.md).

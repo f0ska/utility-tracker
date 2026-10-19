@@ -1,9 +1,10 @@
 # pyright: reportMissingImports=false
-
 from decimal import Decimal
 from typing import Protocol
 
 import gi
+
+from core.households import HouseholdContext
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
@@ -29,11 +30,11 @@ class DashboardCallbacks(Protocol):
         service_key: str,
     ) -> None: ...
 
-    def open_dashboard_details(self, period: str) -> None: ...
+    def open_retained_dashboard_details(self, period: str, context: HouseholdContext | None) -> None: ...
 
-    def open_quick_report(self, period: str) -> None: ...
+    def open_retained_quick_report(self, period: str, context: HouseholdContext | None) -> None: ...
 
-    def copy_amount(self, amount: Decimal) -> None: ...
+    def copy_retained_amount(self, amount: Decimal, context: HouseholdContext | None) -> None: ...
 
 
 class GtkDashboard:
@@ -107,6 +108,7 @@ class GtkDashboard:
                 index // 2,
                 screen.period,
                 card_model,
+                screen.context,
                 span_full_row=(
                     len(screen.cards) % 2 == 1
                     and index == len(screen.cards) - 1
@@ -167,8 +169,8 @@ class GtkDashboard:
             report.set_valign(Gtk.Align.CENTER)
             report.connect(
                 "clicked",
-                lambda _button, period=screen.period:
-                    self._callbacks.open_quick_report(period),
+                lambda _button, period=screen.period, context=screen.context:
+                    self._callbacks.open_retained_quick_report(period, context),
             )
             title_box.append(report)
 
@@ -179,12 +181,19 @@ class GtkDashboard:
             details.set_margin_start(6)
             details.connect(
                 "clicked",
-                lambda _button, period=screen.period:
-                    self._callbacks.open_dashboard_details(period),
+                lambda _button, period=screen.period, context=screen.context:
+                    self._callbacks.open_retained_dashboard_details(period, context),
             )
             title_box.append(details)
 
         self._box.append(title_box)
+
+    def _perform_action(self, action, period, service):
+        retained = getattr(self._callbacks, 'perform_retained_dashboard_action', None)
+        if retained is not None and action.command is not None:
+            retained(action.command)
+        else:
+            self._callbacks.perform_dashboard_action(action.key, period, service)
 
     def _append_card(
         self,
@@ -193,6 +202,7 @@ class GtkDashboard:
         row,
         period,
         model,
+        context,
         span_full_row=False,
     ):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -249,7 +259,7 @@ class GtkDashboard:
         calculations.add_css_class("dashboard-calculations-section")
         calculations.set_margin_top(4)
         for amount in model.amounts:
-            self._append_amount(calculations, amount)
+            self._append_amount(calculations, amount, context)
         card.append(calculations)
 
         actions = Gtk.FlowBox()
@@ -274,12 +284,8 @@ class GtkDashboard:
             button.add_css_class(f"btn-{action.tone.value}")
             button.connect(
                 "clicked",
-                lambda _button, key=action.key, service=model.service_key:
-                    self._callbacks.perform_dashboard_action(
-                        key,
-                        period,
-                        service,
-                    ),
+                lambda _button, retained=action, service=model.service_key:
+                    self._perform_action(retained, period, service),
             )
             actions.append(button)
 
@@ -299,7 +305,7 @@ class GtkDashboard:
         else:
             grid.attach(card, column, row, 1, 1)
 
-    def _append_amount(self, card, model):
+    def _append_amount(self, card, model, context):
         amount = model.value
         row = Gtk.Grid()
         row.set_column_spacing(8)
@@ -342,15 +348,15 @@ class GtkDashboard:
                 self._set_copy_accessible_label(copy, model.display)
                 copy.connect(
                     "clicked",
-                    lambda _button, selected=amount:
-                        self._callbacks.copy_amount(selected),
+                    lambda _button, selected=amount, retained_context=context:
+                        self._callbacks.copy_retained_amount(selected, retained_context),
                 )
             else:
                 copy.append(copy_content)
         if model.selectable and amount is not None:
             check.connect(
                 "toggled",
-                lambda button, group=model.selection_group, selected=amount:
+                lambda button, group=model.selection_group, selected=amount, retained_context=context:
                     self._amount_toggled(button, group, selected),
             )
             row_click = Gtk.GestureClick()

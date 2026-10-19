@@ -1,5 +1,25 @@
 # Monthly meter accounting
 
+## Household workspace integration
+
+The household-wide contract in [household integration](household-integration-spec.md)
+extends this meter contract. The legacy adoption/activation APIs and legacy service
+keys described below remain supported only in legacy workspace mode. A selected
+household uses explicit stable instance IDs, owned component bindings and normal
+manual installation or an empty stream for initial absence; it never creates a
+legacy activation. New household onboarding may prepare those explicit openings
+without creating a financial fact. Workspace choice is explicit and persisted.
+
+Household Services disables after the final active month and resumes at an explicit
+first active month. A dormant collection gap requires a fresh episode/openings;
+continuously collected shared streams keep their episode. Resume forms project the
+exact required opening stream IDs while retaining all snapshots for freshness checks.
+Payment and submission account assignments remain independent and month-effective;
+changing accounts does not reinstall the meter or move old money. Production mapping,
+migration and legacy removal remain deferred. Both native toolkits exercise these
+paths in their household conformance modules.
+
+
 ## Status and delivery boundary
 
 Both GTK and Qt expose the shared meter workflow through «Лічильники»: explicit household, supplier and account creation, service-template streams, component bindings, adoption, installation/removal and read-only episode history. Episode-aware monthly saving, prompts, saved details and submission reports are integrated. Verification uses isolated synthetic databases; no production database was inspected or migrated. Production legacy mapping and migration execution remain deferred.

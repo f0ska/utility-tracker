@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 import db
 from application.composition import build_desktop_application, build_desktop_workflow
+from core.households import HouseholdContext
 
 
 class DefaultCompositionStorageTests(unittest.TestCase):
@@ -27,7 +28,7 @@ class DefaultCompositionStorageTests(unittest.TestCase):
     def test_default_builders_bind_one_selected_database_path(self):
         selected = Path("selected.sqlite3")
         factory = object()
-        with patch("application.composition.SQLiteMetering.initialize"), patch("db.init_db") as init, patch("db.connection_factory", return_value=factory) as connections:
+        with patch("application.composition.SQLiteHouseholds.initialize"), patch("application.composition.SQLiteHouseholds.workspace_context", return_value=HouseholdContext("legacy", None, 0)), patch("application.composition.SQLiteMetering.initialize"), patch("db.init_db") as init, patch("db.connection_factory", return_value=factory) as connections:
             build_desktop_workflow(database=selected)
             build_desktop_application(database=selected)
         self.assertEqual(2, init.call_count)
@@ -39,7 +40,7 @@ class DefaultCompositionStorageTests(unittest.TestCase):
         for builder in (build_desktop_workflow, build_desktop_application):
             with self.subTest(builder=builder.__name__):
                 clock = Mock(return_value=initialization_now)
-                with patch("application.composition.SQLiteMetering.initialize"), patch("db.init_db") as init, patch("db.connection_factory", return_value=object()):
+                with patch("application.composition.SQLiteHouseholds.initialize"), patch("application.composition.SQLiteHouseholds.workspace_context", return_value=HouseholdContext("legacy", None, 0)), patch("application.composition.SQLiteMetering.initialize"), patch("db.init_db") as init, patch("db.connection_factory", return_value=object()):
                     builder(database=selected, clock=clock)
                 self.assertEqual([call(selected, now=initialization_now)], init.call_args_list)
                 self.assertEqual(1, clock.call_count)

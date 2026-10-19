@@ -28,7 +28,7 @@ class QtQuickReport(QDialog):
     def __init__(
         self,
         screen: QuickReportScreen,
-        on_copy: Callable[[str], None],
+        on_copy: Callable[[str], bool | None],
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -92,9 +92,10 @@ class QtQuickReport(QDialog):
         button: QPushButton,
         text: str,
         copied_label: str,
-        on_copy: Callable[[str], None],
+        on_copy: Callable[[str], bool | None],
     ) -> None:
-        on_copy(text)
+        if on_copy(text) is False:
+            return
         button.setText(copied_label)
 
 

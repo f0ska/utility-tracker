@@ -1,0 +1,188 @@
+"""Shared selection and retained configuration-form policy."""
+from application.desktop_household_contract import (
+    HouseholdActivityForm,
+    HouseholdAssignmentForm,
+    HouseholdMeterForm,
+    HouseholdMonthForm,
+    HouseholdResumeForm,
+)
+from application.household_storage import (
+    HouseholdMeterStorage,
+    HouseholdPeriodSnapshot,
+    HouseholdPeriodStorage,
+    HouseholdStorage,
+    HouseholdStreamInput,
+)
+from core.households import (
+    HouseholdConflictError,
+    HouseholdContext,
+    HouseholdError,
+    HouseholdService,
+    next_month,
+)
+from core.metering import ChannelValue
+from core.metering_records import StreamSnapshot
+from core.period_workflow import UtilityPeriodInput
+
+
+class DesktopHouseholdWorkflow:
+    def __init__(self, storage: HouseholdStorage, periods: HouseholdPeriodStorage | None = None, meters: HouseholdMeterStorage | None = None):
+        self.storage = storage
+        self.periods = periods
+        self.meters = meters
+        self.context = storage.workspace_context()
+
+    def select_household(self, household_id: str) -> HouseholdContext:
+        if household_id not in {h.household_id for h in self.storage.list_households()}:
+            raise HouseholdError('Unknown household')
+        context = HouseholdContext('household', household_id, self.context.selection_generation + 1)
+        self.storage.save_workspace(context)
+        self.context = context
+        return self.context
+
+    def select_legacy(self) -> HouseholdContext:
+        context = HouseholdContext('legacy', None, self.context.selection_generation + 1)
+        self.storage.save_workspace(context)
+        self.context = context
+        return self.context
+
+    def require_context(self, context: HouseholdContext) -> str:
+        if context != self.context:
+            raise HouseholdConflictError('Workspace selection changed; reopen the form')
+        if context.household_id is None:
+            raise HouseholdError('Select a household')
+        return context.household_id
+
+    def assignment_form(self, service_id: str, month: str) -> HouseholdAssignmentForm:
+        household_id = self.require_context(self.context)
+        resolved = self.storage.resolve_service(household_id, service_id, month)
+        assignment = resolved.assignment
+        return HouseholdAssignmentForm(self.context, service_id, month, resolved.service.revision, assignment.account_id, assignment.plan_id, assignment.submission_supplier_account_id)
+
+    def submit_assignment(self, form: HouseholdAssignmentForm) -> HouseholdService:
+        household_id = self.require_context(form.context)
+        return self.storage.assign_service(household_id, form.service_id, form.effective_month, form.account_id, form.plan_id, expected_revision=form.expected_revision, submission_supplier_account_id=form.submission_supplier_account_id)
+
+    def activity_form(self, service_id: str, month: str, *, active: bool) -> HouseholdActivityForm:
+        household_id = self.require_context(self.context)
+        resolved = self.storage.resolve_service(household_id, service_id, month)
+        return HouseholdActivityForm(self.context, service_id, month, resolved.service.revision, active)
+
+    def disconnection_form(self, service_id: str, final_month: str) -> HouseholdActivityForm:
+        return self.activity_form(service_id, next_month(final_month), active=False)
+
+    def submit_activity(self, form: HouseholdActivityForm) -> HouseholdService:
+        household_id = self.require_context(form.context)
+        if form.active and self.meters is not None:
+            prepared = self.meters.prepare_resume(household_id, form.service_id, form.effective_month)
+            if prepared.service_revision != form.expected_revision:
+                raise HouseholdConflictError('Service revision changed')
+            return self.meters.commit_resume(prepared, ())
+        return self.storage.set_activity(household_id, form.service_id, form.effective_month, form.active, expected_revision=form.expected_revision)
+
+
+    def month_form(self, month: str) -> HouseholdMonthForm:
+        household = self.require_context(self.context)
+        if self.periods is None:
+            raise HouseholdError('Household period storage is unavailable')
+        return HouseholdMonthForm(self.context, self.periods.editor(household, month))
+
+    def submit_month(self, form: HouseholdMonthForm, inputs: tuple[UtilityPeriodInput, ...], readings: tuple[HouseholdStreamInput, ...] = ()) -> HouseholdPeriodSnapshot:
+        household = self.require_context(form.context)
+        if household != form.editor.household_id:
+            raise HouseholdError('Foreign period editor')
+        if self.periods is None:
+            raise HouseholdError('Household period storage is unavailable')
+        return self.periods.save(form.editor, inputs, readings)
+
+
+    def meter_form(self, stream_id: str, action: str) -> HouseholdMeterForm:
+        household = self.require_context(self.context)
+        if self.meters is None:
+            raise HouseholdError('Household meter storage is unavailable')
+        return HouseholdMeterForm(self.context, self.meters.prepare(household, stream_id, action))
+
+    def submit_meter(self, form: HouseholdMeterForm, values: tuple[ChannelValue, ...]) -> StreamSnapshot:
+        household = self.require_context(form.context)
+        if household != form.preparation.household_id or self.meters is None:
+            raise HouseholdError('Foreign or unavailable meter preparation')
+        return self.meters.commit(form.preparation, values)
+
+    def resume_form(self, service_id: str, month: str) -> HouseholdResumeForm:
+        household = self.require_context(self.context)
+        if self.meters is None:
+            raise HouseholdError('Household meter storage is unavailable')
+        return HouseholdResumeForm(self.context, self.meters.prepare_resume(household, service_id, month))
+
+    def submit_resume(self, form: HouseholdResumeForm, openings: tuple[tuple[str, tuple[ChannelValue, ...]], ...]) -> HouseholdService:
+        household = self.require_context(form.context)
+        if household != form.preparation.household_id or self.meters is None:
+            raise HouseholdError('Foreign or unavailable resumption preparation')
+        return self.meters.commit_resume(form.preparation, openings)
+
+
+    def _check_context(self, context):
+        if context != self.context:
+            raise HouseholdConflictError('Workspace selection changed; reopen the form')
+
+    def list_households(self):
+        return self.storage.list_households()
+
+    def create_household(self, context, name, address=None):
+        self._check_context(context)
+        return self.storage.create_household(name, address)
+
+    def list_suppliers(self):
+        return self.storage.list_suppliers()
+
+    def create_supplier(self, context, name):
+        self.require_context(context)
+        return self.storage.create_supplier(name)
+
+    def list_supplier_accounts(self):
+        return self.storage.list_supplier_accounts(self.require_context(self.context))
+
+    def create_supplier_account(self, context, supplier_id, account_number):
+        return self.storage.create_supplier_account(self.require_context(context), supplier_id, account_number)
+
+    def list_accounts(self):
+        return self.storage.list_accounts(self.require_context(self.context))
+
+    def create_account(self, context, title, supplier_account_id=None):
+        return self.storage.create_account(self.require_context(context), title, supplier_account_id)
+
+    def list_plans(self):
+        return self.storage.list_plans()
+
+    def create_plan(self, context, preset_key, name, supplier_id=None, rates=None):
+        self.require_context(context)
+        return self.storage.create_plan(preset_key, name, supplier_id, rates)
+
+    def list_services(self):
+        return self.storage.list_services(self.require_context(self.context))
+
+    def create_service(self, context, preset_key, title, effective_month, account_id, plan_id, *, submission_supplier_account_id=None, bindings=(), sort_order=0):
+        return self.storage.create_service(self.require_context(context), preset_key, title, effective_month, account_id, plan_id, submission_supplier_account_id=submission_supplier_account_id, bindings=bindings, sort_order=sort_order)
+
+    def service_histories(self, service_id):
+        return self.storage.histories(self.require_context(self.context), service_id)
+
+    def resolve_service(self, service_id, month):
+        return self.storage.resolve_service(self.require_context(self.context), service_id, month)
+
+    def replace_service_bindings(self, context, service_id, bindings, *, expected_revision):
+        return self.storage.replace_bindings(self.require_context(context), service_id, bindings, expected_revision=expected_revision)
+
+    def list_streams(self):
+        if self.meters is None:
+            raise HouseholdError('Household meter storage is unavailable')
+        return self.meters.list_streams(self.require_context(self.context))
+
+    def create_stream(self, context, channels):
+        from uuid import uuid4
+
+        from core.metering import MeasurementStream
+        household = self.require_context(context)
+        if self.meters is None:
+            raise HouseholdError('Household meter storage is unavailable')
+        return self.meters.create_stream(MeasurementStream(uuid4().hex, household, channels))

@@ -11,9 +11,10 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from adapters.onboarding_sqlite import SQLiteInitialConfiguration
-from application import OnboardingWorkflow, build_desktop_application
+from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
+from application import build_desktop_application
 from application.composition import kyiv_clock
+from application.onboarding import HouseholdOnboardingWorkflow
 from database_safety import (
     DatabaseWriterLock,
     DatabaseWriterLockError,
@@ -277,7 +278,7 @@ def main(arguments: list[str] | None = None) -> int:
                 QMessageBox.critical(None, "UtilityTracker storage unavailable", str(error))
 
         wizard = QtInitialConfiguration(
-            OnboardingWorkflow(SQLiteInitialConfiguration(production, now=initialization_now)),
+            HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(production, now=initialization_now)),
             complete,
             application.quit,
         )
@@ -321,7 +322,7 @@ def _open_local_database_application(database: Path) -> int:
                     )
 
             wizard = QtInitialConfiguration(
-                OnboardingWorkflow(SQLiteInitialConfiguration(database, now=kyiv_clock())),
+                HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(database, now=kyiv_clock())),
                 complete,
                 application.quit,
             )

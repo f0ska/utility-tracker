@@ -1,4 +1,4 @@
-from typing import Protocol
+from typing import Protocol, cast
 
 from PySide6.QtWidgets import (
     QFrame,
@@ -43,6 +43,16 @@ class QtAccounts:
         return self._root
 
     def refresh(self) -> None:
+        from application.desktop_interfaces import DesktopWorkflows
+        from qt_ui.households import QtHouseholdAccounts, household_mode
+        if household_mode(self._workflows):
+            if not hasattr(self, 'household'):
+                self.household = QtHouseholdAccounts(cast(DesktopWorkflows, self._workflows), self.refresh)
+            if self._root.widget() is not self.household.widget:
+                self._root.takeWidget()
+                self._root.setWidget(self.household.widget)
+            self.household.refresh()
+            return
         form = self._workflows.account_form()
         keys = [field.key for field in form.fields]
         if len(keys) != len(set(keys)):
@@ -82,7 +92,7 @@ class QtAccounts:
 
         previous = self._root.takeWidget()
         self._root.setWidget(content)
-        if previous is not None:
+        if previous is not None and previous is not getattr(getattr(self, 'household', None), 'widget', None):
             previous.deleteLater()
         self._form = form
         self._entries = entries

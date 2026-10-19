@@ -78,6 +78,8 @@ class MeteringServiceChoice:
     title: str
     channels: tuple[MeterChannelDefinition, ...]
     components: tuple[MeteringComponentChoice, ...]
+    preset_key: str | None = None
+    preset_version: int | None = None
 
 
 @dataclass(frozen=True)

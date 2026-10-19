@@ -150,3 +150,12 @@ as_packages = true
 allow_indirect_imports = false
 source_modules = ["adapters.normalized_workflow", "adapters.sqlite_metering"]
 forbidden_modules = ["adapters.sqlite_catalog"]
+
+[[tool.importlinter.contracts]]
+id = "household-application-persistence"
+name = "Household application remains persistence and toolkit independent"
+type = "forbidden"
+as_packages = true
+allow_indirect_imports = false
+source_modules = ["application.household_storage", "application.desktop_household_contract", "application.desktop_household_workflow", "application.desktop_workflow", "application.desktop_billing_workflow", "application.desktop_settings_workflow", "application.desktop_period_workflow", "application.desktop_read_workflow"]
+forbidden_modules = ["adapters", "db", "db_households", "db_metering", "sqlite3", "ui", "qt_ui", "gi", "PySide6"]

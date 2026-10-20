@@ -15,6 +15,7 @@ from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
 from ui.dialogs import ModalWindow
+from ui.form_style import choice, feedback, padded, section, show_error
 from ui.metering import KeyDropDown, button, label
 
 
@@ -35,12 +36,15 @@ class HouseholdEditor:
         getattr(self.window, 'set_default_size')(620, 500)
         scroll = Gtk.ScrolledWindow()
         self.window.set_child(scroll)
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.box = padded(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 20)
         scroll.set_child(self.box)
         self.entries = {}
         self.choices = {}
-        self.error = label('')
+        self.error = feedback()
         self.box.append(self.error)
+        fields = section()
+        self.box.append(fields)
+        self.box = fields
         self.on_success = on_success
         self.save = None
 
@@ -56,7 +60,7 @@ class HouseholdEditor:
         self.box.append(label(caption))
         control = KeyDropDown()
         control.replace_choices(items, selected)
-        self.box.append(control)
+        self.box.append(choice(control, f'Немає доступних варіантів: {caption.lower()}'))
         self.choices[key] = control
         return control
 
@@ -64,31 +68,39 @@ class HouseholdEditor:
         return self.entries[key].get_text()
 
     def key(self, key):
-        return self.choices[key].get_selected_key()
+        value = self.choices[key].get_selected_key()
+        if value is None:
+            raise ValueError('Спочатку додайте необхідні дані для вибору')
+        return value
 
-    def action(self, caption, callback, *, close=True):
+    def action(self, caption, callback, *, close=True, style=None):
         def submit():
             try:
                 callback()
             except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
-                self.error.set_text(str(error))
+                show_error(self.error, str(error) or 'Оберіть необхідні дані перед продовженням')
                 return
             self.error.set_text('')
             if close:
                 self.on_success()
                 self.window.destroy()
-        control = button(self.box, caption, submit)
+        control = button(self.box, caption, submit, style or ('btn-primary' if close else 'btn-secondary'))
         self.save = control
         return control
 
 
 class HouseholdPage:
-    def __init__(self, workflows: DesktopWorkflows, on_success: Callable[[], None]):
+    def __init__(self, workflows: DesktopWorkflows, on_success: Callable[[], None], *, scrollable=True):
         self.workflows = workflows
         self.on_success = on_success
-        self.widget = Gtk.ScrolledWindow()
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.widget.set_child(self.box)
+        self.box = padded(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 24 if scrollable else 0)
+        if scrollable:
+            self.widget = Gtk.ScrolledWindow()
+            self.widget.set_child(self.box)
+        else:
+            self.widget = self.box
+        if scrollable:
+            self.box.add_css_class('settings-section')
         self.dialogs = []
         self.controls = {}
 
@@ -104,21 +116,25 @@ class HouseholdPage:
         self.refresh()
         self.on_success()
 
-    def add(self, key, caption, callback):
+    def add(self, key, caption, callback, *, style='btn-secondary'):
         def invoke():
             try:
                 editor = callback()
+                self.error.set_text('')
                 if editor is not None:
                     editor.window.present()
             except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
-                self.error.set_text(str(error))
-        self.controls[key] = button(self.box, caption, invoke)
+                show_error(self.error, str(error) or 'Оберіть необхідні дані перед продовженням')
+        self.controls[key] = button(getattr(self, 'content', self.box), caption, invoke, style)
 
     def start(self, title):
         clear(self.box)
         self.controls = {}
-        self.box.append(label(title))
-        self.error = label('')
+        self.content = self.box
+        heading = label(title)
+        heading.add_css_class('settings-section-title')
+        self.box.append(heading)
+        self.error = feedback()
         self.box.append(self.error)
 
     def refresh(self):
@@ -126,14 +142,27 @@ class HouseholdPage:
 
 
 class GtkHouseholdShell(HouseholdPage):
+    def __init__(self, workflows: DesktopWorkflows, on_success: Callable[[], None]):
+        super().__init__(workflows, on_success, scrollable=False)
+        self.box.add_css_class('household-shell')
+        self.box.set_vexpand(False)
+        self.box.set_valign(Gtk.Align.START)
+
     def refresh(self):
-        self.start('Робочий простір')
+        clear(self.box)
+        self.controls = {}
+        separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        separator.set_margin_top(8)
+        separator.set_margin_bottom(8)
+        self.box.append(separator)
+        self.error = feedback()
+        self.box.append(self.error)
         self.selector = KeyDropDown()
+        self.selector.add_css_class('workspace-selector')
         context = self.workflows.context
         self.selector.replace_choices([('', 'Попередній облік')] + [(h.household_id, h.name) for h in self.workflows.list_households()], context.household_id if context else '')
-        self.box.append(self.selector)
+        self.box.append(choice(self.selector, 'Немає осель'))
         self.selector.connect('notify::selected', self.select)
-        self.add('new', 'Нова оселя', self.new)
 
     def select(self, *_args):
         selected = self.selector.get_selected_key()
@@ -143,15 +172,6 @@ class GtkHouseholdShell(HouseholdPage):
             self.workflows.select_legacy()
         self.on_success()
 
-    def new(self):
-        context = self.workflows.context
-        if context is None:
-            raise ValueError('Робочий простір недоступний')
-        editor = self.editor('Нова оселя')
-        editor.entry('name', 'Назва')
-        editor.entry('address', 'Адреса')
-        editor.action('Створити', lambda: self.workflows.create_household(context, editor.text('name'), editor.text('address')))
-        return editor
 
 
 class GtkHouseholdServices(HouseholdPage):
@@ -162,7 +182,9 @@ class GtkHouseholdServices(HouseholdPage):
             return
         self.add('new', 'Додати послугу', self.new)
         for service in self.workflows.list_services():
-            self.box.append(label(f'{service.title} · {service.service_id}'))
+            self.content = section(service.title)
+            self.content.add_css_class('sub-card')
+            self.box.append(self.content)
             for action, caption, callback in (
                 ('assignment', 'Рахунок і план з місяця', self.assignment),
                 ('disable', 'Останній активний місяць', self.disable),
@@ -231,7 +253,7 @@ class GtkHouseholdServices(HouseholdPage):
                 raise ValueError('Робочий простір змінився; відкрийте форму знову')
             form = self.workflows.disconnection_form(service_id, editor.text('month'))
             editor.box.append(label(f'Неактивна з {form.effective_month}'))
-            editor.action('Підтвердити вимкнення', lambda: self.workflows.submit_activity(form))
+            editor.action('Підтвердити вимкнення', lambda: self.workflows.submit_activity(form), style='btn-danger')
         editor.action('Перевірити', load, close=False)
         return editor
 
@@ -280,7 +302,10 @@ class GtkHouseholdAccounts(HouseholdPage):
         self.add('account', 'Новий фінансовий рахунок', self.account)
         for account in self.workflows.list_accounts():
             settlement = self.workflows.account_settlement(account.account_id)
-            self.box.append(label(f'{account.title} · {account.account_id} · баланс {settlement.balance}'))
+            self.content = section(account.title)
+            self.content.add_css_class('sub-card')
+            self.box.append(self.content)
+            self.content.append(label(f'Баланс: {settlement.balance}'))
             self.add(account.account_id, 'Платежі та коригування', lambda a=account: self.finance(a.account_id))
 
     def supplier(self):
@@ -326,7 +351,7 @@ class GtkHouseholdAccounts(HouseholdPage):
             for action, facts in (('reverse_payment', self.workflows.account_payments(context, account_id)), ('reverse_adjustment', self.workflows.account_adjustments(context, account_id))):
                 for fact in facts:
                     editor.box.append(label(f'{fact.month}: {fact.amount} · {fact.fact_id} · {fact.reason or ""}'))
-                    editor.action(f'Скасувати {fact.fact_id}', lambda f=fact, a=action: self.workflows.submit_financial(SubmitHouseholdFinancial(form, 'reverse_payment' if a == 'reverse_payment' else 'reverse_adjustment', fact_id=f.fact_id, reason=editor.text('reason'))))
+                    editor.action(f'Скасувати {fact.fact_id}', lambda f=fact, a=action: self.workflows.submit_financial(SubmitHouseholdFinancial(form, 'reverse_payment' if a == 'reverse_payment' else 'reverse_adjustment', fact_id=f.fact_id, reason=editor.text('reason'))), style='btn-danger')
         editor.action('Завантажити історію та форму', load, close=False)
         return editor
 
@@ -336,7 +361,9 @@ class GtkHouseholdTariffs(HouseholdPage):
         self.start('Спільні тарифні плани')
         self.add('new', 'Новий план', self.new)
         for plan in self.workflows.list_plans():
-            self.box.append(label(f'{plan.name} · {plan.plan_id}'))
+            self.content = section(plan.name)
+            self.content.add_css_class('sub-card')
+            self.box.append(self.content)
             self.add(plan.plan_id, 'Редагувати / копіювати', lambda p=plan: self.edit(p.plan_id))
 
     def new(self):
@@ -369,7 +396,7 @@ class GtkHouseholdTariffs(HouseholdPage):
                 editor.box.append(label(' · '.join(eligible)))
             editor.action('Лише зберегти ставки', lambda: self.workflows.confirm_plan(result, False))
             editor.action('Скоригувати всі показані нарахування', lambda: self.workflows.confirm_plan(result, True))
-            editor.action('Скасувати попередній перегляд', lambda: self.workflows.cancel_plan(result))
+            editor.action('Скасувати попередній перегляд', lambda: self.workflows.cancel_plan(result), style='btn-secondary')
         editor.action('Попередній перегляд', preview, close=False)
         return editor
 
@@ -385,12 +412,12 @@ class GtkHouseholdMeters(HouseholdPage):
         self.box.append(label(f'Оселя: {screen.household_id}'))
         self.services = KeyDropDown()
         self.services.replace_choices([(s.service.service_id, f'{s.service.title} · {s.service.service_id}') for s in screen.services])
-        self.box.append(self.services)
+        self.box.append(choice(self.services, 'Спочатку додайте послугу'))
         self.add('create', 'Створити окремий потік для вибраної послуги', self.create)
         self.add('binding', 'Прив’язати складові до потоку', self.binding)
         self.streams = KeyDropDown()
         self.streams.replace_choices([(s.stream.stream_id, s.stream.stream_id) for s in screen.streams])
-        self.box.append(self.streams)
+        self.box.append(choice(self.streams, 'Спочатку створіть потік'))
         self.state = label('')
         self.history = label('')
         self.history.set_selectable(True)
@@ -399,7 +426,7 @@ class GtkHouseholdMeters(HouseholdPage):
         self.streams.connect('notify::selected', lambda *_args: self.show_stream())
         self.add('install', 'Лічильник є / встановити з ручними початковими показниками', lambda: self.operation('install'))
         self.add('absent', 'Лічильника немає', self.absent)
-        self.add('remove', 'Зняти лічильник', lambda: self.operation('remove'))
+        self.add('remove', 'Зняти лічильник', lambda: self.operation('remove'), style='btn-danger')
         self.show_stream()
 
     def show_stream(self):
@@ -422,7 +449,9 @@ class GtkHouseholdMeters(HouseholdPage):
 
     def create(self):
         context = self.screen.context
-        selected = next(s for s in self.screen.services if s.service.service_id == self.services.get_selected_key())
+        selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
+        if selected is None:
+            raise ValueError('Спочатку додайте послугу')
         self.workflows.create_stream(context, tuple(MeasurementChannel(c.key, c.key, c.unit) for c in selected.preset.channels))
         self.changed()
 
@@ -430,7 +459,9 @@ class GtkHouseholdMeters(HouseholdPage):
         self.state.set_text('Лічильника немає. Потік збережено без епізоду; рахунок постачальника та оплата доступні у нарахуваннях.')
 
     def binding(self):
-        selected = next(s for s in self.screen.services if s.service.service_id == self.services.get_selected_key())
+        selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
+        if selected is None:
+            raise ValueError('Спочатку додайте послугу')
         context = self.screen.context
         editor = self.editor('Джерела складових послуги')
         choices = {}
@@ -453,5 +484,5 @@ class GtkHouseholdMeters(HouseholdPage):
         editor.box.append(label(f'Місяць операції: {form.preparation.operation_month}'))
         for channel in form.preparation.snapshot.stream.channels:
             editor.entry(channel.channel_id, f'{channel.role} ({channel.unit})')
-        editor.action('Зберегти', lambda: self.workflows.submit_meter(form, tuple(ChannelValue(c.channel_id, Decimal(editor.text(c.channel_id))) for c in form.preparation.snapshot.stream.channels)))
+        editor.action('Зберегти', lambda: self.workflows.submit_meter(form, tuple(ChannelValue(c.channel_id, Decimal(editor.text(c.channel_id))) for c in form.preparation.snapshot.stream.channels)), style='btn-danger' if action == 'remove' else 'btn-primary')
         return editor

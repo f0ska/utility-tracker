@@ -33,6 +33,7 @@ from application.desktop_contract import ActionKey, ConflictError
 from application.gtk_startup import GtkStartupCoordinator
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
+from ui.sidebar_icons import sidebar_image
 from ui.accounts import GtkAccounts
 from ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from ui.dashboard import GtkDashboard
@@ -198,15 +199,14 @@ class UtilityTrackerApp(Gtk.Application):
         sidebar_box.append(title_label)
         
         # Helper to create sidebar button with symbolic icon
-        def create_sidebar_btn(icon_name, text_label):
+        def create_sidebar_btn(route, text_label):
             btn = Gtk.Button()
             btn.add_css_class("sidebar-button")
             
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             box.set_halign(Gtk.Align.START)
             
-            img = Gtk.Image.new_from_icon_name(icon_name)
-            img.set_pixel_size(16)
+            img = sidebar_image(route)
             box.append(img)
             
             lbl = Gtk.Label(label=text_label)
@@ -216,28 +216,27 @@ class UtilityTrackerApp(Gtk.Application):
             return btn
         
         # Sidebar Navigation Buttons
-        self.btn_dash = create_sidebar_btn("view-grid-symbolic", "Панель")
+        self.btn_dash = create_sidebar_btn("dashboard", "Панель")
         self.btn_dash.add_css_class("sidebar-button-active")
         self.btn_dash.connect("clicked", lambda x: self.switch_tab("dashboard"))
         sidebar_box.append(self.btn_dash)
         
-        self.btn_hist = create_sidebar_btn("document-open-recent-symbolic", "Історія")
+        self.btn_hist = create_sidebar_btn("history", "Історія")
         self.btn_hist.connect("clicked", lambda x: self.switch_tab("history"))
         sidebar_box.append(self.btn_hist)
         
-        self.btn_tariffs = create_sidebar_btn("preferences-system-symbolic", "Тарифи")
+        self.btn_tariffs = create_sidebar_btn("tariffs", "Тарифи")
         self.btn_tariffs.connect("clicked", lambda x: self.switch_tab("tariffs"))
         sidebar_box.append(self.btn_tariffs)
         
-        self.btn_accs = create_sidebar_btn("view-list-symbolic", "Рахунки")
+        self.btn_accs = create_sidebar_btn("accounts", "Рахунки")
         self.btn_accs.connect("clicked", lambda x: self.switch_tab("accounts"))
-        self.btn_meters = Gtk.Button(label="Лічильники")
-        self.btn_meters.add_css_class("sidebar-button")
+        self.btn_meters = create_sidebar_btn("meters", "Лічильники")
         self.btn_meters.connect("clicked", lambda _button: self.switch_tab("meters"))
         sidebar_box.append(self.btn_accs)
         sidebar_box.append(self.btn_meters)
         
-        self.btn_services = create_sidebar_btn("view-list-symbolic", "Послуги")
+        self.btn_services = create_sidebar_btn("services", "Послуги")
         self.btn_services.connect("clicked", lambda _button: self.switch_tab("services"))
         sidebar_box.append(self.btn_services)
         self.household_shell = GtkHouseholdShell(self.workflows, self._workspace_changed)
@@ -865,6 +864,7 @@ class UtilityTrackerApp(Gtk.Application):
     # ==========================================
     def refresh_meters(self):
         self.meters.refresh()
+        self.household_shell.refresh()
 
     def build_accounts_view(self):
         self.accounts = GtkAccounts(self.workflows, self)

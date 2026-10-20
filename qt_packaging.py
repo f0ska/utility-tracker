@@ -6,6 +6,7 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class QtDistributionFiles:
+    sidebar_icons: Path
     icon: Path
     license: Path
     third_party_notices: Path
@@ -27,6 +28,7 @@ def resource_path(name: str) -> Path:
 def distribution_files(root: Path | None = None) -> QtDistributionFiles:
     root = source_root() if root is None else Path(root)
     return QtDistributionFiles(
+        sidebar_icons=root / "assets/icons/lucide",
         icon=root / "icon.svg",
         license=root / "LICENSE",
         third_party_notices=root / "THIRD_PARTY_NOTICES.md",

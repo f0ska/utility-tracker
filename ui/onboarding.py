@@ -7,6 +7,7 @@ from application.onboarding import (
     HouseholdInitialService,
     OnboardingError,
 )
+from ui.form_style import feedback, padded, section, show_error
 
 
 class GtkInitialConfiguration:
@@ -19,13 +20,17 @@ class GtkInitialConfiguration:
         if getattr(state, "household_setup", False):
             self._build_household(state)
             return
-        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.widget = Gtk.ScrolledWindow()
+        self._legacy_box = padded(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 24)
+        self.widget.set_child(self._legacy_box)
         self.widget.set_margin_top(32)
         self.widget.set_margin_bottom(32)
         self.widget.set_margin_start(32)
         self.widget.set_margin_end(32)
-        self.widget.append(Gtk.Label(label="Початкове налаштування", xalign=0))
-        self.widget.append(Gtk.Label(label="Оберіть послуги", xalign=0))
+        self._legacy_box.append(Gtk.Label(label="Початкове налаштування", xalign=0))
+        self._legacy_box.append(Gtk.Label(label="Оберіть послуги", xalign=0))
+        self.error = feedback()
+        self._legacy_box.append(self.error)
         self._accounts = {}
         self._preset_accounts = {}
         self._checks = {}
@@ -33,23 +38,22 @@ class GtkInitialConfiguration:
             check = Gtk.CheckButton(label=preset.title)
             check.connect("toggled", self._toggled, preset.key)
             self._checks[preset.key] = check
-            self.widget.append(check)
+            self._legacy_box.append(check)
             entry = Gtk.Entry(placeholder_text=f"Особовий рахунок: {preset.title}")
             self._accounts[preset.account_key] = entry
             self._preset_accounts[preset.key] = preset.account_key
-            self.widget.append(entry)
-        self.error = Gtk.Label(xalign=0)
-        self.error.add_css_class("error")
-        self.widget.append(self.error)
-        self.widget.append(Gtk.Label(label=state.helper, xalign=0))
+            self._legacy_box.append(entry)
+        self._legacy_box.append(Gtk.Label(label=state.helper, xalign=0, wrap=True))
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         cancel = Gtk.Button(label="Скасувати")
+        cancel.add_css_class('btn-secondary')
         cancel.connect("clicked", lambda *_: on_cancel())
         complete = Gtk.Button(label="Продовжити")
+        complete.add_css_class('btn-primary')
         complete.connect("clicked", self._complete)
         actions.append(cancel)
         actions.append(complete)
-        self.widget.append(actions)
+        self._legacy_box.append(actions)
 
     def _toggled(self, check, key):
         if check.get_active():
@@ -67,14 +71,17 @@ class GtkInitialConfiguration:
         try:
             self._workflow.complete(CompleteInitialConfiguration(tuple(self._selected), accounts))
         except (OnboardingError, RuntimeError) as error:
-            self.error.set_text(str(error))
+            show_error(self.error, str(error))
             return
+        self.error.set_text('')
         self._on_complete()
 
     def _build_household(self, state):
         from datetime import datetime, timedelta
 
-        self._household_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._household_box = padded(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 24)
+        self.error = feedback()
+        self._household_box.append(self.error)
         self.widget = Gtk.ScrolledWindow()
         self.widget.set_vexpand(True)
         self.widget.set_child(self._household_box)
@@ -88,29 +95,37 @@ class GtkInitialConfiguration:
         self.add_buttons = {}
         for preset in state.presets:
             button = Gtk.Button(label=f'Додати: {preset.title}')
+            button.add_css_class('btn-secondary')
+            button.set_halign(Gtk.Align.START)
             button.connect('clicked', lambda _b, p=preset: self._add_household_service(p))
             self.add_buttons[preset.key] = button
             self._household_box.append(button)
-        self.error = Gtk.Label(xalign=0)
-        self._household_box.append(self.error)
         self._household_box.append(Gtk.Label(label=state.helper, wrap=True, xalign=0))
         self.cancel = Gtk.Button(label='Скасувати')
+        self.cancel.add_css_class('btn-secondary')
+        self.cancel.set_halign(Gtk.Align.START)
         self.cancel.connect('clicked', lambda *_: self._on_cancel())
         self.complete = Gtk.Button(label='Створити оселю')
+        self.complete.add_css_class('btn-primary')
+        self.complete.set_halign(Gtk.Align.START)
         self.complete.connect('clicked', self._complete_household)
         self._household_box.append(self.cancel)
         self._household_box.append(self.complete)
 
     def _add_household_service(self, preset):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box = section(preset.title)
+        box.add_css_class('sub-card')
         title = Gtk.Entry(placeholder_text='Назва послуги')
         title.set_text(preset.title)
         account = Gtk.Entry(placeholder_text='Особовий рахунок (необов’язково)')
+        box.append(Gtk.Label(label='Назва послуги', xalign=0))
         box.append(title)
+        box.append(Gtk.Label(label='Особовий рахунок (необов’язково)', xalign=0))
         box.append(account)
         rates, openings = {}, {}
         for component in preset.components:
             entry = Gtk.Entry(placeholder_text=f'Ставка: {component.title}')
+            box.append(Gtk.Label(label=f'Ставка: {component.title}', xalign=0, wrap=True))
             rates[component.key] = entry
             box.append(entry)
         present = Gtk.CheckButton(label='Лічильник встановлено: ввести початкові показники вручну')
@@ -118,11 +133,14 @@ class GtkInitialConfiguration:
             box.append(present)
         for channel in preset.channels:
             entry = Gtk.Entry(placeholder_text=f'Початковий показник: {channel.title}')
+            box.append(Gtk.Label(label=f'Початковий показник: {channel.title}', xalign=0, wrap=True))
             openings[channel.key] = entry
             box.append(entry)
         row = (preset.key, title, account, rates, openings, present, box)
         self.rows.append(row)
         remove = Gtk.Button(label='Прибрати цю послугу')
+        remove.add_css_class('btn-danger')
+        remove.set_halign(Gtk.Align.START)
         remove.connect('clicked', lambda *_: (self.rows.remove(row), self._household_box.remove(box)))
         box.append(remove)
         self._household_box.append(box)
@@ -135,7 +153,7 @@ class GtkInitialConfiguration:
         try:
             self._workflow.complete(command)
         except (ValueError, RuntimeError) as error:
-            self.error.set_text(str(error))
+            show_error(self.error, str(error))
             return
         self.error.set_text('')
         self._on_complete()

@@ -155,3 +155,5 @@ The default (or explicit `gtk`) installs GTK. `qt` installs source Qt in
 `--local-database` mode; other arguments are rejected before any files change.
 
 Local databases, spreadsheets, caches, and logs are intentionally ignored by git.
+
+Sidebar icons are bundled in `assets/icons/lucide` beside the source checkout. Keep this directory with the GTK launcher; Qt distributions include it automatically.

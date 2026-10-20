@@ -22,6 +22,7 @@ def main() -> None:
     files = distribution_files(ROOT)
     subprocess.run([
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
+        "--add-data", f"{files.sidebar_icons}{os.pathsep}assets/icons/lucide",
         "--name", NAME, "--add-data", f"{files.icon}{os.pathsep}.",
         "--collect-data", "tzdata",
         "--add-data", f"{files.license}{os.pathsep}.",

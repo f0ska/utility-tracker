@@ -365,14 +365,23 @@ button.btn-danger:hover, window.dialog button.btn-danger:hover, window button.bt
 }
 
 .sidebar-button {
-    padding: 12px 24px;
+    padding: 10px 18px;
     color: @theme_fg_color;
     font-weight: 500;
     background: none;
     border: none;
     border-radius: 24px; /* LocalSend pill style */
-    margin: 6px 0;
+    margin: 3px 0;
     opacity: 0.8;
+}
+
+.household-shell .workspace-selector > button {
+    border-radius: 20px;
+    background-color: rgba(128, 128, 128, 0.1);
+    background-image: none;
+    border: 1px solid rgba(128, 128, 128, 0.2);
+    color: @theme_fg_color;
+    padding: 6px 14px;
 }
 
 .sidebar-button:hover {
@@ -451,5 +460,27 @@ button.btn-danger:hover, window.dialog button.btn-danger:hover, window button.bt
     background-color: rgba(128, 128, 128, 0.06);
     padding: 4px 8px;
     border-radius: 6px;
+}
+
+/* Scoped feedback for new feature forms. */
+.form-error {
+    color: @error_color;
+    background-color: alpha(@error_color, 0.12);
+    border: 1px solid alpha(@error_color, 0.35);
+    border-radius: 10px;
+    padding: 12px 14px;
+}
+
+.feature-form entry, dropdown.feature-choice > button {
+    min-height: 32px;
+    border-radius: 10px;
+    padding: 4px 8px;
+    background-image: none;
+    background-color: alpha(@theme_fg_color, 0.05);
+    color: @theme_fg_color;
+    border: 1px solid alpha(@theme_fg_color, 0.2);
+}
+.feature-form entry:focus, dropdown.feature-choice > button:focus-visible {
+    border-color: @theme_selected_bg_color;
 }
 """

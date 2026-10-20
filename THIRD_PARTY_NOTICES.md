@@ -8,3 +8,7 @@ libraries and plugins are dynamically linked and remain replaceable in the
 portable layout.
 
 This file is an index, not a substitute for those shipped upstream notices.
+
+## Lucide sidebar icons
+
+Lucide 0.400.0, revision `c8b00be37e2fc68eb823c4ddc0d14597ac6db433`. ISC and Feather MIT attribution, full license and file provenance accompany the assets in `assets/icons/lucide/LICENSE` and `assets/icons/lucide/PROVENANCE.md`.

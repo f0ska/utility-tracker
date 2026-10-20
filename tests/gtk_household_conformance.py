@@ -58,6 +58,12 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertTrue(control.get_sensitive())
         control.emit('clicked')
         self.drain()
+        for page in self.pages:
+            for owner in [page] + page.dialogs:
+                if owner.error.get_text():
+                    self.assertTrue(owner.error.get_visible())
+                    self.assertTrue(owner.error.get_wrap())
+                    self.assertTrue(owner.error.has_css_class('form-error'))
 
     def choose(self, control, key):
         self.assertTrue(control.set_selected_key(key))
@@ -281,6 +287,51 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             app.show_readings_entry_dialog('2026-02')
             self.exercise_native_period_recovery(forms[-1], lambda: errors.called, lambda: refreshed.called)
 
+    def test_shell_creation_selection_and_stale_service_creation(self):
+        with patch.object(UtilityTrackerApp, 'install_system_icon'):
+            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app.win = Gtk.Window()
+        self.addCleanup(app.win.destroy)
+        app.build_ui()
+        self.choose(app.household_shell.selector, '')
+        self.click(app.btn_meters)
+        context = self.workflow.context
+        metering_page = app.meters
+        selector_items = tuple(app.household_shell.selector._keys)
+        app.meters.address.set_text('Synthetic')
+        self.click(app.meters.create_household)
+        self.assertTrue(app.meters.error.get_visible())
+        self.assertTrue(app.meters.error.has_css_class('form-error'))
+        self.assertEqual('Synthetic', app.meters.address.get_text())
+        self.assertEqual(selector_items, tuple(app.household_shell.selector._keys))
+        app.meters.name.set_text('C')
+        app.meters.address.set_text('Synthetic')
+        self.click(app.meters.create_household)
+        created = next(h for h in self.workflow.list_households() if h.name == 'C')
+        self.assertEqual('legacy', self.workflow.context.workspace_kind)
+        self.assertEqual(context, self.workflow.context)
+        self.assertIs(metering_page, app.meters)
+        self.assertEqual('meters', app.stack.get_visible_child_name())
+        self.assertTrue(app.btn_meters.has_css_class('sidebar-button-active'))
+        self.assertIn(created.household_id, app.household_shell.selector._keys)
+        self.assertEqual('', app.household_shell.selector.get_selected_key())
+        self.choose(app.household_shell.selector, self.a)
+        self.click(app.btn_services)
+        retained = self.open(app.services, 'new')
+        self.choose(retained.choices['preset'], 'water')
+        self.choose(retained.choices['account'], self.accounts[self.a].account_id)
+        self.choose(retained.choices['plan'], self.plan.plan_id)
+        retained.entries['title'].set_text('Stale')
+        retained.entries['month'].set_text('2026-02')
+        self.click(retained.save)
+        self.choose(app.household_shell.selector, created.household_id)
+        self.click(retained.save)
+        self.assertTrue(retained.error.get_text())
+        self.assertEqual((), self.workflow.list_services())
+        retained.window.destroy()
+        self.choose(app.household_shell.selector, '')
+        self.assertEqual('legacy', self.workflow.context.workspace_kind)
+
     def test_empty_month_shell_save_and_stale_dialog(self):
         from ui.period_form import GtkPeriodForm
         with patch.object(UtilityTrackerApp, 'install_system_icon'):
@@ -288,8 +339,10 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
-        new = self.open(app.household_shell, 'new')
-        self.submit(new, name='Empty')
+        self.choose(app.household_shell.selector, '')
+        self.click(app.btn_meters)
+        app.meters.name.set_text('Empty')
+        self.click(app.meters.create_household)
         household = next(h.household_id for h in self.workflow.list_households() if h.name == 'Empty')
         self.choose(app.household_shell.selector, household)
         forms = []
@@ -336,6 +389,31 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assert_stale_meter_editors(retained)
         for editor in retained:
             editor.window.destroy()
+
+    def test_sidebar_bundled_symbolic_route_images(self):
+        with patch.object(UtilityTrackerApp, 'install_system_icon'):
+            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app.win = Gtk.Window()
+        self.addCleanup(app.win.destroy)
+        app.build_ui()
+        app.win.present()
+        self.drain()
+        buttons = dict(zip(('dashboard','history','tariffs','accounts','meters','services'),
+                           (app.btn_dash,app.btn_hist,app.btn_tariffs,app.btn_accs,app.btn_meters,app.btn_services)))
+        for route, button in buttons.items():
+            self.click(button)
+            self.assertEqual(route, app.stack.get_visible_child_name())
+            for key, candidate in buttons.items():
+                image = candidate.get_child().get_first_child()
+                self.assertIsInstance(image, Gtk.Image)
+                self.assertEqual(18, image.get_pixel_size())
+                self.assertTrue(image.get_paintable().is_symbolic())
+                self.assertEqual(key == route, candidate.has_css_class('sidebar-button-active'))
+        app.switch_tab('dashboard')
+        app.show_details_view('2026-01')
+        self.assertFalse(any(button.has_css_class('sidebar-button-active') for button in buttons.values()))
+        app.close_details()
+        self.assertTrue(app.btn_dash.has_css_class('sidebar-button-active'))
 
     def test_real_shell_navigation_destinations_scoped_reports_and_locked_month(self):
         with patch.object(UtilityTrackerApp, 'install_system_icon'):
@@ -463,3 +541,178 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         export = GtkExportForm(form, lambda command: exports.append(self.workflow.build_export(command)), lambda: None)
         self.click(self.find_button(export.widget, form.export_label))
         return {'dashboard': self.rendered(app.dashboard.widget), 'history': self.rendered(app.history.widget), 'details': self.rendered(app.details.widget), 'report': self.rendered(report.widget), 'copied': copied, 'artifact': exports[0]}
+
+    def test_household_page_action_loader_reveals_repeated_validation(self):
+        """Exercise HouseholdPage.add through the real meter binding loader."""
+        import time
+
+        from gi.repository import Graphene
+
+        page = self.make_page('meters')
+        window = Gtk.Window(title='Fixture page validation')
+        self.addCleanup(window.destroy)
+        window.set_default_size(1024, 350)
+        window.set_child(page.widget)
+        window.present()
+
+        def settle():
+            for _ in range(40):
+                self.drain()
+                time.sleep(.005)
+
+        settle()
+        # A native unselected required control reaches binding's real validation.
+        page.services.set_selected(Gtk.INVALID_LIST_POSITION)
+        self.drain()
+        selected_stream = page.streams.get_selected_key()
+        facts = self.native_facts()
+        dialogs = len(page.dialogs)
+        adjustment = page.widget.get_vadjustment()
+        for _ in range(2):
+            adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+            settle()
+            self.assertGreater(adjustment.get_value(), 0)
+            self.click(page.controls['binding'])
+            settle()
+            self.assertEqual('Спочатку додайте послугу', page.error.get_text())
+            self.assertTrue(page.error.get_visible())
+            self.assertTrue(page.error.get_mapped())
+            self.assertTrue(page.error.get_wrap())
+            self.assertTrue(page.error.has_css_class('form-error'))
+            viewport = page.widget.get_child()
+            ok, point = page.error.compute_point(viewport, Graphene.Point())
+            self.assertTrue(ok)
+            self.assertGreaterEqual(point.y, adjustment.get_value())
+            self.assertLessEqual(point.y + page.error.get_height(), adjustment.get_value() + adjustment.get_page_size())
+            self.assertEqual(Gtk.INVALID_LIST_POSITION, page.services.get_selected())
+            self.assertEqual(selected_stream, page.streams.get_selected_key())
+            self.assertEqual(dialogs, len(page.dialogs))
+            self.assertEqual(facts, self.native_facts())
+
+    def test_realized_form_routes_geometry_and_dynamic_surfaces(self):
+        """Falsify presentation omissions through realized fixture destinations."""
+        import os
+        import subprocess
+        import time
+        from pathlib import Path
+
+        from gi.repository import Gdk, GdkX11, Graphene
+
+        from ui.styles import CSS_STYLE
+        provider = Gtk.CssProvider()
+        errors = []
+        provider.connect('parsing-error', lambda _p, _section, error: errors.append(str(error)))
+        provider.load_from_string(CSS_STYLE)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.assertEqual([], errors)
+        with patch.object(UtilityTrackerApp, 'install_system_icon'):
+            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app.win = Gtk.Window(title='Fixture form matrix')
+        self.addCleanup(app.win.destroy)
+        app.build_ui()
+        def settle():
+            for _ in range(55):
+                self.drain()
+                time.sleep(.005)
+        def observe(window, name, size=None):
+            if size is None and window is not app.win:
+                size = (1024, 700)
+            if size:
+                window.set_default_size(*size)
+            window.present()
+            settle()
+            if size:
+                self.assertEqual(size, (window.get_width(), window.get_height()), name)
+            for widget in descendants(window):
+                if widget.get_mapped() and isinstance(widget, (Gtk.Entry, Gtk.DropDown, Gtk.Button)):
+                    self.assertLessEqual(widget.get_width(), window.get_width(), name)
+            capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
+            if capture:
+                surface = window.get_surface()
+                xid = GdkX11.X11Surface.get_xid(surface)
+                subprocess.run(['import', '-window', str(xid), str(Path(capture) / (name + '.png'))], check=True)
+                if name.startswith(('tariff-preview', 'account-finance')):
+                    adjustment = window.get_child().get_vadjustment()
+                    adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+                    settle()
+                    subprocess.run(['import', '-window', str(xid), str(Path(capture) / (name + '-detail.png'))], check=True)
+        for size in ((1024, 700), (1200, 800)):
+            self.choose(app.household_shell.selector, '')
+            self.click(app.btn_meters)
+            self.assertIs(app.meters.layout.get_ancestor(Gtk.ScrolledWindow), app.meters.widget)
+            app.meters.name.set_text('')
+            app.meters.address.set_text('Retained fixture address')
+            self.click(app.meters.create_household)
+            self.assertTrue(app.meters.error.get_visible())
+            self.assertEqual('Retained fixture address', app.meters.address.get_text())
+            self.assertNotIn('new', app.household_shell.controls)
+            self.assertNotIn('Нова оселя', self.rendered(app.household_shell.widget))
+            observe(app.win, f'legacy-meters-{size[0]}', size)
+            sidebar = app.btn_dash.get_parent()
+            self.assertIsNone(sidebar.get_ancestor(Gtk.ScrolledWindow))
+            previous_bottom = 0
+            for control in (app.btn_dash, app.btn_hist, app.btn_tariffs, app.btn_accs, app.btn_meters, app.btn_services, app.household_shell.widget, sidebar.get_last_child()):
+                ok, point = control.compute_point(app.win, Graphene.Point())
+                self.assertTrue(ok)
+                self.assertGreaterEqual(point.y, previous_bottom)
+                self.assertLessEqual(point.y + control.get_height(), app.win.get_height())
+                previous_bottom = point.y + control.get_height()
+            for control in (app.btn_dash, app.btn_hist, app.btn_tariffs, app.btn_accs, app.btn_meters, app.btn_services):
+                icon = control.get_child().get_first_child()
+                self.assertEqual(18, icon.get_pixel_size())
+                self.assertTrue(icon.get_paintable().is_symbolic())
+            self.assertTrue(app.btn_meters.has_css_class('sidebar-button-active'))
+            self.choose(app.household_shell.selector, self.a)
+            for button, route in ((app.btn_meters, 'meters'), (app.btn_services, 'services'), (app.btn_accs, 'accounts'), (app.btn_tariffs, 'tariffs')):
+                self.click(button)
+                self.assertEqual(route, app.stack.get_visible_child_name())
+                observe(app.win, f'household-{route}-{size[0]}', size)
+            self.choose(app.household_shell.selector, '')
+            self.click(app.btn_services)
+            self.assertIn('Оберіть оселю', self.rendered(app.stack.get_visible_child()))
+        self.choose(app.household_shell.selector, self.a)
+        self.click(app.btn_services)
+        page = app.services
+        service_id = self.services[self.a].service_id
+        for key in ('new', (service_id, 'assignment'), (service_id, 'disable'), (service_id, 'resume'), (service_id, 'defaults'), (service_id, 'history')):
+            editor = self.open(page, key)
+            observe(editor.window, 'service-' + (key if isinstance(key, str) else key[1]))
+            editor.window.destroy()
+        self.click(app.btn_accs)
+        page = app.accounts.household
+        for key in ('supplier', 'supplier_account', 'account', self.accounts[self.a].account_id):
+            editor = self.open(page, key)
+            if key == self.accounts[self.a].account_id:
+                editor.entries['month'].set_text('2026-01')
+                self.click(editor.save)
+                self.assertIn('amount', editor.entries)
+            observe(editor.window, 'account-' + ('finance' if key == self.accounts[self.a].account_id else key))
+            if key == self.accounts[self.a].account_id:
+                observe(editor.window, 'account-finance-1200', (1200, 800))
+            editor.window.destroy()
+        self.click(app.btn_tariffs)
+        tariffs = app.tariffs.household
+        for action in ('Скасувати попередній перегляд', 'Лише зберегти ставки', 'Скоригувати всі показані нарахування'):
+            editor = self.open(tariffs, self.plan.plan_id)
+            editor.entries['effective_date'].set_text('2026-01-01')
+            for key, value in (('supply', '11'), ('drainage', '2'), ('subscription', '3')):
+                editor.entries[key].set_text(value)
+            self.click(self.find_button(editor.box, 'Попередній перегляд'))
+            self.assertIn('Поточний місяць', self.rendered(editor.box))
+            observe(editor.window, 'tariff-preview-' + str(len(tariffs.dialogs)))
+            self.click(self.find_button(editor.box, action))
+            self.assertEqual('', editor.error.get_text())
+        self.click(app.btn_meters)
+        meters = app.meters.household
+        binding = self.open(meters, 'binding')
+        observe(binding.window, 'household-meter-binding')
+        binding.window.destroy()
+        removal = self.open(meters, 'remove')
+        observe(removal.window, 'household-meter-removal')
+        for entry in removal.entries.values():
+            entry.set_text('120')
+        self.click(removal.save)
+        self.assertEqual('', removal.error.get_text())
+        installation = self.open(meters, 'install')
+        observe(installation.window, 'household-meter-installation')
+        installation.window.destroy()

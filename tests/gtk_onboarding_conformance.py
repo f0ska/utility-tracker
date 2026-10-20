@@ -63,3 +63,92 @@ class GtkInitialConfigurationTests(unittest.TestCase):
         self.assertEqual(1, self.completed)
         widget._on_cancel()
         self.assertEqual(1, self.cancelled)
+
+    def test_realized_household_all_presets_duplicates_and_repeated_validation(self):
+        import os
+        import subprocess
+        import time
+        from datetime import datetime
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from gi.repository import Gdk, GdkX11, GLib, Graphene
+
+        from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
+        from application.onboarding import HouseholdOnboardingWorkflow
+        from ui.styles import CSS_STYLE
+        provider = Gtk.CssProvider()
+        provider.load_from_string(CSS_STYLE)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        def frames():
+            for _ in range(12):
+                while GLib.MainContext.default().iteration(False):
+                    pass
+                time.sleep(.005)
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / 'fixture.sqlite'
+            workflow = HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(target, now=datetime(2026, 2, 21)))
+            page = GtkInitialConfiguration(workflow, lambda: self.fail('invalid form completed'), lambda: None)
+            window = Gtk.Window(title='Fixture household onboarding')
+            self.addCleanup(window.destroy)
+            window.set_child(page.widget)
+            for preset in BUILT_IN_PRESETS.all():
+                page.add_buttons[preset.key].emit('clicked')
+            page.add_buttons['water'].emit('clicked')
+            self.assertEqual(len(BUILT_IN_PRESETS.all()) + 1, len(page.rows))
+            page.address.set_text('Retained fixture address')
+            for size in ((1024, 700), (1200, 800)):
+                window.set_default_size(*size)
+                window.present()
+                frames()
+                self.assertEqual(size, (window.get_width(), window.get_height()))
+                for row in page.rows:
+                    self.assertTrue(row[-1].has_css_class('sub-card'))
+                    self.assertLess(row[-1].get_width(), window.get_width())
+                    remove = row[-1].get_last_child()
+                    self.assertTrue(remove.has_css_class('btn-danger'))
+                adjustment = page.widget.get_vadjustment()
+                self.assertGreater(adjustment.get_upper(), adjustment.get_page_size())
+                for _ in range(2):
+                    adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+                    page.complete.emit('clicked')
+                    frames()
+                    self.assertTrue(page.error.get_visible())
+                    self.assertTrue(page.error.get_wrap())
+                    self.assertTrue(page.error.has_css_class('form-error'))
+                    self.assertLess(adjustment.get_value(), 60)
+                    self.assertEqual('Retained fixture address', page.address.get_text())
+                capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
+                if capture:
+                    xid = GdkX11.X11Surface.get_xid(window.get_surface())
+                    subprocess.run(['import', '-window', str(xid), str(Path(capture) / f'onboarding-expanded-{size[0]}.png')], check=True)
+                    for row in (page.rows[0], page.rows[2]):
+                        ok, point = row[-1].compute_point(page.widget.get_child(), Graphene.Point())
+                        self.assertTrue(ok)
+                        adjustment.set_value(max(0, point.y - 24))
+                        frames()
+                        subprocess.run(['import', '-window', str(xid), str(Path(capture) / f'onboarding-row-{row[0]}-{size[0]}.png')], check=True)
+            self.assertFalse(target.exists())
+            count = len(page.rows)
+            page.rows[-1][-1].get_last_child().emit('clicked')
+            self.assertEqual(count - 1, len(page.rows))
+
+    def test_legacy_repeated_validation_visible_and_input_retained(self):
+        from gi.repository import GLib
+        page = self.build()
+        page._accounts['water'].set_text('Unchanged')
+        window = Gtk.Window()
+        self.addCleanup(window.destroy)
+        window.set_default_size(1024, 700)
+        window.set_child(page.widget)
+        window.present()
+        for _ in range(2):
+            page._complete()
+            while GLib.MainContext.default().iteration(False):
+                pass
+            self.assertTrue(page.error.get_visible())
+            self.assertTrue(page.error.get_wrap())
+            self.assertTrue(page.error.has_css_class('form-error'))
+            self.assertEqual('Unchanged', page._accounts['water'].get_text())
+        page.error.set_text('')
+        self.assertFalse(page.error.get_visible())

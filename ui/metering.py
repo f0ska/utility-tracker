@@ -19,6 +19,7 @@ from application.desktop_metering_contract import (
     SubmitMeteringPreparation,
 )
 from ui.dialogs import ModalWindow
+from ui.form_style import action, choice, feedback, padded, section, show_error
 
 
 def label(text):
@@ -27,11 +28,27 @@ def label(text):
     return widget
 
 
-def button(box, text, callback):
-    widget = Gtk.Button(label=text)
-    widget.connect('clicked', lambda _button: callback())
-    box.append(widget)
-    return widget
+def button(box, text, callback, style='btn-secondary'):
+    return action(box, text, callback, style)
+
+
+class _NaturalWidthFlowBox(Gtk.FlowBox):
+    """Request the complete action row while retaining native wrapping."""
+
+    def do_measure(self, orientation, for_size):
+        native = Gtk.FlowBox.do_measure(self, orientation, for_size)
+        if orientation != Gtk.Orientation.HORIZONTAL:
+            return native
+        widths = []
+        child = self.get_first_child()
+        while child is not None:
+            if child.get_visible():
+                widths.append(child.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
+            child = child.get_next_sibling()
+        if not widths:
+            return native[0], native[1], -1, -1
+        natural = sum(widths) + self.get_column_spacing() * (len(widths) - 1)
+        return native[0], max(native[0], natural), -1, -1
 
 
 class KeyDropDown(Gtk.DropDown):
@@ -74,8 +91,10 @@ class GtkMeteringEditor:
         getattr(self.window, 'set_default_size')(600, 500)
         scroll = Gtk.ScrolledWindow()
         self.window.set_child(scroll)
-        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.widget = padded(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 20)
         scroll.set_child(self.widget)
+        self.error = feedback()
+        self.widget.append(self.error)
         self.entries = {}
         self.sources = {}
         self.source_values = {}
@@ -105,9 +124,9 @@ class GtkMeteringEditor:
                 values = {str(i): (s.stream_id, s.channel_id) for i, s in enumerate(form.sources) if s.unit == component.measurement_unit}
                 captions = {str(i): s.label for i, s in enumerate(form.sources)}
                 selected = next((key for key, value in values.items() if value == old.get(component.component_id)), '')
-                combo.replace_choices([('', 'Оберіть джерело')] + [(key, captions[key]) for key in values], selected)
+                combo.replace_choices(([('', 'Оберіть джерело')] + [(key, captions[key]) for key in values]) if values else [], selected)
                 combo.set_sensitive(not form.sources_pinned)
-                self.widget.append(combo)
+                self.widget.append(choice(combo, 'Немає сумісних джерел'))
                 self.sources[component.component_id] = combo
                 self.source_values[component.component_id] = values
             self.payment = KeyDropDown()
@@ -116,10 +135,9 @@ class GtkMeteringEditor:
                                          (self.submission, 'Рахунок для подання', form.expected.submission_supplier_account_id if form.expected else None)):
                 self.widget.append(label(title))
                 combo.replace_choices([('', 'Не задано')] + [(a.key, a.label) for a in form.accounts], value or '')
-                self.widget.append(combo)
-        self.error = label('')
-        self.widget.append(self.error)
-        self.save = button(self.widget, 'Зберегти', self._submit)
+                self.widget.append(choice(combo, 'Немає сумісних джерел'))
+        save_style = 'btn-danger' if isinstance(form, MeterPreparation) and form.action == 'remove' else 'btn-primary'
+        self.save = button(self.widget, 'Зберегти', self._submit, save_style)
         button(self.widget, 'Закрити / відкрити заново', self.window.destroy)
 
     def _submit(self):
@@ -130,11 +148,11 @@ class GtkMeteringEditor:
             else:
                 selections = {key: self.source_values[key].get(combo.get_selected_key()) for key, combo in self.sources.items()}
                 if any(source is None for source in selections.values()):
-                    self.error.set_text('Оберіть джерело для кожної складової')
+                    show_error(self.error, 'Оберіть джерело для кожної складової')
                     return
                 result = self.workflows.submit_metering_binding(self.form.submission(selections, self.payment.get_selected_key() or None, self.submission.get_selected_key() or None))
         except DesktopWorkflowError as error:
-            self.error.set_text(str(error))
+            show_error(self.error, str(error))
             if isinstance(error, ConflictError):
                 self.save.set_sensitive(False)
             return
@@ -150,58 +168,78 @@ class GtkMetering:
         self.household_id = None
         self.dialogs = []
         self.widget = Gtk.ScrolledWindow()
-        self.layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.layout = padded(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 24)
+        self.layout.append(label('Лічильники'))
+        self.error = feedback()
+        self.layout.append(self.error)
+        self.content = section('Оселя')
+        self.layout.append(self.content)
         self.widget.set_child(self.layout)
         self.households = KeyDropDown()
-        self.layout.append(label('Оселя'))
-        self.layout.append(self.households)
+        self.content.append(choice(self.households, 'Немає осель'))
         self._refreshing = False
         self.households.connect('notify::selected', self._select_household)
         self.name = self._entry('Назва нової оселі')
         self.address = self._entry('Адреса (необов’язково)')
         self.create_household = self._mutation('Створити оселю', lambda: self.workflows.create_metering_household(self.name.get_text(), self.address.get_text(), context=creation_context))
+        self.content = section('Постачальник та особовий рахунок')
+        self.layout.append(self.content)
         self.supplier_name = self._entry('Назва постачальника')
         self.create_supplier = self._mutation('Створити постачальника', lambda: self.workflows.create_metering_supplier(self.supplier_name.get_text(), context=creation_context))
         self.suppliers = KeyDropDown()
-        self.layout.append(self.suppliers)
+        self.content.append(choice(self.suppliers, 'Спочатку додайте постачальника'))
         self.account_number = self._entry('Особовий рахунок')
         self.create_account = self._mutation('Створити особовий рахунок', lambda: self.workflows.create_metering_account(self.household_id or '', self.suppliers.get_selected_key() or '', self.account_number.get_text(), context=creation_context))
         self.accounts = label('')
-        self.layout.append(self.accounts)
+        self.content.append(self.accounts)
+        self.content = section('Послуга та потік')
+        self.layout.append(self.content)
         self.services = KeyDropDown()
-        self.layout.append(label('Шаблон послуги / налаштування зв’язків'))
-        self.layout.append(self.services)
+        self.content.append(label('Шаблон послуги / налаштування зв’язків'))
+        self.content.append(choice(self.services, 'Немає шаблонів послуг'))
         self.create_stream = self._mutation('Створити потік', lambda: self.workflows.create_metering_stream(self.household_id or '', self.services.get_selected_key() or '', context=creation_context))
-        self.bind = button(self.layout, 'Налаштувати джерела та ролі рахунків', self._binding)
+        self.bind = button(self.content, 'Налаштувати джерела та ролі рахунків', self._binding)
+        actions = _NaturalWidthFlowBox()
+        actions.set_halign(Gtk.Align.START)
+        actions.set_homogeneous(False)
+        actions.set_min_children_per_line(1)
+        actions.set_max_children_per_line(2)
+        actions.set_selection_mode(Gtk.SelectionMode.NONE)
+        actions.set_row_spacing(8)
+        actions.set_column_spacing(8)
+        for control in (self.create_stream, self.bind):
+            self.content.remove(control)
+            actions.append(control)
+        self.content.append(actions)
         self.streams = KeyDropDown()
         self.streams.connect('notify::selected', lambda _combo, _pspec: self._show_stream() if not self._refreshing else None)
-        self.layout.append(self.streams)
+        self.content.append(choice(self.streams, 'Спочатку створіть потік'))
+        self.content = section('Стан та історія лічильника')
+        self.layout.append(self.content)
         self.state = label('')
-        self.layout.append(self.state)
+        self.content.append(self.state)
         self.history = label('')
         self.history.set_selectable(True)
-        self.layout.append(self.history)
-        self.adopt_present = button(self.layout, 'Почати облік: лічильник є', lambda: self._prepare('adoption', True))
-        self.adopt_absent = button(self.layout, 'Почати облік: лічильника немає', lambda: self._prepare('adoption', False))
-        self.install = button(self.layout, 'Встановити', lambda: self._prepare('install', None))
-        self.remove = button(self.layout, 'Зняти', lambda: self._prepare('remove', None))
-        self.error = label('')
-        self.layout.append(self.error)
+        self.content.append(self.history)
+        self.adopt_present = button(self.content, 'Почати облік: лічильник є', lambda: self._prepare('adoption', True))
+        self.adopt_absent = button(self.content, 'Почати облік: лічильника немає', lambda: self._prepare('adoption', False))
+        self.install = button(self.content, 'Встановити', lambda: self._prepare('install', None))
+        self.remove = button(self.content, 'Зняти', lambda: self._prepare('remove', None), 'btn-danger')
 
     def _entry(self, text):
-        self.layout.append(label(text))
+        self.content.append(label(text))
         entry = Gtk.Entry()
-        self.layout.append(entry)
+        self.content.append(entry)
         return entry
 
     def _mutation(self, text, mutation):
-        return button(self.layout, text, lambda: self._mutate(mutation))
+        return button(self.content, text, lambda: self._mutate(mutation), 'btn-primary')
 
     def _mutate(self, mutation):
         try:
             result = mutation()
         except DesktopWorkflowError as error:
-            self.error.set_text(str(error))
+            show_error(self.error, str(error))
             return
         self.error.set_text('')
         self.refresh()
@@ -268,8 +306,9 @@ class GtkMetering:
         try:
             form = loader()
         except DesktopWorkflowError as error:
-            self.error.set_text(str(error))
+            show_error(self.error, str(error))
             return
+        self.error.set_text('')
         root = self.widget.get_root()
         dialog = GtkMeteringEditor(self.workflows, form, self._success, root if isinstance(root, Gtk.Window) else None)
         self.dialogs.append(dialog)

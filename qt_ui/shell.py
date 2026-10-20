@@ -37,6 +37,7 @@ from application.desktop_contract import (
     ValidationError,
 )
 from application.desktop_interfaces import DesktopWorkflows
+from qt_ui.sidebar_icons import SidebarButton
 from qt_ui.accounts import QtAccounts
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.dashboard import QtDashboard
@@ -138,7 +139,12 @@ class QtShell(QMainWindow):
         self.setCentralWidget(root)
         self.services = QtHouseholdServices(workflows, self._household_changed)
         self._services_index = self._stack.addWidget(self.services.widget)
+        self._sync_route_icons()
         self.refresh_dashboard()
+
+    def _sync_route_icons(self):
+        for route, button in self._route_buttons.items():
+            button.set_route_selected(route == self._route)
 
     def _household_changed(self):
         self.household_shell.refresh()
@@ -158,6 +164,7 @@ class QtShell(QMainWindow):
     def show_services(self):
         self.services.refresh()
         self._route = 'services'
+        self._sync_route_icons()
         self._stack.setCurrentIndex(self._services_index)
 
     @property
@@ -165,6 +172,7 @@ class QtShell(QMainWindow):
         return self._route
 
     def _build_sidebar(self) -> QWidget:
+        self._route_buttons = {}
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(200)
@@ -177,36 +185,42 @@ class QtShell(QMainWindow):
             self.household_shell = QtHouseholdShell(self._workflows, self._household_changed)
             self.household_shell.refresh()
             layout.addWidget(self.household_shell.widget)
-            services = QPushButton('Послуги')
+            services = SidebarButton("services", "Послуги")
+            self._route_buttons["services"] = services
             services.setObjectName('route-services')
             services.clicked.connect(self.show_services)
             layout.addWidget(services)
 
-        dashboard = QPushButton("Панель")
+        dashboard = SidebarButton("dashboard", "Панель")
+        self._route_buttons["dashboard"] = dashboard
         dashboard.setObjectName("route-dashboard")
         dashboard.clicked.connect(
             lambda _checked=False: self.show_dashboard()
         )
         layout.addWidget(dashboard)
-        history = QPushButton("Історія")
+        history = SidebarButton("history", "Історія")
+        self._route_buttons["history"] = history
         history.setObjectName("route-history")
         history.clicked.connect(
             lambda _checked=False: self.show_history()
         )
         layout.addWidget(history)
-        tariffs = QPushButton("Тарифи")
+        tariffs = SidebarButton("tariffs", "Тарифи")
+        self._route_buttons["tariffs"] = tariffs
         tariffs.setObjectName("route-tariffs")
         tariffs.clicked.connect(
             lambda _checked=False: self.show_tariffs()
         )
         layout.addWidget(tariffs)
-        accounts = QPushButton("Рахунки")
+        accounts = SidebarButton("accounts", "Рахунки")
+        self._route_buttons["accounts"] = accounts
         accounts.setObjectName("route-accounts")
         accounts.clicked.connect(
             lambda _checked=False: self.show_accounts()
         )
         layout.addWidget(accounts)
-        meters = QPushButton("Лічильники")
+        meters = SidebarButton("meters", "Лічильники")
+        self._route_buttons["meters"] = meters
         meters.setObjectName("route-meters")
         meters.clicked.connect(self.show_meters)
         layout.addWidget(meters)
@@ -234,6 +248,7 @@ class QtShell(QMainWindow):
 
     def show_dashboard(self) -> None:
         self._route = "dashboard"
+        self._sync_route_icons()
         self._stack.setCurrentIndex(self._dashboard_index)
         self.refresh_dashboard()
 
@@ -244,6 +259,7 @@ class QtShell(QMainWindow):
             self._dialogs.show_error(self, "Помилка", str(error))
             return
         self._route = "history"
+        self._sync_route_icons()
         self._stack.setCurrentIndex(self._history_index)
 
     def show_tariffs(self) -> None:
@@ -253,6 +269,7 @@ class QtShell(QMainWindow):
             self._dialogs.show_error(self, "Помилка", str(error))
             return
         self._route = "tariffs"
+        self._sync_route_icons()
         self._stack.setCurrentIndex(self._tariffs_index)
 
     def show_meters(self) -> None:
@@ -262,6 +279,7 @@ class QtShell(QMainWindow):
             self._dialogs.show_error(self, 'Помилка', str(error))
             return
         self._route = 'meters'
+        self._sync_route_icons()
         self._stack.setCurrentIndex(self._meters_index)
 
     def show_accounts(self) -> None:
@@ -271,6 +289,7 @@ class QtShell(QMainWindow):
             self._dialogs.show_error(self, "Помилка", str(error))
             return
         self._route = "accounts"
+        self._sync_route_icons()
         self._stack.setCurrentIndex(self._accounts_index)
 
     def _validate_retained_context(self, context):
@@ -317,6 +336,7 @@ class QtShell(QMainWindow):
         self._details_origin = origin
         self._details_period = period
         self._route = "details"
+        self._sync_route_icons()
         self._stack.setCurrentIndex(self._details_index)
 
     def close_details(self) -> None:

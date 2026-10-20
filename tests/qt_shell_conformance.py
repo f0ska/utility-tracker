@@ -235,6 +235,95 @@ class QtShellConformanceTests(unittest.TestCase):
         self.shell.show()
         self.application.processEvents()
 
+    def test_sidebar_route_pixels_palette_and_failure_order(self):
+        from unittest.mock import patch
+        from PySide6.QtGui import QColor, QPalette, QIcon
+        from application.desktop_contract import DesktopWorkflowError
+
+        from tests.qt_household_conformance import QtHouseholdConformanceTests
+        fixture = QtHouseholdConformanceTests('runTest')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.shell.close()
+        self.shell = QtShell(fixture.workflow, self.dialogs)
+        self.shell.show()
+        self.application.processEvents()
+
+        def colors(button, mode=QIcon.Mode.Normal):
+            image = button.icon().pixmap(button.iconSize(), mode).toImage()
+            return {(image.pixelColor(x,y).red(), image.pixelColor(x,y).green(), image.pixelColor(x,y).blue())
+                    for y in range(image.height()) for x in range(image.width()) if image.pixelColor(x,y).alpha() > 128}
+
+        def check(route):
+            self.assertEqual(route, self.shell.current_route)
+            for key, button in self.shell._route_buttons.items():
+                pixels = colors(button)
+                self.assertTrue(pixels)
+                expected = QColor('#3b82f6') if key == route else button.palette().color(QPalette.ColorRole.ButtonText)
+                self.assertTrue(all(abs(actual-wanted) <= 2 for pixel in pixels for actual,wanted in zip(pixel, (expected.red(),expected.green(),expected.blue()))))
+                self.assertEqual(pixels, colors(button, QIcon.Mode.Active))
+                self.assertEqual(pixels, colors(button, QIcon.Mode.Selected))
+                self.assertEqual(18, button.iconSize().width())
+                # Independently render original document on a fixed 18px image to detect cropped/scaled glyphs.
+                from PySide6.QtGui import QImage, QPainter
+                from PySide6.QtSvg import QSvgRenderer
+                from presentation.sidebar_icons import SIDEBAR_ICONS
+                from qt_packaging import resource_path
+                reference = QImage(18, 18, QImage.Format.Format_ARGB32_Premultiplied)
+                reference.fill(0)
+                painter = QPainter(reference)
+                QSvgRenderer(resource_path(SIDEBAR_ICONS[key]).read_bytes()).render(painter)
+                painter.end()
+                actual = button.icon().pixmap(button.iconSize(), 1.0).toImage()
+                expected_mask = {(x,y) for x in range(18) for y in range(18) if reference.pixelColor(x,y).alpha() > 128}
+                actual_mask = {(x,y) for x in range(18) for y in range(18) if actual.pixelColor(x,y).alpha() > 128}
+                self.assertLessEqual(len(expected_mask ^ actual_mask), 12)
+
+
+        check('dashboard')
+        for route in ('history','tariffs','accounts','meters','services','dashboard'):
+            self.shell._route_buttons[route].click()
+            self.application.processEvents()
+            check(route)
+        for key in ('', fixture.a):
+            selector = self.shell.household_shell.selector
+            selector.setCurrentIndex(selector.findData(key))
+            self.application.processEvents()
+            check('dashboard')
+        self.shell._open_details('2026-01', 'dashboard')
+        check('details')
+        self.shell.close_details()
+        check('dashboard')
+        self.shell.show_history()
+        self.shell._open_details('2026-01', 'history')
+        check('details')
+        self.shell.close_details()
+        check('history')
+        with patch.object(self.shell.dashboard, 'refresh', side_effect=DesktopWorkflowError('fixture dashboard failure')):
+            self.shell.show_dashboard()
+        check('dashboard')
+        self.assertIn('fixture dashboard failure', self.dialogs.calls[-1][2])
+        self.assertEqual(self.shell._dashboard_index, self.shell._stack.currentIndex())
+        with patch.object(self.shell.history, 'refresh', side_effect=DesktopWorkflowError('fixture history failure')):
+            self.shell.show_history()
+        check('dashboard')
+        self.assertIn('fixture history failure', self.dialogs.calls[-1][2])
+        self.assertEqual(self.shell._dashboard_index, self.shell._stack.currentIndex())
+        self.shell.setStyleSheet('')
+        for button in self.shell._route_buttons.values():
+            palette = button.palette()
+            palette.setColor(QPalette.ColorRole.ButtonText, QColor('#8a6531'))
+            button.setPalette(palette)
+        self.application.processEvents()
+        check('dashboard')
+        self.assertIn((138,101,49), colors(self.shell._route_buttons['history']))
+        for button in self.shell._route_buttons.values():
+            button.setEnabled(False)
+            expected = button.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText)
+            self.assertTrue(all(abs(actual-wanted) <= 2 for pixel in colors(button, QIcon.Mode.Disabled) for actual,wanted in zip(pixel, (expected.red(),expected.green(),expected.blue()))))
+            button.setEnabled(True)
+        check('dashboard')
+
     def tearDown(self):
         for widget in self.application.topLevelWidgets():
             if isinstance(widget, QDialog):

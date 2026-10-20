@@ -191,6 +191,35 @@ class QtPackagingInventoryTests(unittest.TestCase):
         ):
             self.assertEqual(Path("/bundle/icon.svg"), resource_path("icon.svg"))
 
+    def test_copied_frozen_bundle_retains_every_icon_and_notice(self):
+        import shutil
+        from qt_delivery.package_common import require_delivery_material
+        from presentation.sidebar_icons import SIDEBAR_ICONS
+        from PySide6.QtSvg import QSvgRenderer
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory)
+            for name in ("icon.svg", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+                shutil.copy2(ROOT / name, bundle / name)
+            shutil.copytree(ROOT / "assets", bundle / "assets")
+            require_delivery_material(bundle)
+            with patch.object(sys, "frozen", True, create=True), patch.object(sys, "_MEIPASS", directory, create=True):
+                for relative in SIDEBAR_ICONS.values():
+                    data = resource_path(relative).read_bytes().replace(b'currentColor', b'#123456')
+                    self.assertTrue(QSvgRenderer(data).isValid())
+            for relative in [*SIDEBAR_ICONS.values(), "assets/icons/lucide/LICENSE", "assets/icons/lucide/PROVENANCE.md"]:
+                target = bundle / relative
+                data = target.read_bytes()
+                target.unlink()
+                with self.assertRaises(RuntimeError):
+                    require_delivery_material(bundle)
+                target.write_bytes(data)
+        previous = Path.cwd()
+        try:
+            os.chdir(tempfile.gettempdir())
+            self.assertTrue(resource_path("assets/icons/lucide/history-symbolic.svg").is_file())
+        finally:
+            os.chdir(previous)
+
     def test_resource_path_rejects_parent_escape(self):
         with self.assertRaises(ValueError):
             resource_path("../utility_tracker.db")
@@ -362,6 +391,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
                     [str(module.ROOT / "app_qt.py")],
                     _pyinstaller_positionals(commands[0]),
                 )
+                self.assertIn(f"{ROOT / 'assets/icons/lucide'}{os.pathsep}assets/icons/lucide", commands[0])
                 self.assertEqual(2 if has_followup else 1, len(commands))
                 if has_followup:
                     self.assertEqual(

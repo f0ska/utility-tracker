@@ -315,7 +315,7 @@ class GtkTariffsConformanceTests(unittest.TestCase):
         self.assertIsNot(section, self.tariffs._box)
         self.assertEqual(Gtk.Align.FILL, section.get_halign())
         self.assertTrue(section.get_hexpand())
-        self.assertEqual(Gtk.Align.START, buttons(self.editor_widget, "Змінити")[0].get_halign())
+        self.assertEqual(Gtk.Align.END, buttons(self.editor_widget, "Змінити")[0].get_halign())
 
     def test_desktop_overview_uses_an_equal_two_column_card_grid(self):
         """Tariff groups use both columns of the desktop client area."""

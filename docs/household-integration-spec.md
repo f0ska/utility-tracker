@@ -671,6 +671,7 @@
 | `preset-instance:dbc9f40bfe78db9b70bd` | retained-legacy | Explicit legacy service/component key or record-column lookup; no household instance identity is inferred | adapters/normalized_workflow.py:48 (SQLiteNormalizedPeriodWorkflow.save) |
 | `preset-instance:e801cf309c5441a4c42e` | retained-legacy | Explicit legacy service/component key or record-column lookup; no household instance identity is inferred | adapters/normalized_workflow.py:252 (SQLiteNormalizedPeriodWorkflow._save_endpoints) |
 | `preset-instance:faab4e06fa93e8866970` | integrated | Explicit immutable preset classification for components/channels; household instance lookup remains service_id scoped | application/desktop_metering_workflow.py:332 (DesktopHouseholdMeteringProjection.screen); tests/test_household_desktop.py:HouseholdDesktopTests.test_stale_forms_and_all_retained_command_families_reject_without_facts |
+| `current-selection-callback:877d9d8ed35cfe5122f3` | retained-legacy | Action wrapper invokes the existing legacy stream-creation mutation with explicit meter-page selection and retained creation context; facade rejects household mode and stale context before write | ui/metering.py:181 (GtkMetering.__init__); application/desktop_workflow.py:321 (DesktopWorkflow.create_metering_stream) |
 <!-- RESIDUAL ACCOUNTING END -->
 
 ## Financial desktop rejection contract and saved bound readings

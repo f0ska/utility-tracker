@@ -7,13 +7,74 @@ import gi
 from core.households import HouseholdContext
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import Graphene, Gsk, Gtk, Pango
 
 from application.desktop_contract import (
     ActionKey,
     DashboardScreen,
     ReminderTone,
 )
+from ui.form_style import actions as action_area
+from ui.form_style import apply_card_style, content_card, heading_row
+
+
+class _CardLayout(Gtk.LayoutManager):
+    """Keep desktop pairs while fitting complete cards at constrained widths."""
+
+    def do_get_request_mode(self, widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def _children(self, widget):
+        children = []
+        child = widget.get_first_child()
+        while child is not None:
+            if child.should_layout():
+                children.append(child)
+            child = child.get_next_sibling()
+        return children
+
+    def _geometry(self, widget, width):
+        children = self._children(widget)
+        minimum = max((child.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                       for child in children), default=0)
+        if width < 0:
+            width = minimum * 2 + 24
+        columns = 2 if width >= minimum * 2 + 24 else 1
+        card_width = (width - 24) // 2 if columns == 2 else width
+        row_height = max((child.measure(Gtk.Orientation.VERTICAL, card_width)[1]
+                          for child in children), default=0)
+        rows = (len(children) + columns - 1) // columns
+        height = rows * row_height + max(0, rows - 1) * 24
+        return children, columns, card_width, row_height, height
+
+    def do_measure(self, widget, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            sizes = [child.measure(orientation, -1) for child in self._children(widget)]
+            minimum = max((size[0] for size in sizes), default=0)
+            natural = max((size[1] for size in sizes), default=0)
+            return minimum, natural * 2 + (24 if sizes else 0), -1, -1
+        height = self._geometry(widget, for_size)[4]
+        return height, height, -1, -1
+
+    def do_allocate(self, widget, width, height, baseline):
+        children, columns, card_width, row_height, _ = self._geometry(widget, width)
+        rtl = widget.get_direction() == Gtk.TextDirection.RTL
+        for index, child in enumerate(children):
+            x = (index % columns) * (card_width + 24)
+            if columns == 2 and index == len(children) - 1 and len(children) % 2:
+                x = (width - card_width) // 2
+            if rtl:
+                x = width - x - card_width
+            point = Graphene.Point()
+            point.init(x, (index // columns) * (row_height + 24))
+            child.allocate(card_width, row_height, -1, Gsk.Transform().translate(point))
+
+
+class _CardArea(Gtk.Box):
+    def __init__(self):
+        super().__init__()
+        self.add_css_class("dashboard-cards")
+        self.set_layout_manager(_CardLayout())
 
 
 class DashboardReader(Protocol):
@@ -58,7 +119,7 @@ class GtkDashboard:
         )
         self._box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=10,
+            spacing=24,
         )
         self._box.add_css_class("dashboard-container")
         self._root.set_child(self._box)
@@ -80,40 +141,24 @@ class GtkDashboard:
             )
         self._selection_summary_label = screen.selection_summary_label
 
+        self._utility = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+        self._box.append(self._utility)
+        self._append_header(screen)
         self._append_reminders(screen)
         self._append_selection_total()
-        self._append_header(screen)
-
-        spacer = Gtk.Box()
-        spacer.set_size_request(-1, 8)
-        self._box.append(spacer)
 
         if screen.empty_message:
             no_data = Gtk.Label(label=screen.empty_message)
-            no_data.set_margin_top(40)
+            no_data.set_wrap(True)
+            no_data.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            no_data.set_width_chars(1)
             self._box.append(no_data)
             return
 
-        grid = Gtk.Grid()
-        grid.set_row_spacing(12)
-        grid.set_column_spacing(12)
-        grid.set_row_homogeneous(True)
-        grid.set_column_homogeneous(True)
-        self._box.append(grid)
-
-        for index, card_model in enumerate(screen.cards):
-            self._append_card(
-                grid,
-                index % 2,
-                index // 2,
-                screen.period,
-                card_model,
-                screen.context,
-                span_full_row=(
-                    len(screen.cards) % 2 == 1
-                    and index == len(screen.cards) - 1
-                ),
-            )
+        cards = _CardArea()
+        self._box.append(cards)
+        for card_model in screen.cards:
+            self._append_card(cards, screen.period, card_model, screen.context)
 
     def _append_reminders(self, screen):
         for reminder in screen.reminders:
@@ -129,14 +174,20 @@ class GtkDashboard:
             banner.add_css_class(banner_class)
 
             title = Gtk.Label(label=reminder.title)
+            title.set_wrap(True)
+            title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            title.set_width_chars(1)
             title.set_halign(Gtk.Align.START)
             title.add_css_class("banner-title")
             banner.append(title)
 
             message = Gtk.Label(label=reminder.message)
+            message.set_wrap(True)
+            message.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            message.set_width_chars(1)
             message.set_halign(Gtk.Align.START)
             banner.append(message)
-            self._box.append(banner)
+            self._utility.append(banner)
 
     def _append_selection_total(self):
         self._total_box = Gtk.Box(
@@ -144,25 +195,33 @@ class GtkDashboard:
             spacing=8,
         )
         self._total_box.add_css_class("selection-total")
+        apply_card_style(self._total_box)
         self._total_box.set_halign(Gtk.Align.FILL)
         self._total_label = Gtk.Label()
+        self._total_label.set_wrap(True)
+        self._total_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self._total_label.set_width_chars(1)
         self._total_label.set_halign(Gtk.Align.START)
         self._total_label.set_hexpand(True)
         self._total_box.append(self._total_label)
         self._total_box.set_visible(False)
-        self._box.append(self._total_box)
+        self._utility.append(self._total_box)
 
     def _append_header(self, screen):
-        title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         title_box.set_valign(Gtk.Align.CENTER)
 
         period_label = Gtk.Label(label=screen.title)
+        period_label.set_wrap(True)
+        period_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        period_label.set_width_chars(1)
         period_label.set_halign(Gtk.Align.START)
         period_label.set_valign(Gtk.Align.CENTER)
         period_label.add_css_class("dashboard-section-title")
         period_label.set_hexpand(True)
-        title_box.append(period_label)
 
+        commands = action_area()
+        commands.set_margin_top(0)
         if screen.show_quick_report:
             report = Gtk.Button(label="Швидкий звіт")
             report.add_css_class("btn-secondary")
@@ -172,21 +231,20 @@ class GtkDashboard:
                 lambda _button, period=screen.period, context=screen.context:
                     self._callbacks.open_retained_quick_report(period, context),
             )
-            title_box.append(report)
+            commands.append(report)
 
         if screen.show_details:
             details = Gtk.Button(label="Детально")
             details.add_css_class("btn-secondary")
             details.set_valign(Gtk.Align.CENTER)
-            details.set_margin_start(6)
             details.connect(
                 "clicked",
                 lambda _button, period=screen.period, context=screen.context:
                     self._callbacks.open_retained_dashboard_details(period, context),
             )
-            title_box.append(details)
+            commands.append(details)
 
-        self._box.append(title_box)
+        self._utility.prepend(heading_row(period_label, commands))
 
     def _perform_action(self, action, period, service):
         retained = getattr(self._callbacks, 'perform_retained_dashboard_action', None)
@@ -197,16 +255,12 @@ class GtkDashboard:
 
     def _append_card(
         self,
-        grid,
-        column,
-        row,
+        cards,
         period,
         model,
         context,
-        span_full_row=False,
     ):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        card.add_css_class("card")
+        card = content_card()
         card.add_css_class("dashboard-card")
         card.set_hexpand(True)
         card.set_halign(Gtk.Align.FILL)
@@ -216,6 +270,9 @@ class GtkDashboard:
         header.set_valign(Gtk.Align.CENTER)
 
         title = Gtk.Label(label=model.title)
+        title.set_wrap(True)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_width_chars(1)
         title.add_css_class("card-title")
         title.set_hexpand(True)
         title.set_halign(Gtk.Align.START)
@@ -223,6 +280,9 @@ class GtkDashboard:
         header.append(title)
 
         badge = Gtk.Label(label=model.status_label)
+        badge.set_wrap(True)
+        badge.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        badge.set_width_chars(1)
         badge.set_valign(Gtk.Align.CENTER)
         badge.add_css_class(f"status-badge-{model.status_tone.value}")
         header.append(badge)
@@ -234,6 +294,9 @@ class GtkDashboard:
         )
         reference.add_css_class("dashboard-reference-section")
         description = Gtk.Label(label=model.description)
+        description.set_wrap(True)
+        description.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        description.set_width_chars(1)
         description.set_halign(Gtk.Align.START)
         reference.append(description)
 
@@ -241,11 +304,17 @@ class GtkDashboard:
             account = Gtk.Label(
                 label=f"Особовий рахунок: {model.account_number}"
             )
+            account.set_wrap(True)
+            account.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            account.set_width_chars(1)
             account.add_css_class("value-label")
             account.set_halign(Gtk.Align.START)
             reference.append(account)
         if model.account_balance_display:
             balance = Gtk.Label(label=model.account_balance_display)
+            balance.set_wrap(True)
+            balance.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            balance.set_width_chars(1)
             balance.add_css_class("value-label")
             balance.set_halign(Gtk.Align.START)
             reference.append(balance)
@@ -262,11 +331,8 @@ class GtkDashboard:
             self._append_amount(calculations, amount, context)
         card.append(calculations)
 
-        actions = Gtk.FlowBox()
-        actions.set_selection_mode(Gtk.SelectionMode.NONE)
-        actions.set_column_spacing(6)
-        actions.set_row_spacing(6)
-        actions.set_margin_top(16)
+        actions = action_area()
+        actions.set_margin_top(0)
         actions.add_css_class("dashboard-actions-section")
         card.append(actions)
         for action in model.actions:
@@ -289,21 +355,7 @@ class GtkDashboard:
             )
             actions.append(button)
 
-        if span_full_row:
-            card.set_margin_start(3)
-            card.set_margin_end(3)
-            centered_row = Gtk.Grid()
-            centered_row.set_hexpand(True)
-            centered_row.set_halign(Gtk.Align.FILL)
-            centered_row.set_column_homogeneous(True)
-            leading_space = Gtk.Box()
-            trailing_space = Gtk.Box()
-            centered_row.attach(leading_space, 0, 0, 1, 1)
-            centered_row.attach(card, 1, 0, 2, 1)
-            centered_row.attach(trailing_space, 3, 0, 1, 1)
-            grid.attach(centered_row, 0, row, 2, 1)
-        else:
-            grid.attach(card, column, row, 1, 1)
+        cards.append(card)
 
     def _append_amount(self, card, model, context):
         amount = model.value
@@ -320,6 +372,9 @@ class GtkDashboard:
         row.attach(check, 0, 0, 1, 1)
 
         title = Gtk.Label(label=f"{model.label}:")
+        title.set_wrap(True)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_width_chars(1)
         title.add_css_class("value-label")
         row.attach(title, 1, 0, 1, 1)
 

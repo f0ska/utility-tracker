@@ -79,6 +79,31 @@ class GtkMeteringConformanceTests(MeteringCases, unittest.TestCase):
                 self.assertEqual(Gtk.Align.END, control.get_halign())
                 previous_bottom = rect.get_y() + rect.get_height()
 
+    def test_creation_field_action_rhythm_and_shared_surfaces(self):
+        from tests.gtk_form_style_conformance import settle
+        from ui.styles import install_application_styles
+        window = self.windows[0]
+        install_application_styles(window.get_display())
+        for width in (450, 760):
+            window.set_default_size(width, 700)
+            settle()
+            for entry, control in ((self.page.address, self.page.create_household),
+                                   (self.page.supplier_name, self.page.create_supplier),
+                                   (self.page.account_number, self.page.create_account)):
+                ok, field = entry.get_parent().compute_bounds(window)
+                self.assertTrue(ok)
+                ok, area = control.get_parent().compute_bounds(window)
+                self.assertTrue(ok)
+                self.assertEqual(16, round(area.get_y() - field.get_y() - field.get_height()))
+                ancestor = entry.get_parent()
+                while ancestor is not None and not ancestor.has_css_class('main-content-card'):
+                    ancestor = ancestor.get_parent()
+                self.assertIsNotNone(ancestor)
+            for control in (self.page.adopt_present, self.page.adopt_absent,
+                            self.page.install, self.page.remove):
+                self.assertFalse(control.get_visible())
+            self.assertFalse(self.page.install.get_parent().get_visible())
+
     def test_service_choice_caption_is_not_duplicated(self):
         captions = [widget for widget in descendants(self.page.widget)
                     if isinstance(widget, Gtk.Label)

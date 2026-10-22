@@ -3,7 +3,7 @@ import gi
 
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Adw, GObject, Graphene, Gsk, Gtk
+from gi.repository import Adw, GObject, Graphene, Gsk, Gtk, Pango
 
 Adw.init()
 
@@ -12,14 +12,17 @@ class FormPage:
     """Native form composition; adapters own values, callbacks and lifetime."""
 
     def __init__(self, title, description=None, modal=False):
-        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+        self.modal = modal
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         padded(self.body, 20 if modal else 24)
-        self.body.set_spacing(24)
+        self.body.set_spacing(0)
         heading = Gtk.Label(label=title, xalign=0, wrap=True)
         heading.add_css_class('title-2')
-        self.body.append(heading)
+        self.header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.header.append(heading)
+        self.body.append(self.header)
         if description:
-            self.body.append(Gtk.Label(label=description, xalign=0, wrap=True))
+            self.header.append(Gtk.Label(label=description, xalign=0, wrap=True))
         self.clamp = Adw.Clamp(maximum_size=760, tightening_threshold=560)
         self.clamp.set_child(self.body)
         self.widget = Gtk.ScrolledWindow()
@@ -32,14 +35,18 @@ class FormPage:
         self.widget.add_css_class('feature-form')
 
     def add_section(self, title=None, description=None):
-        group = section(title, description)
-        self.body.append(group)
+        group = section(title, description, card=not self.modal)
+        self._append(group)
         return group
 
     def add_actions(self):
         area = actions()
         self.body.append(area)
         return area
+
+    def _append(self, child):
+        child.set_margin_top(24)
+        self.body.append(child)
 
 
 class _ActionLayout(Gtk.LayoutManager):
@@ -62,7 +69,10 @@ class _ActionLayout(Gtk.LayoutManager):
         widths = [child.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for child in children]
         natural = sum(widths) + max(0, len(children) - 1) * 6
         width = natural if width < 0 else width
-        row = natural <= width
+        row = getattr(widget, "inline", False) or natural <= width
+        if getattr(widget, "inline", False) and natural > width:
+            widths = [max(1, (width - max(0, len(children) - 1) * 6) // max(1, len(children)))] * len(children)
+            natural = sum(widths) + max(0, len(children) - 1) * 6
         heights = [child.measure(Gtk.Orientation.VERTICAL, min(w, width))[1]
                    for child, w in zip(children, widths)]
         height = max(heights, default=0) if row else sum(heights) + max(0, len(children) - 1) * 6
@@ -103,9 +113,34 @@ class _ActionLayout(Gtk.LayoutManager):
 class ActionArea(Gtk.Box):
     """Responsive actions preserving GTK child and keyboard order."""
 
-    def __init__(self):
+    def __init__(self, *, inline=False):
         super().__init__()
+        self.inline = inline
         self.set_layout_manager(_ActionLayout())
+        self.set_visible(False)
+
+    def _visibility(self, *_args):
+        child = self.get_first_child()
+        visible = False
+        while child is not None:
+            visible = visible or child.get_visible()
+            child = child.get_next_sibling()
+        self.set_visible(visible)
+
+    def append(self, child):
+        super().append(child)
+        if self.inline and isinstance(child, Gtk.Button) and isinstance(child.get_child(), Gtk.Label):
+            child.set_halign(Gtk.Align.FILL)
+            child.get_child().set_wrap(True)
+            child.get_child().set_width_chars(1)
+            child.get_child().set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            child.get_child().set_ellipsize(Pango.EllipsizeMode.NONE)
+        child.connect('notify::visible', self._visibility)
+        self._visibility()
+
+    def remove(self, child):
+        super().remove(child)
+        self._visibility()
 
 
 def actions():
@@ -115,38 +150,113 @@ def actions():
     return area
 
 
-def entry_row(group, title, initial: object='', *, editable=True, help_text=None, lock_reason=None, show_hint=True):
+class _HeadingLayout(Gtk.LayoutManager):
+    def do_get_request_mode(self, widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def placement(self, widget, width):
+        title, area = widget.title, widget.commands
+        buttons = area.get_layout_manager()._children(area)
+        widths = [button.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for button in buttons]
+        command_width = sum(widths) + max(0, len(widths) - 1) * 6
+        title_width = title.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+        gap = 16 if buttons else 0
+        if width < 0:
+            width = title_width + command_width + gap
+        if buttons and title_width + command_width + gap > width:
+            slot = max(1, (width - gap - max(0, len(buttons) - 1) * 6) // (len(buttons) + 1))
+            command_width = min(command_width, slot * len(buttons) + max(0, len(buttons) - 1) * 6)
+        title_width = max(1, width - command_width - gap)
+        th = title.measure(Gtk.Orientation.VERTICAL, title_width)[1]
+        ah = area.measure(Gtk.Orientation.VERTICAL, command_width)[1] if buttons else 0
+        return title_width, command_width, max(th, ah), th, ah, gap
+
+    def do_measure(self, widget, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            _, _, height, _, _, _ = self.placement(widget, -1)
+            title = widget.title.measure(orientation, -1)
+            area = widget.commands.measure(orientation, -1)
+            return title[0] + area[0] + 16, title[1] + area[1] + 16, -1, -1
+        height = self.placement(widget, for_size)[2]
+        return height, height, -1, -1
+
+    def do_allocate(self, widget, width, height, baseline):
+        tw, aw, _, th, ah, gap = self.placement(widget, width)
+        items = [(widget.title, 0, tw, th), (widget.commands, tw + gap, aw, ah)]
+        if widget.commands_first:
+            items = [(widget.commands, 0, aw, ah), (widget.title, aw + gap, tw, th)]
+        for child, x, w, h in items:
+            if child.should_layout():
+                point = Graphene.Point()
+                point.init(x, (height - h) // 2)
+                child.allocate(w, h, -1, Gsk.Transform().translate(point))
+
+
+class HeadingRow(Gtk.Box):
+    def __init__(self, title, commands, *, commands_first=False):
+        super().__init__()
+        self.title, self.commands = title, commands
+        self.commands_first = commands_first
+        commands.inline = True
+        child = commands.get_first_child()
+        while child is not None:
+            if isinstance(child, Gtk.Button) and isinstance(child.get_child(), Gtk.Label):
+                child.set_halign(Gtk.Align.FILL)
+                child.get_child().set_wrap(True)
+                child.get_child().set_width_chars(1)
+                child.get_child().set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                child.get_child().set_ellipsize(Pango.EllipsizeMode.NONE)
+            child = child.get_next_sibling()
+        commands.set_margin_top(0)
+        title.set_halign(Gtk.Align.FILL)
+        title.set_wrap(True)
+        title.set_width_chars(1)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_hexpand(True)
+        for child in ((commands, title) if commands_first else (title, commands)):
+            self.append(child)
+        self.set_layout_manager(_HeadingLayout())
+
+
+def heading_row(title, commands, *, commands_first=False):
+    return HeadingRow(title, commands, commands_first=commands_first)
+
+
+def field_row(group, title, control, *, help_text=None):
+    """One field owns its caption, control slot, hint and external rhythm."""
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    box.add_css_class('form-field')
+    caption = Gtk.Label(label=title, xalign=0, wrap=True, max_width_chars=30)
+    caption.set_mnemonic_widget(control)
+    control.update_property([Gtk.AccessibleProperty.LABEL], [title])
+    box.append(caption)
+    box.append(control)
+    if help_text:
+        hint = Gtk.Label(label=help_text, xalign=0, wrap=True)
+        hint.add_css_class('dim-label')
+        box.append(hint)
+    group.add(box)
+    return box
+
+
+def entry_row(group, title, initial: object='', *, editable=True, help_text=None, lock_reason=None, show_hint=True):
     row = Gtk.Entry()
     row.add_css_class('form-entry')
-    caption = Gtk.Label(label=title, xalign=0, wrap=True, max_width_chars=30)
-    caption.set_mnemonic_widget(row)
-    row.update_property([Gtk.AccessibleProperty.LABEL], [title])
     row.set_text(str(initial) if initial is not None else '')
     row.set_width_chars(1)
     row.set_max_width_chars(30)
     row.set_sensitive(editable)
     row.set_hexpand(True)
     row.set_tooltip_text(lock_reason or help_text)
-    box.append(caption)
-    box.append(row)
-    if show_hint and (help_text or lock_reason):
-        hint = Gtk.Label(label=lock_reason or help_text, xalign=0, wrap=True)
-        hint.add_css_class('dim-label')
-        box.append(hint)
-    group.add(box)
+    field_row(group, title, row, help_text=(lock_reason or help_text) if show_hint else None)
     return row
 
 
 def choice_row(group, title, control, empty_text=None, help_text=None):
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-    caption = Gtk.Label(label=title, xalign=0, wrap=True)
-    caption.set_mnemonic_widget(control)
-    box.append(caption)
-    box.append(choice(control, empty_text or 'Немає доступних варіантів'))
-    if help_text:
-        box.append(Gtk.Label(label=help_text, xalign=0, wrap=True))
-    group.add(box)
+    slot = choice(control, empty_text or 'Немає доступних варіантів')
+    box = field_row(group, title, slot, help_text=help_text)
+    box.get_first_child().set_mnemonic_widget(control)
+    control.update_property([Gtk.AccessibleProperty.LABEL], [title])
     return control
 
 
@@ -158,19 +268,56 @@ def padded(box, margin=20):
     return box
 
 
+def apply_card_style(widget):
+    """The common nonmodal content surface; modal cards keep their own styling."""
+    widget.add_css_class('main-content-card')
+    return widget
+
+
+def content_card(*, spacing=16):
+    return apply_card_style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing))
+
+
 class FormSection(Adw.PreferencesGroup):
-    """An appendable native group for dynamic GTK sections."""
+    """Native headings with explicit content rhythm and append/remove compatibility."""
+
+    def __init__(self):
+        super().__init__()
+        self.add_css_class('form-section')
+        self._content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._content.add_css_class('form-section-content')
+        Adw.PreferencesGroup.add(self, self._content)
+
+    def _rhythm(self):
+        previous = False
+        child = self._content.get_first_child()
+        while child is not None:
+            child.set_margin_top(16 if previous else 0)
+            if child.get_visible():
+                previous = True
+            child = child.get_next_sibling()
+
+    def add(self, child):
+        self._content.append(child)
+        child.connect('notify::visible', lambda *_: self._rhythm())
+        self._rhythm()
 
     def append(self, child):
         self.add(child)
 
+    def remove(self, child):
+        self._content.remove(child)
+        self._rhythm()
 
-def section(title=None, description=None):
+
+def section(title=None, description=None, *, card=False):
     group = FormSection()
     if title:
         group.set_title(title)
     if description:
         group.set_description(description)
+    if card:
+        apply_card_style(group)
     return group
 
 

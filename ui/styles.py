@@ -32,7 +32,7 @@ headerbar {
     color: @app_error;                             /* High-contrast dark red text */
     padding: 16px;
     border-radius: 16px;
-    margin-bottom: 20px;
+
 }
 
 .reminder-banner-info {
@@ -41,7 +41,7 @@ headerbar {
     color: @app_warning;                             /* High-contrast dark orange text */
     padding: 16px;
     border-radius: 16px;
-    margin-bottom: 20px;
+
 }
 
 .banner-title {
@@ -86,7 +86,7 @@ headerbar {
     background-color: rgba(146, 64, 14, 0.12);
 }
 
-.card {
+.card, .main-content-card {
     background-color: @theme_base_color;
     border: 1px solid rgba(128, 128, 128, 0.15);
     border-radius: 20px; /* Highly rounded corners like LocalSend */
@@ -94,8 +94,13 @@ headerbar {
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.03);
 }
 
-.dashboard-card {
-    padding: 22px 24px;
+
+.form-section > box {
+    border-spacing: 0;
+}
+
+.form-section > box > .header {
+    margin-bottom: 16px;
 }
 
 .card-title {
@@ -105,15 +110,9 @@ headerbar {
 }
 
 .card-header {
-    margin-bottom: 10px;
+
 }
 
-.settings-section {
-    background-color: @theme_base_color;
-    border: 1px solid rgba(128, 128, 128, 0.15);
-    border-radius: 14px;
-    padding: 16px;
-}
 
 .settings-section-title {
     font-weight: bold;
@@ -129,14 +128,6 @@ headerbar {
     padding-bottom: 6px;
 }
 
-.sub-card {
-    background-color: rgba(128, 128, 128, 0.04);
-    border: 1px solid rgba(128, 128, 128, 0.08);
-    border-radius: 12px;
-    padding: 14px;
-    margin-top: 6px;
-    margin-bottom: 6px;
-}
 
 .sub-card-title {
     font-size: 14px;
@@ -151,12 +142,7 @@ headerbar {
 }
 
 .selection-total {
-    background-color: alpha(@app_accent, 0.10);
-    border: 1px solid alpha(@app_accent, 0.28);
     color: @app_accent;
-    padding: 12px 16px;
-    border-radius: 12px;
-    margin-bottom: 10px;
 }
 
 button.amount-copy-control {
@@ -340,7 +326,7 @@ button.amount-copy-control:focus-visible {
 
 /* Excel-like details tables styles */
 .details-header-box {
-    margin-bottom: 10px;
+
 }
 
 .details-tab-title {
@@ -425,7 +411,7 @@ def _stylesheet(dark=False):
         css += f'{selector}, {selector}:backdrop {{background-color: {background}; color: {foreground}; border-color: {border};}}\n'
         css += f'{selector}:hover {{background-color: shade({background}, 0.94);}}\n'
         css += f'{selector}:active {{background-color: shade({background}, 0.85);}}\n'
-        css += f'{selector}:focus-visible {{outline: 2px solid @app_accent; outline-offset: 2px;}}\n'
+        css += f'{selector}:focus-visible {{background-color: shade({background}, 0.94);}}\n'
         css += f'{selector}:disabled {{opacity: 0.45;}}\n'
     neutral = {
         'surface': '#454545' if dark else '#e5e5e5',
@@ -448,9 +434,7 @@ def _stylesheet(dark=False):
         {selector}:active {{background-color: {neutral['active']};}}
         {selector}:disabled {{background-color: {neutral['surface']};
             color: {neutral['disabled']}; border-color: {neutral['border']}; opacity: 1;}}
-        {selector}:focus-visible, {selector}:focus-within {{
-            outline: 2px solid @app_accent; outline-offset: 2px;
-        }}
+
         """
     for selector, token in (('.reminder-banner', 'error'), ('.reminder-banner-info', 'warning'),
                             ('.log-banner', 'warning'), ('.status-badge-unpaid', 'error'),
@@ -458,6 +442,31 @@ def _stylesheet(dark=False):
         css += f'{selector} {{color: @app_{token}; background-color: alpha(@app_{token}, 0.10); border-color: alpha(@app_{token}, 0.28);}}\n'
         css += f'{selector} label {{color: @app_{token};}}\n'
     css += '.log-banner button.btn-secondary {min-height:24px; padding:2px 9px; border-radius:7px; font-size:12px;}\n'
+    css += f"""
+    entry.form-entry:focus-visible, entry.form-entry:focus-within {{
+        outline: 2px solid @app_accent; outline-offset: 2px;
+    }}
+    button.btn-secondary:focus-visible,
+    dropdown:not(.compact-dropdown)>button:focus-visible,
+    .household-shell .workspace-selector>button:focus-visible {{
+        background-color: {neutral['hover']};
+    }}
+    button.amount-copy-control:focus-visible, button.sidebar-button:focus-visible {{
+        background-color: alpha(@theme_fg_color, 0.10);
+    }}
+    .log-banner button.btn-secondary:focus-visible {{
+        background-color: alpha(@app_warning, 0.18);
+    }}
+    button, button:focus, button:focus-visible, button:backdrop:focus-visible,
+    button.amount-copy-control:focus-visible, button.btn-primary:focus-visible,
+    button.btn-secondary:focus-visible, button.btn-danger:focus-visible,
+    button.btn-success:focus-visible, button.btn-warning:focus-visible,
+    .household-shell .workspace-selector>button:focus-visible,
+    dropdown:not(.compact-dropdown)>button:focus-visible {{
+        outline-style: none; outline-width: 0; outline-offset: 0;
+        box-shadow: none;
+    }}
+    """
     return css
 
 

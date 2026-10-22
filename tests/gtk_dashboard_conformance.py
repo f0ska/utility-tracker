@@ -163,8 +163,8 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             self.callbacks.calls,
         )
 
-    def test_cards_keep_a_compact_nonhomogeneous_rhythm(self):
-        """Dashboard cards must not stretch a short card to its row peer."""
+    def test_cards_keep_common_surface_and_fill_alignment(self):
+        """Responsive cards keep their shared surface and fill allocated columns."""
         screen = maximal_dashboard_screen()
         self.workflow.screen = replace(
             screen,
@@ -173,16 +173,12 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         self.dashboard.refresh()
         grid = next(
             widget for widget in descendants(self.dashboard.widget)
-            if isinstance(widget, Gtk.Grid)
+            if widget.has_css_class("dashboard-cards")
         )
-        self.assertTrue(grid.get_row_homogeneous())
-        self.assertTrue(grid.get_column_homogeneous())
-        self.assertGreaterEqual(grid.get_column_spacing(), 12)
-        self.assertLessEqual(grid.get_column_spacing(), 24)
 
         cards = [
             widget for widget in descendants(grid)
-            if widget.has_css_class("card")
+            if widget.has_css_class("dashboard-card")
         ]
         self.assertGreaterEqual(len(cards), 3)
         odd_card = cards[-1]
@@ -756,7 +752,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         """A card must keep its visual rhythm through semantic child sections."""
         card = next(
             widget for widget in descendants(self.dashboard.widget)
-            if widget.has_css_class("card")
+            if widget.has_css_class("dashboard-card")
         )
         direct_children = list(children(card))
         reference = next(
@@ -783,70 +779,69 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         self.assertGreaterEqual(reference.get_spacing(), 6)
         self.assertGreaterEqual(calculations.get_spacing(), 4)
         self.assertLessEqual(calculations.get_spacing(), 6)
-        self.assertGreaterEqual(actions.get_margin_top(), 16)
+        self.assertEqual(0, actions.get_margin_top())
+        self.assertEqual(16, card.get_spacing())
 
-    def test_odd_final_card_is_centered_by_a_full_row_wrapper_not_a_card_span(self):
-        """An odd card stays normal-width while its wrapper centers it in both columns."""
-        screen = maximal_dashboard_screen()
-        self.workflow.screen = replace(
-            screen,
-            cards=(screen.cards[0], screen.cards[0], screen.cards[0]),
-        )
-        self.dashboard.refresh()
-        grid = next(
-            widget for widget in descendants(self.dashboard.widget)
-            if isinstance(widget, Gtk.Grid)
-        )
-        cards = [
-            widget for widget in descendants(grid)
-            if widget.has_css_class("card")
-        ]
-        odd_card = cards[-1]
-        wrapper = odd_card.get_parent()
-        self.assertIsInstance(wrapper, Gtk.Grid)
-        self.assertIsNot(wrapper, grid)
-        self.assertEqual((0, 1, 2, 1), grid.query_child(wrapper))
-        self.assertEqual((1, 0, 2, 1), wrapper.query_child(odd_card))
-        self.assertTrue(odd_card.get_hexpand())
-        self.assertEqual(Gtk.Align.FILL, odd_card.get_halign())
+    def test_same_cards_reflow_across_measured_threshold_in_both_directions(self):
+        from tests.gtk_form_style_conformance import settle
 
-    def test_odd_card_wrapper_centers_normal_width_card_in_allocated_grid_row(self):
-        """The full-row wrapper allocates equal side space around the final card."""
         screen = maximal_dashboard_screen()
-        self.workflow.screen = replace(
-            screen,
-            cards=(screen.cards[0], screen.cards[0], screen.cards[0]),
-        )
+        self.workflow.screen = replace(screen, cards=(screen.cards[0],) * 3)
         self.dashboard.refresh()
+        area = next(node for node in descendants(self.dashboard.widget)
+                    if node.has_css_class("dashboard-cards"))
+        cards = list(children(area))
+        values = [label.get_text() for label in labels(area)]
         window = Gtk.Window()
         window.set_child(self.dashboard.widget)
-        window.set_size_request(1000, 700)  # type: ignore[reportAttributeAccessIssue]
+        window.set_default_size(900, 900)
         window.present()
-        from gi.repository import GLib
-        while GLib.MainContext.default().iteration(False):
-            pass
-        grid = next(
-            widget for widget in descendants(self.dashboard.widget)
-            if isinstance(widget, Gtk.Grid)
-        )
-        cards = [
-            widget for widget in descendants(grid)
-            if widget.has_css_class("card")
-        ]
-        odd_card = cards[-1]
-        wrapper = odd_card.get_parent()
-        leading_space = next(
-            child for child in children(wrapper)
-            if wrapper.query_child(child) == (0, 0, 1, 1)
-        )
-        trailing_space = next(
-            child for child in children(wrapper)
-            if wrapper.query_child(child) == (3, 0, 1, 1)
-        )
-        self.assertEqual(grid.get_width(), wrapper.get_width())
-        self.assertLess(odd_card.get_width(), wrapper.get_width())
-        self.assertLessEqual(abs(leading_space.get_width() - trailing_space.get_width()), 1)
-        window.destroy()
+        self.addCleanup(window.destroy)
+        settle()
+        minimum = max(card.measure(Gtk.Orientation.HORIZONTAL, -1)[0] for card in cards)
+        threshold = 2 * minimum + 24
+        for direction in (Gtk.TextDirection.LTR, Gtk.TextDirection.RTL):
+            area.set_direction(direction)
+            for width in (threshold - 1, threshold, threshold - 1, 402, 712):
+                with self.subTest(direction=direction, width=width):
+                    height = area.measure(Gtk.Orientation.VERTICAL, width)[1]
+                    area.allocate(width, height, -1, None)
+                    self.assertEqual(cards, list(children(area)))
+                    self.assertEqual(values, [label.get_text() for label in labels(area)])
+                    rects = [card.compute_bounds(area)[1] for card in cards]
+                    columns = 2 if width >= threshold else 1
+                    expected_width = (width - 24) // 2 if columns == 2 else width
+                    for rect in rects:
+                        self.assertEqual(expected_width, rect.get_width())
+                        self.assertGreaterEqual(rect.get_x(), 0)
+                        self.assertLessEqual(rect.get_x() + rect.get_width(), width)
+                    if columns == 1:
+                        for first, second in zip(rects, rects[1:]):
+                            self.assertEqual(24, second.get_y() - first.get_y() - first.get_height())
+                    else:
+                        self.assertEqual(rects[0].get_y(), rects[1].get_y())
+                        self.assertEqual(24, abs(rects[0].get_x() - rects[1].get_x()) - expected_width)
+                        self.assertLessEqual(abs(rects[2].get_x() - (width - expected_width) / 2), 1)
+                        self.assertEqual(24, rects[2].get_y() - rects[0].get_y() - rects[0].get_height())
+                    for card in cards:
+                        for control in descendants(card):
+                            if isinstance(control, (Gtk.Button, Gtk.CheckButton)) and control.should_layout():
+                                ok, rect = control.compute_bounds(card)
+                                self.assertTrue(ok)
+                                self.assertGreaterEqual(rect.get_x(), 0)
+                                self.assertLessEqual(rect.get_x() + rect.get_width(), card.get_width())
+        copy = next(button for button in buttons(area) if button.has_css_class("amount-copy-control"))
+        copy.grab_focus()
+        self.assertTrue(copy.activate())
+        settle()
+        settle()
+        self.assertEqual("copy", self.callbacks.calls[-1][0])
+        self.assertEqual(Decimal("12.50"), self.callbacks.calls[-1][1])
+        self.assertEqual((Decimal("12.50"), screen.context), self.callbacks.retained)
+        check = next(node for node in descendants(area)
+                     if isinstance(node, Gtk.CheckButton) and node.get_sensitive())
+        check.set_active(True)
+        self.assertTrue(self.dashboard._selected_amounts)
 
     def test_desktop_shell_allocates_dashboard_actions_inside_main_pane(self):
         """Dashboard actions remain visible at 824px and 1000px desktop client widths."""
@@ -910,11 +905,11 @@ class GtkDashboardConformanceTests(unittest.TestCase):
                 shell.allocate(shell_width, 700, -1, None)
                 grid = next(
                     widget for widget in descendants(page)
-                    if isinstance(widget, Gtk.Grid)
+                    if widget.has_css_class("dashboard-cards")
                 )
                 cards = [
                     widget for widget in descendants(grid)
-                    if widget.has_css_class("card")
+                    if widget.has_css_class("dashboard-card")
                 ]
                 first_bounds = cards[0].compute_bounds(grid)[1]
                 second_bounds = cards[1].compute_bounds(grid)[1]

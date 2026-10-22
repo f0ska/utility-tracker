@@ -39,6 +39,7 @@ from ui.dashboard import GtkDashboard
 from ui.dashboard_actions import apply_dashboard_action
 from ui.details import GtkDetails
 from ui.dialogs import ModalWindow
+from ui.form_style import actions
 from ui.history import GtkHistory
 from ui.households import GtkHouseholdServices, GtkHouseholdShell
 from ui.ledger_forms import (
@@ -545,11 +546,11 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.set_default_size(420, -1)
         
         content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        box.set_margin_top(20)
+        box.set_margin_bottom(20)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
         content.append(box)
         
         lbl = Gtk.Label(label=request.message)
@@ -558,9 +559,7 @@ class UtilityTrackerApp(Gtk.Application):
         box.append(lbl)
         
         # Left-aligned button container
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_halign(Gtk.Align.START)
-        btn_box.set_margin_top(4)
+        btn_box = actions()
         
         btn_yes = Gtk.Button(label=request.recalculate_label)
         btn_yes.add_css_class("btn-success")
@@ -571,8 +570,11 @@ class UtilityTrackerApp(Gtk.Application):
         btn_cancel = Gtk.Button(label="Скасувати")
         btn_cancel.add_css_class("btn-secondary")
         
+        btn_yes.set_halign(Gtk.Align.END)
         btn_box.append(btn_yes)
+        btn_no.set_halign(Gtk.Align.END)
         btn_box.append(btn_no)
+        btn_cancel.set_halign(Gtk.Align.END)
         btn_box.append(btn_cancel)
         box.append(btn_box)
         
@@ -816,11 +818,11 @@ class UtilityTrackerApp(Gtk.Application):
     def show_info_dialog(self, title, msg):
         dialog = ModalWindow(title=title, transient_for=self.win, modal=True)
         content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
+        box.set_margin_top(20)
+        box.set_margin_bottom(20)
         content.append(box)
         
         lbl = Gtk.Label(label=msg)
@@ -828,13 +830,12 @@ class UtilityTrackerApp(Gtk.Application):
         lbl.set_halign(Gtk.Align.START)
         box.append(lbl)
         
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_halign(Gtk.Align.START)
-        btn_box.set_margin_top(4)
+        btn_box = actions()
         
         btn_ok = Gtk.Button(label="OK")
         btn_ok.add_css_class("btn-secondary")
         btn_ok.connect("clicked", lambda x: dialog.destroy())
+        btn_ok.set_halign(Gtk.Align.END)
         btn_box.append(btn_ok)
         box.append(btn_box)
         
@@ -849,11 +850,11 @@ class UtilityTrackerApp(Gtk.Application):
             modal=True,
         )
         content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
-        box.set_margin_start(15)
-        box.set_margin_end(15)
-        box.set_margin_top(15)
-        box.set_margin_bottom(15)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
+        box.set_margin_top(20)
+        box.set_margin_bottom(20)
         content.append(box)
         
         lbl = Gtk.Label(label=f"❌ {msg}")
@@ -861,13 +862,12 @@ class UtilityTrackerApp(Gtk.Application):
         lbl.set_halign(Gtk.Align.START)
         box.append(lbl)
         
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_halign(Gtk.Align.START)
-        btn_box.set_margin_top(4)
+        btn_box = actions()
         
         btn_ok = Gtk.Button(label="OK")
         btn_ok.add_css_class("btn-secondary")
         btn_ok.connect("clicked", lambda x: dialog.destroy())
+        btn_ok.set_halign(Gtk.Align.END)
         btn_box.append(btn_ok)
         box.append(btn_box)
         
@@ -1009,13 +1009,10 @@ class UtilityTrackerApp(Gtk.Application):
         self.details_origin = origin
         self.active_tab = "details"
         self.stack.set_visible_child_name("details")
-        for button in (
-            self.btn_dash,
-            self.btn_hist,
-            self.btn_tariffs,
-            self.btn_accs,
-        ):
+        for button in (self.btn_dash, self.btn_hist, self.btn_tariffs,
+                       self.btn_accs, self.btn_meters, self.btn_services):
             button.remove_css_class("sidebar-button-active")
+        self.btn_hist.add_css_class("sidebar-button-active")
 
     def close_details(self):
         self.switch_tab(self.details_origin)

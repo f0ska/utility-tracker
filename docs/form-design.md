@@ -10,6 +10,21 @@ This document does not select a Qt widget library or require a QML migration.
 - Group related fields into ordered semantic sections. Center full-page content at a
   maximum of 760 px with a tightening threshold of 560 px, 24 px outer margins and
   24 px section spacing. Modal forms use 20 px outer margins and the same rhythm.
+- A field row owns its caption, control and optional hint, with 8 px internal gaps
+  and 16 px between rows. A section stack adds no second gap at that boundary.
+- Main-page cards contain substantive sections, records or summaries: 24 px padding,
+  24 px between cards, a 1 px subtle border and 20 px corners on the theme base
+  surface. Page headings, descriptions, alerts, empty-page messages and standalone
+  toolbars/footer actions stay in the open page flow. Modal containment is unchanged.
+  Details tables and associated tab content retain standalone table presentation;
+  their grids use a 1 px border, 12 px corners and 8 px padding, without a card.
+- Dashboard cards use two equal columns when two measured card minimum widths plus
+  the 24 px gap fit; otherwise they form one full-width column. The last odd card
+  remains centered at the common column width in the two-column layout.
+- Heading commands stay beside the title, vertically centered. When space is tight,
+  the title and commands share bounded widths and wrap complete labels; command
+  gaps remain 6 px and the title-to-command gap is 16 px. Content/footer actions
+  keep their horizontal-fit or vertical arrangement.
 - Preserve raw input on failed submission. Show wrapped, focusable feedback and
   reveal it on every failure, including repeated identical errors. Return focus to
   the relevant editable field when the workflow supplies a field key. Alerts expose
@@ -55,7 +70,9 @@ schemes and inactive windows. Ordinary entries, dropdown buttons, workspace sele
 and secondary actions share neutral surface/text/border colors and a 38 px minimum
 outer height (20 px content, 8 px vertical padding, 1 px border). Light controls use
 #e5e5e5 surfaces and #2e2e2e text; dark controls use #454545 and #f5f5f5.
-Hover, active and disabled states retain a shared palette, with a visible blue
-keyboard focus outline. Entries retain their rectangular shape and native editing;
+Hover, active and disabled states retain a shared palette. Button keyboard focus
+uses a visible in-bounds surface tint without an outline or outer shadow; keyboard
+focusability and activation remain available. Entry editing focus retains its blue
+outline. Entries retain their rectangular shape and native editing;
 workspace selectors retain their pill shape. Wrapped actions may grow. Compact copy,
 sidebar, icon and banner controls retain their distinct functional geometry.

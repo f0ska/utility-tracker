@@ -26,7 +26,6 @@ from ui.form_style import (
     choice_row,
     entry_row,
     feedback,
-    section,
     show_error,
 )
 
@@ -156,9 +155,8 @@ class GtkMetering:
         self.widget = self.page.widget
         self.layout = self.page.body
         self.error = feedback()
-        self.layout.append(self.error)
-        self.content = section('Оселя')
-        self.layout.append(self.content)
+        self.page.header.append(self.error)
+        self.content = self.page.add_section('Оселя')
         self.households = KeyDropDown()
         choice_row(self.content, 'Оселя', self.households, 'Немає осель')
         self._refreshing = False
@@ -166,8 +164,7 @@ class GtkMetering:
         self.name = self._entry('Назва нової оселі')
         self.address = self._entry('Адреса (необов’язково)')
         self.create_household = self._mutation('Створити оселю', lambda: self.workflows.create_metering_household(self.name.get_text(), self.address.get_text(), context=creation_context))
-        self.content = section('Постачальник та особовий рахунок')
-        self.layout.append(self.content)
+        self.content = self.page.add_section('Постачальник та особовий рахунок')
         self.supplier_name = self._entry('Назва постачальника')
         self.create_supplier = self._mutation('Створити постачальника', lambda: self.workflows.create_metering_supplier(self.supplier_name.get_text(), context=creation_context))
         self.suppliers = KeyDropDown()
@@ -176,37 +173,36 @@ class GtkMetering:
         self.create_account = self._mutation('Створити особовий рахунок', lambda: self.workflows.create_metering_account(self.household_id or '', self.suppliers.get_selected_key() or '', self.account_number.get_text(), context=creation_context))
         self.accounts = label('')
         self.content.append(self.accounts)
-        self.content = section('Послуга та потік')
-        self.layout.append(self.content)
+        self.content = self.page.add_section('Послуга та потік')
         self.services = KeyDropDown()
         choice_row(self.content, 'Шаблон послуги / налаштування зв’язків', self.services, 'Немає шаблонів послуг')
-        self.create_stream = self._mutation('Створити потік', lambda: self.workflows.create_metering_stream(self.household_id or '', self.services.get_selected_key() or '', context=creation_context))
-        self.bind = button(self.content, 'Налаштувати джерела та ролі рахунків', self._binding)
-        action_area = actions()
-        for control in (self.create_stream, self.bind):
-            self.content.remove(control)
-            action_area.append(control)
-        self.content.append(action_area)
+        service_actions = actions()
+        self.content.append(service_actions)
+        self.create_stream = button(service_actions, 'Створити потік', lambda: self._mutate(lambda: self.workflows.create_metering_stream(self.household_id or '', self.services.get_selected_key() or '', context=creation_context)), 'btn-primary')
+        self.bind = button(service_actions, 'Налаштувати джерела та ролі рахунків', self._binding)
         self.streams = KeyDropDown()
         self.streams.connect('notify::selected', lambda _combo, _pspec: self._show_stream() if not self._refreshing else None)
         choice_row(self.content, 'Потік', self.streams, 'Спочатку створіть потік')
-        self.content = section('Стан та історія лічильника')
-        self.layout.append(self.content)
+        self.content = self.page.add_section('Стан та історія лічильника')
         self.state = label('')
         self.content.append(self.state)
         self.history = label('')
         self.history.set_selectable(True)
         self.content.append(self.history)
-        self.adopt_present = button(self.content, 'Почати облік: лічильник є', lambda: self._prepare('adoption', True))
-        self.adopt_absent = button(self.content, 'Почати облік: лічильника немає', lambda: self._prepare('adoption', False))
-        self.install = button(self.content, 'Встановити', lambda: self._prepare('install', None))
-        self.remove = button(self.content, 'Зняти', lambda: self._prepare('remove', None), 'btn-danger')
+        state_actions = actions()
+        self.content.append(state_actions)
+        self.adopt_present = button(state_actions, 'Почати облік: лічильник є', lambda: self._prepare('adoption', True))
+        self.adopt_absent = button(state_actions, 'Почати облік: лічильника немає', lambda: self._prepare('adoption', False))
+        self.install = button(state_actions, 'Встановити', lambda: self._prepare('install', None))
+        self.remove = button(state_actions, 'Зняти', lambda: self._prepare('remove', None), 'btn-danger')
 
     def _entry(self, text):
         return entry_row(self.content, text)
 
     def _mutation(self, text, mutation):
-        return button(self.content, text, lambda: self._mutate(mutation), 'btn-primary')
+        area = actions()
+        self.content.append(area)
+        return button(area, text, lambda: self._mutate(mutation), 'btn-primary')
 
     def _mutate(self, mutation):
         try:
@@ -231,7 +227,8 @@ class GtkMetering:
         if household_mode(self.workflows):
             if not hasattr(self, 'household'):
                 self.household = GtkHouseholdMeters(cast(DesktopWorkflows, self.workflows), lambda: self.on_success(MutationResult('Збережено', frozenset(RefreshTarget))))
-            self.widget.set_child(self.household.widget)
+            self.household.widget.set_child(None)
+            self.widget.set_child(self.household.box)
             self.household.refresh()
             return
         self.widget.set_child(self.page.clamp)

@@ -8,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Pango
 
 from application.desktop_contract import DetailsScreen, RowRole
+from ui.form_style import actions, heading_row
 
 
 class DetailsCallbacks(Protocol):
@@ -26,7 +27,7 @@ class GtkDetails:
         )
         self._box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=15,
+            spacing=24,
         )
         self._box.add_css_class("dashboard-container")
         self._root.set_child(self._box)
@@ -42,24 +43,25 @@ class GtkDetails:
             self._box.append(child)
 
     def _build_content(self, screen):
-        header = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=15,
-        )
-        header.add_css_class("details-header-box")
         back = Gtk.Button(label=screen.back_label)
         back.add_css_class("btn-secondary")
         back.connect(
             "clicked",
             lambda _button: self._callbacks.close_details(),
         )
-        header.append(back)
+        commands = actions()
+        commands.set_margin_top(0)
+        commands.append(back)
 
         title = Gtk.Label(label=screen.title)
+        title.set_wrap(True)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_width_chars(1)
         title.add_css_class("dashboard-section-title")
         title.set_hexpand(True)
         title.set_halign(Gtk.Align.START)
-        header.append(title)
+        header = heading_row(title, commands, commands_first=True)
+        header.add_css_class("details-header-box")
 
         notebook = Gtk.Notebook()
         notebook.set_scrollable(True)
@@ -77,12 +79,18 @@ class GtkDetails:
     def _summary_tab(self, screen):
         summary = self._tab_box()
         title = Gtk.Label(label="Зведена таблиця рахунків")
+        title.set_wrap(True)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_width_chars(1)
         title.add_css_class("details-tab-title")
         title.set_halign(Gtk.Align.START)
         summary.append(title)
         self._append_table(summary, screen.summary)
 
         settlements_title = Gtk.Label(label="Оплати та баланс")
+        settlements_title.set_wrap(True)
+        settlements_title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        settlements_title.set_width_chars(1)
         settlements_title.add_css_class("details-tab-title")
         settlements_title.set_halign(Gtk.Align.START)
         settlements_title.set_margin_top(12)
@@ -93,12 +101,18 @@ class GtkDetails:
     def _utility_tab(self, utility):
         tab = self._tab_box()
         title = Gtk.Label(label=utility.title)
+        title.set_wrap(True)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_width_chars(1)
         title.add_css_class("details-tab-title")
         title.set_halign(Gtk.Align.START)
         tab.append(title)
 
         if utility.account_text:
             account = Gtk.Label(label=utility.account_text)
+            account.set_wrap(True)
+            account.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            account.set_width_chars(1)
             account.add_css_class("value-label")
             account.set_halign(Gtk.Align.START)
             tab.append(account)
@@ -108,6 +122,9 @@ class GtkDetails:
             self._append_table(tab, utility.calculation)
         elif utility.calculation_message:
             info = Gtk.Label(label=utility.calculation_message)
+            info.set_wrap(True)
+            info.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            info.set_width_chars(1)
             info.set_halign(Gtk.Align.START)
             info.set_wrap(True)
             info.add_css_class("value-label")
@@ -189,14 +206,7 @@ class GtkDetails:
 
     @staticmethod
     def _tab_box():
-        tab = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=10,
-        )
-        tab.set_margin_start(10)
-        tab.set_margin_end(10)
-        tab.set_margin_top(15)
-        tab.set_margin_bottom(10)
+        tab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         return tab
 
     @staticmethod

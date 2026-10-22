@@ -418,7 +418,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
                 self.assertEqual(key == route, candidate.has_css_class('sidebar-button-active'))
         app.switch_tab('dashboard')
         app.show_details_view('2026-01')
-        self.assertFalse(any(button.has_css_class('sidebar-button-active') for button in buttons.values()))
+        self.assertEqual(['history'], [key for key, button in buttons.items() if button.has_css_class('sidebar-button-active')])
         app.close_details()
         self.assertTrue(app.btn_dash.has_css_class('sidebar-button-active'))
 
@@ -595,6 +595,99 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertEqual(selected_stream, page.streams.get_selected_key())
             self.assertEqual(dialogs, len(page.dialogs))
             self.assertEqual(facts, self.native_facts())
+
+    def test_embedded_accounts_tariffs_have_one_scroll_owner_and_transient_editors(self):
+        from tests.gtk_layout_polish_conformance import (
+            allocate_stack,
+            bounds,
+            exact_stack_host,
+        )
+
+        with patch.object(UtilityTrackerApp, 'install_system_icon'):
+            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app.win = Gtk.Window(title='Synthetic single scroll regression')
+        self.addCleanup(app.win.destroy)
+        app.build_ui()
+        app.stack.set_transition_duration(0)
+        exact_stack_host(app)
+        empty = self.store.create_household('Synthetic empty embedding').household_id
+        retained_boxes = {}
+        for selected in (self.a, '', self.a, empty, self.a):
+            self.choose(app.household_shell.selector, selected)
+            for route, command in (('accounts', app.btn_accs), ('tariffs', app.btn_tariffs)):
+                self.click(command)
+                adapter = getattr(app, route)
+                for _ in range(2):
+                    adapter.refresh()
+                    if not selected:
+                        continue
+                    page = adapter.household
+                    if route in retained_boxes:
+                        self.assertIs(retained_boxes[route], page.box)
+                    retained_boxes[route] = page.box
+                    self.assertIsNone(page.widget.get_child())
+                    self.assertIs(page.box.get_ancestor(Gtk.ScrolledWindow), adapter.widget)
+                    self.assertIsNone(adapter.widget.get_parent().get_ancestor(Gtk.ScrolledWindow))
+                    self.assertEqual([24] * 4, [page.box.get_margin_top(), page.box.get_margin_bottom(),
+                                               page.box.get_margin_start(), page.box.get_margin_end()])
+                    for width in (450, 760):
+                        allocate_stack(self, app, width)
+                        x, y, _, _ = bounds(page.box, app.stack)
+                        self.assertEqual((24, 24), (x, y))
+        for route, command, key in (('accounts', app.btn_accs, 'supplier'),
+                                    ('tariffs', app.btn_tariffs, 'new'),
+                                    ('meters', app.btn_meters, 'binding')):
+            self.click(command)
+            page = getattr(app, route).household
+            editor = self.open(page, key)
+            self.addCleanup(editor.window.destroy)
+            self.assertIs(editor.window.get_transient_for(), app.win)
+            if route == 'accounts':
+                editor.entries['name'].set_text('Synthetic embedded supplier')
+                self.click(editor.save)
+                self.assertEqual('', editor.error.get_text())
+                self.assertIn('Synthetic embedded supplier', [supplier.name for supplier in self.workflow.list_suppliers()])
+            editor.window.destroy()
+
+    def test_hidden_open_feedback_has_one_header_card_gap(self):
+        from tests.gtk_form_style_conformance import settle
+        from ui.form_style import content_card, show_error
+        from ui.households import HouseholdPage
+        for width in (450, 760):
+            page = HouseholdPage(cast(DesktopWorkflows, self.workflow), lambda: None)
+            page.start('Оселя')
+            card = content_card()
+            card.append(Gtk.Label(label='Запис'))
+            page.box.append(card)
+            window = Gtk.Window(default_width=width, default_height=400)
+            window.set_child(page.widget)
+            window.present()
+            try:
+                settle()
+                heading = page.box.get_first_child()
+                def gap():
+                    a = heading.compute_bounds(page.box)[1]
+                    b = card.compute_bounds(page.box)[1]
+                    return round(b.get_y() - a.get_y() - a.get_height())
+                self.assertEqual(24, gap())
+                for _ in range(2):
+                    show_error(page.error, 'Повторна помилка')
+                    settle()
+                    self.assertTrue(page.content.get_visible())
+                    page.error.set_text('')
+                    settle()
+                    self.assertFalse(page.content.get_visible())
+                    self.assertEqual(24, gap())
+                identity = Gtk.Label(label='Оселя: synthetic')
+                page.content.append(identity)
+                self.assertTrue(page.content.get_visible())
+                identity.set_visible(False)
+                self.assertFalse(page.content.get_visible())
+                identity.set_visible(True)
+                page.content.remove(identity)
+                self.assertFalse(page.content.get_visible())
+            finally:
+                window.destroy()
 
     def test_realized_form_routes_geometry_and_dynamic_surfaces(self):
         """Falsify presentation omissions through realized fixture destinations."""

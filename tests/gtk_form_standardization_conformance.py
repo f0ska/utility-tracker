@@ -159,8 +159,19 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                                 record['semantic_colors'].append([button.get_label(), button.get_style_context().get_color().to_string()])
                                 self.assertGreaterEqual(rect.get_x(), -1, family)
                                 self.assertLessEqual(rect.get_x() + rect.get_width(), node.get_width() + 1, family)
-                            if button.get_halign() != Gtk.Align.END:
-                                record['violations'].append('action alignment: ' + str(button.get_label()))
+                        if not getattr(node, 'inline', False):
+                            # The layout owns end alignment; child alignment flags do not.
+                            rows_by_y = {}
+                            for button in buttons:
+                                if button.get_parent() is node and button.get_mapped():
+                                    ok, rect = button.compute_bounds(node)
+                                    self.assertTrue(ok, family)
+                                    rows_by_y.setdefault(rect.get_y(), []).append(rect)
+                            for row_rects in rows_by_y.values():
+                                row_rects.sort(key=lambda rect: rect.get_x())
+                                self.assertLessEqual(abs(max(rect.get_x() + rect.get_width() for rect in row_rects) - node.get_width()), 1, family)
+                                for first, second in zip(row_rects, row_rects[1:]):
+                                    self.assertEqual(6, second.get_x() - first.get_x() - first.get_width(), family)
                 record['geometry'].append([window.get_width(), window.get_height(), len(rows), len(groups)])
 
             suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName('tests.' + fixture + '.' + method) for method in methods)

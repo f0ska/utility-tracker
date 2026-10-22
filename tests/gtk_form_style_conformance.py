@@ -87,6 +87,162 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                 finally:
                     window.destroy()
 
+    def test_field_card_and_action_allocated_rhythm(self):
+        from ui.form_style import actions
+        from ui.styles import install_application_styles
+        for width in (450, 760):
+            page = FormPage('Shared cards')
+            group = page.add_section('Fields', 'Section description')
+            first = entry_row(group, 'First', help_text='Wrapped hint ' * 12)
+            second = entry_row(group, 'Second')
+            area = actions()
+            group.add(area)
+            action(area, 'Save', lambda: None)
+            footer = page.add_actions()
+            action(footer, 'Close', lambda: None)
+            window = Gtk.Window(default_width=width, default_height=800)
+            install_application_styles(window.get_display())
+            try:
+                window.set_child(page.widget)
+                window.present()
+                settle()
+                def bounds(node):
+                    ok, rect = node.compute_bounds(window)
+                    self.assertTrue(ok)
+                    return rect
+                def gap(left, right):
+                    a, b = bounds(left), bounds(right)
+                    return round(b.get_y() - a.get_y() - a.get_height())
+                field = first.get_parent()
+                caption = field.get_first_child()
+                hint = first.get_next_sibling()
+                def descendants(node):
+                    child = node.get_first_child()
+                    while child is not None:
+                        yield child
+                        yield from descendants(child)
+                        child = child.get_next_sibling()
+                description = next(n for n in descendants(group)
+                                   if isinstance(n, Gtk.Label) and n.get_text() == 'Section description')
+                self.assertEqual(16, gap(description, field))
+                self.assertEqual(8, gap(caption, first))
+                self.assertEqual(8, gap(first, hint))
+                self.assertEqual(16, gap(field, second.get_parent()))
+                self.assertEqual(16, gap(second.get_parent(), area))
+                self.assertEqual(24, gap(page.header, group))
+                self.assertEqual(16, gap(group, footer))
+                a, b = bounds(group), bounds(field)
+                self.assertEqual(25, round(b.get_x() - a.get_x()))
+                self.assertEqual(25, round(a.get_x() + a.get_width() - b.get_x() - b.get_width()))
+                self.assertEqual(16, footer.get_margin_top())
+                self.assertEqual(38, round(bounds(first).get_height()))
+                group.remove(field)
+                settle()
+                self.assertEqual(0, second.get_parent().get_margin_top())
+            finally:
+                window.destroy()
+
+    def test_inline_heading_commands_wrap_beside_long_title(self):
+        from ui.form_style import actions, heading_row
+        for width in (402, 712):
+            title = Gtk.Label(label='Рахунки оселі, включно з попередніми')
+            commands = actions()
+            calls = []
+            row = heading_row(title, commands)
+            buttons = [action(commands, caption, lambda c=caption: calls.append(c)) for caption in
+                       ('Новий постачальник', 'Новий особовий рахунок', 'Новий фінансовий рахунок')]
+            window = Gtk.Window(default_width=width, default_height=300)
+            try:
+                window.set_child(row)
+                window.present()
+                settle()
+                row.allocate(width, row.measure(Gtk.Orientation.VERTICAL, width)[1], -1, None)
+                nodes = [title, *buttons]
+                rectangles = [node.compute_bounds(row)[1] for node in nodes]
+                for rect in rectangles:
+                    self.assertGreater(rect.get_width(), 0)
+                    self.assertGreaterEqual(rect.get_x(), 0)
+                    self.assertLessEqual(rect.get_x() + rect.get_width(), width)
+                    self.assertLessEqual(abs(rect.get_y() + rect.get_height() / 2 - row.get_height() / 2), 1)
+                for first, second in zip(rectangles, rectangles[1:]):
+                    self.assertEqual(16 if first is rectangles[0] else 6, round(second.get_x() - first.get_x() - first.get_width()))
+                for button in buttons:
+                    self.assertTrue(button.get_child().get_wrap())
+                    button.emit('clicked')
+                self.assertEqual([button.get_label() for button in buttons], calls)
+                buttons[1].set_visible(False)
+                settle()
+                self.assertEqual(2, len(commands.get_layout_manager()._children(commands)))
+            finally:
+                window.destroy()
+
+    def test_inline_existing_and_later_buttons_fill_slots_in_both_directions(self):
+        from ui.form_style import actions, heading_row
+        for commands_first in (False, True):
+            for direction in (Gtk.TextDirection.LTR, Gtk.TextDirection.RTL):
+                commands = actions()
+                first = action(commands, 'Назад', lambda: None)
+                title = Gtk.Label(label='Деталі рахунків')
+                title.set_halign(Gtk.Align.START)
+                title.set_xalign(.25)
+                row = heading_row(title, commands, commands_first=commands_first)
+                second = action(commands, 'Повна назва команди', lambda: None)
+                commands.set_direction(direction)
+                window = Gtk.Window(default_width=760, default_height=300)
+                window.set_child(row)
+                window.present()
+                try:
+                    settle()
+                    for width in (402, 712, 1200):
+                        for hidden in (False, True, False):
+                            second.set_visible(not hidden)
+                            row.allocate(width, row.measure(Gtk.Orientation.VERTICAL, width)[1], -1, None)
+                            visible = [first] if hidden else [first, second]
+                            rects = sorted((b.compute_bounds(commands)[1] for b in visible), key=lambda r: r.get_x())
+                            for a, b in zip(rects, rects[1:]):
+                                self.assertEqual(6, round(b.get_x() - a.get_x() - a.get_width()))
+                            title_rect = title.compute_bounds(row)[1]
+                            command_rects = [b.compute_bounds(row)[1] for b in visible]
+                            if commands_first:
+                                gap = title_rect.get_x() - max(r.get_x() + r.get_width() for r in command_rects)
+                            else:
+                                gap = min(r.get_x() for r in command_rects) - title_rect.get_x() - title_rect.get_width()
+                            self.assertEqual(16, round(gap))
+                            self.assertEqual(Gtk.Align.FILL, title.get_halign())
+                            self.assertEqual(.25, title.get_xalign())
+                            for button in visible:
+                                self.assertEqual(Gtk.Align.FILL, button.get_halign())
+                                self.assertEqual(.5, button.get_child().get_xalign())
+                finally:
+                    window.destroy()
+
+    def test_inline_short_commands_do_not_reserve_unused_slot_budget(self):
+        from ui.form_style import actions, heading_row
+        for commands_first in (False, True):
+            for direction in (Gtk.TextDirection.LTR, Gtk.TextDirection.RTL):
+                commands = actions()
+                button = action(commands, 'Коротко', lambda: None)
+                title = Gtk.Label(label='Повна довга назва заголовка ' * 8)
+                row = heading_row(title, commands, commands_first=commands_first)
+                commands.set_direction(direction)
+                window = Gtk.Window(default_width=760)
+                window.set_child(row)
+                window.present()
+                try:
+                    settle()
+                    natural = button.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+                    width = 2 * natural + 116
+                    self.assertGreater(title.measure(Gtk.Orientation.HORIZONTAL, -1)[1] + natural + 16, width)
+                    self.assertLess(natural, (width - 16) // 2)
+                    row.allocate(width, row.measure(Gtk.Orientation.VERTICAL, width)[1], -1, None)
+                    a = title.compute_bounds(row)[1]
+                    b = button.compute_bounds(row)[1]
+                    gap = a.get_x() - b.get_x() - b.get_width() if commands_first else b.get_x() - a.get_x() - a.get_width()
+                    self.assertEqual(16, round(gap))
+                    self.assertEqual(natural, round(b.get_width()))
+                finally:
+                    window.destroy()
+
     def test_short_actions_share_a_row(self):
         page = FormPage('Actions', modal=True)
         footer = page.add_actions()
@@ -306,12 +462,15 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                         edge = image.getpixel((x + width // 2, y))
                         color = control.get_style_context().get_color()
                         text = tuple(round(channel * 255) for channel in (color.red, color.green, color.blue))
-                        self.assertEqual((expected_surface,) * 3, fill, (role, state))
+                        self.assertEqual((hover if state & Gtk.StateFlags.FOCUS_VISIBLE and role != 'entry' else expected_surface,) * 3, fill, (role, state))
                         self.assertEqual((border,) * 3, edge, (role, state))
                         if state & Gtk.StateFlags.FOCUS_VISIBLE:
                             focus = image.getpixel((x + width // 2, y - 3))
                             expected_focus = (37, 99, 235) if scheme == Adw.ColorScheme.FORCE_LIGHT else (96, 165, 250)
-                            self.assertEqual(expected_focus, focus, role)
+                            if role == 'entry':
+                                self.assertEqual(expected_focus, focus, role)
+                            else:
+                                self.assertNotEqual(expected_focus, focus, role)
                         self.assertEqual((expected_text,) * 3, text, (role, state))
                         heights.append(height)
                         observations.append(dict(scheme=int(scheme), state=int(state), role=role,

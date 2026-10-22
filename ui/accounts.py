@@ -43,9 +43,9 @@ class GtkAccounts:
         )
         self._box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=15,
+            spacing=24,
         )
-        self._box.add_css_class("dashboard-container")
+
         self._root.set_child(self._box)
 
     @property
@@ -59,9 +59,8 @@ class GtkAccounts:
             if not hasattr(self, 'household'):
                 self.household = GtkHouseholdAccounts(cast(DesktopWorkflows, self._workflows), self.refresh)
             self._clear_container(self._box)
-            if self.household.widget.get_parent() is not None:
-                self.household.widget.unparent()
-            self._box.append(self.household.widget)
+            self.household.widget.set_child(None)
+            self._box.append(self.household.box)
             self.household.refresh()
             return
         form = self._workflows.account_form()

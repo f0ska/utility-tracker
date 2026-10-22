@@ -17,10 +17,12 @@ from core.service_presets import BUILT_IN_PRESETS
 from ui.dialogs import ModalWindow
 from ui.form_style import (
     FormPage,
+    actions,
     choice,
     choice_row,
     entry_row,
     feedback,
+    heading_row,
     padded,
     section,
     show_error,
@@ -94,6 +96,33 @@ class HouseholdEditor:
         return control
 
 
+class _OpenContent(Gtk.Box):
+    """Only visible page feedback or identity participates in page spacing."""
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self._visibility_handlers = {}
+        self.set_visible(False)
+
+    def _sync_visibility(self, *_args):
+        child = self.get_first_child()
+        visible = False
+        while child is not None:
+            visible = visible or child.get_visible()
+            child = child.get_next_sibling()
+        self.set_visible(visible)
+
+    def append(self, child):
+        super().append(child)
+        self._visibility_handlers[child] = child.connect('notify::visible', self._sync_visibility)
+        self._sync_visibility()
+
+    def remove(self, child):
+        child.disconnect(self._visibility_handlers.pop(child))
+        super().remove(child)
+        self._sync_visibility()
+
+
 class HouseholdPage:
     def __init__(self, workflows: DesktopWorkflows, on_success: Callable[[], None], *, scrollable=True):
         self.workflows = workflows
@@ -104,14 +133,13 @@ class HouseholdPage:
             self.widget.set_child(self.box)
         else:
             self.widget = self.box
-        if scrollable:
-            self.box.add_css_class('settings-section')
+        self.box.set_spacing(24 if scrollable else 10)
         self.dialogs = []
         self.controls = {}
 
     def editor(self, title):
         editor = HouseholdEditor(title, self.changed)
-        root = self.widget.get_root()
+        root = self.box.get_root()
         if isinstance(root, Gtk.Window):
             getattr(editor.window, 'set_transient_for')(root)
         self.dialogs.append(editor)
@@ -130,17 +158,29 @@ class HouseholdPage:
                     editor.window.present()
             except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
                 show_error(self.error, str(error) or 'Оберіть необхідні дані перед продовженням')
-        self.controls[key] = button(getattr(self, 'content', self.box), caption, invoke, style)
+        container = self.content
+        if container not in self._action_areas:
+            area = actions()
+            if isinstance(container, Gtk.Box):
+                area.set_margin_top(0)
+            container.append(area)
+            self._action_areas[container] = area
+        self.controls[key] = button(self._action_areas[container], caption, invoke, style)
 
     def start(self, title):
         clear(self.box)
         self.controls = {}
-        self.content = self.box
+        self._action_areas = {}
         heading = label(title)
         heading.add_css_class('settings-section-title')
-        self.box.append(heading)
+        self.content = _OpenContent()
+        self._header_commands = actions()
+        self._header_commands.inline = True
+        self.box.append(heading_row(heading, self._header_commands))
+        self._action_areas[self.content] = self._header_commands
+        self.box.append(self.content)
         self.error = feedback()
-        self.box.append(self.error)
+        self.content.append(self.error)
 
     def refresh(self):
         self.start('Оселя')
@@ -183,12 +223,11 @@ class GtkHouseholdServices(HouseholdPage):
     def refresh(self):
         self.start('Послуги оселі')
         if not household_mode(self.workflows):
-            self.box.append(label('Оберіть оселю'))
+            self.content.append(label('Оберіть оселю'))
             return
         self.add('new', 'Додати послугу', self.new)
         for service in self.workflows.list_services():
-            self.content = section(service.title)
-            self.content.add_css_class('sub-card')
+            self.content = section(service.title, card=True)
             self.box.append(self.content)
             for action, caption, callback in (
                 ('assignment', 'Рахунок і план з місяця', self.assignment),
@@ -307,8 +346,7 @@ class GtkHouseholdAccounts(HouseholdPage):
         self.add('account', 'Новий фінансовий рахунок', self.account)
         for account in self.workflows.list_accounts():
             settlement = self.workflows.account_settlement(account.account_id)
-            self.content = section(account.title)
-            self.content.add_css_class('sub-card')
+            self.content = section(account.title, card=True)
             self.box.append(self.content)
             self.content.append(label(f'Баланс: {settlement.balance}'))
             self.add(account.account_id, 'Платежі та коригування', lambda a=account: self.finance(a.account_id))
@@ -366,8 +404,7 @@ class GtkHouseholdTariffs(HouseholdPage):
         self.start('Спільні тарифні плани')
         self.add('new', 'Новий план', self.new)
         for plan in self.workflows.list_plans():
-            self.content = section(plan.name)
-            self.content.add_css_class('sub-card')
+            self.content = section(plan.name, card=True)
             self.box.append(self.content)
             self.add(plan.plan_id, 'Редагувати / копіювати', lambda p=plan: self.edit(p.plan_id))
 
@@ -414,20 +451,24 @@ class GtkHouseholdMeters(HouseholdPage):
         if not isinstance(screen, HouseholdMeteringScreen):
             raise ValueError('Оберіть оселю')
         self.screen = screen
-        self.box.append(label(f'Оселя: {screen.household_id}'))
+        self.content.append(label(f'Оселя: {screen.household_id}'))
+        self.content = section('Послуга та зв’язки', card=True)
+        self.box.append(self.content)
         self.services = KeyDropDown()
         self.services.replace_choices([(s.service.service_id, f'{s.service.title} · {s.service.service_id}') for s in screen.services])
-        self.box.append(choice(self.services, 'Спочатку додайте послугу'))
+        choice_row(self.content, 'Послуга', self.services, 'Спочатку додайте послугу')
         self.add('create', 'Створити окремий потік для вибраної послуги', self.create)
         self.add('binding', 'Прив’язати складові до потоку', self.binding)
+        self.content = section('Потік, стан та історія', card=True)
+        self.box.append(self.content)
         self.streams = KeyDropDown()
         self.streams.replace_choices([(s.stream.stream_id, s.stream.stream_id) for s in screen.streams])
-        self.box.append(choice(self.streams, 'Спочатку створіть потік'))
+        choice_row(self.content, 'Потік', self.streams, 'Спочатку створіть потік')
         self.state = label('')
         self.history = label('')
         self.history.set_selectable(True)
-        self.box.append(self.state)
-        self.box.append(self.history)
+        self.content.append(self.state)
+        self.content.append(self.history)
         self.streams.connect('notify::selected', lambda *_args: self.show_stream())
         self.add('install', 'Лічильник є / встановити з ручними початковими показниками', lambda: self.operation('install'))
         self.add('absent', 'Лічильника немає', self.absent)

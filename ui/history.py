@@ -6,10 +6,89 @@ import gi
 from core.households import HouseholdContext
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import GLib, Graphene, Gsk, Gtk, Pango
 
 from application.desktop_contract import ActionKey, HistoryScreen
+from ui.form_style import actions as action_area
+from ui.form_style import content_card, heading_row
 from ui.styles import HISTORY_TONE_COLORS
+
+
+class _SummaryLayout(Gtk.LayoutManager):
+    """Fit ordered period summaries into one, two or three readable columns."""
+
+    def do_get_request_mode(self, widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def _children(self, widget):
+        result = []
+        child = widget.get_first_child()
+        while child is not None:
+            if child.should_layout():
+                result.append(child)
+            child = child.get_next_sibling()
+        return result
+
+    def _request(self, children):
+        sizes = [child.measure(Gtk.Orientation.HORIZONTAL, -1) for child in children]
+        minimum = max((size[0] for size in sizes), default=0)
+        natural = max((size[1] for size in sizes), default=0)
+        preferred = 3 if len(children) >= 5 else 2 if len(children) >= 2 else len(children)
+        return minimum, natural, preferred * natural + max(0, preferred - 1) * 18
+
+    def _geometry(self, widget, width):
+        children = self._children(widget)
+        _, natural, request = self._request(children)
+        if width < 0:
+            width = request
+        count = len(children)
+        columns = (3 if count >= 5 and width >= 3 * natural + 36 else
+                   2 if count >= 2 and width >= 2 * natural + 18 else 1)
+        column_width = max(0, min(natural, (width - (columns - 1) * 18) // columns))
+        positions = []
+        heights = []
+        for index, child in enumerate(children):
+            if columns == 3:
+                column, row = ((0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (2, 1))[index % 6]
+                row += (index // 6) * 2
+            else:
+                column, row = index % columns, index // columns
+            while len(heights) <= row:
+                heights.append(0)
+            heights[row] = max(heights[row], child.measure(Gtk.Orientation.VERTICAL, column_width)[1])
+            positions.append((column, row))
+        return children, positions, column_width, heights
+
+    def do_measure(self, widget, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            minimum, _, natural = self._request(self._children(widget))
+            return minimum, natural, -1, -1
+        _, _, _, heights = self._geometry(widget, for_size)
+        height = sum(heights) + max(0, len(heights) - 1) * 8
+        return height, height, -1, -1
+
+    def do_allocate(self, widget, width, height, baseline):
+        children, positions, column_width, heights = self._geometry(widget, width)
+        offsets = []
+        y = 0
+        for row_height in heights:
+            offsets.append(y)
+            y += row_height + 8
+        rtl = widget.get_direction() == Gtk.TextDirection.RTL
+        for child, (column, row) in zip(children, positions):
+            x = column * (column_width + 18)
+            if rtl:
+                x = width - x - column_width
+            point = Graphene.Point()
+            point.init(x, offsets[row])
+            child.allocate(column_width, heights[row], -1, Gsk.Transform().translate(point))
+
+
+class _SummaryArea(Gtk.Box):
+    def __init__(self):
+        super().__init__()
+        self.add_css_class("history-summaries-grid")
+        self.set_layout_manager(_SummaryLayout())
 
 
 class HistoryReader(Protocol):
@@ -42,10 +121,9 @@ class GtkHistory:
         )
         self._box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=15,
+            spacing=24,
         )
         self._box.add_css_class("dashboard-container")
-        self._box.set_margin_bottom(24)
         self._root.set_child(self._box)
 
     @property
@@ -57,12 +135,13 @@ class GtkHistory:
         self._validate_screen(screen)
         self._clear_container(self._box)
 
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         title = Gtk.Label(label=screen.title)
+        title.set_wrap(True)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_width_chars(1)
         title.add_css_class("card-title")
         title.set_halign(Gtk.Align.START)
         title.set_hexpand(True)
-        header.append(title)
 
         export = Gtk.Button(label=screen.export_label)
         export.add_css_class("btn-secondary")
@@ -71,32 +150,42 @@ class GtkHistory:
             "clicked",
             lambda _button, context=screen.context: self._callbacks.open_retained_history_export(context),
         )
-        header.append(export)
-        self._box.append(header)
+        commands = action_area()
+        commands.set_margin_top(0)
+        commands.append(export)
+        self._box.append(heading_row(title, commands))
 
         if screen.empty_message:
-            self._box.append(Gtk.Label(label=screen.empty_message))
+            empty = Gtk.Label(label=screen.empty_message, wrap=True, width_chars=1)
+            empty.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            self._box.append(empty)
             return
 
         for period in screen.periods:
             self._append_period(period, screen.context)
 
     def _append_period(self, model, context):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        card.add_css_class("card")
+        card = content_card()
 
         top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         top_row.set_valign(Gtk.Align.CENTER)
         card.append(top_row)
 
         title = Gtk.Label(label=model.title)
+        title.set_wrap(True)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_width_chars(1)
         title.add_css_class("card-title")
         title.set_hexpand(True)
-        title.set_halign(Gtk.Align.START)
+        title.set_halign(Gtk.Align.FILL)
+        title.set_xalign(0)
         top_row.append(title)
 
         paid_total = GLib.markup_escape_text(model.paid_total_display)
         totals = Gtk.Label()
+        totals.set_wrap(True)
+        totals.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        totals.set_width_chars(1)
         totals.set_markup(
             f"<span size='medium'>Сплачено: "
             f"<span foreground='#15803d'><b>{paid_total}</b></span></span>"
@@ -105,10 +194,8 @@ class GtkHistory:
         totals.set_valign(Gtk.Align.CENTER)
         top_row.append(totals)
 
-        actions = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=6,
-        )
+        actions = action_area()
+        actions.set_margin_top(0)
         top_row.append(actions)
         for action in model.actions:
             button = Gtk.Button(label=action.label)
@@ -125,19 +212,20 @@ class GtkHistory:
                 )
             actions.append(button)
 
-        summaries = Gtk.Grid()
-        summaries.add_css_class("history-summaries-grid")
-        summaries.set_halign(Gtk.Align.START)
-        summaries.set_column_spacing(18)
-        summaries.set_row_spacing(8)
+        summaries = _SummaryArea()
+        summaries.set_halign(Gtk.Align.FILL)
         summaries.set_margin_top(4)
         card.append(summaries)
-        for index, summary in enumerate(model.services):
+        for summary in model.services:
             label = Gtk.Label()
-            label.set_halign(Gtk.Align.START)
+            label.set_halign(Gtk.Align.FILL)
+            label.set_xalign(0)
             label.set_wrap(True)
             label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            label.set_size_request(220, -1)
+            label.set_size_request(1, -1)
+            label.set_max_width_chars(24)
+            label.set_width_chars(1)
+            label.set_hexpand(True)
             title_text = GLib.markup_escape_text(summary.title)
             status_text = GLib.markup_escape_text(summary.status_text)
             color = HISTORY_TONE_COLORS[summary.tone.value]
@@ -145,7 +233,7 @@ class GtkHistory:
                 f"<span size='small' foreground='{color}'>"
                 f"<b>{title_text}:</b> {status_text}</span>"
             )
-            summaries.attach(label, index % 2, index // 2, 1, 1)
+            summaries.append(label)
 
         self._box.append(card)
 

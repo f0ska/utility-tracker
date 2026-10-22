@@ -1,6 +1,7 @@
 # pyright: reportMissingImports=false
 
 import unittest
+from dataclasses import replace
 
 import gi
 
@@ -13,8 +14,10 @@ from application.desktop_contract import (
     HistoryAction,
     HistoryPeriod,
     HistoryScreen,
+    HistoryServiceSummary,
     StatusTone,
 )
+from core.households import HouseholdContext
 from tests.parity.history_cases import (
     RecordingHistoryCallbacks,
     StubHistoryWorkflow,
@@ -97,6 +100,41 @@ class GtkHistoryConformanceTests(unittest.TestCase):
         shell.allocate(shell_width, 700, -1, None)
         return main
 
+    def test_month_title_uses_available_natural_width(self):
+        from dataclasses import replace
+
+        from tests.gtk_form_style_conformance import settle
+        from ui.styles import install_application_styles
+        install_application_styles(self.window.get_display())
+        screen = maximal_history_screen()
+        for text in ('Вересень 2026', 'Надзвичайно довга повна назва звітного місяця ' * 8):
+            self.workflow.screen = replace(screen, periods=(replace(screen.periods[0], title=text),))
+            self.history.refresh()
+            title = next(label for label in labels(self.history.widget) if label.get_text() == text)
+            for width in (450, 760, 1200):
+                with self.subTest(text=text[:20], width=width):
+                    self.window.destroy()
+                    self.window = Gtk.Window()
+                    main = self._present_in_shell(width + 200)
+                    settle()
+                    self.assertEqual(width, main.get_width())
+                    self.assertEqual(text, title.get_text())
+                    header = title.get_parent()
+                    total = title.get_next_sibling()
+                    detail = buttons(header, 'Детально')[0]
+                    total_rect = total.compute_bounds(header)[1]
+                    detail_rect = detail.compute_bounds(header)[1]
+                    self.assertLessEqual(title.compute_bounds(header)[1].get_x() + title.get_width(), total_rect.get_x())
+                    self.assertLessEqual(total_rect.get_x() + total_rect.get_width(), detail_rect.get_x())
+                    self.assertLessEqual(detail_rect.get_x() + detail_rect.get_width(), header.get_width())
+                    self.assertTrue(title.compute_bounds(main)[0])
+                    self.assertLessEqual(title.compute_bounds(main)[1].get_x() + title.get_width(), width)
+                    if text == 'Вересень 2026':
+                        self.assertEqual(1, title.get_layout().get_line_count())
+                        self.assertGreaterEqual(title.get_width(), title.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
+                    else:
+                        self.assertGreater(title.get_layout().get_line_count(), 1)
+
     def test_maximal_screen_renders_periods_summaries_and_styles(self):
         text = {label.get_text() for label in labels(self.history.widget)}
         self.assertTrue({
@@ -114,7 +152,7 @@ class GtkHistoryConformanceTests(unittest.TestCase):
 
         widgets = list(descendants(self.history.widget))
         self.assertTrue(any(
-            widget.has_css_class("card")
+            widget.has_css_class("main-content-card")
             for widget in widgets
         ))
         self.assertTrue(any(
@@ -182,18 +220,25 @@ class GtkHistoryConformanceTests(unittest.TestCase):
         """Long service summaries must wrap predictably and not meet the viewport edge."""
         summary_grids = [
             widget for widget in descendants(self.history.widget)
-            if isinstance(widget, Gtk.Grid)
-            and widget.has_css_class("history-summaries-grid")
+            if widget.has_css_class("history-summaries-grid")
         ]
         self.assertTrue(summary_grids)
-        self.assertGreaterEqual(self.history._box.get_margin_bottom(), 24)
+        from tests.gtk_form_style_conformance import settle
+        from ui.styles import install_application_styles
+        install_application_styles(self.window.get_display())
+        self._present_in_shell(1024)
+        settle()
+        box = self.history._box
+        last = box.get_last_child()
+        _, outer = box.compute_bounds(self.window)
+        _, inner = last.compute_bounds(self.window)
+        self.assertGreaterEqual(round(outer.get_y() + outer.get_height() - inner.get_y() - inner.get_height()), 24)
 
     def test_service_summary_labels_have_bounded_localized_wrapping(self):
         """A long localized status must wrap inside a predictable summary column."""
         grid = next(
             widget for widget in descendants(self.history.widget)
-            if isinstance(widget, Gtk.Grid)
-            and widget.has_css_class("history-summaries-grid")
+            if widget.has_css_class("history-summaries-grid")
         )
         summary_labels = labels(grid)
         self.assertTrue(summary_labels)
@@ -207,45 +252,136 @@ class GtkHistoryConformanceTests(unittest.TestCase):
             for label in summary_labels
         ))
 
-    def test_desktop_history_summaries_are_left_anchored_with_moderate_gaps(self):
-        """Summary columns begin at the content edge instead of opposite-edge distribution."""
-        grid = next(
-            widget for widget in descendants(self.history.widget)
-            if isinstance(widget, Gtk.Grid)
-            and widget.has_css_class("history-summaries-grid")
-        )
-        self.assertEqual(Gtk.Align.START, grid.get_halign())
-        self.assertGreaterEqual(grid.get_column_spacing(), 12)
-        self.assertLessEqual(grid.get_column_spacing(), 24)
+    def _ordinary_summaries(self, count=5, long=False):
+        names = ('Електрика', 'Газ', 'Розподіл газу', 'Вода', 'Вивіз сміття', 'Вода друга', 'Газ другий')
+        services = tuple(HistoryServiceSummary(
+            name + (' / Повна назва рахунку ' * 8 if long else ''),
+            'Сплачено' + (' повний довгий статус ' * 8 if long else ''), StatusTone.PAID,
+        ) for name in names[:count])
+        screen = maximal_history_screen()
+        self.workflow.screen = replace(screen, context=HouseholdContext('household', 'synthetic-history', 3),
+                                       periods=(replace(screen.periods[0], services=services),))
+        self.history.refresh()
+        return next(node for node in descendants(self.history.widget)
+                    if node.has_css_class('history-summaries-grid'))
 
-    def test_desktop_history_pairs_summaries_in_a_compact_left_anchored_grid(self):
-        """Five services occupy two ordered columns and a final left-aligned third row."""
-        grid = next(
-            widget for widget in descendants(self.history.widget)
-            if isinstance(widget, Gtk.Grid)
-            and widget.has_css_class("history-summaries-grid")
-        )
-        self.assertEqual(Gtk.Align.START, grid.get_halign())
-        self.assertGreaterEqual(grid.get_column_spacing(), 12)
-        self.assertLessEqual(grid.get_column_spacing(), 24)
-        self.assertGreaterEqual(grid.get_row_spacing(), 6)
-        self.assertLessEqual(grid.get_row_spacing(), 16)
+    def _rects(self, area):
+        result = []
+        for child in children(area):
+            if child.should_layout():
+                ok, rect = child.compute_bounds(area)
+                self.assertTrue(ok)
+                result.append((round(rect.get_x()), round(rect.get_y()),
+                               round(rect.get_width()), round(rect.get_height())))
+        return result
 
-        summary_labels = [
-            child for child in children(grid)
-            if isinstance(child, Gtk.Label)
-        ]
-        self.assertEqual(5, len(summary_labels))
-        self.assertEqual(
-            [(0, 0, 1, 1), (1, 0, 1, 1), (0, 1, 1, 1), (1, 1, 1, 1), (0, 2, 1, 1)],
-            [grid.query_child(label) for label in summary_labels],
-        )
+    def _assert_summary_geometry(self, area, columns, rtl=False):
+        rects = self._rects(area)
+        self.assertEqual(columns, len({r[0] for r in rects}))
+        if not rects:
+            self.assertEqual(0, area.get_height())
+            self.assertEqual((0, 0), tuple(area.measure(Gtk.Orientation.HORIZONTAL, -1)[:2]))
+        for x, y, w, h in rects:
+            self.assertGreater(w, 0)
+            self.assertGreater(h, 0)
+            self.assertGreaterEqual(x, 0)
+            self.assertLessEqual(x + w, area.get_width())
+            self.assertLessEqual(y + h, area.get_height())
+        self.assertLessEqual(len({r[2] for r in rects}), 1)
+        xs = sorted({r[0] for r in rects})
+        for left, right in zip(xs, xs[1:]):
+            self.assertEqual(18, right - left - rects[0][2])
+        rows = sorted({r[1] for r in rects})
+        for top, bottom in zip(rows, rows[1:]):
+            self.assertEqual(8, bottom - top - max(r[3] for r in rects if r[1] == top))
+        if rects:
+            self.assertEqual(area.get_width() if rtl else 0,
+                             max(r[0] + r[2] for r in rects) if rtl else min(xs))
+        for i, a in enumerate(rects):
+            for b in rects[i + 1:]:
+                self.assertTrue(a[0] + a[2] <= b[0] or b[0] + b[2] <= a[0]
+                                or a[1] + a[3] <= b[1] or b[1] + b[3] <= a[1])
+        return rects
 
-        for shell_width in (1024, 1200):
-            with self.subTest(shell_width=shell_width):
-                main = self._present_in_shell(shell_width)
-                self.assertLess(grid.get_width(), main.get_width())
-                self.assertLessEqual(grid.get_width(), 520)
+    def test_desktop_fifth_summary_occupies_third_column(self):
+        from tests.gtk_form_style_conformance import settle
+        from ui.styles import install_application_styles
+        install_application_styles(self.window.get_display())
+        area = self._ordinary_summaries()
+        for width in (760, 1200, 450):
+            self.window.destroy()
+            self.window = Gtk.Window()
+            main = self._present_in_shell(width + 200)
+            settle()
+            self.assertEqual(width, main.get_width())
+            self.assertEqual(width, self.history.widget.get_width())
+            natural = max(child.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for child in children(area))
+            expected = 3 if area.get_width() >= 3 * natural + 36 else 2 if area.get_width() >= 2 * natural + 18 else 1
+            if width >= 760:
+                actual = self._rects(area)
+                self.assertGreater(actual[4][0], actual[1][0])
+                self.assertEqual(actual[0][1], actual[4][1])
+            rects = self._assert_summary_geometry(area, expected)
+            if width >= 760:
+                self.assertEqual(3, expected)
+                self.assertEqual(rects[0][1], rects[1][1])
+                self.assertEqual(rects[2][1], rects[3][1])
+                self.assertEqual(rects[0][0], rects[2][0])
+                self.assertEqual(rects[1][0], rects[3][0])
+                self.assertEqual(rects[0][1], rects[4][1])
+                self.assertGreater(rects[4][0], rects[1][0])
+
+    def test_summary_variants_thresholds_rtl_visibility_and_identity(self):
+        from tests.gtk_form_style_conformance import settle
+        from ui.styles import install_application_styles
+        install_application_styles(self.window.get_display())
+        self._present_in_shell(1400)
+        settle()
+        for count in range(8):
+            for long in (False, True):
+                area = self._ordinary_summaries(count, long)
+                settle()
+                original = list(children(area))
+                texts = [child.get_text() for child in original]
+                natural = max((child.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for child in original), default=0)
+                widths = (max(1, 2 * natural + 17), 2 * natural + 18,
+                          max(1, 3 * natural + 35), 3 * natural + 36, max(1, 2 * natural + 17))
+                for rtl in (False, True):
+                    area.set_direction(Gtk.TextDirection.RTL if rtl else Gtk.TextDirection.LTR)
+                    for width in widths:
+                        height = area.measure(Gtk.Orientation.VERTICAL, width)[1]
+                        area.allocate(width, height, -1, None)
+                        expected = 3 if count >= 5 and width >= 3 * natural + 36 else 2 if count >= 2 and width >= 2 * natural + 18 else min(1, count)
+                        rects = self._assert_summary_geometry(area, expected, rtl)
+                        coordinates = ((0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (2, 1), (0, 2))
+                        for index, rect in enumerate(rects):
+                            column, row = coordinates[index] if expected == 3 else (index % expected, index // expected)
+                            xs = sorted({r[0] for r in rects}, reverse=rtl)
+                            ys = sorted({r[1] for r in rects})
+                            self.assertEqual((xs[column], ys[row]), rect[:2])
+                        self.assertEqual(original, list(children(area)))
+                        self.assertEqual(texts, [child.get_text() for child in children(area)])
+                        self.assertTrue(all(child.get_wrap_mode() == Pango.WrapMode.WORD_CHAR for child in original))
+                if original:
+                    original[-1].set_visible(False)
+                    width = max(1, 3 * natural + 36)
+                    height = area.measure(Gtk.Orientation.VERTICAL, width)[1]
+                    area.allocate(width, height, -1, None)
+                    visible = original[:-1]
+                    visible_natural = max((child.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for child in visible), default=0)
+                    visible_count = count - 1
+                    expected = 3 if visible_count >= 5 and width >= 3 * visible_natural + 36 else 2 if visible_count >= 2 and width >= 2 * visible_natural + 18 else min(1, visible_count)
+                    self._assert_summary_geometry(area, expected, rtl)
+                    self.assertEqual(count - 1, len(self._rects(area)))
+                    original[-1].set_visible(True)
+                    area.allocate(width, area.measure(Gtk.Orientation.VERTICAL, width)[1], -1, None)
+                    self.assertEqual(count, len(self._rects(area)))
+                    self.assertEqual(original, list(children(area)))
+        buttons(self.history.widget, 'Експорт')[0].emit('clicked')
+        self.assertEqual(self.workflow.screen.context, self.callbacks.retained)
+        buttons(self.history.widget, 'Детально')[0].emit('clicked')
+        self.assertEqual([('export',), ('details', '2026-06')], self.callbacks.calls)
+        self.assertEqual(('2026-06', self.workflow.screen.context), self.callbacks.retained)
 
     def test_desktop_shell_allocates_history_cards_inside_main_pane(self):
         """History keeps vertical-only scrolling at the two supported desktop widths."""

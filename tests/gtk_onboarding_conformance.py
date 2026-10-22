@@ -113,12 +113,18 @@ class GtkInitialConfigurationTests(unittest.TestCase):
                 frames()
                 self.assertEqual(size, (window.get_width(), window.get_height()))
                 for row in page.rows:
-                    self.assertTrue(row[-1].has_css_class('sub-card'))
+                    self.assertTrue(row[-1].has_css_class('main-content-card'))
                     self.assertLess(row[-1].get_width(), window.get_width())
                     remove = removal_button(row[-1])
                     self.assertIsNotNone(remove)
                     assert remove is not None
                     self.assertTrue(remove.has_css_class('btn-danger'))
+                    for entry in row[4].values():
+                        self.assertFalse(entry.get_parent().get_visible())
+                    row[5].set_active(True)
+                    for entry in row[4].values():
+                        self.assertTrue(entry.get_parent().get_visible())
+                    row[5].set_active(False)
                 adjustment = page.widget.get_vadjustment()
                 self.assertGreater(adjustment.get_upper(), adjustment.get_page_size())
                 for _ in range(2):

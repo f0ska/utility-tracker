@@ -6,7 +6,7 @@ from typing import Any, Protocol, cast
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import Gtk, Pango
 
 from application.desktop_contract import (
     DesktopWorkflowError,
@@ -18,7 +18,7 @@ from application.desktop_contract import (
 )
 from core.tariff_dates import normalize_effective_date
 from ui.dialogs import ModalWindow
-from ui.form_style import FormPage, entry_row
+from ui.form_style import FormPage, actions, content_card, entry_row
 
 
 class TariffReader(Protocol):
@@ -67,7 +67,7 @@ class GtkTariffs:
         )
         self._box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=15,
+            spacing=24,
         )
         self._box.add_css_class("dashboard-container")
         self._root.set_child(self._box)
@@ -80,14 +80,15 @@ class GtkTariffs:
         from application.desktop_interfaces import DesktopWorkflows
         from ui.households import GtkHouseholdTariffs, household_mode
         if household_mode(self._workflows):
+            self._box.remove_css_class('dashboard-container')
             if not hasattr(self, 'household'):
                 self.household = GtkHouseholdTariffs(cast(DesktopWorkflows, self._workflows), self.refresh)
             self._clear_container(self._box)
-            if self.household.widget.get_parent() is not None:
-                self.household.widget.unparent()
-            self._box.append(self.household.widget)
+            self.household.widget.set_child(None)
+            self._box.append(self.household.box)
             self.household.refresh()
             return
+        self._box.add_css_class('dashboard-container')
         form = self._workflows.tariff_form()
         self._render(form)
 
@@ -111,79 +112,97 @@ class GtkTariffs:
         self._clear_container(self._box)
 
         title = Gtk.Label(label="Налаштування тарифів")
+        title.set_wrap(True)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_width_chars(1)
         title.add_css_class("card-title")
         title.set_halign(Gtk.Align.START)
         self._box.append(title)
 
         if isinstance(form, TariffForm) and form.groups:
             grid = Gtk.Grid()
-            grid.set_row_spacing(18)
-            grid.set_column_spacing(18)
+            grid.set_row_spacing(24)
+            grid.set_column_spacing(24)
             grid.set_column_homogeneous(True)
             self._box.append(grid)
             for index, group in enumerate(form.groups):
-                group_box = Gtk.Box(
-                    orientation=Gtk.Orientation.VERTICAL,
-                    spacing=8,
-                )
-                group_box.add_css_class("settings-section")
+                group_box = content_card()
                 group_box.set_hexpand(True)
                 group_box.set_halign(Gtk.Align.FILL)
                 section = Gtk.Label(label=group.title)
+                section.set_wrap(True)
+                section.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                section.set_width_chars(1)
                 section.set_halign(Gtk.Align.START)
                 section.add_css_class("settings-section-title")
                 group_box.append(section)
                 for field in group.fields:
                     value = Gtk.Label(label=f"{field.label}: {field.initial}")
+                    value.set_wrap(True)
+                    value.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                    value.set_width_chars(1)
                     value.set_halign(Gtk.Align.START)
                     value.add_css_class("value-label")
                     group_box.append(value)
                 edit = Gtk.Button(label="Змінити")
                 edit.add_css_class("btn-secondary")
                 edit.add_css_class("form-native-action")
-                edit.set_halign(Gtk.Align.START)
+                edit.set_halign(Gtk.Align.END)
                 edit.connect("clicked", self._open_group, group.account_key)
-                group_box.append(edit)
+                footer = actions()
+                footer.set_margin_top(0)
+                footer.append(edit)
+                group_box.append(footer)
                 grid.attach(group_box, index % 2, index // 2, 1, 1)
             if form.quantity_defaults:
                 index = len(form.groups)
-                group_box = Gtk.Box(
-                    orientation=Gtk.Orientation.VERTICAL,
-                    spacing=8,
-                )
-                group_box.add_css_class("settings-section")
+                group_box = content_card()
                 group_box.set_hexpand(True)
                 group_box.set_halign(Gtk.Align.FILL)
                 section = Gtk.Label(label="Типові обсяги")
+                section.set_wrap(True)
+                section.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                section.set_width_chars(1)
                 section.set_halign(Gtk.Align.START)
                 section.add_css_class("settings-section-title")
                 group_box.append(section)
                 for field in form.quantity_defaults:
                     value = Gtk.Label(label=f"{field.label}: {field.initial}")
+                    value.set_wrap(True)
+                    value.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                    value.set_width_chars(1)
                     value.set_halign(Gtk.Align.START)
                     value.add_css_class("value-label")
                     group_box.append(value)
                 defaults = Gtk.Button(label="Змінити обсяг")
                 defaults.add_css_class("btn-secondary")
                 defaults.add_css_class("form-native-action")
-                defaults.set_halign(Gtk.Align.START)
+                defaults.set_halign(Gtk.Align.END)
                 defaults.connect("clicked", self._open_quantity_defaults)
-                group_box.append(defaults)
+                footer = actions()
+                footer.set_margin_top(0)
+                footer.append(defaults)
+                group_box.append(footer)
                 grid.attach(group_box, index % 2, index // 2, 1, 1)
             return
 
-        summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        summary.add_css_class("settings-section")
+        summary = content_card()
         for item in form.fields:
             label = Gtk.Label(label=f"{item.label}: {item.initial}")
+            label.set_wrap(True)
+            label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            label.set_width_chars(1)
             label.set_halign(Gtk.Align.START)
             summary.append(label)
         edit = Gtk.Button(label="Змінити")
         edit.add_css_class("btn-secondary")
         edit.add_css_class("form-native-action")
-        edit.set_halign(Gtk.Align.START)
+        edit.set_halign(Gtk.Align.END)
         edit.connect("clicked", self._open_group, None)
-        summary.append(edit)
+        footer = actions()
+        footer.set_margin_top(0)
+        footer.append(edit)
+        summary.append(footer)
         self._box.append(summary)
 
     def _open_editor(self, form, account_key):

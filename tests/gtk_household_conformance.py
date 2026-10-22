@@ -78,6 +78,9 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         return '\n'.join(w.get_text() for w in descendants(widget) if isinstance(w, Gtk.Label))
 
     def find_button(self, widget, caption):
+        root = widget.get_root()
+        if isinstance(root, Gtk.Window):
+            widget = root
         return next(w for w in descendants(widget) if isinstance(w, Gtk.Button) and w.get_label() == caption)
 
     def make_period_dialog(self, form):
@@ -308,7 +311,9 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         app.meters.address.set_text('Synthetic')
         self.click(app.meters.create_household)
         created = next(h for h in self.workflow.list_households() if h.name == 'C')
-        self.assertEqual('legacy', self.workflow.context.workspace_kind)
+        current_context = self.workflow.context
+        assert current_context is not None
+        self.assertEqual('legacy', current_context.workspace_kind)
         self.assertEqual(context, self.workflow.context)
         self.assertIs(metering_page, app.meters)
         self.assertEqual('meters', app.stack.get_visible_child_name())
@@ -330,7 +335,9 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual((), self.workflow.list_services())
         retained.window.destroy()
         self.choose(app.household_shell.selector, '')
-        self.assertEqual('legacy', self.workflow.context.workspace_kind)
+        current_context = self.workflow.context
+        assert current_context is not None
+        self.assertEqual('legacy', current_context.workspace_kind)
 
     def test_empty_month_shell_save_and_stale_dialog(self):
         from ui.period_form import GtkPeriodForm
@@ -509,7 +516,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         payment = GtkPaymentForm(self.workflow.payment_form('2026-02', service.service_id), submit_payment, lambda: None)
         payment._option_buttons[PaymentAmountChoice.CUSTOM].set_active(True)
         payment._custom_entry.set_text('42')
-        self.click(next(w for w in descendants(payment.widget) if isinstance(w, Gtk.Button) and w.get_label() != 'Скасувати'))
+        self.click(next(w for w in descendants(payment.widget) if isinstance(w, Gtk.Button) and w.get_label() == 'Підтвердити оплату'))
         self.assertEqual(Decimal('-186'), self.workflow.account_settlement(self.accounts[self.a].account_id).balance)
         self.assertEqual((), next(s for s in self.workflow.list_streams() if s.stream.stream_id == identity).episodes)
 
@@ -598,12 +605,10 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
 
         from gi.repository import Gdk, GdkX11, Graphene
 
-        from ui.styles import CSS_STYLE
-        provider = Gtk.CssProvider()
+        from ui.styles import install_application_styles
+        provider = install_application_styles(Gdk.Display.get_default())
         errors = []
         provider.connect('parsing-error', lambda _p, _section, error: errors.append(str(error)))
-        provider.load_from_string(CSS_STYLE)
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.assertEqual([], errors)
         with patch.object(UtilityTrackerApp, 'install_system_icon'):
             app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))

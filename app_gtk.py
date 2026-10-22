@@ -33,7 +33,6 @@ from application.desktop_contract import ActionKey, ConflictError
 from application.gtk_startup import GtkStartupCoordinator
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
-from ui.sidebar_icons import sidebar_image
 from ui.accounts import GtkAccounts
 from ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from ui.dashboard import GtkDashboard
@@ -53,7 +52,8 @@ from ui.period_form import GtkPeriodForm
 from ui.refresh import apply_refreshes
 from ui.reporting_forms import GtkExportForm, GtkQuickReport
 from ui.shell_effects import GtkShellEffects
-from ui.styles import CSS_STYLE
+from ui.sidebar_icons import sidebar_image
+from ui.styles import install_application_styles
 from ui.tariffs import GtkTariffs
 
 
@@ -120,14 +120,8 @@ class UtilityTrackerApp(Gtk.Application):
             LOGGER.warning("Could not set window icon", exc_info=True)
         
         # Load CSS
-        css_provider = Gtk.CssProvider()
-        css_provider.load_from_string(CSS_STYLE)
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(),
-            css_provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
-        
+        install_application_styles(Gdk.Display.get_default())
+
         if self._defer_onboarding:
             self.build_onboarding()
         else:
@@ -506,6 +500,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.tariffs.refresh()
 
     def submit_tariff_form(self, command):
+        editor = self.tariffs.active_editor
         try:
             result = self.workflows.submit_tariffs(command)
         except DesktopWorkflowError as error:
@@ -513,15 +508,18 @@ class UtilityTrackerApp(Gtk.Application):
                 for problem in error.fields:
                     if self.tariffs.focus_field(problem.field):
                         break
-            self.show_error_dialog("Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error),
+                                   transient_for=editor.window if editor is not None and editor.live else self.win)
             return
         if isinstance(result, RecalculationRequest):
-            self.show_recalc_prompt_dialog(result)
+            self.show_recalc_prompt_dialog(result, editor)
         else:
+            self.tariffs.complete_editor(editor)
             self.show_info_dialog("Інформація", result.notice)
             self._apply_refreshes(result.refresh, result.tariff_refresh)
 
     def submit_quantity_defaults_form(self, command):
+        editor = self.tariffs.active_editor
         try:
             result = self.workflows.submit_quantity_defaults(command)
         except DesktopWorkflowError as error:
@@ -529,18 +527,21 @@ class UtilityTrackerApp(Gtk.Application):
                 for problem in error.fields:
                     if self.tariffs.focus_field(problem.field):
                         break
-            self.show_error_dialog("Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error),
+                                   transient_for=editor.window if editor is not None and editor.live else self.win)
             return
+        self.tariffs.complete_editor(editor)
         self.show_info_dialog("Інформація", result.notice)
         self._apply_refreshes(result.refresh)
 
     def report_tariff_error(self, error):
-        self.show_error_dialog("Помилка", str(error))
+        editor = self.tariffs.active_editor
+        self.show_error_dialog("Помилка", str(error),
+                                   transient_for=editor.window if editor is not None and editor.live else self.win)
 
-    def show_recalc_prompt_dialog(self, request):
-        dialog = ModalWindow(
-            title=request.title, transient_for=self.win, modal=True,
-        )
+    def show_recalc_prompt_dialog(self, request, editor=None):
+        parent = editor.window if editor is not None and editor.live else self.win
+        dialog = ModalWindow(title=request.title, transient_for=parent, modal=True)
         dialog.set_default_size(420, -1)
         
         content = dialog.get_content_area()
@@ -575,30 +576,43 @@ class UtilityTrackerApp(Gtk.Application):
         btn_box.append(btn_cancel)
         box.append(btn_box)
         
+        terminal = False
+        parent_handler = parent.connect("unrealize", lambda _parent: dialog.destroy())
+
+        def cleanup(_dialog):
+            nonlocal terminal
+            if parent.handler_is_connected(parent_handler):
+                parent.disconnect(parent_handler)
+            if not terminal:
+                terminal = True
+                self.workflows.cancel_confirmation(request.token)
+
         def resolve(recalculate):
-            try:
-                result = self.workflows.resolve_tariff_recalculation(
-                    request.token, recalculate,
-                )
-            except DesktopWorkflowError as error:
-                self.show_error_dialog("Помилка", str(error))
+            nonlocal terminal
+            if terminal:
                 return
-            self.show_info_dialog("Успішно", result.notice)
+            try:
+                result = self.workflows.resolve_tariff_recalculation(request.token, recalculate)
+            except DesktopWorkflowError as error:
+                terminal = True
+                dialog.destroy()
+                self.show_error_dialog("Помилка", str(error),
+                                       transient_for=editor.window if editor is not None and editor.live else self.win)
+                return
+            terminal = True
             dialog.destroy()
+            self.tariffs.complete_editor(editor)
+            self.show_info_dialog("Успішно", result.notice)
             self._apply_refreshes(result.refresh, result.tariff_refresh)
 
         def cancel(_button):
-            self.workflows.cancel_confirmation(request.token)
             dialog.destroy()
-
-        def on_close(_dialog):
-            self.workflows.cancel_confirmation(request.token)
-            return False
 
         btn_yes.connect("clicked", lambda _button: resolve(True))
         btn_no.connect("clicked", lambda _button: resolve(False))
         btn_cancel.connect("clicked", cancel)
-        dialog.connect("close-request", on_close)
+        dialog.connect("hide", cleanup)
+        dialog.connect("unrealize", cleanup)
         
         dialog.present()
 

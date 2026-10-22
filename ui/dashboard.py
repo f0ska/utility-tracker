@@ -327,6 +327,7 @@ class GtkDashboard:
         copy = None
         if amount is not None:
             copy = Gtk.Button() if copyable else Gtk.Box()
+            copy.set_valign(Gtk.Align.CENTER)
             copy.add_css_class("amount-copy-control")
             if not copyable:
                 copy.add_css_class("amount-copy-unavailable")

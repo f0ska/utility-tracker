@@ -1,7 +1,8 @@
 """File-backed symbolic GTK navigation images."""
 from gi.repository import Gio, Gtk
+
 from paths import project_path
-from presentation.sidebar_icons import SIDEBAR_ICONS, SIDEBAR_ICON_SIZE
+from presentation.sidebar_icons import SIDEBAR_ICON_SIZE, SIDEBAR_ICONS
 
 
 def sidebar_image(route):

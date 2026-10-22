@@ -16,6 +16,7 @@ include = [
     "paths.py",
     "app_qt.py",
     "qt_ui",
+    "ui/form_style.py",
     "ui/accounts.py",
     "ui/billing_forms.py",
     "ui/dashboard.py",
@@ -88,6 +89,7 @@ known-first-party = [
 # This compatibility facade intentionally re-exports the desktop contract.
 "application/desktop_workflow.py" = ["F403", "F405"]
 # GTK must be version-selected before importing gi.repository.
+"ui/form_style.py" = ["E402"]
 "ui/accounts.py" = ["E402"]
 "ui/billing_forms.py" = ["E402"]
 "ui/dashboard.py" = ["E402"]

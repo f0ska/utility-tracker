@@ -37,7 +37,6 @@ from application.desktop_contract import (
     ValidationError,
 )
 from application.desktop_interfaces import DesktopWorkflows
-from qt_ui.sidebar_icons import SidebarButton
 from qt_ui.accounts import QtAccounts
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.dashboard import QtDashboard
@@ -53,6 +52,7 @@ from qt_ui.ledger_forms import (
 from qt_ui.metering import QtMetering
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.reporting_forms import QtExportForm, QtQuickReport
+from qt_ui.sidebar_icons import SidebarButton
 from qt_ui.styles import QT_STYLE
 from qt_ui.tariffs import QtRecalculationPrompt, QtTariffs
 

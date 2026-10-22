@@ -5,8 +5,8 @@ from importlib.metadata import Distribution, distribution
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copy2
 
-from qt_packaging import distribution_files
 from presentation.sidebar_icons import SIDEBAR_ICONS
+from qt_packaging import distribution_files
 
 
 def require_delivery_material(root: Path) -> None:

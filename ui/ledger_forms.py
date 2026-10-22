@@ -15,18 +15,7 @@ from application.desktop_contract import (
     SubmitBalanceAdjustmentCancellation,
     SubmitPaymentCancellation,
 )
-
-
-def _modal_box():
-    box = Gtk.Box(
-        orientation=Gtk.Orientation.VERTICAL,
-        spacing=12,
-    )
-    box.set_margin_start(20)
-    box.set_margin_end(20)
-    box.set_margin_top(20)
-    box.set_margin_bottom(20)
-    return box
+from ui.form_style import FormPage, entry_row
 
 
 class GtkPaymentCancellationForm:
@@ -47,7 +36,9 @@ class GtkPaymentCancellationForm:
         self._form = form
         self._on_submit = on_submit
         self._payment_buttons = {}
-        self._root = _modal_box()
+        self._page = FormPage('Коригування та платежі', modal=True)
+        self._root = self._page.body
+        self._fields = self._page.add_section()
 
         first = None
         for payment in form.payments:
@@ -61,31 +52,28 @@ class GtkPaymentCancellationForm:
             else:
                 button.set_group(first)
             self._payment_buttons[payment.id] = button
-            self._root.append(button)
+            self._fields.add(button)
 
-        self._reason = Gtk.Entry()
-        self._reason.set_placeholder_text("Причина скасування")
-        self._root.append(self._reason)
+        self._reason = entry_row(self._fields, "Причина скасування")
 
-        buttons = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=6,
-        )
-        buttons.set_halign(Gtk.Align.START)
-        buttons.set_margin_top(16)
+        buttons = self._page.add_actions()
         confirm = Gtk.Button(label="Скасувати оплату")
+        confirm.add_css_class("destructive-action")
         confirm.add_css_class("btn-warning")
+        confirm.add_css_class("form-native-action")
         confirm.connect("clicked", self._submit)
         close = Gtk.Button(label="Назад")
         close.add_css_class("btn-secondary")
+        close.add_css_class("form-native-action")
         close.connect("clicked", lambda _button: on_cancel())
-        buttons.append(confirm)
+        close.set_halign(Gtk.Align.END)
         buttons.append(close)
-        self._root.append(buttons)
+        confirm.set_halign(Gtk.Align.END)
+        buttons.append(confirm)
 
     @property
     def widget(self):
-        return self._root
+        return self._page.widget
 
     def focus_reason(self) -> bool:
         return bool(self._reason.grab_focus())
@@ -119,31 +107,27 @@ class GtkBalanceAdjustmentForm:
 
         self._form = form
         self._on_submit = on_submit
-        self._root = _modal_box()
+        self._page = FormPage('Коригування та платежі', modal=True)
+        self._root = self._page.body
+        self._fields = self._page.add_section()
         balance = Gtk.Label(
             label=f"Поточний баланс: {form.current_balance:.2f} грн"
         )
         balance.set_halign(Gtk.Align.START)
         self._root.append(balance)
 
-        self._period = Gtk.Entry()
+        self._period = entry_row(self._fields, "Період (РРРР-ММ)")
         self._period.set_text(form.effective_period)
-        self._period.set_placeholder_text("Період РРРР-ММ")
-        self._root.append(self._period)
 
         self._credit = Gtk.CheckButton(label="Переплата")
         self._debt = Gtk.CheckButton(label="Борг")
         self._debt.set_group(self._credit)
         self._credit.set_active(True)
-        self._root.append(self._credit)
-        self._root.append(self._debt)
+        self._fields.add(self._credit)
+        self._fields.add(self._debt)
 
-        self._amount = Gtk.Entry()
-        self._amount.set_placeholder_text("Сума, грн")
-        self._root.append(self._amount)
-        self._reason = Gtk.Entry()
-        self._reason.set_placeholder_text("Причина коригування")
-        self._root.append(self._reason)
+        self._amount = entry_row(self._fields, "Сума (грн)")
+        self._reason = entry_row(self._fields, "Причина коригування")
 
         if form.adjustments:
             title = Gtk.Label(label="Активні коригування:")
@@ -164,6 +148,7 @@ class GtkBalanceAdjustmentForm:
             row.append(label)
             reverse = Gtk.Button(label="Скасувати")
             reverse.add_css_class("btn-warning")
+            reverse.add_css_class("destructive-action")
             reverse.connect(
                 "clicked",
                 lambda _button, adjustment_id=adjustment.id:
@@ -172,25 +157,24 @@ class GtkBalanceAdjustmentForm:
             row.append(reverse)
             self._root.append(row)
 
-        buttons = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=6,
-        )
-        buttons.set_halign(Gtk.Align.START)
-        buttons.set_margin_top(16)
+        buttons = self._page.add_actions()
         save = Gtk.Button(label="Зберегти коригування")
+        save.add_css_class("suggested-action")
         save.add_css_class("btn-primary")
+        save.add_css_class("form-native-action")
         save.connect("clicked", self._submit)
         cancel = Gtk.Button(label="Скасувати")
         cancel.add_css_class("btn-secondary")
+        cancel.add_css_class("form-native-action")
         cancel.connect("clicked", lambda _button: on_cancel())
-        buttons.append(save)
+        cancel.set_halign(Gtk.Align.END)
         buttons.append(cancel)
-        self._root.append(buttons)
+        save.set_halign(Gtk.Align.END)
+        buttons.append(save)
 
     @property
     def widget(self):
-        return self._root
+        return self._page.widget
 
     def focus_field(self, key: str) -> bool:
         fields = {
@@ -235,20 +219,22 @@ class GtkBalanceAdjustmentCancellationForm:
         self._form = form
         self._adjustment_id = adjustment_id
         self._on_submit = on_submit
-        self._root = _modal_box()
-        self._reason = Gtk.Entry()
-        self._reason.set_placeholder_text("Причина скасування")
-        self._root.append(self._reason)
+        self._page = FormPage('Коригування та платежі', modal=True)
+        self._root = self._page.body
+        self._fields = self._page.add_section()
+        self._reason = entry_row(self._fields, "Причина скасування")
         confirm = Gtk.Button(label="Скасувати коригування")
+        confirm.add_css_class("destructive-action")
         confirm.add_css_class("btn-warning")
+        confirm.add_css_class("form-native-action")
         confirm.set_halign(Gtk.Align.START)
-        confirm.set_margin_top(16)
         confirm.connect("clicked", self._submit)
-        self._root.append(confirm)
+        confirm.set_halign(Gtk.Align.END)
+        self._page.add_actions().append(confirm)
 
     @property
     def widget(self):
-        return self._root
+        return self._page.widget
 
     def focus_reason(self) -> bool:
         return bool(self._reason.grab_focus())

@@ -6,7 +6,7 @@ from unittest.mock import patch
 import gi
 
 gi.require_version('Gtk', '4.0')
-from gi.repository import GLib, Gtk
+from gi.repository import GLib, Graphene, Gtk
 
 from app_gtk import UtilityTrackerApp
 from application.composition import DesktopApplication
@@ -51,76 +51,39 @@ class GtkMeteringConformanceTests(MeteringCases, unittest.TestCase):
         while GLib.MainContext.default().iteration(False):
             pass
 
-    def test_stream_actions_responsive_row(self):
+    def test_stream_actions_responsive_and_contained(self):
         import time
-        from ui.styles import CSS_STYLE
-        from gi.repository import Gdk
-        provider = Gtk.CssProvider()
-        provider.load_from_string(CSS_STYLE)
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        window = self.page.widget.get_root()
-        if not isinstance(window, Gtk.Window):
-            window = Gtk.Window()
-            self.windows.append(window)
-            window.set_child(self.page.widget)
-        def settle():
-            for _ in range(40):
+        window = Gtk.Window()
+        self.windows.append(window)
+        window.set_child(self.page.widget)
+        for width in (450, 760):
+            window.set_default_size(width, 700)
+            window.present()
+            for _ in range(30):
                 self.drain()
                 time.sleep(.005)
-        def bounds(control):
-            ok, rect = control.compute_bounds(window)
-            self.assertTrue(ok)
-            return rect
-        previous_gap = None
-        actions = self.page.create_stream.get_parent().get_parent()
-        for width, height in ((1024, 700), (1200, 800)):
-            window.set_default_size(width, height)
-            window.present()
-            settle()
-            first, second = (bounds(c) for c in (self.page.create_stream, self.page.bind))
-            self.assertEqual(first.get_y(), second.get_y())
-            group = bounds(actions)
-            section_content = bounds(actions.get_parent().get_first_child())
-            gap = second.get_x() - (first.get_x() + first.get_width())
-            self.assertGreaterEqual(gap, 6)
-            self.assertLessEqual(gap, 16)
-            self.assertLessEqual(abs(first.get_x() - group.get_x()), 6)
-            self.assertLessEqual(abs(group.get_x() - section_content.get_x()), 1)
-            self.assertLessEqual(second.get_x() + second.get_width(), group.get_x() + group.get_width())
-            if previous_gap is not None:
-                self.assertLessEqual(abs(gap - previous_gap), 1)
-            previous_gap = gap
-        actions = self.page.create_stream.get_parent().get_parent()
-        actions.get_parent().remove(actions)
-        window.set_child(actions)
-        minimums = [c.get_parent().measure(Gtk.Orientation.HORIZONTAL, -1)[0] for c in (self.page.create_stream, self.page.bind)]
-        width = max(minimums) + 12
-        self.assertLess(width, sum(minimums) + 8)
-        window.set_default_size(width, 200)
-        settle()
-        self.assertEqual(width, window.get_width())
-        first, second = (bounds(c) for c in (self.page.create_stream, self.page.bind))
-        self.assertGreaterEqual(second.get_y(), first.get_y() + first.get_height())
-        for rect in (first, second):
-            self.assertLessEqual(rect.get_x() + rect.get_width(), window.get_width())
+            area = self.page.create_stream.get_parent()
+            horizontal = sum(control.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for control in (self.page.create_stream, self.page.bind)) + 6 <= area.get_width()
+            previous_bottom = 0
+            for control in (self.page.create_stream, self.page.bind):
+                ok, rect = control.compute_bounds(area)
+                self.assertTrue(ok)
+                if horizontal:
+                    self.assertEqual(0, rect.get_y())
+                else:
+                    self.assertGreaterEqual(rect.get_y(), previous_bottom)
+                self.assertGreater(rect.get_height(), 0)
+                self.assertGreater(control.get_child().get_width(), 0)
+                self.assertGreaterEqual(rect.get_x(), 0)
+                self.assertLessEqual(rect.get_x() + rect.get_width(), area.get_width() + 1)
+                self.assertEqual(Gtk.Align.END, control.get_halign())
+                previous_bottom = rect.get_y() + rect.get_height()
 
-    def test_action_flowbox_own_css_insets_count_once(self):
-        from ui.metering import _NaturalWidthFlowBox
-        from gi.repository import Gdk
-        provider = Gtk.CssProvider()
-        provider.load_from_string('.measurement-insets {padding: 7px 11px; border: 3px solid red;}')
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        rows = []
-        for inset in (False, True):
-            row = _NaturalWidthFlowBox()
-            row.set_column_spacing(8)
-            for caption in ('Fixture A', 'Fixture second action'):
-                row.append(Gtk.Button(label=caption))
-            if inset:
-                row.add_css_class('measurement-insets')
-            rows.append(row)
-        self.assertEqual(28, rows[1].measure(Gtk.Orientation.HORIZONTAL, -1)[1] - rows[0].measure(Gtk.Orientation.HORIZONTAL, -1)[1])
-        self.assertEqual(rows[0].do_measure(Gtk.Orientation.VERTICAL, -1), Gtk.FlowBox.do_measure(rows[0], Gtk.Orientation.VERTICAL, -1))
+    def test_service_choice_caption_is_not_duplicated(self):
+        captions = [widget for widget in descendants(self.page.widget)
+                    if isinstance(widget, Gtk.Label)
+                    and widget.get_text() == 'Шаблон послуги / налаштування зв’язків']
+        self.assertEqual(1, len(captions))
 
     @staticmethod
     def make_page(workflows, callback):
@@ -277,10 +240,8 @@ class GtkMeteringConformanceTests(MeteringCases, unittest.TestCase):
 
         from gi.repository import Gdk, GdkX11
 
-        from ui.styles import CSS_STYLE
-        provider = Gtk.CssProvider()
-        provider.load_from_string(CSS_STYLE)
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        from ui.styles import install_application_styles
+        install_application_styles(Gdk.Display.get_default())
         def settle():
             for _ in range(12):
                 self.drain()
@@ -294,8 +255,12 @@ class GtkMeteringConformanceTests(MeteringCases, unittest.TestCase):
                 settle()
                 self.assertTrue(owner.error.get_visible())
                 self.assertTrue(owner.error.get_wrap())
+                self.assertIs(owner.error.get_root().get_focus(), owner.error)
                 self.assertTrue(owner.error.has_css_class('form-error'))
-                self.assertLess(adjustment.get_value(), 60)
+                ok, point = owner.error.compute_point(scroll, Graphene.Point())
+                self.assertTrue(ok)
+                self.assertGreaterEqual(point.y, 0)
+                self.assertLessEqual(point.y + owner.error.get_height(), scroll.get_height())
         rejected(self.page, self.page.bind)
         self.setup_controls()
         self.click(self.page.bind)
@@ -427,7 +392,7 @@ class FormPresentationTests(unittest.TestCase):
             editor.entry(number, f'Поле {number}', number)
         def invalid():
             raise ValueError('Перевірте введені дані')
-        editor.action('Перевірити', invalid)
+        save = editor.action('Перевірити', invalid)
         editor.window.present()
         def frames():
             for _ in range(15):
@@ -439,12 +404,16 @@ class FormPresentationTests(unittest.TestCase):
         adjustment = scroll.get_vadjustment()
         for _ in range(2):
             adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
-            editor.save.emit('clicked')
+            save.emit('clicked')
             frames()
             self.assertTrue(editor.error.get_visible())
             self.assertTrue(editor.error.get_wrap())
+            self.assertIs(editor.window.get_focus(), editor.error)
             self.assertTrue(editor.error.has_css_class('form-error'))
-            self.assertLess(adjustment.get_value(), 60)
+            ok, point = editor.error.compute_point(scroll, Graphene.Point())
+            self.assertTrue(ok)
+            self.assertGreaterEqual(point.y, 0)
+            self.assertLessEqual(point.y + editor.error.get_height(), scroll.get_height())
             self.assertEqual('Збережене введення', entry.get_text())
             self.assertTrue(editor.window.get_visible())
         editor.error.set_text('')

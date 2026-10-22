@@ -16,6 +16,7 @@ from application.desktop_contract import (
     TariffGroup,
 )
 from tests.parity.settings_form_cases import tariff_form
+from ui.form_style import Adw
 from ui.tariffs import GtkTariffs
 
 
@@ -105,6 +106,38 @@ class GtkTariffsConformanceTests(unittest.TestCase):
     def tearDown(self):
         self.window.destroy()
 
+    def test_edit_opens_transient_modal_and_preserves_mounted_overview(self):
+        overview = self.tariffs.widget.get_child()
+        buttons(self.editor_widget, "Змінити")[0].emit("clicked")
+        editor = self.tariffs.active_editor
+        self.assertIsNotNone(editor)
+        assert editor is not None
+        self.assertIs(overview, self.tariffs.widget.get_child())
+        self.assertIs(self.window, editor.window.get_transient_for())
+        self.assertTrue(editor.window.get_modal())
+        self.assertEqual(450, editor.window.get_default_size()[0])
+        self.assertEqual([], entries(self.tariffs.widget))
+        self.assertTrue(entries(editor.window))
+        buttons(editor.window, "Скасувати")[0].emit("clicked")
+        self.assertIsNone(self.tariffs.active_editor)
+        self.assertEqual([], self.callbacks.commands)
+
+    def capture_editor(self, name):
+        import os
+        import subprocess
+        from pathlib import Path
+
+        from tests.gtk_form_style_conformance import settle
+        capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
+        if capture:
+            settle()
+            subprocess.run(['import', '-window', 'root', str(Path(capture, name + '-with-overview.png'))], check=True)
+
+    @property
+    def editor_widget(self):
+        editor = self.tariffs.active_editor
+        return editor.window if editor is not None else self.tariffs.widget
+
     def _present_in_shell(self, shell_width):
         page = self.tariffs.widget
         parent = page.get_parent()
@@ -129,14 +162,15 @@ class GtkTariffsConformanceTests(unittest.TestCase):
         return main
 
     def test_form_renders_labels_initial_values_and_save_style(self):
-        text = {label.get_text() for label in labels(self.tariffs.widget)}
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+        text = {label.get_text() for label in labels(self.editor_widget)}
         self.assertTrue({
-            "Налаштування тарифів",
+            "Тарифи",
             "Газ (грн/м³):",
             "Площа (м²):",
             "Старий тариф (грн):",
         }.issubset(text))
-        form_entries = tariff_value_entries(self.tariffs.widget)
+        form_entries = tariff_value_entries(self.editor_widget)
         self.assertEqual(["7.95689", "", "3.00"], [
             entry.get_text() for entry in form_entries
         ])
@@ -145,15 +179,16 @@ class GtkTariffsConformanceTests(unittest.TestCase):
             "Поле заблоковане",
             form_entries[2].get_tooltip_text(),
         )
-        save = buttons(self.tariffs.widget, "Зберегти тарифи")[0]
+        save = buttons(self.editor_widget, "Зберегти тарифи")[0]
         self.assertTrue(save.has_css_class("btn-primary"))
 
     def test_save_emits_raw_values_with_original_baseline_and_period(self):
-        form_entries = tariff_value_entries(self.tariffs.widget)
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+        form_entries = tariff_value_entries(self.editor_widget)
         form_entries[0].set_text("8,10")
         form_entries[1].set_text("52.4")
 
-        buttons(self.tariffs.widget, "Зберегти тарифи")[0].emit("clicked")
+        buttons(self.editor_widget, "Зберегти тарифи")[0].emit("clicked")
 
         self.assertEqual(1, len(self.callbacks.commands))
         command = self.callbacks.commands[0]
@@ -170,18 +205,21 @@ class GtkTariffsConformanceTests(unittest.TestCase):
         }, dict(command.baseline))
 
     def test_validation_focus_maps_only_known_field_keys(self):
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
         self.assertTrue(self.tariffs.focus_field("gas.rate"))
         while GLib.MainContext.default().iteration(False):
             pass
+        assert self.tariffs.active_editor is not None
         self.assertTrue(
-            self.window.get_focus().is_ancestor(
-                tariff_value_entries(self.tariffs.widget)[0],
+            self.tariffs.active_editor.window.get_focus().is_ancestor(
+                tariff_value_entries(self.editor_widget)[0],
             ),
         )
         self.assertFalse(self.tariffs.focus_field("legacy.locked"))
         self.assertFalse(self.tariffs.focus_field("unknown"))
 
     def test_invalid_refresh_keeps_the_previous_form_intact(self):
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
         form = tariff_form()
         self.workflow.form = TariffForm(
             form.effective_period,
@@ -191,7 +229,7 @@ class GtkTariffsConformanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate field keys"):
             self.tariffs.refresh()
 
-        text = {label.get_text() for label in labels(self.tariffs.widget)}
+        text = {label.get_text() for label in labels(self.editor_widget)}
         self.assertIn("Площа (м²):", text)
 
     def test_group_date_reload_and_quantity_editor_use_separate_commands(self):
@@ -210,20 +248,23 @@ class GtkTariffsConformanceTests(unittest.TestCase):
             ))
         self.workflow.tariff_form = form_for_date
         self.tariffs.refresh()
-        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
-        date = effective_date_entry(self.tariffs.widget)
+        buttons(self.editor_widget, "Змінити")[0].emit("clicked")
+        self.capture_editor("legacy-tariff-rate")
+        date = effective_date_entry(self.editor_widget)
         assert date is not None
-        rate_entry = tariff_value_entries(self.tariffs.widget)[0]
+        rate_entry = tariff_value_entries(self.editor_widget)[0]
         self.assertEqual("2026-06-01", date.get_text())
         rate_entry.set_text("99")
         date.set_text("2026-06-02")
         date.emit("activate")
-        self.assertEqual("11", tariff_value_entries(self.tariffs.widget)[0].get_text())
+        self.assertEqual("11", tariff_value_entries(self.editor_widget)[0].get_text())
         self.assertEqual(("2026-06-02", "water"), calls[-1])
+        self.tariffs.complete_editor(self.tariffs.active_editor)
         self.tariffs.refresh()
-        buttons(self.tariffs.widget, "Змінити обсяг")[0].emit("clicked")
-        self.assertIsNone(effective_date_entry(self.tariffs.widget))
-        buttons(self.tariffs.widget, "Зберегти обсяг")[0].emit("clicked")
+        buttons(self.editor_widget, "Змінити обсяг")[0].emit("clicked")
+        self.capture_editor("legacy-quantity-default")
+        self.assertIsNone(effective_date_entry(self.editor_widget))
+        buttons(self.editor_widget, "Зберегти обсяг")[0].emit("clicked")
         self.assertFalse(hasattr(self.callbacks.commands[-1], "effective_date"))
 
     def test_save_with_unapplied_date_reload_discards_stale_values(self):
@@ -241,20 +282,20 @@ class GtkTariffsConformanceTests(unittest.TestCase):
             ))
         self.workflow.tariff_form = form_for_date
         self.tariffs.refresh()
-        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
-        date = effective_date_entry(self.tariffs.widget)
+        buttons(self.editor_widget, "Змінити")[0].emit("clicked")
+        date = effective_date_entry(self.editor_widget)
         assert date is not None
-        rate_entry = tariff_value_entries(self.tariffs.widget)[0]
+        rate_entry = tariff_value_entries(self.editor_widget)[0]
         date.set_text("2026-06-02")
         rate_entry.set_text("99")
 
-        buttons(self.tariffs.widget, "Зберегти тарифи")[0].emit("clicked")
+        buttons(self.editor_widget, "Зберегти тарифи")[0].emit("clicked")
 
         self.assertEqual([], self.callbacks.commands)
         self.assertEqual(("2026-06-02", "water"), calls[-1])
-        self.assertEqual("11", tariff_value_entries(self.tariffs.widget)[0].get_text())
-        tariff_value_entries(self.tariffs.widget)[0].set_text("12")
-        buttons(self.tariffs.widget, "Зберегти тарифи")[0].emit("clicked")
+        self.assertEqual("11", tariff_value_entries(self.editor_widget)[0].get_text())
+        tariff_value_entries(self.editor_widget)[0].set_text("12")
+        buttons(self.editor_widget, "Зберегти тарифи")[0].emit("clicked")
         self.assertEqual("2026-06-02", self.callbacks.commands[0].effective_date)
         self.assertEqual(Decimal("11"), self.callbacks.commands[0].baseline["rate.water"])
 
@@ -267,14 +308,14 @@ class GtkTariffsConformanceTests(unittest.TestCase):
         )
         self.tariffs.refresh()
 
-        title = next(label for label in labels(self.tariffs.widget)
+        title = next(label for label in labels(self.editor_widget)
                      if label.get_text() == "Вода")
         section = title.get_parent()
         self.assertIsInstance(section, Gtk.Box)
         self.assertIsNot(section, self.tariffs._box)
         self.assertEqual(Gtk.Align.FILL, section.get_halign())
         self.assertTrue(section.get_hexpand())
-        self.assertEqual(Gtk.Align.START, buttons(self.tariffs.widget, "Змінити")[0].get_halign())
+        self.assertEqual(Gtk.Align.START, buttons(self.editor_widget, "Змінити")[0].get_halign())
 
     def test_desktop_overview_uses_an_equal_two_column_card_grid(self):
         """Tariff groups use both columns of the desktop client area."""
@@ -289,7 +330,7 @@ class GtkTariffsConformanceTests(unittest.TestCase):
         )
         self.tariffs.refresh()
         grid = next(
-            widget for widget in descendants(self.tariffs.widget)
+            widget for widget in descendants(self.editor_widget)
             if isinstance(widget, Gtk.Grid)
         )
         self.assertTrue(grid.get_column_homogeneous())
@@ -304,13 +345,11 @@ class GtkTariffsConformanceTests(unittest.TestCase):
             (TariffGroup("water", "Вода", ("water",), (rate,)),),
         )
         self.tariffs.refresh()
-        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
-        grid = next(
-            widget for widget in descendants(self.tariffs.widget)
-            if isinstance(widget, Gtk.Grid)
-        )
-        self.assertTrue(grid.get_column_homogeneous())
-        self.assertGreaterEqual(grid.get_column_spacing(), 16)
+        buttons(self.editor_widget, "Змінити")[0].emit("clicked")
+        self.assertTrue(any(isinstance(w, Adw.PreferencesGroup) for w in descendants(self.editor_widget)))
+        assert self.tariffs.active_editor is not None
+        self.assertEqual(760, self.tariffs.active_editor.page.clamp.get_maximum_size())
+        self.assertTrue(all(entry.get_parent().get_first_child().get_text() for entry in entries(self.editor_widget)))
 
     def test_desktop_shell_allocates_overview_editor_and_actions_inside_main_pane(self):
         """Tariff overview and editor controls stay inside 824px and 1000px panes."""
@@ -329,19 +368,112 @@ class GtkTariffsConformanceTests(unittest.TestCase):
                 main = self._present_in_shell(shell_width)
                 self.assertEqual(shell_width - 200, main.get_width())
                 self.assertEqual(Gtk.PolicyType.NEVER, self.tariffs.widget.get_policy()[0])
-                for button in buttons(self.tariffs.widget, "Змінити"):
+                for button in buttons(self.editor_widget, "Змінити"):
                     visible, bounds = button.compute_bounds(main)
                     self.assertTrue(visible)
                     self.assertLessEqual(bounds.get_x() + bounds.get_width(), main.get_width())
 
-        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+        buttons(self.editor_widget, "Змінити")[0].emit("clicked")
         for shell_width in (1024, 1200):
             with self.subTest(mode="editor", shell_width=shell_width):
                 main = self._present_in_shell(shell_width)
-                for control in (*tariff_value_entries(self.tariffs.widget), *buttons(self.tariffs.widget, "Зберегти тарифи")):
-                    visible, bounds = control.compute_bounds(main)
+                for control in (*tariff_value_entries(self.editor_widget), *buttons(self.editor_widget, "Зберегти тарифи")):
+                    visible, bounds = control.compute_bounds(self.editor_widget)
                     self.assertTrue(visible)
-                    self.assertLessEqual(bounds.get_x() + bounds.get_width(), main.get_width())
+                    self.assertLessEqual(bounds.get_x() + bounds.get_width(), self.editor_widget.get_width())
+
+    def test_refresh_and_reopen_preserve_live_editor_identity_and_raw_form(self):
+        self.assertIsNone(self.tariffs.active_editor)
+        self.tariffs.refresh_editor(None, "2026-07-01")
+        self.assertIsNone(self.tariffs.active_editor)
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+        editor = self.tariffs.active_editor
+        assert editor is not None
+        original = editor.form
+        editor.entries["gas.rate"].set_text("  123,45  ")
+        self.tariffs.refresh()
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+        self.tariffs._open_quantity_defaults(None)
+        self.tariffs.refresh_editor("different-account", "2026-07-02")
+        self.assertIs(editor, self.tariffs.active_editor)
+        self.assertIs(original, editor.form)
+        self.assertEqual("  123,45  ", editor.entries["gas.rate"].get_text())
+        editor.window.destroy()
+        self.assertIsNone(self.tariffs.active_editor)
+        self.assertFalse(self.tariffs.focus_field("gas.rate"))
+        self.tariffs.refresh_editor(None, "2026-07-01")
+        self.assertIsNone(self.tariffs.active_editor)
+
+    def test_editor_escape_titlebar_and_parent_close_never_submit(self):
+        from gi.repository import Gdk
+        for action in ("escape", "close", "parent"):
+            buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+            editor = self.tariffs.active_editor
+            assert editor is not None
+            if action == "escape":
+                editor.window._on_key_pressed(None, Gdk.KEY_Escape, 0, 0)
+            elif action == "close":
+                editor.window.close()
+            else:
+                self.window.destroy()
+            while GLib.MainContext.default().iteration(False):
+                pass
+            self.assertIsNone(self.tariffs.active_editor)
+            self.assertEqual([], self.callbacks.commands)
+
+    def test_modal_initial_and_constrained_geometry_for_compact_and_tall_fields(self):
+        from tests.gtk_form_standardization_conformance import initial_modal_geometry
+        from tests.gtk_form_style_conformance import settle
+
+        for count in (3, 20):
+            self.workflow.form = TariffForm("2026-07-01", tuple(
+                DecimalField(f"rate.{index}", f"Long tariff caption {index}", "unit", Decimal("1"), True, True)
+                for index in range(count)
+            ))
+            self.tariffs.refresh()
+            overview = self.tariffs._box.get_first_child()
+            buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+            editor = self.tariffs.active_editor
+            assert editor is not None
+            settle()
+            self.assertIs(overview, self.tariffs._box.get_first_child())
+            records = initial_modal_geometry(self, editor.window)
+            self.assertTrue(records)
+            self.assertTrue(records[0]['first_visible'])
+            for width in (450, 760):
+                editor.window.set_default_size(width, 500)
+                settle()
+                for entry in entries(editor.window):
+                    ok, rect = entry.compute_bounds(editor.window)
+                    self.assertTrue(ok)
+                    self.assertGreater(rect.get_width(), 0)
+                    self.assertGreaterEqual(rect.get_x(), 0)
+                    self.assertLessEqual(rect.get_x() + rect.get_width(), editor.window.get_width())
+                self.assertEqual(["Скасувати", "Зберегти тарифи"], [
+                    button.get_label() for button in descendants(editor.window)
+                    if isinstance(button, Gtk.Button) and button.get_parent().has_css_class("form-actions")
+                ])
+            buttons(editor.window, "Скасувати")[0].emit("clicked")
+            self.assertEqual([], self.callbacks.commands)
+
+    def test_closed_origin_signals_cannot_submit_or_overwrite_replacement(self):
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+        old = self.tariffs.active_editor
+        assert old is not None
+        old_save = buttons(old.window, "Зберегти тарифи")[0]
+        old_date = old.effective_date
+        old.window.destroy()
+        buttons(self.tariffs.widget, "Змінити")[0].emit("clicked")
+        replacement = self.tariffs.active_editor
+        assert replacement is not None
+        original = replacement.form
+        replacement.entries["gas.rate"].set_text("  123,45  ")
+        old_save.emit("clicked")
+        old_date.emit("activate")
+        self.assertEqual([], self.callbacks.commands)
+        self.assertIs(replacement, self.tariffs.active_editor)
+        self.assertIs(original, replacement.form)
+        self.assertEqual("  123,45  ", replacement.entries["gas.rate"].get_text())
 
 
 if __name__ == "__main__":

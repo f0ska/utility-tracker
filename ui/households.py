@@ -15,7 +15,16 @@ from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
 from ui.dialogs import ModalWindow
-from ui.form_style import choice, feedback, padded, section, show_error
+from ui.form_style import (
+    FormPage,
+    choice,
+    choice_row,
+    entry_row,
+    feedback,
+    padded,
+    section,
+    show_error,
+)
 from ui.metering import KeyDropDown, button, label
 
 
@@ -34,33 +43,29 @@ class HouseholdEditor:
     def __init__(self, title: str, on_success: Callable[[], None]):
         self.window = ModalWindow(title=title)
         getattr(self.window, 'set_default_size')(620, 500)
-        scroll = Gtk.ScrolledWindow()
-        self.window.set_child(scroll)
-        self.box = padded(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 20)
-        scroll.set_child(self.box)
+        self.page = FormPage(title, modal=True)
+        self.window.set_child(self.page.widget)
+        self.box = self.page.body
         self.entries = {}
         self.choices = {}
         self.error = feedback()
         self.box.append(self.error)
-        fields = section()
-        self.box.append(fields)
+        fields = self.page.add_section()
         self.box = fields
         self.on_success = on_success
         self.save = None
+        self.actions = self.page.add_actions()
+        button(self.actions, "Закрити", self.window.destroy)
 
     def entry(self, key, caption, initial: object = ''):
-        self.box.append(label(caption))
-        entry = Gtk.Entry()
-        entry.set_text(str(initial))
-        self.box.append(entry)
+        entry = entry_row(self.box, caption, initial)
         self.entries[key] = entry
         return entry
 
     def choice(self, key, caption, items, selected=None):
-        self.box.append(label(caption))
         control = KeyDropDown()
         control.replace_choices(items, selected)
-        self.box.append(choice(control, f'Немає доступних варіантів: {caption.lower()}'))
+        choice_row(self.box, caption, control, f'Немає доступних варіантів: {caption.lower()}')
         self.choices[key] = control
         return control
 
@@ -84,7 +89,7 @@ class HouseholdEditor:
             if close:
                 self.on_success()
                 self.window.destroy()
-        control = button(self.box, caption, submit, style or ('btn-primary' if close else 'btn-secondary'))
+        control = button(self.actions, caption, submit, style or ('btn-primary' if close else 'btn-secondary'))
         self.save = control
         return control
 

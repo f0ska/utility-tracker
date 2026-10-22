@@ -1,11 +1,17 @@
 # pyright: reportMissingImports=false
 
+import io
+import subprocess
+import time
 import unittest
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk
+gi.require_version("Gdk", "4.0")
+gi.require_version("GdkX11", "4.0")
+from gi.repository import Gdk, GdkX11, GLib, Gtk
+from PIL import Image
 
 from application.desktop_contract import (
     BalanceAdjustmentForm,
@@ -15,11 +21,13 @@ from tests.parity.ledger_form_cases import (
     balance_adjustment_form,
     payment_cancellation_form,
 )
+from ui.form_style import action
 from ui.ledger_forms import (
     GtkBalanceAdjustmentCancellationForm,
     GtkBalanceAdjustmentForm,
     GtkPaymentCancellationForm,
 )
+from ui.styles import install_application_styles
 
 
 def descendants(widget):
@@ -142,11 +150,11 @@ class GtkPaymentCancellationConformanceTests(unittest.TestCase):
             )
 
     def test_payment_cancellation_modal_uses_shared_gutters_and_action_spacing(self):
-        self.assertEqual(20, self.form.widget.get_margin_start())
-        self.assertEqual(20, self.form.widget.get_margin_end())
+        self.assertEqual(20, self.form._page.body.get_margin_start())
+        self.assertEqual(20, self.form._page.body.get_margin_end())
         actions = next(
             child for child in descendants(self.form.widget)
-            if isinstance(child, Gtk.Box) and buttons(child, "Скасувати оплату")
+            if child.has_css_class("form-actions") and buttons(child, "Скасувати оплату")
         )
         self.assertGreaterEqual(actions.get_margin_top(), 16)
 
@@ -188,6 +196,44 @@ class GtkBalanceAdjustmentConformanceTests(unittest.TestCase):
         }.issubset(text))
 
         reverse = buttons(self.form.widget, "Скасувати")
+        # Locate the actual history actions by caption before inspecting roles.
+        self.assertEqual(3, len(reverse))
+        for button in reverse[:2]:
+            self.assertTrue(button.has_css_class("btn-warning"))
+            self.assertTrue(button.has_css_class("destructive-action"))
+        install_application_styles(Gdk.Display.get_default())
+        reference = action(
+            self.form._page.add_actions(), "Скасувати", lambda: None, "btn-warning",
+        )
+        self.window.set_default_size(1000, 800)
+        self.window.set_focus(None)
+        for _ in range(35):
+            while GLib.MainContext.default().iteration(False):
+                pass
+            time.sleep(.005)
+        raw = subprocess.check_output([
+            "import", "-window",
+            str(GdkX11.X11Surface.get_xid(self.window.get_surface())), "png:-",
+        ])
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
+
+        def appearance(button):
+            ok, rect = button.compute_bounds(self.window)
+            self.assertTrue(ok)
+            x, y, width, height = map(round, (
+                rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height(),
+            ))
+            self.assertGreater(width, 0)
+            self.assertGreater(height, 0)
+            return (
+                width, height, button.get_child().get_height(),
+                button.get_style_context().get_color().to_string(),
+                image.getpixel((x + width // 2, y + 5)),
+            )
+
+        expected = appearance(reference)
+        for button in reverse[:2]:
+            self.assertEqual(expected, appearance(button))
         reverse[0].emit("clicked")
         reverse[1].emit("clicked")
         self.assertEqual([21, 22], self.reversals)
@@ -196,6 +242,9 @@ class GtkBalanceAdjustmentConformanceTests(unittest.TestCase):
         form_entries = entries(self.form.widget)
         form_entries[0].set_text("2026-07")
         form_entries[1].set_text(" 30,50 ")
+        captions = [label for label in labels(self.form.widget)
+                    if label.get_mnemonic_widget() is form_entries[2]]
+        self.assertEqual(["Причина коригування"], [label.get_text() for label in captions])
         form_entries[2].set_text(" Корекція ")
         checks(self.form.widget)[1].set_active(True)
 

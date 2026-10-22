@@ -14,18 +14,7 @@ from application.desktop_contract import (
     SubmitPayment,
 )
 from core.payments import PaymentAmountChoice
-
-
-def _modal_box(spacing):
-    box = Gtk.Box(
-        orientation=Gtk.Orientation.VERTICAL,
-        spacing=spacing,
-    )
-    box.set_margin_start(20)
-    box.set_margin_end(20)
-    box.set_margin_top(20)
-    box.set_margin_bottom(20)
-    return box
+from ui.form_style import FormPage, actions, entry_row
 
 
 def _buttons(
@@ -35,21 +24,21 @@ def _buttons(
     *,
     primary_sensitive=True,
 ):
-    buttons = Gtk.Box(
-        orientation=Gtk.Orientation.HORIZONTAL,
-        spacing=6,
-    )
-    buttons.set_halign(Gtk.Align.START)
-    buttons.set_margin_top(16)
+    buttons = actions()
     primary = Gtk.Button(label=primary_label)
     primary.add_css_class("btn-primary")
+    primary.add_css_class("form-native-action")
+    primary.add_css_class("suggested-action")
     primary.set_sensitive(primary_sensitive)
     primary.connect("clicked", on_primary)
     cancel = Gtk.Button(label="Скасувати")
     cancel.add_css_class("btn-secondary")
+    cancel.add_css_class("form-native-action")
     cancel.connect("clicked", lambda _button: on_cancel())
-    buttons.append(primary)
+    cancel.set_halign(Gtk.Align.END)
     buttons.append(cancel)
+    primary.set_halign(Gtk.Align.END)
+    buttons.append(primary)
     return buttons
 
 
@@ -64,19 +53,13 @@ class GtkBilledForm:
     ):
         self._form = form
         self._on_submit = on_submit
-        self._root = _modal_box(10)
+        self._page = FormPage("Сума постачальника", modal=True)
+        self._root = self._page.body
 
         unit = f" ({form.amount.unit})" if form.amount.unit else ""
-        self._root.append(
-            Gtk.Label(label=f"{form.amount.label}{unit}:")
-        )
-        self._entry = Gtk.Entry()
-        self._entry.set_sensitive(form.amount.editable)
-        if form.amount.lock_reason:
-            self._entry.set_tooltip_text(form.amount.lock_reason)
-        if form.amount.initial is not None:
-            self._entry.set_text(str(form.amount.initial))
-        self._root.append(self._entry)
+        self._entry = entry_row(self._page.add_section(), f"{form.amount.label}{unit}",
+                                form.amount.initial, editable=form.amount.editable,
+                                lock_reason=form.amount.lock_reason)
         self._root.append(_buttons(
             "Зберегти",
             self._submit,
@@ -86,7 +69,7 @@ class GtkBilledForm:
 
     @property
     def widget(self):
-        return self._root
+        return self._page.widget
 
     def focus_amount(self) -> bool:
         return bool(self._entry.grab_focus())
@@ -137,7 +120,9 @@ class GtkPaymentForm:
                 "Payment form must have one available selected choice"
             )
 
-        self._root = _modal_box(12)
+        self._page = FormPage("Оплата", modal=True)
+        self._root = self._page.body
+        options_group = self._page.add_section("Виберіть суму для оплати")
         title = Gtk.Label(label="Виберіть суму для оплати:")
         title.add_css_class("card-title")
         self._root.append(title)
@@ -156,20 +141,12 @@ class GtkPaymentForm:
                 lambda active, model=option:
                     self._option_toggled(active, model),
             )
-            self._root.append(button)
+            options_group.add(button)
             self._option_buttons[option.choice] = button
 
-        self._custom_entry = Gtk.Entry()
-        self._custom_entry.set_placeholder_text("Введіть суму...")
-        if form.custom_amount.initial is not None:
-            self._custom_entry.set_text(
-                str(form.custom_amount.initial)
-            )
-        if form.custom_amount.lock_reason:
-            self._custom_entry.set_tooltip_text(
-                form.custom_amount.lock_reason
-            )
-        self._root.append(self._custom_entry)
+        self._custom_entry = entry_row(self._page.add_section(), 'Власна сума (грн)',
+                                       form.custom_amount.initial,
+                                       lock_reason=form.custom_amount.lock_reason)
         self._sync_custom_entry()
         self._root.append(_buttons(
             "Підтвердити оплату",
@@ -179,7 +156,7 @@ class GtkPaymentForm:
 
     @property
     def widget(self):
-        return self._root
+        return self._page.widget
 
     def focus_custom_amount(self) -> bool:
         return bool(self._custom_entry.grab_focus())

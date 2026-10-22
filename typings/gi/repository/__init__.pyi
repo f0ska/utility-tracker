@@ -1,5 +1,10 @@
+from . import Adw as Adw
 from . import Gdk as Gdk
+from . import GdkX11 as GdkX11
 from . import Gio as Gio
 from . import GLib as GLib
+from . import GObject as GObject
+from . import Graphene as Graphene
+from . import Gsk as Gsk
 from . import Gtk as Gtk
 from . import Pango as Pango

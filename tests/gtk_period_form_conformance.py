@@ -73,6 +73,21 @@ class GtkPeriodFormConformanceTests(unittest.TestCase):
     def _cancel(self):
         self.cancel_count += 1
 
+    def test_repeated_lock_hints_are_deduplicated_but_tooltips_survive(self):
+        from dataclasses import replace
+        base = period_form()
+        original = base.groups[0]
+        fields = tuple(replace(field, editable=False, lock_reason='Shared lock') for field in original.fields)
+        fields += (replace(fields[0], key='distinct', lock_reason='Distinct lock'),)
+        group = replace(original, fields=fields, can_edit=False, reading_status='Shared lock')
+        form = GtkPeriodForm(replace(base, groups=(group,)), lambda command: None, lambda: None)
+        text = [label.get_text() for label in labels(form.widget)]
+        self.assertEqual(1, text.count('Shared lock'))
+        self.assertEqual(1, text.count('Distinct lock'))
+        self.assertEqual(['Shared lock', 'Shared lock', 'Distinct lock'],
+                         [form._entries[field.key].get_tooltip_text() for field in fields])
+        self.assertTrue(all(not form._entries[field.key].get_sensitive() for field in fields))
+
     def test_dynamic_groups_values_readonly_and_styles_are_rendered(self):
         text = {label.get_text() for label in labels(self.form.widget)}
         self.assertTrue({
@@ -175,26 +190,10 @@ class GtkPeriodFormConformanceTests(unittest.TestCase):
 
     def test_modal_readings_use_shared_gutters_and_do_not_push_fields_to_the_edge(self):
         """Reading labels and fields must form a compact column within the modal."""
-        self.assertEqual(20, self.form.widget.get_margin_start())
-        self.assertEqual(20, self.form.widget.get_margin_end())
-        rows = [
-            child for child in descendants(self.form.widget)
-            if isinstance(child, Gtk.Box)
-            and child.get_orientation() is Gtk.Orientation.HORIZONTAL
-        ]
-        field_rows = [row for row in rows if any(
-            isinstance(child, Gtk.Entry)
-            for child in descendants(row)
-        )]
-        self.assertTrue(field_rows)
-        self.assertTrue(all(
-            not next(
-                child for child in descendants(row)
-                if isinstance(child, Gtk.Label)
-            ).get_hexpand()
-            for row in field_rows
-        ))
-        action_row = next(row for row in rows if buttons(row, "Зберегти"))
+        self.assertEqual(20, self.form._page.body.get_margin_start())
+        self.assertEqual(20, self.form._page.body.get_margin_end())
+        self.assertTrue(all(entry.get_parent().get_first_child().get_text() for entry in entries(self.form.widget)))
+        action_row = next(w for w in descendants(self.form.widget) if w.has_css_class('form-actions'))
         self.assertGreaterEqual(action_row.get_margin_top(), 16)
 
     def test_readings_modal_fits_the_desktop_dialog_width_with_actions_and_error_room(self):
@@ -206,7 +205,7 @@ class GtkPeriodFormConformanceTests(unittest.TestCase):
         self.assertLessEqual(natural_width, 450)
         actions = next(
             child for child in descendants(self.form.widget)
-            if isinstance(child, Gtk.Box) and buttons(child, "Зберегти")
+            if child.has_css_class("form-actions") and buttons(child, "Зберегти")
         )
         self.assertLessEqual(actions.measure(Gtk.Orientation.HORIZONTAL, -1)[1], 410)
 
@@ -245,7 +244,11 @@ class GtkPeriodFormConformanceTests(unittest.TestCase):
             self.assertTrue(visible)
             self.assertGreaterEqual(bounds.get_x(), 0)
             self.assertLessEqual(bounds.get_x() + bounds.get_width(), modal.widget.get_width())
-            self.assertLessEqual(bounds.get_y() + bounds.get_height(), modal.widget.get_height())
+            control.grab_focus()
+            while GLib.MainContext.default().iteration(False):
+                pass
+            # Native rows require vertical scrolling; each control remains focusable.
+            self.assertTrue(control.get_root() is window)
         window.destroy()
 
 

@@ -10,6 +10,7 @@ from gi.repository import GLib, Gtk
 from application.desktop_contract import AccountForm, TextField
 from tests.parity.settings_form_cases import account_form
 from ui.accounts import GtkAccounts
+from ui.form_style import Adw
 
 
 class StubAccountWorkflow:
@@ -162,6 +163,23 @@ class GtkAccountsConformanceTests(unittest.TestCase):
             "account.gas_distribution": "DIST-456",
         }, dict(command.baseline))
 
+    def test_each_adjustment_follows_its_own_field(self):
+        from tests.gtk_form_style_conformance import settle
+        for width in (350, 760):
+            self.window.set_default_size(width, 700)
+            settle()
+            rows = entries(self.accounts.widget)
+            controls = buttons(self.accounts.widget, 'Скоригувати баланс')
+            for index, (row, control) in enumerate(zip(rows, controls)):
+                _, field_rect = row.compute_bounds(self.accounts.widget)
+                _, action_rect = control.compute_bounds(self.accounts.widget)
+                self.assertGreaterEqual(action_rect.get_y(), field_rect.get_y() + field_rect.get_height())
+                if index + 1 < len(rows):
+                    _, next_rect = rows[index + 1].compute_bounds(self.accounts.widget)
+                    self.assertLessEqual(action_rect.get_y() + action_rect.get_height(), next_rect.get_y())
+                control.emit('clicked')
+            self.assertEqual(['gas_supply', 'gas_distribution'], self.callbacks.adjustments[-2:])
+
     def test_validation_focus_maps_to_the_real_entry(self):
         self.assertTrue(
             self.accounts.focus_field("account.gas_distribution")
@@ -208,38 +226,21 @@ class GtkAccountsConformanceTests(unittest.TestCase):
             for entry in entries(self.accounts.widget)
         ))
         self.assertTrue(all(
-            button.get_halign() is Gtk.Align.START
+            button.get_halign() is Gtk.Align.END
             for button in buttons(self.accounts.widget, "Скоригувати баланс")
         ))
         save = buttons(self.accounts.widget, "Зберегти рахунки")[0]
-        self.assertEqual(Gtk.Align.START, save.get_halign())
+        self.assertEqual(Gtk.Align.END, save.get_halign())
 
-    def test_form_grid_and_save_share_one_bounded_section(self):
-        """Account settings must read as one bounded form card, not loose rows."""
-        grid = next(
-            widget for widget in descendants(self.accounts.widget)
-            if isinstance(widget, Gtk.Grid)
-        )
-        section = grid.get_parent()
-        self.assertIsInstance(section, Gtk.Box)
-        self.assertIsNot(section, self.accounts._box)
-        self.assertEqual(Gtk.Align.START, section.get_halign())
-        self.assertEqual((760, -1), section.get_size_request())
-        self.assertIs(section, buttons(self.accounts.widget, "Зберегти рахунки")[0].get_parent())
+    def test_form_group_and_save_share_one_bounded_page(self):
+        self.assertTrue(any(isinstance(w, Adw.PreferencesGroup) for w in descendants(self.accounts.widget)))
+        self.assertEqual(760, self.accounts._page.clamp.get_maximum_size())
+        self.assertIsNotNone(buttons(self.accounts.widget, "Зберегти рахунки")[0].get_parent())
 
-    def test_desktop_form_uses_horizontal_label_input_action_rows(self):
-        """The 1024px desktop client area keeps each account edit on one row."""
-        grid = next(
-            widget for widget in descendants(self.accounts.widget)
-            if isinstance(widget, Gtk.Grid)
-        )
-        self.assertGreaterEqual(grid.get_column_spacing(), 12)
-        self.assertLessEqual(grid.get_column_spacing(), 24)
+    def test_desktop_form_uses_native_persistent_classic_entries(self):
         for entry in entries(self.accounts.widget):
-            controls = entry.get_parent()
-            self.assertIsInstance(controls, Gtk.Box)
-            self.assertEqual(Gtk.Orientation.HORIZONTAL, controls.get_orientation())
-            self.assertEqual(3, sum(1 for _ in children(controls)))
+            self.assertTrue(entry.get_parent().get_first_child().get_text())
+            self.assertTrue(entry.get_hexpand())
 
     def test_desktop_shell_allocates_account_rows_and_actions_inside_main_pane(self):
         """At both supported desktop widths, no account control crosses the main edge."""

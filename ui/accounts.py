@@ -8,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
 from application.desktop_contract import AccountForm, SubmitAccounts
+from ui.form_style import FormPage, actions, entry_row
 
 
 class AccountReader(Protocol):
@@ -74,62 +75,36 @@ class GtkAccounts:
         self._form = form
         self._entries = {}
 
-        title = Gtk.Label(label="Особові рахунки")
-        title.add_css_class("card-title")
-        title.set_halign(Gtk.Align.START)
-        self._box.append(title)
+        self._page = FormPage('Особові рахунки')
+        self._page.widget.set_child(None)
+        self._box.append(self._page.clamp)
 
-        section = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=16,
-        )
-        section.add_css_class("settings-section")
-        section.set_size_request(760, -1)
-        section.set_halign(Gtk.Align.START)
-
-        grid = Gtk.Grid()
-        grid.set_row_spacing(12)
-        grid.set_column_spacing(18)
-        grid.set_halign(Gtk.Align.START)
-        section.append(grid)
-
-        for index, field in enumerate(form.fields):
-            row = Gtk.Box(
-                orientation=Gtk.Orientation.HORIZONTAL,
-                spacing=16,
-            )
-            row.set_hexpand(True)
-
-            label = Gtk.Label(
-                label=f"{field.label} (Особовий рахунок):"
-            )
-            label.set_halign(Gtk.Align.START)
-            label.set_size_request(280, -1)
-            row.append(label)
-
-            entry = Gtk.Entry()
-            entry.set_text(field.initial)
-            entry.set_hexpand(True)
-            row.append(entry)
+        for field in form.fields:
+            section = self._page.add_section()
+            entry = entry_row(section, f"{field.label} (Особовий рахунок):", field.initial)
             self._entries[field.key] = entry
 
             adjustment = Gtk.Button(label="Скоригувати баланс")
             adjustment.add_css_class("btn-secondary")
-            adjustment.set_halign(Gtk.Align.START)
+            adjustment.add_css_class("form-native-action")
+            adjustment.set_halign(Gtk.Align.END)
             adjustment.connect(
                 "clicked",
                 lambda _button, account_key=field.account_key:
                     self._callbacks.open_balance_adjustment(account_key),
             )
-            row.append(adjustment)
-            grid.attach(row, 0, index, 1, 1)
+            footer = actions()
+            footer.append(adjustment)
+            section.add(footer)
 
         save = Gtk.Button(label="Зберегти рахунки")
         save.add_css_class("btn-primary")
+        save.add_css_class("form-native-action")
+        save.add_css_class("suggested-action")
         save.set_halign(Gtk.Align.START)
         save.connect("clicked", self._submit)
-        section.append(save)
-        self._box.append(section)
+        save.set_halign(Gtk.Align.END)
+        self._page.add_actions().append(save)
 
     def focus_field(self, key: str) -> bool:
         entry = self._entries.get(key)

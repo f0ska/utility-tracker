@@ -15,7 +15,7 @@ A small native GTK 4 and Qt desktop app for tracking household utility readings,
 ## Requirements
 
 - Python 3
-- GTK 4 / PyGObject
+- GTK 4 / PyGObject and libadwaita >= 1.2 (`Adw` GI namespace)
 - openpyxl
 
 Install Python dependencies:
@@ -28,7 +28,7 @@ On Linux, GTK/PyGObject is usually installed through the system package manager.
 Xvfb is also required to run the GTK conformance suite:
 
 ```bash
-sudo apt install xvfb
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 xvfb
 ```
 
 For development tools:
@@ -68,6 +68,9 @@ production-module graph and guarded runtime imports, including package
 initialization and standalone database-module paths.
 The GTK conformance suite is a separate required gate because GTK widgets need
 a virtual display and must not be silently skipped.
+
+GTK data-entry forms follow the [shared form design](docs/form-design.md).
+Use it for new forms and future native Qt form standardization.
 
 ## Run
 

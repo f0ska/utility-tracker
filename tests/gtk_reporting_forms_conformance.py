@@ -1,6 +1,7 @@
 # pyright: reportMissingImports=false
 
 import unittest
+from typing import Any, cast
 
 import gi
 
@@ -142,13 +143,36 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
 
     def test_export_modal_uses_shared_gutters_and_action_spacing(self):
         form = GtkExportForm(export_form(), lambda _command: None, lambda: None)
-        self.assertEqual(20, form.widget.get_margin_start())
-        self.assertEqual(20, form.widget.get_margin_end())
+        self.assertEqual(20, form._page.body.get_margin_start())
+        self.assertEqual(20, form._page.body.get_margin_end())
         actions = next(
             child for child in descendants(form.widget)
-            if isinstance(child, Gtk.Box) and buttons(child, "Експортувати")
+            if child.has_css_class("form-actions") and buttons(child, "Експортувати")
         )
         self.assertGreaterEqual(actions.get_margin_top(), 16)
+
+    def test_production_export_initial_geometry(self):
+        from unittest.mock import patch
+
+        from app_gtk import UtilityTrackerApp
+        from application.composition import DesktopApplication
+        from tests.gtk_form_standardization_conformance import initial_modal_geometry
+        from tests.gtk_form_style_conformance import settle
+        from tests.parity.household_cases import HouseholdCases
+
+        fixture = HouseholdCases()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        with patch.object(UtilityTrackerApp, 'install_system_icon'):
+            app = UtilityTrackerApp(desktop=DesktopApplication(fixture.workflow))
+        app.win = Gtk.Window()
+        self.addCleanup(app.win.destroy)
+        before = set(cast(Any, Gtk.Window).get_toplevels())
+        app.on_export_clicked(None)
+        window = next(window for window in cast(Any, Gtk.Window).get_toplevels() if window not in before)
+        self.addCleanup(window.destroy)
+        settle()
+        self.assertTrue(initial_modal_geometry(self, window))
 
     def test_invalid_export_period_invariants_fail_before_render(self):
         invalid_forms = (

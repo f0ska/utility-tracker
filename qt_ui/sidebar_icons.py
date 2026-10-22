@@ -3,7 +3,8 @@ from PySide6.QtCore import QEvent, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QPushButton
-from presentation.sidebar_icons import SIDEBAR_ICONS, SIDEBAR_ICON_SIZE
+
+from presentation.sidebar_icons import SIDEBAR_ICON_SIZE, SIDEBAR_ICONS
 from qt_packaging import resource_path
 
 

@@ -26,7 +26,8 @@ from tests.parity.dashboard_cases import (
     status_tone_dashboard_screen,
 )
 from ui.dashboard import GtkDashboard
-from ui.styles import CSS_STYLE
+from ui.form_style import Adw
+from ui.styles import CSS_STYLE, install_application_styles
 
 
 def descendants(widget):
@@ -72,6 +73,8 @@ class GtkDashboardConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         Gtk.init()
+        Adw.init()
+        install_application_styles(Gtk.Window().get_display())
 
     def setUp(self):
         self.workflow = StubDashboardWorkflow(maximal_dashboard_screen())
@@ -696,14 +699,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             if isinstance(widget, Gtk.Image)
         )
 
-        provider = Gtk.CssProvider()
-        provider.load_from_string(CSS_STYLE)
-        display = Gtk.Widget.get_display(self.dashboard.widget)
-        Gtk.StyleContext.add_provider_for_display(
-            display,
-            provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
-        )
+        install_application_styles(Gtk.Widget.get_display(self.dashboard.widget))
         window = Gtk.Window()
         window.set_child(self.dashboard.widget)
         window.set_size_request(824, 700)  # type: ignore[reportAttributeAccessIssue]
@@ -731,7 +727,6 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             row.unset_state_flags(Gtk.StateFlags.PRELIGHT)
             copy.unset_state_flags(Gtk.StateFlags.FOCUSED)
             window.destroy()
-            Gtk.StyleContext.remove_provider_for_display(display, provider)
 
     def test_calculation_block_has_a_small_section_break_and_compact_rows(self):
         """Reference data separates from calculations without expanding the card rhythm."""

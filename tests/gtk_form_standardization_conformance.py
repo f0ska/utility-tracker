@@ -1,0 +1,329 @@
+"""Independent runtime accounting of the accepted GTK form family population.
+
+Use real route/callback fixtures, then inspect constructed widget trees rather
+than inferring adoption from production imports or helper calls.
+"""
+# pyright: reportMissingImports=false
+# ruff: noqa: E402
+import json
+import os
+import time
+import unittest
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import patch
+
+import gi
+
+gi.require_version('Gtk', '4.0')
+gi.require_version('Adw', '1')
+from gi.repository import Adw, GLib, Gtk
+
+# Each route retains the existing independent payload and lifecycle assertions.
+ROUTES = {
+    'F01': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_native_period_validation_recovery']),
+    'F02': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_native_financial_validation_recovery']),
+    'F03': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_account_assignment_old_account_payment_adjustment_reversals', 'test_native_financial_validation_recovery']),
+    'F04': ('gtk_accounts_conformance.GtkAccountsConformanceTests', ['test_save_and_adjustment_callbacks_keep_exact_payloads']),
+    'F05': ('gtk_tariffs_conformance.GtkTariffsConformanceTests', ['test_group_date_reload_and_quantity_editor_use_separate_commands', 'test_edit_opens_transient_modal_and_preserves_mounted_overview', 'test_modal_initial_and_constrained_geometry_for_compact_and_tall_fields']),
+    'F06': ('gtk_metering_conformance.GtkMeteringConformanceTests', ['test_configuration_roles_refresh_and_restart']),
+    'F07': ('gtk_metering_conformance.GtkMeteringConformanceTests', ['test_mixed_candidates_day_night_and_partial_rejection', 'test_clock_conflict_disables_stale_preparation_reopen_is_fresh', 'test_household_selection_and_activated_account_editor_stale_binding']),
+    'F08': ('gtk_onboarding_conformance.GtkInitialConfigurationTests', ['test_realized_household_all_presets_duplicates_and_repeated_validation', 'test_render_order_dependency_and_explicit_uncheck', 'test_legacy_repeated_validation_visible_and_input_retained']),
+    'F09': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_services_disable_gap_resume_and_shared_stream_continuity', 'test_mixed_resume_controls_submit_only_dormant_stream', 'test_realized_form_routes_geometry_and_dynamic_surfaces']),
+    'F10': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_account_assignment_old_account_payment_adjustment_reversals']),
+    'F11': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_plan_copy_preview_save_only_correct_all_and_defaults']),
+    'F12': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_duplicate_service_stream_binding_install_remove_and_history']),
+    'F13': ('gtk_reporting_forms_conformance.GtkReportingFormsConformanceTests', ['test_export_defaults_and_submission_preserve_selected_periods', 'test_export_renders_copy_and_cancel_callback', 'test_production_export_initial_geometry']),
+}
+
+
+def descendants(widget):
+    yield widget
+    child = widget.get_first_child()
+    while child is not None:
+        yield from descendants(child)
+        child = child.get_next_sibling()
+
+
+def initial_modal_geometry(case, window):
+    """Observe production allocation before changing focus, size or adjustment."""
+    scrolls = [node for node in descendants(window)
+               if isinstance(node, Gtk.ScrolledWindow) and node.has_css_class('feature-form')]
+    if not scrolls:
+        return []
+    from ui.dialogs import ModalWindow
+    automatic = isinstance(window, ModalWindow) and window.get_default_size() not in ((620, 500), (600, 500))
+    records = []
+    for scroll in scrolls:
+        if not automatic and window.get_default_size() not in ((620, 500), (600, 500)):
+            continue
+        child = scroll.get_child()
+        natural = child.measure(Gtk.Orientation.VERTICAL, child.get_width())[1]
+        adjustment = scroll.get_vadjustment()
+        fields = [node for node in descendants(scroll) if isinstance(node, (Gtk.Entry, Gtk.DropDown, Gtk.CheckButton)) and node.get_mapped()]
+        if not fields:
+            continue
+        def visible(control):
+            ok, rect = control.compute_bounds(scroll)
+            return bool(ok and rect.get_height() > 0 and rect.get_y() >= -2
+                        and rect.get_y() + rect.get_height() <= scroll.get_height() + 2)
+        record = {'title': window.get_title(), 'default': list(getattr(window, '_requested_form_size', window.get_default_size())),
+                  'window': [window.get_width(), window.get_height()],
+                  'viewport': [scroll.get_width(), scroll.get_height()], 'natural_height': natural,
+                  'adjustment': [adjustment.get_lower(), adjustment.get_upper(), adjustment.get_page_size(), adjustment.get_value()],
+                  'first_visible': visible(fields[0])}
+        ok, first_bounds = fields[0].compute_bounds(scroll)
+        record['first_bounds'] = [first_bounds.get_x(), first_bounds.get_y(), first_bounds.get_width(), first_bounds.get_height()] if ok else None
+        records.append(record)
+        case.assertGreater(scroll.get_height(), 0, record)
+        if automatic:
+            case.assertGreaterEqual(scroll.get_height() + 2, min(600, natural), record)
+        case.assertTrue(record['first_visible'], record)
+        actions = [node for node in descendants(scroll) if isinstance(node, Gtk.Button) and node.get_parent().has_css_class('form-actions')]
+        if natural <= 600 and automatic:
+            for button in actions:
+                case.assertTrue(visible(button), (record, button.get_label()))
+        capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
+        if capture and automatic:
+            import subprocess
+
+            from gi.repository import GdkX11
+            xid = GdkX11.X11Surface.get_xid(window.get_surface())
+            subprocess.run(['import', '-window', str(xid), str(Path(capture, 'initial-' + str(window.get_title()).replace('/', '-') + '.png'))], check=True)
+        if natural > scroll.get_height() + 2:
+            case.assertGreater(adjustment.get_upper(), adjustment.get_page_size(), record)
+            original_value = adjustment.get_value()
+            raw = [field.get_text() for field in fields if isinstance(field, Gtk.Entry)]
+            adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+            for _ in range(15):
+                while GLib.MainContext.default().iteration(False):
+                    pass
+                time.sleep(.005)
+            for button in actions:
+                case.assertTrue(visible(button), (record, button.get_label()))
+            case.assertEqual(raw, [field.get_text() for field in fields if isinstance(field, Gtk.Entry)])
+            adjustment.set_value(original_value)
+    return records
+
+
+class GtkFormStandardizationConformanceTests(unittest.TestCase):
+    def test_all_families_through_real_routes(self):
+        Gtk.init()
+        Adw.init()
+        records = {}
+        original_present = Gtk.Window.present
+        original_size = cast(Any, Gtk.Window).set_default_size
+        def requested_size(window, width, height):
+            window._requested_form_size = (width, height)
+            return original_size(window, width, height)
+        for family, (fixture, methods) in ROUTES.items():
+            record = {'violations': [], 'routes': methods, 'windows': 0, 'classic_entries': 0, 'groups': 0, 'actions': 0, 'geometry': [], 'fields': [], 'action_order': [], 'action_rectangles': [], 'semantic_colors': [], 'initial': []}
+
+            def observe(window):
+                from gi.repository import Gdk
+
+                from ui.styles import install_application_styles
+                install_application_styles(Gdk.Display.get_default())
+                original_present(window)
+                for _ in range(35):
+                    while GLib.MainContext.default().iteration(False):
+                        pass
+                    time.sleep(.005)
+                try:
+                    record['initial'].extend(initial_modal_geometry(self, window))
+                except AssertionError as error:
+                    record['violations'].append(str(error))
+                nodes = list(descendants(window))
+                rows = [node for node in nodes if isinstance(node, Gtk.Entry)]
+                groups = [node for node in nodes if isinstance(node, Adw.PreferencesGroup)]
+                record['windows'] += 1
+                record['classic_entries'] += len(rows)
+                record['groups'] += len(groups)
+                record['fields'].extend([[row.get_parent().get_first_child().get_text(), row.get_text()] for row in rows])
+                for row in rows:
+                    self.assertTrue(row.get_parent().get_first_child().get_text(), family)
+                    if row.get_mapped():
+                        self.assertGreater(row.get_width(), 0, family)
+                        self.assertLessEqual(row.get_width(), window.get_width(), family)
+                for node in nodes:
+                    if node.has_css_class('form-actions'):
+                        buttons = [child for child in descendants(node) if isinstance(child, Gtk.Button)]
+                        record['actions'] += len(buttons)
+                        record['action_order'].append([button.get_label() for button in buttons])
+                        for button in buttons:
+                            if button.get_mapped():
+                                ok, rect = button.compute_bounds(node)
+                                self.assertTrue(ok, family)
+                                self.assertGreater(rect.get_height(), 0, family)
+                                record['action_rectangles'].append([button.get_label(), rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()])
+                                record['semantic_colors'].append([button.get_label(), button.get_style_context().get_color().to_string()])
+                                self.assertGreaterEqual(rect.get_x(), -1, family)
+                                self.assertLessEqual(rect.get_x() + rect.get_width(), node.get_width() + 1, family)
+                            if button.get_halign() != Gtk.Align.END:
+                                record['violations'].append('action alignment: ' + str(button.get_label()))
+                record['geometry'].append([window.get_width(), window.get_height(), len(rows), len(groups)])
+
+            suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName('tests.' + fixture + '.' + method) for method in methods)
+            if family == 'F05':
+                suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(
+                    __import__('tests.gtk_shell_effects_conformance', fromlist=['GtkTariffModalOutcomeTests']).GtkTariffModalOutcomeTests
+                ))
+                record['routes'] = methods + ['GtkTariffModalOutcomeTests: real SQLite shell outcomes and prompt exits']
+
+            result = unittest.TestResult()
+            with patch.object(Gtk.Window, 'present', observe), patch.object(Gtk.Window, 'set_default_size', requested_size):
+                suite.run(result)
+            self.assertEqual([], result.errors, family)
+            self.assertEqual([], result.failures, family)
+            self.assertEqual([], result.skipped, family)
+            # A fixture may construct its page without presenting it; observed
+            # native destinations must still be explicit for every family.
+            self.assertGreater(record['windows'], 0, family)
+            self.assertGreater(record['groups'], 0, family)
+            # Export consists of choices; every other family has editable rows.
+            if family != 'F13':
+                self.assertGreater(record['classic_entries'], 0, family)
+            records[family] = record
+        self.assertEqual({f'F{i:02}' for i in range(1, 14)}, set(records))
+        capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
+        if capture:
+            Path(capture, 'form-family-runtime-matrix.json').write_text(json.dumps(records, indent=2))
+        self.assertEqual({}, {key: value['violations'] for key, value in records.items() if value['violations']})
+
+    def test_real_readonly_and_settings_routes_render_semantic_actions(self):
+        import io
+        import subprocess
+
+        from gi.repository import Gdk, GdkX11
+        from PIL import Image
+
+        from tests.gtk_accounts_conformance import (
+            RecordingAccountCallbacks,
+            StubAccountWorkflow,
+        )
+        from tests.gtk_form_style_conformance import settle
+        from tests.parity.dashboard_cases import (
+            RecordingDashboardCallbacks,
+            StubDashboardWorkflow,
+            maximal_dashboard_screen,
+        )
+        from tests.parity.history_cases import (
+            RecordingHistoryCallbacks,
+            StubHistoryWorkflow,
+            maximal_history_screen,
+        )
+        from tests.parity.period_form_cases import period_form
+        from tests.parity.reporting_cases import export_form, quick_report_screen
+        from tests.parity.settings_form_cases import account_form
+        from ui.accounts import GtkAccounts
+        from ui.dashboard import GtkDashboard
+        from ui.history import GtkHistory
+        from ui.period_form import GtkPeriodForm
+        from ui.reporting_forms import GtkExportForm, GtkQuickReport
+        from ui.styles import install_application_styles
+
+        Gtk.init()
+        Adw.init()
+        display = Gdk.Display.get_default()
+        install_application_styles(display)
+        manager = Adw.StyleManager.get_for_display(display)
+        original = manager.get_color_scheme()
+        gray = Gtk.CssProvider()
+        gray.load_from_string(''.join('@define-color ' + name + ' #777777;'
+                                     for name in ('theme_selected_bg_color', 'theme_selected_fg_color',
+                                                  'accent_color', 'accent_bg_color', 'error_color',
+                                                  'destructive_color', 'destructive_bg_color')))
+        Gtk.StyleContext.add_provider_for_display(display, gray, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        accounts = GtkAccounts(StubAccountWorkflow(account_form()), RecordingAccountCallbacks())
+        dashboard = GtkDashboard(StubDashboardWorkflow(maximal_dashboard_screen()), RecordingDashboardCallbacks())
+        history = GtkHistory(StubHistoryWorkflow(maximal_history_screen()), RecordingHistoryCallbacks())
+        for adapter in (accounts, dashboard, history):
+            adapter.refresh()
+        routes = [('accounts', accounts), ('dashboard', dashboard), ('history', history),
+                  ('period', GtkPeriodForm(period_form(), lambda command: None, lambda: None)),
+                  ('export', GtkExportForm(export_form(), lambda command: None, lambda: None)),
+                  ('report', GtkQuickReport(quick_report_screen(), lambda text: None))]
+        try:
+            for name, adapter in routes:
+                window = Gtk.Window(default_width=1024, default_height=700)
+                window.set_child(adapter.widget)
+                try:
+                    for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
+                        manager.set_color_scheme(scheme)
+                        window.present()
+                        settle()
+                        for backdrop in (False, True):
+                            controls = [node for node in descendants(window)
+                                        if isinstance(node, Gtk.Button) and node.get_mapped()
+                                        and any(node.has_css_class('btn-' + role) for role in ('primary', 'secondary', 'danger', 'warning', 'success'))]
+                            self.assertTrue(controls, name)
+                            for button in controls:
+                                if backdrop:
+                                    button.set_state_flags(Gtk.StateFlags.BACKDROP, False)
+                                else:
+                                    button.unset_state_flags(Gtk.StateFlags.BACKDROP)
+                            settle()
+                            raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
+                            image = Image.open(io.BytesIO(raw)).convert('RGB')
+                            observed = 0
+                            for button in controls:
+                                _, rect = button.compute_bounds(window)
+                                x, y, width, height = map(round, (rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()))
+                                if y < 0 or y + height > image.height or width < 45:
+                                    continue
+                                observed += 1
+                                self.assertGreaterEqual(height, 38, (name, button.get_label()))
+                                interior = image.getpixel((x + width // 2, y + 5))
+                                corner = image.getpixel((x, y))
+                                self.assertNotEqual(interior, corner, (name, button.get_label()))
+                                if button.has_css_class('btn-primary') and button.get_sensitive():
+                                    self.assertEqual((37, 99, 235), interior, (name, button.get_label()))
+                            self.assertGreater(observed, 0, name)
+                            capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
+                            if capture:
+                                image.save(str(Path(capture, f'c7-route-{name}-{scheme}-{backdrop}.png')))
+                finally:
+                    window.destroy()
+        finally:
+            manager.set_color_scheme(original)
+            Gtk.StyleContext.remove_provider_for_display(display, gray)
+
+    def test_real_financial_and_household_modals_at_both_widths(self):
+        import subprocess
+
+        from gi.repository import GdkX11
+
+        from tests.parity.billing_form_cases import billed_form
+        from ui.billing_forms import GtkBilledForm
+        from ui.households import HouseholdEditor
+
+        Gtk.init()
+        for width in (450, 760):
+            household = HouseholdEditor('Налаштування послуги', lambda: None)
+            household.entry('name', 'Назва', ' 123,45 ')
+            household.action('Зберегти налаштування', lambda: None)
+            financial = GtkBilledForm(billed_form(), lambda command: None, lambda: None)
+            financial_window = Gtk.Window()
+            financial_window.set_child(financial.widget)
+            for name, window in (('financial', financial_window), ('household', household.window)):
+                try:
+                    window.set_default_size(width, 500)
+                    window.present()
+                    for _ in range(25):
+                        while GLib.MainContext.default().iteration(False):
+                            pass
+                        time.sleep(.005)
+                    self.assertEqual(width, window.get_width())
+                    for node in descendants(window):
+                        if node.get_mapped() and isinstance(node, (Gtk.Entry, Gtk.Button)):
+                            ok, bounds = node.compute_bounds(window)
+                            self.assertTrue(ok)
+                            self.assertGreater(bounds.get_height(), 0)
+                            self.assertGreaterEqual(bounds.get_x(), 0)
+                            self.assertLessEqual(bounds.get_x() + bounds.get_width(), width + 1)
+                    capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
+                    if capture:
+                        xid = GdkX11.X11Surface.get_xid(window.get_surface())
+                        subprocess.run(['import', '-window', str(xid), str(Path(capture, f'{name}-{width}.png'))], check=True)
+                finally:
+                    window.destroy()

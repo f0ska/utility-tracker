@@ -237,9 +237,10 @@ class QtShellConformanceTests(unittest.TestCase):
 
     def test_sidebar_route_pixels_palette_and_failure_order(self):
         from unittest.mock import patch
-        from PySide6.QtGui import QColor, QPalette, QIcon
-        from application.desktop_contract import DesktopWorkflowError
 
+        from PySide6.QtGui import QColor, QIcon, QPalette
+
+        from application.desktop_contract import DesktopWorkflowError
         from tests.qt_household_conformance import QtHouseholdConformanceTests
         fixture = QtHouseholdConformanceTests('runTest')
         fixture.setUp()
@@ -267,6 +268,7 @@ class QtShellConformanceTests(unittest.TestCase):
                 # Independently render original document on a fixed 18px image to detect cropped/scaled glyphs.
                 from PySide6.QtGui import QImage, QPainter
                 from PySide6.QtSvg import QSvgRenderer
+
                 from presentation.sidebar_icons import SIDEBAR_ICONS
                 from qt_packaging import resource_path
                 reference = QImage(18, 18, QImage.Format.Format_ARGB32_Premultiplied)

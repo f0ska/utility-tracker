@@ -1,0 +1,423 @@
+"""Construct and realize the shared native form contract."""
+# pyright: reportMissingImports=false
+# ruff: noqa: E402
+import time
+import unittest
+
+import gi
+
+gi.require_version('Gtk', '4.0')
+from gi.repository import Gtk
+
+from ui.form_style import FormPage, action, choice_row, entry_row, feedback, show_error
+from ui.metering import KeyDropDown
+
+
+def settle():
+    from gi.repository import GLib
+    for _ in range(35):
+        while GLib.MainContext.default().iteration(False):
+            pass
+        time.sleep(.005)
+
+
+class GtkFormStyleConformanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        Gtk.init()
+
+    def test_native_fields_choices_and_responsive_actions_at_both_widths(self):
+        for width in (450, 760):
+            with self.subTest(width=width):
+                page = FormPage('Форма', modal=True)
+                group = page.add_section('Поля')
+                entry = entry_row(group, 'Сума, грн', ' 123,45 ', help_text='Допомога')
+                locked = entry_row(group, 'Період', '2026-02', editable=False, lock_reason='Збережений період')
+                control = KeyDropDown()
+                control.replace_choices([('', 'Без рахунку'), ('a', 'Однаково'), ('b', 'Однаково')])
+                choice_row(group, 'Рахунок', control)
+                control.set_selected_key('b')
+                control.replace_choices([('b', 'Однаково'), ('', 'Без рахунку')])
+                self.assertEqual('b', control.get_selected_key())
+                footer = page.add_actions()
+                calls = []
+                cancel = action(footer, 'Скасувати', lambda: calls.append('cancel'))
+                save = action(footer, 'Зберегти зміни та підтвердити налаштування рахунків', lambda: calls.append(entry.get_text()), 'btn-primary')
+                window = Gtk.Window(default_width=width, default_height=400)
+                try:
+                    window.set_child(page.widget)
+                    window.present()
+                    settle()
+                    self.assertEqual(width, window.get_width())
+                    self.assertEqual(' 123,45 ', entry.get_text())
+                    self.assertIsInstance(entry, Gtk.Entry)
+                    caption = entry.get_parent().get_first_child()
+                    self.assertEqual('Сума, грн', caption.get_text())
+                    self.assertIs(caption.get_mnemonic_widget(), entry)
+                    self.assertTrue(caption.get_wrap())
+                    self.assertTrue(Gtk.test_accessible_has_property(entry, Gtk.AccessibleProperty.LABEL))
+                    self.assertFalse(locked.get_sensitive())
+                    self.assertEqual('Збережений період', locked.get_tooltip_text())
+                    horizontal = sum(button.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for button in (cancel, save)) + 6 <= footer.get_width()
+                    bottom = 0
+                    for button in (cancel, save):
+                        ok, rect = button.compute_bounds(footer)
+                        self.assertTrue(ok)
+                        if horizontal:
+                            self.assertEqual(0, rect.get_y())
+                        else:
+                            self.assertGreaterEqual(rect.get_y(), bottom)
+                        self.assertGreater(rect.get_height(), 0)
+                        self.assertGreater(button.get_child().get_width(), 0)
+                        self.assertGreater(button.get_child().get_height(), 0)
+                        self.assertGreaterEqual(rect.get_x(), 0)
+                        self.assertLessEqual(rect.get_x() + rect.get_width(), footer.get_width() + 1)
+                        self.assertEqual(Gtk.Align.END, button.get_halign())
+                        bottom = rect.get_y() + rect.get_height()
+                    self.assertTrue(save.has_css_class('suggested-action'))
+                    cancel.emit('clicked')
+                    self.assertEqual(['cancel'], calls)
+                    save.emit('clicked')
+                    self.assertEqual(['cancel', ' 123,45 '], calls)
+                    control.replace_choices([])
+                    self.assertFalse(control.get_visible())
+                    control.replace_choices([('', 'Без рахунку')])
+                    self.assertTrue(control.get_visible())
+                    self.assertEqual('', control.get_selected_key())
+                finally:
+                    window.destroy()
+
+    def test_short_actions_share_a_row(self):
+        page = FormPage('Actions', modal=True)
+        footer = page.add_actions()
+        first = action(footer, 'Cancel', lambda: None)
+        second = action(footer, 'Save', lambda: None, 'btn-primary')
+        window = Gtk.Window(default_width=450)
+        try:
+            window.set_child(page.widget)
+            window.present()
+            settle()
+            _, a = first.compute_bounds(footer)
+            _, b = second.compute_bounds(footer)
+            self.assertEqual(a.get_y(), b.get_y())
+            self.assertGreater(b.get_x(), a.get_x())
+        finally:
+            window.destroy()
+
+    def test_dynamic_layout_visibility_removal_rtl_and_wrapping(self):
+        from ui.form_style import actions
+        footer = actions()
+        first = action(footer, 'Cancel', lambda: None)
+        second = action(footer, 'Save', lambda: None, 'btn-primary')
+        window = Gtk.Window(default_width=450)
+        window.set_child(footer)
+        window.present()
+        try:
+            settle()
+            for direction in (Gtk.TextDirection.LTR, Gtk.TextDirection.RTL):
+                footer.set_direction(direction)
+                for width in (450, 100, 450):
+                    footer.allocate(width, footer.measure(Gtk.Orientation.VERTICAL, width)[1], -1, None)
+                    rects = [child.compute_bounds(footer)[1] for child in (first, second)]
+                    for rect in rects:
+                        self.assertGreater(rect.get_width(), 0)
+                        self.assertGreater(rect.get_height(), 0)
+                        self.assertGreaterEqual(rect.get_x(), 0)
+                        self.assertLessEqual(rect.get_x() + rect.get_width(), width)
+                    if width == 450:
+                        self.assertEqual(rects[0].get_y(), rects[1].get_y())
+                        self.assertEqual(direction == Gtk.TextDirection.LTR, rects[0].get_x() < rects[1].get_x())
+                        if direction == Gtk.TextDirection.RTL:
+                            self.assertEqual(0, rects[1].get_x())
+                        else:
+                            self.assertEqual(width, rects[1].get_x() + rects[1].get_width())
+                    else:
+                        self.assertGreater(rects[1].get_y(), rects[0].get_y())
+            first.set_visible(False)
+            self.assertEqual(second.measure(Gtk.Orientation.HORIZONTAL, -1)[1], footer.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
+            first.set_visible(True)
+            second.set_label('A much longer localized action label that must wrap safely')
+            footer.allocate(100, footer.measure(Gtk.Orientation.VERTICAL, 100)[1], -1, None)
+            self.assertGreater(second.get_child().get_height(), 0)
+            footer.remove(first)
+            footer.remove(second)
+            self.assertEqual((0, 0), footer.measure(Gtk.Orientation.HORIZONTAL, -1)[:2])
+            self.assertEqual((0, 0), footer.get_layout_manager().measure(footer, Gtk.Orientation.VERTICAL, 100)[:2])
+        finally:
+            window.destroy()
+
+    def test_rendered_palette_geometry_and_corners_survive_gray_aliases(self):
+        import io
+        import os
+        import subprocess
+
+        from gi.repository import Adw, Gdk, GdkX11
+        from PIL import Image
+
+        from ui.styles import install_application_styles
+        display = Gdk.Display.get_default()
+        provider = install_application_styles(display)
+        self.assertIs(provider, install_application_styles(display))
+        errors = []
+        provider.connect('parsing-error', lambda _provider, _section, error: errors.append(str(error)))
+        gray = Gtk.CssProvider()
+        gray.load_from_string(''.join('@define-color ' + name + ' #777777;'
+                                     for name in ('theme_selected_bg_color', 'theme_selected_fg_color',
+                                                  'accent_color', 'accent_bg_color', 'error_color',
+                                                  'destructive_color', 'destructive_bg_color')))
+        Gtk.StyleContext.add_provider_for_display(display, gray, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        manager = Adw.StyleManager.get_for_display(display)
+        original = manager.get_color_scheme()
+        window = Gtk.Window(default_width=450)
+        page = FormPage('Synthetic semantic actions', modal=True)
+        window.set_child(page.widget)
+        footer = page.add_actions()
+        native = action(footer, 'Equal', lambda: None, 'btn-primary')
+        plain = Gtk.Button(label='Equal')
+        plain.add_css_class('btn-primary')
+        footer.append(plain)
+        role_pairs = [(native, plain)]
+        for role in ('secondary', 'danger', 'warning', 'success'):
+            area = page.add_actions()
+            marked = action(area, 'Equal', lambda: None, 'btn-' + role)
+            bare = Gtk.Button(label='Equal')
+            bare.add_css_class('btn-' + role)
+            area.append(bare)
+            role_pairs.append((marked, bare))
+        error = feedback()
+        page.body.append(error)
+        error.set_text('Synthetic error')
+        warning = Gtk.Label(label='Synthetic warning')
+        warning.add_css_class('reminder-banner-info')
+        page.body.append(warning)
+        try:
+            for scheme, expected_error in ((Adw.ColorScheme.FORCE_LIGHT, (185, 28, 28)),
+                                           (Adw.ColorScheme.FORCE_DARK, (252, 165, 165))):
+                manager.set_color_scheme(scheme)
+                window.present()
+                settle()
+                for state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP,
+                              Gtk.StateFlags.PRELIGHT, Gtk.StateFlags.ACTIVE,
+                              Gtk.StateFlags.FOCUSED | Gtk.StateFlags.FOCUS_VISIBLE,
+                              Gtk.StateFlags.INSENSITIVE):
+                    for node in tuple(button for pair in role_pairs for button in pair):
+                        node.set_state_flags(state, True)
+                    settle()
+                    raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
+                    image = Image.open(io.BytesIO(raw)).convert('RGB')
+                    for pair in role_pairs:
+                        samples = []
+                        for button in pair:
+                            _, rect = button.compute_bounds(window)
+                            x, y, width, height = map(round, (rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()))
+                            interior = image.getpixel((x + width // 2, y + 5))
+                            corner = image.getpixel((x, y))
+                            if button.has_css_class('btn-primary') and state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP):
+                                self.assertEqual((37, 99, 235), interior)
+                            if button.has_css_class('btn-secondary') and state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP):
+                                expected = (229, 229, 229) if scheme == Adw.ColorScheme.FORCE_LIGHT else (69, 69, 69)
+                                self.assertEqual(expected, interior)
+                            self.assertNotEqual(interior, corner)
+                            foreground = button.get_style_context().get_color().to_string()
+                            samples.append((height, button.get_child().get_height(), interior, corner, foreground))
+                        self.assertEqual(samples[0], samples[1])
+                    color = error.get_style_context().get_color()
+                    self.assertEqual(expected_error, tuple(round(channel * 255) for channel in (color.red, color.green, color.blue)))
+                    amber = warning.get_style_context().get_color()
+                    self.assertGreater(amber.red, amber.blue)
+                    artifact = os.environ.get('GTK_FORM_RENDER_DIR')
+                    if artifact:
+                        image.save(artifact + '/c7-palette-' + str(int(scheme)) + '-' + str(int(state)) + '.png')
+            self.assertEqual([], errors)
+        finally:
+            window.destroy()
+            manager.set_color_scheme(original)
+            Gtk.StyleContext.remove_provider_for_display(display, gray)
+
+    def test_neutral_roles_render_equal_colors_states_and_heights(self):
+        import io
+        import json
+        import os
+        import subprocess
+
+        from gi.repository import Adw, Gdk, GdkX11
+        from PIL import Image
+
+        from ui.styles import install_application_styles
+
+        display = Gdk.Display.get_default()
+        install_application_styles(display)
+        gray = Gtk.CssProvider()
+        gray.load_from_string(''.join('@define-color ' + name + ' #777777;'
+                                     for name in ('theme_bg_color', 'theme_selected_bg_color',
+                                                  'theme_selected_fg_color', 'accent_color',
+                                                  'accent_bg_color', 'error_color',
+                                                  'destructive_color', 'destructive_bg_color')))
+        Gtk.StyleContext.add_provider_for_display(display, gray, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        manager = Adw.StyleManager.get_for_display(display)
+        original = manager.get_color_scheme()
+        window = Gtk.Window(default_width=450, default_height=500)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        box.add_css_class('household-shell')
+        box.set_margin_top(20)
+        box.set_margin_bottom(20)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
+        window.set_child(box)
+        secondary = Gtk.Button(label='Neutral')
+        secondary.add_css_class('btn-secondary')
+        box.append(secondary)
+        dropdown = Gtk.DropDown.new_from_strings(['Neutral'])
+        box.append(dropdown)
+        workspace = Gtk.DropDown.new_from_strings(['Neutral'])
+        workspace.add_css_class('workspace-selector')
+        box.append(workspace)
+        page = FormPage('Classic')
+        page.widget.set_vexpand(True)
+        entry = entry_row(page.add_section(), 'Persistent caption', 'Neutral')
+        box.append(page.widget)
+        controls = (secondary, dropdown.get_first_child(), workspace.get_first_child(), entry)
+        observations = []
+        try:
+            for scheme, surface, foreground, border, hover, active, disabled in (
+                (Adw.ColorScheme.FORCE_LIGHT, 229, 46, 184, 220, 202, 98),
+                (Adw.ColorScheme.FORCE_DARK, 69, 245, 102, 76, 82, 179),
+            ):
+                manager.set_color_scheme(scheme)
+                window.present()
+                settle()
+                for state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP, Gtk.StateFlags.PRELIGHT,
+                              Gtk.StateFlags.ACTIVE, Gtk.StateFlags.INSENSITIVE,
+                              Gtk.StateFlags.FOCUSED | Gtk.StateFlags.FOCUS_VISIBLE):
+                    for control in controls:
+                        control.set_sensitive(state != Gtk.StateFlags.INSENSITIVE)
+                        control.set_state_flags(state, True)
+                    settle()
+                    settle()
+                    raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
+                    image = Image.open(io.BytesIO(raw)).convert('RGB')
+                    expected_surface = hover if state == Gtk.StateFlags.PRELIGHT else active if state == Gtk.StateFlags.ACTIVE else surface
+                    expected_text = disabled if state == Gtk.StateFlags.INSENSITIVE else foreground
+                    heights = []
+                    for role, control in zip(('secondary', 'dropdown', 'workspace', 'entry'), controls):
+                        _, rect = control.compute_bounds(window)
+                        x, y, width, height = map(round, (rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()))
+                        fill = image.getpixel((x + width // 2, y + 5))
+                        edge = image.getpixel((x + width // 2, y))
+                        color = control.get_style_context().get_color()
+                        text = tuple(round(channel * 255) for channel in (color.red, color.green, color.blue))
+                        self.assertEqual((expected_surface,) * 3, fill, (role, state))
+                        self.assertEqual((border,) * 3, edge, (role, state))
+                        if state & Gtk.StateFlags.FOCUS_VISIBLE:
+                            focus = image.getpixel((x + width // 2, y - 3))
+                            expected_focus = (37, 99, 235) if scheme == Adw.ColorScheme.FORCE_LIGHT else (96, 165, 250)
+                            self.assertEqual(expected_focus, focus, role)
+                        self.assertEqual((expected_text,) * 3, text, (role, state))
+                        heights.append(height)
+                        observations.append(dict(scheme=int(scheme), state=int(state), role=role,
+                                                 background=fill, foreground=text, border=edge, height=height))
+                    self.assertEqual([38] * 4, heights)
+                    artifact = os.environ.get('GTK_FORM_RENDER_DIR')
+                    if artifact:
+                        image.save(artifact + '/c12-neutral-' + str(int(scheme)) + '-' + str(int(state)) + '.png')
+            artifact = os.environ.get('GTK_FORM_RENDER_DIR')
+            if artifact:
+                with open(artifact + '/c12-neutral.json', 'w') as stream:
+                    json.dump(observations, stream, indent=2)
+        finally:
+            window.destroy()
+            manager.set_color_scheme(original)
+            Gtk.StyleContext.remove_provider_for_display(display, gray)
+
+    def test_modal_natural_height_cap_and_shrink_scroll(self):
+        from tests.gtk_form_standardization_conformance import initial_modal_geometry
+        for count in (1, 24):
+            page = FormPage('Розмір модальної форми', modal=True)
+            group = page.add_section('Поля')
+            entries = [entry_row(group, str(number), ' 123,45 ') for number in range(count)]
+            footer = page.add_actions()
+            cancel = action(footer, 'Скасувати', lambda: None)
+            save = action(footer, 'Зберегти', lambda: None, 'btn-primary')
+            from ui.dialogs import ModalWindow
+            window = ModalWindow('Перевірка розміру')
+            window.set_default_size(450, -1)
+            try:
+                window.get_content_area().append(page.widget)
+                window.present()
+                settle()
+                initial_modal_geometry(self, window)
+                self.assertEqual(-1, page.widget.get_min_content_height())
+                if count > 1:
+                    self.assertEqual(600, page.widget.get_height())
+                    window.set_default_size(450, 300)
+                    settle()
+                    self.assertLess(page.widget.get_height(), 600)
+                    adjustment = page.widget.get_vadjustment()
+                    self.assertGreater(adjustment.get_upper(), adjustment.get_page_size())
+                    adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+                    settle()
+                    for button in (cancel, save):
+                        ok, rect = button.compute_bounds(page.widget)
+                        self.assertTrue(ok)
+                        self.assertGreaterEqual(rect.get_y(), -2)
+                        self.assertLessEqual(rect.get_y() + rect.get_height(), page.widget.get_height() + 2)
+                self.assertEqual([' 123,45 '] * count, [entry.get_text() for entry in entries])
+            finally:
+                window.destroy()
+
+    def test_feedback_repeated_reveal_focus_and_lifecycle(self):
+        from gi.repository import Gdk
+
+        from ui.styles import install_application_styles
+        install_application_styles(Gdk.Display.get_default())
+        page = FormPage('Перевірка')
+        error = feedback()
+        page.body.append(error)
+        group = page.add_section('Поля')
+        entry = entry_row(group, 'Збережений текст', ' 123,45 ')
+        for number in range(25):
+            entry_row(group, str(number), number)
+        window = Gtk.Window(default_width=450, default_height=300)
+        try:
+            window.set_child(page.widget)
+            window.present()
+            settle()
+            for _ in range(2):
+                adjustment = page.widget.get_vadjustment()
+                adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+                show_error(error, 'Перевірте введені дані')
+                settle()
+                ok, rect = error.compute_bounds(page.widget)
+                self.assertTrue(ok)
+                self.assertGreater(error.get_height(), 0)
+                self.assertGreaterEqual(rect.get_y(), 0)
+                self.assertLessEqual(rect.get_y() + rect.get_height(), page.widget.get_height())
+                self.assertIs(window.get_focus(), error)
+                self.assertEqual(Gtk.AccessibleRole.ALERT, error.get_accessible_role())
+                label = error.get_first_child()
+                self.assertIsInstance(label, Gtk.Label)
+                self.assertFalse(label.get_selectable())
+                self.assertFalse(label.get_focusable())
+                self.assertEqual((False, 0, 0), label.get_selection_bounds())
+                self.assertTrue(Gtk.test_accessible_has_property(error, Gtk.AccessibleProperty.LABEL))
+                self.assertIsNone(getattr(error, '_form_reveal', None))
+                self.assertEqual(' 123,45 ', entry.get_text())
+                import os
+                artifact = os.environ.get('GTK_FORM_RENDER_DIR')
+                if artifact:
+                    import subprocess
+
+                    from gi.repository import GdkX11
+                    subprocess.run(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())),
+                                    artifact + '/c12-focused-alert.png'], check=True)
+            show_error(error, 'Інша помилка')
+            first = error._form_reveal
+            show_error(error, 'Інша помилка')
+            self.assertNotEqual(first, error._form_reveal)
+            error.set_visible(False)
+            self.assertIsNone(error._form_reveal)
+            show_error(error, 'Помилка')
+            window.set_child(None)
+            self.assertIsNone(error._form_reveal)
+        finally:
+            window.destroy()

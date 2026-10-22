@@ -12,6 +12,7 @@ from application.desktop_contract import (
     QuickReportScreen,
     SubmitExport,
 )
+from ui.form_style import FormPage, choice_row
 from ui.widgets import create_string_dropdown
 
 
@@ -133,55 +134,39 @@ class GtkExportForm:
 
         self._form = form
         self._on_submit = on_submit
-        self._root = _modal_box()
-
-        prompt = Gtk.Label(label=form.prompt)
-        prompt.set_halign(Gtk.Align.START)
-        self._root.append(prompt)
-
-        grid = Gtk.Grid()
-        grid.set_row_spacing(8)
-        grid.set_column_spacing(10)
-        self._root.append(grid)
-
-        start_label = Gtk.Label(label="Початковий місяць:")
-        start_label.set_halign(Gtk.Align.START)
-        grid.attach(start_label, 0, 0, 1, 1)
+        self._page = FormPage('Експорт', form.prompt, modal=True)
+        self._root = self._page.body
+        group = self._page.add_section()
         self._start = create_string_dropdown(periods)
         self._start.set_selected(periods.index(form.default_start))
-        grid.attach(self._start, 1, 0, 1, 1)
-
-        end_label = Gtk.Label(label="Кінцевий місяць:")
-        end_label.set_halign(Gtk.Align.START)
-        grid.attach(end_label, 0, 1, 1, 1)
+        choice_row(group, 'Початковий місяць:', self._start)
         self._end = create_string_dropdown(periods)
         self._end.set_selected(periods.index(form.default_end))
-        grid.attach(self._end, 1, 1, 1, 1)
+        choice_row(group, 'Кінцевий місяць:', self._end)
 
         format_label = Gtk.Label(label=form.format_text)
         format_label.set_halign(Gtk.Align.START)
         format_label.add_css_class("value-label")
         self._root.append(format_label)
 
-        buttons = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=6,
-        )
-        buttons.set_halign(Gtk.Align.START)
-        buttons.set_margin_top(16)
+        buttons = self._page.add_actions()
         export = Gtk.Button(label=form.export_label)
         export.add_css_class("btn-primary")
+        export.add_css_class("form-native-action")
+        export.add_css_class("suggested-action")
         export.connect("clicked", self._submit)
         cancel = Gtk.Button(label="Скасувати")
         cancel.add_css_class("btn-secondary")
+        cancel.add_css_class("form-native-action")
         cancel.connect("clicked", lambda _button: on_cancel())
-        buttons.append(export)
+        cancel.set_halign(Gtk.Align.END)
         buttons.append(cancel)
-        self._root.append(buttons)
+        export.set_halign(Gtk.Align.END)
+        buttons.append(export)
 
     @property
     def widget(self):
-        return self._root
+        return self._page.widget
 
     def _submit(self, _button):
         start = self._start.get_selected_item()

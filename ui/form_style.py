@@ -1,5 +1,153 @@
 """Shared GTK presentation; callers retain commands and navigation ownership."""
-from gi.repository import GLib, Graphene, Gtk
+import gi
+
+gi.require_version('Gtk', '4.0')
+gi.require_version('Adw', '1')
+from gi.repository import Adw, GObject, Graphene, Gsk, Gtk
+
+Adw.init()
+
+
+class FormPage:
+    """Native form composition; adapters own values, callbacks and lifetime."""
+
+    def __init__(self, title, description=None, modal=False):
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+        padded(self.body, 20 if modal else 24)
+        self.body.set_spacing(24)
+        heading = Gtk.Label(label=title, xalign=0, wrap=True)
+        heading.add_css_class('title-2')
+        self.body.append(heading)
+        if description:
+            self.body.append(Gtk.Label(label=description, xalign=0, wrap=True))
+        self.clamp = Adw.Clamp(maximum_size=760, tightening_threshold=560)
+        self.clamp.set_child(self.body)
+        self.widget = Gtk.ScrolledWindow()
+        self.widget.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.widget.set_vexpand(True)
+        if modal:
+            self.widget.set_max_content_height(600)
+            self.widget.set_propagate_natural_height(True)
+        self.widget.set_child(self.clamp)
+        self.widget.add_css_class('feature-form')
+
+    def add_section(self, title=None, description=None):
+        group = section(title, description)
+        self.body.append(group)
+        return group
+
+    def add_actions(self):
+        area = actions()
+        self.body.append(area)
+        return area
+
+
+class _ActionLayout(Gtk.LayoutManager):
+    """One deterministic height-for-width policy for measurement and allocation."""
+
+    def do_get_request_mode(self, widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def _children(self, widget):
+        child = widget.get_first_child()
+        children = []
+        while child is not None:
+            if child.should_layout():
+                children.append(child)
+            child = child.get_next_sibling()
+        return children
+
+    def _placement(self, widget, width):
+        children = self._children(widget)
+        widths = [child.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for child in children]
+        natural = sum(widths) + max(0, len(children) - 1) * 6
+        width = natural if width < 0 else width
+        row = natural <= width
+        heights = [child.measure(Gtk.Orientation.VERTICAL, min(w, width))[1]
+                   for child, w in zip(children, widths)]
+        height = max(heights, default=0) if row else sum(heights) + max(0, len(children) - 1) * 6
+        rtl = widget.get_direction() == Gtk.TextDirection.RTL
+        offset = width - natural if row else 0
+        y = 0
+        placements = []
+        for child, w, h in zip(children, widths, heights):
+            w = min(w, width)
+            if row:
+                x = width - offset - w if rtl else offset
+                h = height
+                offset += w + 6
+            else:
+                x = 0 if rtl else width - w
+            placements.append((child, x, y, w, h))
+            if not row:
+                y += h + 6
+        return height, placements
+
+    def do_measure(self, widget, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            sizes = [child.measure(orientation, -1) for child in self._children(widget)]
+            minimum = max((size[0] for size in sizes), default=0)
+            natural = sum(size[1] for size in sizes) + max(0, len(sizes) - 1) * 6
+            return minimum, natural, -1, -1
+        height, _ = self._placement(widget, for_size)
+        return height, height, -1, -1
+
+    def do_allocate(self, widget, width, height, baseline):
+        _, placements = self._placement(widget, width)
+        for child, x, y, w, h in placements:
+            point = Graphene.Point()
+            point.init(x, y)
+            child.allocate(w, h, -1, Gsk.Transform().translate(point))
+
+
+class ActionArea(Gtk.Box):
+    """Responsive actions preserving GTK child and keyboard order."""
+
+    def __init__(self):
+        super().__init__()
+        self.set_layout_manager(_ActionLayout())
+
+
+def actions():
+    area = ActionArea()
+    area.set_margin_top(16)
+    area.add_css_class('form-actions')
+    return area
+
+
+def entry_row(group, title, initial: object='', *, editable=True, help_text=None, lock_reason=None, show_hint=True):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    row = Gtk.Entry()
+    row.add_css_class('form-entry')
+    caption = Gtk.Label(label=title, xalign=0, wrap=True, max_width_chars=30)
+    caption.set_mnemonic_widget(row)
+    row.update_property([Gtk.AccessibleProperty.LABEL], [title])
+    row.set_text(str(initial) if initial is not None else '')
+    row.set_width_chars(1)
+    row.set_max_width_chars(30)
+    row.set_sensitive(editable)
+    row.set_hexpand(True)
+    row.set_tooltip_text(lock_reason or help_text)
+    box.append(caption)
+    box.append(row)
+    if show_hint and (help_text or lock_reason):
+        hint = Gtk.Label(label=lock_reason or help_text, xalign=0, wrap=True)
+        hint.add_css_class('dim-label')
+        box.append(hint)
+    group.add(box)
+    return row
+
+
+def choice_row(group, title, control, empty_text=None, help_text=None):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    caption = Gtk.Label(label=title, xalign=0, wrap=True)
+    caption.set_mnemonic_widget(control)
+    box.append(caption)
+    box.append(choice(control, empty_text or 'Немає доступних варіантів'))
+    if help_text:
+        box.append(Gtk.Label(label=help_text, xalign=0, wrap=True))
+    group.add(box)
+    return control
 
 
 def padded(box, margin=20):
@@ -10,46 +158,99 @@ def padded(box, margin=20):
     return box
 
 
-def section(title=None):
-    box = padded(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), 16)
-    box.add_css_class('settings-section')
+class FormSection(Adw.PreferencesGroup):
+    """An appendable native group for dynamic GTK sections."""
+
+    def append(self, child):
+        self.add(child)
+
+
+def section(title=None, description=None):
+    group = FormSection()
     if title:
-        heading = Gtk.Label(label=title, xalign=0, wrap=True)
-        heading.add_css_class('settings-section-title')
-        box.append(heading)
-    return box
+        group.set_title(title)
+    if description:
+        group.set_description(description)
+    return group
+
+
+def _cancel_reveal(error):
+    pending = getattr(error, '_form_reveal', None)
+    if pending is not None:
+        error.remove_tick_callback(pending)
+        error._form_reveal = None
+
+
+class FormFeedback(Gtk.Box):
+    """Focusable alert surface; its text never offers selection or a caret."""
+
+    def __init__(self):
+        super().__init__(focusable=True, accessible_role=Gtk.AccessibleRole.ALERT)
+        self._text = Gtk.Label(xalign=0, wrap=True, selectable=False, focusable=False, hexpand=True)
+        self.append(self._text)
+
+    def _get_label(self):
+        return self._text.get_text()
+
+    def _set_label(self, message):
+        self._text.set_text(message)
+        self.update_property([Gtk.AccessibleProperty.LABEL], [message])
+
+    label = GObject.Property(type=str, default='', getter=_get_label, setter=_set_label)
+
+    def get_text(self):
+        return self.label
+
+    def set_text(self, message):
+        self.label = message
+
+    def get_wrap(self):
+        return self._text.get_wrap()
 
 
 def feedback():
-    error = Gtk.Label(xalign=0, wrap=True, focusable=True)
+    error = FormFeedback()
     error.add_css_class('form-error')
     error.set_visible(False)
     error.connect('notify::label', lambda widget, _param: present_feedback(widget))
+    error.connect('notify::visible', lambda widget, _param: None if widget.get_visible() else _cancel_reveal(widget))
+    error.connect('unmap', _cancel_reveal)
+    error.connect('notify::root', lambda widget, _param: None if widget.get_root() else _cancel_reveal(widget))
     return error
 
 
 def present_feedback(error):
-    """Also call after repeated failures: Gtk does not notify unchanged text."""
+    """Reveal each failure after allocation, retaining only one frame callback."""
+    _cancel_reveal(error)
     error.set_visible(bool(error.get_text()))
-    if not error.get_text():
+    if not error.get_text() or not error.get_root():
         return
 
-    def reveal():
-        if not error.get_root():
+    def reveal(*_args):
+        if not error.get_visible() or not error.get_root():
+            error._form_reveal = None
             return False
+        if error.get_height() <= 0:
+            return True
         error.grab_focus()
         ancestor = error.get_parent()
         while ancestor:
             if isinstance(ancestor, Gtk.ScrolledWindow):
                 child = ancestor.get_child()
+                if isinstance(child, Gtk.Viewport):
+                    child = child.get_child()
                 ok, point = error.compute_point(child, Graphene.Point())
                 if ok:
                     adjustment = ancestor.get_vadjustment()
-                    adjustment.set_value(max(adjustment.get_lower(), point.y - 24))
+                    lower = adjustment.get_lower()
+                    upper = max(lower, adjustment.get_upper() - adjustment.get_page_size())
+                    inset = min(24, max(0, adjustment.get_page_size() - error.get_height()))
+                    adjustment.set_value(max(lower, min(upper, point.y - inset)))
                 break
             ancestor = ancestor.get_parent()
+        error._form_reveal = None
         return False
-    GLib.idle_add(reveal)
+    error._form_reveal = error.add_tick_callback(reveal)
 
 
 def show_error(error, message):
@@ -77,8 +278,16 @@ def choice(control, empty_text):
 def action(box, text, callback, style='btn-secondary'):
     control = Gtk.Button(label=text)
     control.add_css_class(style)
-    control.set_halign(Gtk.Align.START)
+    control.add_css_class("form-native-action")
+    if style == 'btn-primary':
+        control.add_css_class('suggested-action')
+    elif style in ('btn-danger', 'btn-warning'):
+        control.add_css_class('destructive-action')
+    control.set_halign(Gtk.Align.END)
     control.get_child().set_wrap(True)
     control.connect('clicked', lambda _button: callback())
-    box.append(control)
+    if isinstance(box, Adw.PreferencesGroup):
+        box.add(control)
+    else:
+        box.append(control)
     return control

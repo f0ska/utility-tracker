@@ -193,9 +193,11 @@ class QtPackagingInventoryTests(unittest.TestCase):
 
     def test_copied_frozen_bundle_retains_every_icon_and_notice(self):
         import shutil
-        from qt_delivery.package_common import require_delivery_material
-        from presentation.sidebar_icons import SIDEBAR_ICONS
+
         from PySide6.QtSvg import QSvgRenderer
+
+        from presentation.sidebar_icons import SIDEBAR_ICONS
+        from qt_delivery.package_common import require_delivery_material
         with tempfile.TemporaryDirectory() as directory:
             bundle = Path(directory)
             for name in ("icon.svg", "LICENSE", "THIRD_PARTY_NOTICES.md"):

@@ -1,6 +1,7 @@
 # pyright: reportMissingImports=false
 
-from typing import Protocol, cast
+from dataclasses import dataclass, field
+from typing import Any, Protocol, cast
 
 import gi
 
@@ -16,6 +17,8 @@ from application.desktop_contract import (
     TariffForm,
 )
 from core.tariff_dates import normalize_effective_date
+from ui.dialogs import ModalWindow
+from ui.form_style import FormPage, entry_row
 
 
 class TariffReader(Protocol):
@@ -34,6 +37,17 @@ class TariffCallbacks(Protocol):
     def report_tariff_error(self, error: DesktopWorkflowError) -> None: ...
 
 
+@dataclass
+class _TariffEditor:
+    window: Any
+    page: FormPage
+    form: TariffForm | QuantityDefaultsForm
+    account_key: str | None
+    entries: dict[str, Any] = field(default_factory=dict)
+    effective_date: Any = None
+    live: bool = True
+
+
 class GtkTariffs:
     """GTK adapter for the tariff settings form."""
 
@@ -44,8 +58,7 @@ class GtkTariffs:
     ):
         self._workflows = workflows
         self._callbacks = callbacks
-        self._entries = {}
-        self._form = None
+        self.active_editor: _TariffEditor | None = None
 
         self._root = Gtk.ScrolledWindow()
         self._root.set_policy(
@@ -79,26 +92,30 @@ class GtkTariffs:
         self._render(form)
 
     def refresh_editor(self, account_key, effective_date):
-        self._render(
-            self._workflows.tariff_form(effective_date, account_key), account_key,
-        )
+        editor = self.active_editor
+        if editor is None or not editor.live or not isinstance(editor.form, TariffForm):
+            return
+        if editor.account_key == account_key:
+            form = self._workflows.tariff_form(effective_date, account_key)
+            self._validate(form)
+            self._render_editor(editor, form)
 
-    def _render(self, form, editor=None):
-        keys = [field.key for field in form.fields]
+    @staticmethod
+    def _validate(form):
+        keys = [item.key for item in form.fields]
         if len(keys) != len(set(keys)):
             raise ValueError("Tariff form contains duplicate field keys")
 
+    def _render(self, form):
+        self._validate(form)
         self._clear_container(self._box)
-        self._form = form
-        self._editor = editor
-        self._entries = {}
 
         title = Gtk.Label(label="Налаштування тарифів")
         title.add_css_class("card-title")
         title.set_halign(Gtk.Align.START)
         self._box.append(title)
 
-        if isinstance(form, TariffForm) and form.groups and editor is None:
+        if isinstance(form, TariffForm) and form.groups:
             grid = Gtk.Grid()
             grid.set_row_spacing(18)
             grid.set_column_spacing(18)
@@ -123,6 +140,7 @@ class GtkTariffs:
                     group_box.append(value)
                 edit = Gtk.Button(label="Змінити")
                 edit.add_css_class("btn-secondary")
+                edit.add_css_class("form-native-action")
                 edit.set_halign(Gtk.Align.START)
                 edit.connect("clicked", self._open_group, group.account_key)
                 group_box.append(edit)
@@ -147,101 +165,140 @@ class GtkTariffs:
                     group_box.append(value)
                 defaults = Gtk.Button(label="Змінити обсяг")
                 defaults.add_css_class("btn-secondary")
+                defaults.add_css_class("form-native-action")
                 defaults.set_halign(Gtk.Align.START)
                 defaults.connect("clicked", self._open_quantity_defaults)
                 group_box.append(defaults)
                 grid.attach(group_box, index % 2, index // 2, 1, 1)
             return
 
-        if isinstance(form, TariffForm):
-            date_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            date_label = Gtk.Label(label="Дата дії тарифу:")
-            date_label.set_halign(Gtk.Align.START)
-            date_label.set_wrap(True)
-            date_label.set_size_request(180, -1)
-            date_row.append(date_label)
-            self._effective_date = Gtk.Entry()
-            self._effective_date.set_name("tariff-effective-date")
-            self._effective_date.set_text(normalize_effective_date(form.effective_date))
-            self._effective_date.connect("activate", self._reload_effective_date)
-            date_row.append(self._effective_date)
-            self._box.append(date_row)
-
-        grid = Gtk.Grid()
-        grid.set_row_spacing(10)
-        grid.set_column_spacing(18)
-        grid.set_column_homogeneous(True)
-        grid.set_size_request(720, -1)
-        grid.set_halign(Gtk.Align.START)
-        self._box.append(grid)
-
-        for index, field in enumerate(form.fields):
-            label_text = field.label
-            if field.unit:
-                label_text += f" ({field.unit})"
-            label = Gtk.Label(label=f"{label_text}:")
+        summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        summary.add_css_class("settings-section")
+        for item in form.fields:
+            label = Gtk.Label(label=f"{item.label}: {item.initial}")
             label.set_halign(Gtk.Align.START)
-            label.set_wrap(True)
-            label.set_size_request(180, -1)
-            grid.attach(label, 0, index, 1, 1)
+            summary.append(label)
+        edit = Gtk.Button(label="Змінити")
+        edit.add_css_class("btn-secondary")
+        edit.add_css_class("form-native-action")
+        edit.set_halign(Gtk.Align.START)
+        edit.connect("clicked", self._open_group, None)
+        summary.append(edit)
+        self._box.append(summary)
 
-            entry = Gtk.Entry()
-            entry.set_size_request(220, -1)
-            entry.set_text(
-                "" if field.initial is None else str(field.initial)
-            )
-            entry.set_sensitive(field.editable)
-            if field.lock_reason:
-                entry.set_tooltip_text(field.lock_reason)
-            grid.attach(entry, 1, index, 1, 1)
-            self._entries[field.key] = entry
+    def _open_editor(self, form, account_key):
+        self._validate(form)
+        root = self.widget.get_root()
+        window = ModalWindow("Типові обсяги" if isinstance(form, QuantityDefaultsForm) else "Тарифи",
+                             transient_for=root if isinstance(root, Gtk.Window) else None)
+        window.set_default_size(450, -1)
+        editor = _TariffEditor(window, FormPage("", modal=True), form, account_key)
+        self.active_editor = editor
 
-        save = Gtk.Button(label=("Зберегти обсяг" if isinstance(form, QuantityDefaultsForm)
-                                 else "Зберегти тарифи"))
+        parent_handler = root.connect("unrealize", lambda _parent: window.destroy()) if isinstance(root, Gtk.Window) else None
+
+        def closed(_window):
+            if not editor.live:
+                return
+            editor.live = False
+            if parent_handler is not None:
+                root.disconnect(parent_handler)
+            if self.active_editor is editor:
+                self.active_editor = None
+
+        window.connect("hide", closed)
+        window.connect("unrealize", closed)
+        self._render_editor(editor, form)
+        window.present()
+
+    def _render_editor(self, editor, form):
+        self._validate(form)
+        page = FormPage("Типові обсяги" if isinstance(form, QuantityDefaultsForm) else "Тарифи", modal=True)
+        fields = page.add_section()
+        entries = {}
+        date = None
+        if isinstance(form, TariffForm):
+            date = entry_row(fields, "Дата дії тарифу", normalize_effective_date(form.effective_date))
+            date.set_name("tariff-effective-date")
+            date.connect("activate", self._reload_effective_date, editor)
+        for item in form.fields:
+            unit = f" ({item.unit})" if item.unit else ""
+            entries[item.key] = entry_row(fields, f"{item.label}{unit}:", item.initial,
+                                          editable=item.editable, lock_reason=item.lock_reason)
+        cancel = Gtk.Button(label="Скасувати")
+        cancel.add_css_class("btn-secondary")
+        cancel.add_css_class("form-native-action")
+        cancel.set_halign(Gtk.Align.END)
+        cancel.connect("clicked", lambda _button: self.complete_editor(editor))
+        save = Gtk.Button(label="Зберегти обсяг" if isinstance(form, QuantityDefaultsForm) else "Зберегти тарифи")
         save.add_css_class("btn-primary")
-        save.set_halign(Gtk.Align.START)
-        save.connect("clicked", self._submit)
-        self._box.append(save)
+        save.add_css_class("form-native-action")
+        save.add_css_class("suggested-action")
+        save.set_halign(Gtk.Align.END)
+        save.connect("clicked", self._submit, editor)
+        actions = page.add_actions()
+        actions.append(cancel)
+        actions.append(save)
+        editor.form, editor.page = form, page
+        editor.entries, editor.effective_date = entries, date
+        editor.window.set_child(page.widget)
+
+    def _present_existing(self):
+        if self.active_editor is not None and self.active_editor.live:
+            self.active_editor.window.present()
+            return True
+        return False
 
     def _open_group(self, _button, account_key):
-        self._render(self._workflows.tariff_form(account_key=account_key), account_key)
+        if self._present_existing():
+            return
+        self._open_editor(self._workflows.tariff_form(account_key=account_key), account_key)
 
     def _open_quantity_defaults(self, _button):
-        self._render(self._workflows.quantity_defaults_form(), "quantity_defaults")
+        if self._present_existing():
+            return
+        self._open_editor(self._workflows.quantity_defaults_form(), None)
 
-    def _reload_effective_date(self, _entry):
+    def complete_editor(self, editor):
+        if editor is not None and editor is self.active_editor and editor.live:
+            editor.window.destroy()
+
+    def _reload_effective_date(self, _entry, editor):
+        if editor is not self.active_editor or not editor.live or not isinstance(editor.form, TariffForm):
+            return
         try:
-            self._render(self._workflows.tariff_form(
-                effective_date=self._effective_date.get_text(), account_key=self._editor,
-            ), self._editor)
+            form = self._workflows.tariff_form(
+                effective_date=editor.effective_date.get_text(), account_key=editor.account_key,
+            )
+            self._validate(form)
+            self._render_editor(editor, form)
         except DesktopWorkflowError as error:
-            self._effective_date.grab_focus()
-            reporter = getattr(self._callbacks, "report_tariff_error", None)
-            if reporter is not None:
-                reporter(error)
+            editor.effective_date.grab_focus()
+            self._callbacks.report_tariff_error(error)
 
     def focus_field(self, key: str) -> bool:
-        entry = self._entries.get(key)
-        if entry is None:
+        editor = self.active_editor
+        if editor is None or not editor.live:
+            return False
+        entry = editor.entries.get(key)
+        if entry is None or not entry.get_sensitive():
             return False
         return bool(entry.grab_focus())
 
-    def _submit(self, _button):
-        if self._form is None:
-            raise RuntimeError("Tariff form has not been loaded")
-        if isinstance(self._form, TariffForm) and (
-            self._effective_date.get_text() != normalize_effective_date(self._form.effective_date)
-        ):
-            self._reload_effective_date(self._effective_date)
+    def _submit(self, _button, editor):
+        if editor is not self.active_editor or not editor.live:
             return
-        values = {
-            key: entry.get_text()
-            for key, entry in self._entries.items()
-        }
-        if isinstance(self._form, QuantityDefaultsForm):
-            self._callbacks.submit_quantity_defaults_form(self._form.submission(values))
+        form = editor.form
+        if isinstance(form, TariffForm) and (
+            editor.effective_date.get_text() != normalize_effective_date(form.effective_date)
+        ):
+            self._reload_effective_date(editor.effective_date, editor)
+            return
+        values = {key: entry.get_text() for key, entry in editor.entries.items()}
+        if isinstance(form, QuantityDefaultsForm):
+            self._callbacks.submit_quantity_defaults_form(form.submission(values))
         else:
-            self._callbacks.submit_tariff_form(self._form.submission(values))
+            self._callbacks.submit_tariff_form(form.submission(values))
 
     @staticmethod
     def _clear_container(box):

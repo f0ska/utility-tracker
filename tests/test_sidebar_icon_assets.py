@@ -1,9 +1,10 @@
 """Pinned upstream bytes and bounded SVG document safety."""
 import hashlib
-from pathlib import Path
 import unittest
 import xml.etree.ElementTree as ET
-from presentation.sidebar_icons import SIDEBAR_ICONS, SIDEBAR_ICON_SIZE
+from pathlib import Path
+
+from presentation.sidebar_icons import SIDEBAR_ICON_SIZE, SIDEBAR_ICONS
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = {
@@ -35,4 +36,5 @@ class SidebarAssetsTests(unittest.TestCase):
         license_data=(ROOT / 'assets/icons/lucide/LICENSE').read_bytes()
         self.assertEqual('1e7290b35280a048667bbf0ebabac1c7fd52a75300e8b2946ac165715997f2bc', hashlib.sha256(license_data).hexdigest())
         provenance=(ROOT / 'assets/icons/lucide/PROVENANCE.md').read_text()
-        for digest in EXPECTED.values(): self.assertIn(digest, provenance)
+        for digest in EXPECTED.values():
+            self.assertIn(digest, provenance)

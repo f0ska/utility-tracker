@@ -11,6 +11,18 @@ from core.service_presets import BUILT_IN_PRESETS  # noqa: E402
 from ui.onboarding import GtkInitialConfiguration  # noqa: E402
 
 
+def removal_button(widget):
+    child = widget.get_first_child()
+    while child is not None:
+        if isinstance(child, Gtk.Button) and child.get_label() == 'Прибрати цю послугу':
+            return child
+        found = removal_button(child)
+        if found is not None:
+            return found
+        child = child.get_next_sibling()
+    return None
+
+
 class RecordingWorkflow:
     def __init__(self):
         self.commands = []
@@ -76,10 +88,8 @@ class GtkInitialConfigurationTests(unittest.TestCase):
 
         from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
         from application.onboarding import HouseholdOnboardingWorkflow
-        from ui.styles import CSS_STYLE
-        provider = Gtk.CssProvider()
-        provider.load_from_string(CSS_STYLE)
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        from ui.styles import install_application_styles
+        install_application_styles(Gdk.Display.get_default())
         def frames():
             for _ in range(12):
                 while GLib.MainContext.default().iteration(False):
@@ -105,7 +115,9 @@ class GtkInitialConfigurationTests(unittest.TestCase):
                 for row in page.rows:
                     self.assertTrue(row[-1].has_css_class('sub-card'))
                     self.assertLess(row[-1].get_width(), window.get_width())
-                    remove = row[-1].get_last_child()
+                    remove = removal_button(row[-1])
+                    self.assertIsNotNone(remove)
+                    assert remove is not None
                     self.assertTrue(remove.has_css_class('btn-danger'))
                 adjustment = page.widget.get_vadjustment()
                 self.assertGreater(adjustment.get_upper(), adjustment.get_page_size())
@@ -115,8 +127,12 @@ class GtkInitialConfigurationTests(unittest.TestCase):
                     frames()
                     self.assertTrue(page.error.get_visible())
                     self.assertTrue(page.error.get_wrap())
+                    self.assertIs(window.get_focus(), page.error)
                     self.assertTrue(page.error.has_css_class('form-error'))
-                    self.assertLess(adjustment.get_value(), 60)
+                    ok, point = page.error.compute_point(page.widget, Graphene.Point())
+                    self.assertTrue(ok)
+                    self.assertGreaterEqual(point.y, 0)
+                    self.assertLessEqual(point.y + page.error.get_height(), page.widget.get_height())
                     self.assertEqual('Retained fixture address', page.address.get_text())
                 capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
                 if capture:
@@ -130,10 +146,14 @@ class GtkInitialConfigurationTests(unittest.TestCase):
                         subprocess.run(['import', '-window', str(xid), str(Path(capture) / f'onboarding-row-{row[0]}-{size[0]}.png')], check=True)
             self.assertFalse(target.exists())
             count = len(page.rows)
-            page.rows[-1][-1].get_last_child().emit('clicked')
+            remove = removal_button(page.rows[-1][-1])
+            assert remove is not None
+            remove.emit('clicked')
             self.assertEqual(count - 1, len(page.rows))
 
     def test_legacy_repeated_validation_visible_and_input_retained(self):
+        import time
+
         from gi.repository import GLib
         page = self.build()
         page._accounts['water'].set_text('Unchanged')
@@ -144,8 +164,11 @@ class GtkInitialConfigurationTests(unittest.TestCase):
         window.present()
         for _ in range(2):
             page._complete()
-            while GLib.MainContext.default().iteration(False):
-                pass
+            for _ in range(15):
+                while GLib.MainContext.default().iteration(False):
+                    pass
+                time.sleep(.005)
+            self.assertIs(window.get_focus(), page.error)
             self.assertTrue(page.error.get_visible())
             self.assertTrue(page.error.get_wrap())
             self.assertTrue(page.error.has_css_class('form-error'))

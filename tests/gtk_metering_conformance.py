@@ -11,7 +11,7 @@ from gi.repository import GLib, Graphene, Gtk
 from app_gtk import UtilityTrackerApp
 from application.composition import DesktopApplication
 from application.desktop_contract import RefreshTarget
-from tests.parity.dashboard_cases import RecordingDashboardCallbacks
+from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
 from tests.parity.details_cases import RecordingDetailsCallbacks
 from tests.parity.metering_cases import MeteringCases
 from ui.billing_forms import GtkBilledForm, GtkPaymentForm
@@ -251,7 +251,7 @@ class GtkMeteringConformanceTests(MeteringCases, unittest.TestCase):
         self.click(next(w for w in descendants(form.widget) if isinstance(w, Gtk.Button) and w.get_label() == 'Підтвердити оплату'))
 
     def render_dashboard(self):
-        dashboard = GtkDashboard(self.workflows, RecordingDashboardCallbacks())
+        dashboard = GtkDashboard(self.workflows, GtkRecordingDashboardCallbacks())
         dashboard.refresh()
         self.present(dashboard.widget)
         return dashboard.widget

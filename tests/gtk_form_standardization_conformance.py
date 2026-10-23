@@ -279,9 +279,9 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
             RecordingAccountCallbacks,
             StubAccountWorkflow,
         )
+        from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
         from tests.gtk_form_style_conformance import settle
         from tests.parity.dashboard_cases import (
-            RecordingDashboardCallbacks,
             StubDashboardWorkflow,
             maximal_dashboard_screen,
         )
@@ -313,7 +313,7 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                                                   'destructive_color', 'destructive_bg_color')))
         Gtk.StyleContext.add_provider_for_display(display, gray, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
         accounts = GtkAccounts(StubAccountWorkflow(account_form()), RecordingAccountCallbacks())
-        dashboard = GtkDashboard(StubDashboardWorkflow(maximal_dashboard_screen()), RecordingDashboardCallbacks())
+        dashboard = GtkDashboard(StubDashboardWorkflow(maximal_dashboard_screen()), GtkRecordingDashboardCallbacks())
         history = GtkHistory(StubHistoryWorkflow(maximal_history_screen()), RecordingHistoryCallbacks())
         for adapter in (accounts, dashboard, history):
             adapter.refresh()

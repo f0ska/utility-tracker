@@ -151,6 +151,8 @@ headerbar {
 }
 
 .selection-total {
+    background-color: alpha(@app_accent, 0.12);
+    border-color: alpha(@app_accent, 0.30);
     color: @app_accent;
 }
 
@@ -164,12 +166,28 @@ button.amount-copy-control {
     color: @theme_fg_color;
 }
 
-button.amount-copy-control .bold-value {
-    color: @theme_fg_color;
+button.amount-copy-control .bold-value,
+button.amount-copy-control .amount-copy-icon {
+    color: alpha(@theme_fg_color, 0.80);
+    opacity: 1;
 }
 
-button.amount-copy-control .amount-copy-icon {
-    opacity: 0.55;
+.amount-row button.amount-copy-control:hover .bold-value,
+.amount-row button.amount-copy-control:focus-visible .bold-value,
+.amount-row button.amount-copy-control:hover .amount-copy-icon,
+.amount-row button.amount-copy-control:focus-visible .amount-copy-icon {
+    color: @theme_fg_color;
+    opacity: 1;
+}
+
+.amount-row button.amount-copy-control.amount-copied .bold-value,
+.amount-row button.amount-copy-control.amount-copied .amount-copy-icon,
+.amount-row button.amount-copy-control.amount-copied:hover .bold-value,
+.amount-row button.amount-copy-control.amount-copied:hover .amount-copy-icon,
+.amount-row button.amount-copy-control.amount-copied:focus-visible .bold-value,
+.amount-row button.amount-copy-control.amount-copied:focus-visible .amount-copy-icon {
+    color: @app_success;
+    opacity: 1;
 }
 
 button.amount-copy-control:hover,
@@ -177,11 +195,6 @@ button.amount-copy-control:focus-visible {
     background-color: transparent;
     color: @theme_fg_color;
     border-radius: 6px;
-}
-
-button.amount-copy-control:hover .amount-copy-icon,
-button.amount-copy-control:focus-visible .amount-copy-icon {
-    opacity: 0.9;
 }
 
 button.amount-copy-control:focus-visible {
@@ -198,31 +211,21 @@ button.amount-copy-control:focus-visible {
 }
 
 .amount-row {
-    padding: 4px 4px;
+    padding: 1px 4px;
     border-radius: 8px;
 }
 
-.amount-row:not(.amount-row-unavailable) .value-label {
+.amount-selection-control:not(:disabled) {
     opacity: 0.82;
 }
 
-.amount-row:not(.amount-row-unavailable) .bold-value {
+.amount-selection-control:not(:disabled):hover,
+.amount-selection-control:not(:disabled):focus-visible {
+    opacity: 1;
+}
+
+.amount-copy-unavailable .bold-value {
     opacity: 0.92;
-}
-
-.amount-row:not(.amount-row-unavailable) checkbutton {
-    opacity: 0.82;
-}
-
-.amount-row:not(.amount-row-unavailable):hover .value-label,
-.amount-row:not(.amount-row-unavailable):hover .bold-value {
-    color: @theme_fg_color;
-    opacity: 1;
-}
-
-.amount-row:not(.amount-row-unavailable):hover checkbutton {
-    color: @theme_fg_color;
-    opacity: 1;
 }
 
 .amount-row-unavailable {

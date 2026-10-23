@@ -3,6 +3,8 @@
 import unittest
 from dataclasses import replace
 from decimal import Decimal
+from itertools import count
+from unittest.mock import patch
 
 import gi
 
@@ -17,6 +19,7 @@ from application.desktop_contract import (
     DashboardCard,
     DashboardScreen,
 )
+from core.households import HouseholdContext
 from tests.parity.dashboard_cases import (
     EXPECTED_DASHBOARD_ACTION_CALLS,
     RecordingDashboardCallbacks,
@@ -69,6 +72,40 @@ def css_rule(selector):
     return CSS_STYLE.split(selector, 1)[1].split("}", 1)[0]
 
 
+class GtkRecordingDashboardCallbacks:
+    def __init__(self) -> None:
+        self._recorder = RecordingDashboardCallbacks()
+
+    @property
+    def calls(self) -> list[tuple[object, ...]]:
+        return self._recorder.calls
+
+    @property
+    def retained(self) -> tuple[object, object]:
+        return self._recorder.retained
+
+    def perform_dashboard_action(
+        self, key: ActionKey, period: str, service_key: str,
+    ) -> None:
+        self._recorder.perform_dashboard_action(key, period, service_key)
+
+    def open_retained_dashboard_details(
+        self, period: str, context: HouseholdContext | None,
+    ) -> None:
+        self._recorder.open_retained_dashboard_details(period, context)
+
+    def open_retained_quick_report(
+        self, period: str, context: HouseholdContext | None,
+    ) -> None:
+        self._recorder.open_retained_quick_report(period, context)
+
+    def copy_retained_amount(
+        self, amount: Decimal, context: HouseholdContext | None,
+    ) -> bool:
+        self._recorder.copy_retained_amount(amount, context)
+        return True
+
+
 class GtkDashboardConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -78,9 +115,140 @@ class GtkDashboardConformanceTests(unittest.TestCase):
 
     def setUp(self):
         self.workflow = StubDashboardWorkflow(maximal_dashboard_screen())
-        self.callbacks = RecordingDashboardCallbacks()
+        self.callbacks = GtkRecordingDashboardCallbacks()
         self.dashboard = GtkDashboard(self.workflow, self.callbacks)
         self.dashboard.refresh()
+
+    def test_copy_feedback_lifecycle_and_outcomes(self):
+        controls = [b for b in buttons(self.dashboard.widget)
+                    if b.has_css_class("amount-copy-control")]
+        pending = {}
+        removed = []
+        source_ids = count(1)
+
+        def schedule(delay, callback):
+            self.assertEqual(delay, 1500)
+            source = next(source_ids)
+            pending[source] = callback
+            return source
+
+        def cancel(source):
+            removed.append(source)
+            pending.pop(source)
+
+        first, second = controls[:2]
+        icon = next(w for w in descendants(first) if isinstance(w, Gtk.Image))
+        checks = [w for w in descendants(self.dashboard.widget) if isinstance(w, Gtk.CheckButton)]
+        initial_checks = [w.get_active() for w in checks]
+        with patch("ui.dashboard.GLib.timeout_add", side_effect=schedule), patch(
+            "ui.dashboard.GLib.source_remove", side_effect=cancel
+        ), patch.object(first, "update_property", wraps=first.update_property) as accessible:
+            first.emit("clicked")
+            self.assertTrue(first.has_css_class("amount-copied"))
+            self.assertEqual(icon.get_icon_name(), "object-select-symbolic")
+            self.assertEqual(first.get_tooltip_text(), "Скопійовано")
+            self.assertEqual(accessible.call_args.args[1],
+                             ["Скопійовано: 12.50 грн. Копіювати знову"])
+            first.emit("clicked")
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(len(removed), 1)
+            second.emit("clicked")
+            self.assertEqual(len(pending), 2)
+            source = self.dashboard._copy_feedback[first][0]
+            self.assertEqual(pending.pop(source)(), GLib.SOURCE_REMOVE)
+            self.assertFalse(first.has_css_class("amount-copied"))
+            self.assertEqual(icon.get_icon_name(), "edit-copy-symbolic")
+            self.assertEqual(first.get_tooltip_text(), "Копіювати суму")
+            self.assertEqual(accessible.call_args.args[1], ["Копіювати суму: 12.50 грн"])
+            self.assertTrue(second.has_css_class("amount-copied"))
+            for result in (False, None):
+                first.emit("clicked")
+                with patch.object(self.callbacks, "copy_retained_amount", return_value=result):
+                    first.emit("clicked")
+                self.assertFalse(first.has_css_class("amount-copied"))
+                self.assertNotIn(first, self.dashboard._copy_feedback)
+            first.emit("clicked")
+            self.assertTrue(first.has_css_class("amount-copied"))
+            self.assertEqual([w.get_active() for w in checks], initial_checks)
+            self.dashboard.widget.emit("unmap")
+            self.assertFalse(pending)
+            self.assertFalse(second.has_css_class("amount-copied"))
+            first.emit("clicked")
+            self.dashboard.refresh()
+            self.assertFalse(pending)
+            self.assertFalse(first.has_css_class("amount-copied"))
+            current = next(b for b in buttons(self.dashboard.widget)
+                           if b.has_css_class("amount-copy-control"))
+            with patch.object(self.callbacks, "copy_retained_amount",
+                              side_effect=lambda *_: (self.dashboard.refresh(), True)[1]):
+                current.emit("clicked")
+            self.assertFalse(pending)
+            self.assertFalse(current.has_css_class("amount-copied"))
+        self.assertFalse(self.dashboard._copy_feedback)
+
+    def test_copy_rendered_colors_and_geometry(self):
+        control = next(b for b in buttons(self.dashboard.widget)
+                       if b.has_css_class("amount-copy-control"))
+        value = labels(control)[0]
+        icon = next(w for w in descendants(control) if isinstance(w, Gtk.Image))
+        row = control.get_parent()
+        check = next(w for w in descendants(row) if isinstance(w, Gtk.CheckButton))
+        unavailable = next(w for w in descendants(self.dashboard.widget)
+                           if w.has_css_class("amount-copy-unavailable"))
+        plain = labels(unavailable)[0]
+        window = Gtk.Window()
+        window.set_child(self.dashboard.widget)
+        window.set_default_size(824, 700)
+        window.present()
+
+        def state():
+            while GLib.MainContext.default().iteration(False):
+                pass
+            self.dashboard.widget.allocate(824, 700, -1, None)
+            return tuple(w.get_style_context().get_color().to_string() for w in (value, icon, plain))
+
+        try:
+            idle = state()
+            self.assertEqual(idle[0], idle[1])
+            self.assertEqual(1, value.get_opacity())
+            self.assertEqual(1, icon.get_opacity())
+            selection_idle = check.get_opacity()
+            row.set_state_flags(Gtk.StateFlags.PRELIGHT, False)
+            self.assertEqual(idle, state())
+            self.assertEqual(selection_idle, check.get_opacity())
+            row.unset_state_flags(Gtk.StateFlags.PRELIGHT)
+            check.set_state_flags(Gtk.StateFlags.PRELIGHT, False)
+            self.assertEqual(idle, state())
+            self.assertEqual(1, check.get_opacity())
+            check.unset_state_flags(Gtk.StateFlags.PRELIGHT)
+            state()
+            dimensions = tuple((w.get_width(), w.get_height()) for w in (row, control))
+            for flag in (Gtk.StateFlags.PRELIGHT, Gtk.StateFlags.FOCUS_VISIBLE):
+                control.set_state_flags(flag, False)
+                active = state()
+                self.assertEqual(active[0], active[1])
+                self.assertEqual(selection_idle, check.get_opacity())
+                self.assertEqual((1, 1), (value.get_opacity(), icon.get_opacity()))
+                self.assertNotEqual(active[0], idle[0])
+                self.assertEqual(active[2], idle[2])
+                with patch("ui.dashboard.GLib.timeout_add", return_value=999), patch(
+                    "ui.dashboard.GLib.source_remove"
+                ):
+                    control.emit("clicked")
+                    success = state()
+                    self.assertEqual(success[0], success[1])
+                    self.assertNotEqual(success[0], active[0])
+                    self.assertEqual(dimensions, tuple((w.get_width(), w.get_height())
+                                                      for w in (row, control)))
+                    self.dashboard._clear_copy_feedback()
+                control.unset_state_flags(flag)
+                row.unset_state_flags(Gtk.StateFlags.PRELIGHT)
+                self.assertEqual(state(), idle)
+                self.assertEqual(dimensions, tuple((w.get_width(), w.get_height())
+                                                  for w in (row, control)))
+            print("copy colors:", idle, active, success, "row/control:", dimensions)
+        finally:
+            window.destroy()
 
     def test_maximal_screen_renders_sections_styles_and_all_actions(self):
         text = {label.get_text() for label in labels(self.dashboard.widget)}
@@ -215,110 +383,60 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         enabled_copy.emit("clicked")
         self.assertEqual([("copy", Decimal("12.50"))], self.callbacks.calls)
 
-    def test_amount_row_gesture_ignores_copy_control_but_toggles_non_copy_area(self):
-        """A pointer release over Copy must not bubble into the row checkbox toggle."""
-        row = next(
-            widget for widget in descendants(self.dashboard.widget)
-            if widget.has_css_class("amount-row")
-            and "Інший рахунок:" in {label.get_text() for label in labels(widget)}
-        )
-        check = next(
-            widget for widget in descendants(row)
-            if isinstance(widget, Gtk.CheckButton)
-        )
-        copy = next(
-            widget for widget in descendants(row)
-            if isinstance(widget, Gtk.Button)
-            and widget.has_css_class("amount-copy-control")
-        )
-        title = next(
-            widget for widget in descendants(row)
-            if isinstance(widget, Gtk.Label)
-            and widget.get_text() == "Інший рахунок:"
-        )
+    def test_native_selection_and_copy_have_separate_targets(self):
+        row = next(w for w in descendants(self.dashboard.widget)
+                   if w.has_css_class("amount-row") and "Інший рахунок:" in
+                   {label.get_text() for label in labels(w)})
+        check = next(w for w in descendants(row) if isinstance(w, Gtk.CheckButton))
+        copy = next(w for w in descendants(row) if isinstance(w, Gtk.Button))
+        title = check.get_child()
+        self.assertEqual("Інший рахунок:", title.get_text())
+        self.assertTrue(check.has_css_class("amount-selection-control"))
         controllers = row.observe_controllers()
-        row_click = next(
-            controllers.get_item(index)
-            for index in range(controllers.get_n_items())
-            if isinstance(controllers.get_item(index), Gtk.GestureClick)
-        )
-
+        self.assertFalse(any(isinstance(controllers.get_item(i), Gtk.GestureClick)
+                             for i in range(controllers.get_n_items())))
+        changes = []
+        check.connect("toggled", lambda button: changes.append(button.get_active()))
         window = Gtk.Window()
         window.set_child(self.dashboard.widget)
-        window.set_size_request(824, 700)  # type: ignore[reportAttributeAccessIssue]
+        window.set_default_size(824, 700)
         window.present()
         while GLib.MainContext.default().iteration(False):
             pass
         self.dashboard.widget.allocate(824, 700, -1, None)
         try:
-            copy_visible, copy_bounds = copy.compute_bounds(row)
-            title_visible, title_bounds = title.compute_bounds(row)
-            self.assertTrue(copy_visible)
-            self.assertTrue(title_visible)
-
-            copy.emit("clicked")
-            row_click.emit(
-                "released",
-                1,
-                copy_bounds.get_x() + copy_bounds.get_width() / 2,
-                copy_bounds.get_y() + copy_bounds.get_height() / 2,
-            )
-            self.assertFalse(check.get_active())
-            self.assertEqual([("copy", Decimal("5.00"))], self.callbacks.calls)
-
-            row_click.emit(
-                "released",
-                1,
-                title_bounds.get_x() + title_bounds.get_width() / 2,
-                title_bounds.get_y() + title_bounds.get_height() / 2,
-            )
-            self.assertTrue(check.get_active())
-        finally:
-            window.destroy()
-
-    def test_amount_row_gesture_ignores_native_checkbox_release(self):
-        """A native checkbox click must not be toggled again by its parent row gesture."""
-        row = next(
-            widget for widget in descendants(self.dashboard.widget)
-            if widget.has_css_class("amount-row")
-            and "Інший рахунок:" in {label.get_text() for label in labels(widget)}
-        )
-        check = next(
-            widget for widget in descendants(row)
-            if isinstance(widget, Gtk.CheckButton)
-        )
-        controllers = row.observe_controllers()
-        row_click = next(
-            controllers.get_item(index)
-            for index in range(controllers.get_n_items())
-            if isinstance(controllers.get_item(index), Gtk.GestureClick)
-        )
-        state_changes = []
-        check.connect("toggled", lambda button: state_changes.append(button.get_active()))
-
-        window = Gtk.Window()
-        window.set_child(self.dashboard.widget)
-        window.set_size_request(824, 700)  # type: ignore[reportAttributeAccessIssue]
-        window.present()
-        while GLib.MainContext.default().iteration(False):
-            pass
-        self.dashboard.widget.allocate(824, 700, -1, None)
-        try:
-            visible, bounds = check.compute_bounds(row)
-            self.assertTrue(visible)
-
+            value = labels(copy)[0]
+            icon = next(w for w in descendants(copy) if isinstance(w, Gtk.Image))
+            bounds_by_zone = []
+            for child, owner in ((title, check), (value, copy), (icon, copy)):
+                ok, bounds = child.compute_bounds(row)
+                self.assertTrue(ok)
+                self.assertGreater(bounds.get_width(), 0)
+                self.assertGreater(bounds.get_height(), 0)
+                target = row.pick(bounds.get_x() + bounds.get_width() / 2,
+                                  bounds.get_y() + bounds.get_height() / 2,
+                                  Gtk.PickFlags.DEFAULT)
+                self.assertTrue(target is owner or target.is_ancestor(owner))
+                bounds_by_zone.append(bounds)
+            self.assertLessEqual(bounds_by_zone[0].get_x() + bounds_by_zone[0].get_width(),
+                                 bounds_by_zone[1].get_x())
+            self.assertLessEqual(bounds_by_zone[2].get_x() + bounds_by_zone[2].get_width(),
+                                 row.get_width())
             self.assertTrue(check.activate())
-            row_click.emit(
-                "released",
-                1,
-                bounds.get_x() + bounds.get_width() / 2,
-                bounds.get_y() + bounds.get_height() / 2,
-            )
-
-            self.assertTrue(check.get_active())
-            self.assertEqual([True], state_changes)
+            self.assertEqual([True], changes)
+            copy.emit("clicked")
+            self.assertEqual([True], changes)
+            self.assertEqual([("copy", Decimal("5.00"))], self.callbacks.calls)
         finally:
             window.destroy()
+
+    def test_native_checkbox_activation_toggles_exactly_once(self):
+        check = next(w for w in descendants(self.dashboard.widget)
+                     if isinstance(w, Gtk.CheckButton) and w.get_sensitive())
+        changes = []
+        check.connect("toggled", lambda button: changes.append(button.get_active()))
+        self.assertTrue(check.activate())
+        self.assertEqual([True], changes)
 
     def test_amount_copy_control_preserves_normal_row_height(self):
         """Inline copying must not make the amount row taller than checkbox rhythm."""
@@ -346,43 +464,22 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             self.assertLessEqual(row.get_height(), check.get_height() + 8)
         window.destroy()
 
-    def test_amount_row_hover_emphasizes_content_without_background_block(self):
-        """Hover keeps the card surface clean while exposing interactive emphasis."""
-        hover_rule = css_rule(
-            ".amount-row:not(.amount-row-unavailable):hover .value-label,\n"
-            ".amount-row:not(.amount-row-unavailable):hover .bold-value"
-        )
-        self.assertNotIn("background-color", hover_rule)
-        self.assertIn("color: @theme_fg_color", hover_rule)
-        self.assertIn(
-            ".amount-row:not(.amount-row-unavailable):hover checkbutton",
-            CSS_STYLE,
-        )
+    def test_selection_hover_is_owned_by_native_control(self):
+        self.assertIn("opacity: 0.82", css_rule(".amount-selection-control:not(:disabled)"))
+        self.assertIn("opacity: 1", css_rule(
+            ".amount-selection-control:not(:disabled):hover,\n"
+            ".amount-selection-control:not(:disabled):focus-visible"))
+        self.assertNotIn(".amount-row:not(.amount-row-unavailable):hover", CSS_STYLE)
 
-    def test_amount_copy_icon_is_muted_until_hover_or_keyboard_focus(self):
-        """The inline icon must be subdued at rest but clearer on intentional discovery."""
-        control = next(
-            button for button in buttons(self.dashboard.widget)
-            if button.has_css_class("amount-copy-control")
-        )
-        icon = next(
-            widget for widget in descendants(control)
-            if isinstance(widget, Gtk.Image)
-        )
-        self.assertTrue(icon.has_css_class("amount-copy-icon"))
-        self.assertIn("opacity: 0.55", css_rule(
-            "button.amount-copy-control .amount-copy-icon"
-        ))
-        discovered_icon_rule = css_rule(
-            "button.amount-copy-control:hover .amount-copy-icon,\n"
-            "button.amount-copy-control:focus-visible .amount-copy-icon"
-        )
-        self.assertIn("opacity: 0.9", discovered_icon_rule)
-        self.assertIn("color: @theme_fg_color", css_rule(
-            "button.amount-copy-control .bold-value"
-        ))
+    def test_copy_children_share_idle_color_and_opacity(self):
+        rule = css_rule("button.amount-copy-control .bold-value,\n"
+                        "button.amount-copy-control .amount-copy-icon")
+        self.assertIn("color: alpha(@theme_fg_color, 0.80)", rule)
+        self.assertIn("opacity: 1", rule)
+        self.assertNotIn("opacity: 0.55", CSS_STYLE)
+        self.assertNotIn("opacity: 0.9;", CSS_STYLE)
 
-    def test_copy_affordance_hover_and_focus_stay_neutral_while_icon_clarifies(self):
+    def test_copy_affordance_hover_and_focus_keep_transparent_surface(self):
         """Copy discovery must not repaint an amount action in the application accent."""
         interaction_rule = css_rule(
             "button.amount-copy-control:hover,\n"
@@ -397,57 +494,19 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         self.assertIn("outline: 1px solid alpha(@theme_fg_color, 0.5)", focus_rule)
         self.assertNotIn("@theme_selected_bg_color", focus_rule)
 
-    def test_selectable_noncopyable_amount_clicks_through_and_stays_readable(self):
-        """A noncopyable amount remains a normal selectable row, not an insensitive action."""
-        row = next(
-            widget for widget in descendants(self.dashboard.widget)
-            if widget.has_css_class("amount-row")
-            and "Розраховано:" in {label.get_text() for label in labels(widget)}
-        )
-        check = next(
-            widget for widget in descendants(row)
-            if isinstance(widget, Gtk.CheckButton)
-        )
-        copy = next(
-            widget for widget in descendants(row)
-            if widget.has_css_class("amount-copy-control")
-            and widget.has_css_class("amount-copy-unavailable")
-        )
-        controllers = row.observe_controllers()
-        row_click = next(
-            controllers.get_item(index)
-            for index in range(controllers.get_n_items())
-            if isinstance(controllers.get_item(index), Gtk.GestureClick)
-        )
-
-        window = Gtk.Window()
-        window.set_child(self.dashboard.widget)
-        window.set_size_request(824, 700)  # type: ignore[reportAttributeAccessIssue]
-        window.present()
-        while GLib.MainContext.default().iteration(False):
-            pass
-        self.dashboard.widget.allocate(824, 700, -1, None)
-        try:
-            visible, bounds = copy.compute_bounds(row)
-            self.assertTrue(visible)
-            row_click.emit(
-                "released",
-                1,
-                bounds.get_x() + bounds.get_width() / 2,
-                bounds.get_y() + bounds.get_height() / 2,
-            )
-            self.assertTrue(check.get_active())
-        finally:
-            window.destroy()
-
-        self.assertTrue(copy.has_css_class("amount-copy-unavailable"))
-        unavailable_rule = css_rule(
-            ".amount-copy-control.amount-copy-unavailable,\n"
-            ".amount-copy-control.amount-copy-unavailable:hover,\n"
-            ".amount-copy-control.amount-copy-unavailable:focus-visible"
-        )
-        self.assertIn("color: @theme_fg_color", unavailable_rule)
-        self.assertIn("opacity: 1", unavailable_rule)
+    def test_selectable_noncopyable_amount_is_passive(self):
+        row = next(w for w in descendants(self.dashboard.widget)
+                   if w.has_css_class("amount-row") and "Розраховано:" in
+                   {label.get_text() for label in labels(w)})
+        check = next(w for w in descendants(row) if isinstance(w, Gtk.CheckButton))
+        display = next(w for w in descendants(row)
+                       if w.has_css_class("amount-copy-unavailable"))
+        self.assertNotIsInstance(display, Gtk.Button)
+        self.assertFalse(check.get_active())
+        self.assertEqual(0, display.observe_controllers().get_n_items())
+        self.assertTrue(check.activate())
+        self.assertTrue(check.get_active())
+        self.assertIn("opacity: 0.92", css_rule(".amount-copy-unavailable .bold-value"))
 
     def test_noncopyable_amount_has_an_explicit_no_hover_visual_contract(self):
         """Unavailable amount controls need a class-scoped no-hover style, not GTK defaults."""
@@ -555,35 +614,9 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             widget for widget in descendants(selectable_row)
             if isinstance(widget, Gtk.CheckButton)
         )
-        display_control = next(
-            widget for widget in descendants(selectable_row)
-            if widget.has_css_class("amount-copy-control")
-        )
-        controllers = selectable_row.observe_controllers()
-        row_click = next(
-            controllers.get_item(index)
-            for index in range(controllers.get_n_items())
-            if isinstance(controllers.get_item(index), Gtk.GestureClick)
-        )
-        window = Gtk.Window()
-        window.set_child(self.dashboard.widget)
-        window.set_size_request(824, 700)  # type: ignore[reportAttributeAccessIssue]
-        window.present()
-        while GLib.MainContext.default().iteration(False):
-            pass
-        self.dashboard.widget.allocate(824, 700, -1, None)
-        try:
-            visible, bounds = display_control.compute_bounds(selectable_row)
-            self.assertTrue(visible)
-            row_click.emit(
-                "released",
-                1,
-                bounds.get_x() + bounds.get_width() / 2,
-                bounds.get_y() + bounds.get_height() / 2,
-            )
-            self.assertTrue(selectable_check.get_active())
-        finally:
-            window.destroy()
+        self.assertFalse(selectable_check.get_active())
+        self.assertTrue(selectable_check.activate())
+        self.assertTrue(selectable_check.get_active())
 
         unavailable_check = next(
             widget for widget in descendants(unavailable_row)
@@ -594,135 +627,6 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             isinstance(unavailable_row.observe_controllers().get_item(index), Gtk.GestureClick)
             for index in range(unavailable_row.observe_controllers().get_n_items())
         ))
-
-    def test_active_amount_hover_uses_neutral_text_emphasis_only(self):
-        """Active amount rows become stronger without receiving an accent-blue treatment."""
-        active_hover_rule = css_rule(
-            ".amount-row:not(.amount-row-unavailable):hover .value-label,\n"
-            ".amount-row:not(.amount-row-unavailable):hover .bold-value"
-        )
-        self.assertIn("color: @theme_fg_color", active_hover_rule)
-        self.assertNotIn("@theme_selected_bg_color", active_hover_rule)
-        self.assertIn(
-            ".amount-row:not(.amount-row-unavailable):hover checkbutton",
-            CSS_STYLE,
-        )
-        self.assertNotIn(
-            ".amount-row-unavailable:hover .value-label",
-            CSS_STYLE,
-        )
-
-    def test_active_amount_hover_lifts_muted_content_without_touching_unavailable_rows(self):
-        """Active rows need a visible neutral opacity lift with no unavailable-row override."""
-        normal_label_rule = css_rule(
-            ".amount-row:not(.amount-row-unavailable) .value-label"
-        )
-        normal_value_rule = css_rule(
-            ".amount-row:not(.amount-row-unavailable) .bold-value"
-        )
-        hover_text_rule = css_rule(
-            ".amount-row:not(.amount-row-unavailable):hover .value-label,\n"
-            ".amount-row:not(.amount-row-unavailable):hover .bold-value"
-        )
-        normal_checkbox_rule = css_rule(
-            ".amount-row:not(.amount-row-unavailable) checkbutton"
-        )
-        hover_checkbox_rule = css_rule(
-            ".amount-row:not(.amount-row-unavailable):hover checkbutton"
-        )
-
-        self.assertIn("opacity: 0.82", normal_label_rule)
-        self.assertIn("opacity: 0.92", normal_value_rule)
-        self.assertIn("opacity: 1", hover_text_rule)
-        self.assertIn("opacity: 0.82", normal_checkbox_rule)
-        self.assertIn("opacity: 1", hover_checkbox_rule)
-        self.assertNotIn(".amount-row-unavailable:hover .value-label", CSS_STYLE)
-        self.assertNotIn(".amount-row-unavailable:hover .bold-value", CSS_STYLE)
-        self.assertNotIn(".amount-row-unavailable:hover checkbutton", CSS_STYLE)
-
-    def test_amount_hover_and_focus_are_color_only_without_layout_shift(self):
-        """Hover/focus must not change amount text or copy-control metrics."""
-        metric_properties = (
-            "font-weight",
-            "font-size",
-            "letter-spacing",
-            "padding",
-            "margin",
-            "min-width",
-            "min-height",
-            "border-width",
-        )
-        interaction_rules = (
-            css_rule(
-                ".amount-row:not(.amount-row-unavailable):hover .value-label,\n"
-                ".amount-row:not(.amount-row-unavailable):hover .bold-value"
-            ),
-            css_rule(
-                "button.amount-copy-control:hover,\n"
-                "button.amount-copy-control:focus-visible"
-            ),
-            css_rule(
-                "button.amount-copy-control:hover .amount-copy-icon,\n"
-                "button.amount-copy-control:focus-visible .amount-copy-icon"
-            ),
-        )
-        for rule in interaction_rules:
-            for property_name in metric_properties:
-                with self.subTest(rule=rule, property_name=property_name):
-                    self.assertNotIn(property_name, rule)
-
-        row = next(
-            widget for widget in descendants(self.dashboard.widget)
-            if widget.has_css_class("amount-row")
-            and "Інший рахунок:" in {label.get_text() for label in labels(widget)}
-        )
-        title = next(
-            widget for widget in descendants(row)
-            if isinstance(widget, Gtk.Label)
-            and widget.get_text() == "Інший рахунок:"
-        )
-        copy = next(
-            widget for widget in descendants(row)
-            if isinstance(widget, Gtk.Button)
-            and widget.has_css_class("amount-copy-control")
-        )
-        value = next(
-            widget for widget in labels(copy)
-            if widget.get_text() == "5.00 грн"
-        )
-        icon = next(
-            widget for widget in descendants(copy)
-            if isinstance(widget, Gtk.Image)
-        )
-
-        install_application_styles(Gtk.Widget.get_display(self.dashboard.widget))
-        window = Gtk.Window()
-        window.set_child(self.dashboard.widget)
-        window.set_size_request(824, 700)  # type: ignore[reportAttributeAccessIssue]
-        window.present()
-        while GLib.MainContext.default().iteration(False):
-            pass
-        self.dashboard.widget.allocate(824, 700, -1, None)
-        try:
-            normal_bounds = {
-                widget: (widget.get_width(), widget.get_height())
-                for widget in (title, value, copy, icon)
-            }
-            row.set_state_flags(Gtk.StateFlags.PRELIGHT, False)
-            copy.set_state_flags(Gtk.StateFlags.FOCUSED, False)
-            while GLib.MainContext.default().iteration(False):
-                pass
-            self.dashboard.widget.allocate(824, 700, -1, None)
-            for widget, normal_size in normal_bounds.items():
-                with self.subTest(widget=widget):
-                    self.assertEqual(
-                        normal_size,
-                        (widget.get_width(), widget.get_height()),
-                    )
-        finally:
-            row.unset_state_flags(Gtk.StateFlags.PRELIGHT)
-            copy.unset_state_flags(Gtk.StateFlags.FOCUSED)
-            window.destroy()
 
     def test_calculation_block_has_a_small_section_break_and_compact_rows(self):
         """Reference data separates from calculations without expanding the card rhythm."""
@@ -835,6 +739,11 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         self.assertTrue(copy.activate())
         settle()
         settle()
+        self.assertTrue(copy.has_css_class("amount-copied"))
+        self.assertEqual(copy.get_tooltip_text(), "Скопійовано")
+        check_states = [node.get_active() for node in descendants(area)
+                        if isinstance(node, Gtk.CheckButton)]
+        self.assertFalse(any(check_states))
         self.assertEqual("copy", self.callbacks.calls[-1][0])
         self.assertEqual(Decimal("12.50"), self.callbacks.calls[-1][1])
         self.assertEqual((Decimal("12.50"), screen.context), self.callbacks.retained)

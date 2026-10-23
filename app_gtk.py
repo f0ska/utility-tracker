@@ -452,8 +452,14 @@ class UtilityTrackerApp(Gtk.Application):
             self.open_history_export()
 
     def copy_retained_amount(self, amount, context):
-        if self._validate_retained_context(context):
+        if not self._validate_retained_context(context):
+            return False
+        try:
             self.copy_amount(amount)
+        except Exception:
+            self.show_error_dialog("Помилка", "Не вдалося скопіювати суму")
+            return False
+        return True
 
     def open_dashboard_details(self, period):
         self.show_details_view(period, origin="dashboard")

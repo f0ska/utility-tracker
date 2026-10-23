@@ -7,7 +7,7 @@ import gi
 from core.households import HouseholdContext
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Graphene, Gsk, Gtk, Pango
+from gi.repository import GLib, Graphene, Gsk, Gtk, Pango
 
 from application.desktop_contract import (
     ActionKey,
@@ -95,7 +95,7 @@ class DashboardCallbacks(Protocol):
 
     def open_retained_quick_report(self, period: str, context: HouseholdContext | None) -> None: ...
 
-    def copy_retained_amount(self, amount: Decimal, context: HouseholdContext | None) -> None: ...
+    def copy_retained_amount(self, amount: Decimal, context: HouseholdContext | None) -> bool: ...
 
 
 class GtkDashboard:
@@ -108,6 +108,7 @@ class GtkDashboard:
     ):
         self._workflows = workflows
         self._callbacks = callbacks
+        self._copy_feedback = {}
         self._selected_amounts: dict[str, Decimal] = {}
         self._selected_checks = {}
         self._selection_summary_label = ""
@@ -123,12 +124,14 @@ class GtkDashboard:
         )
         self._box.add_css_class("dashboard-container")
         self._root.set_child(self._box)
+        self._root.connect("unmap", lambda _root: self._clear_copy_feedback())
 
     @property
     def widget(self):
         return self._root
 
     def refresh(self):
+        self._clear_copy_feedback()
         self._clear_container(self._box)
         self._selected_amounts = {}
         self._selected_checks = {}
@@ -304,7 +307,7 @@ class GtkDashboard:
 
         calculations = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=6,
+            spacing=4,
         )
         calculations.add_css_class("dashboard-calculations-section")
         calculations.set_margin_top(4)
@@ -350,14 +353,18 @@ class GtkDashboard:
         check = Gtk.CheckButton()
         check.set_tooltip_text("Додати суму до підсумку")
         check.set_sensitive(model.selectable and amount is not None)
-        row.attach(check, 0, 0, 1, 1)
+        check.add_css_class("amount-selection-control")
+        check.set_hexpand(True)
+        check.set_halign(Gtk.Align.FILL)
 
         title = Gtk.Label(label=f"{model.label}:")
+        title.set_xalign(0)
         title.set_wrap(True)
         title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         title.set_width_chars(1)
         title.add_css_class("value-label")
-        row.attach(title, 1, 0, 1, 1)
+        check.set_child(title)
+        row.attach(check, 0, 0, 2, 1)
 
         copyable = model.copyable and amount is not None
         copy = None
@@ -379,14 +386,16 @@ class GtkDashboard:
             if copyable:
                 copy.set_tooltip_text("Копіювати суму")
                 copy_icon = Gtk.Image.new_from_icon_name("edit-copy-symbolic")
+                copy_icon.set_pixel_size(16)
                 copy_icon.add_css_class("amount-copy-icon")
                 copy_content.append(copy_icon)
                 copy.set_child(copy_content)
                 self._set_copy_accessible_label(copy, model.display)
                 copy.connect(
                     "clicked",
-                    lambda _button, selected=amount, retained_context=context:
-                        self._callbacks.copy_retained_amount(selected, retained_context),
+                    lambda button, selected=amount, retained_context=context,
+                    icon=copy_icon, display=model.display:
+                        self._copy_amount(button, icon, display, selected, retained_context),
                 )
             else:
                 copy.append(copy_content)
@@ -396,31 +405,47 @@ class GtkDashboard:
                 lambda button, group=model.selection_group, selected=amount, retained_context=context:
                     self._amount_toggled(button, group, selected),
             )
-            row_click = Gtk.GestureClick()
-            row_click.connect(
-                "released",
-                lambda _gesture, _presses, x, y:
-                    self._toggle_amount_row_at_target(
-                        row,
-                        copy if copyable else None,
-                        check,
-                        x,
-                        y,
-                    ),
-            )
-            row.add_controller(row_click)
         if copy is not None:
             row.attach(copy, 2, 0, 1, 1)
         card.append(row)
 
-    @staticmethod
-    def _toggle_amount_row_at_target(row, copy, check, x, y):
-        target = row.pick(x, y, Gtk.PickFlags.DEFAULT)
-        while target is not None:
-            if target is copy or target is check:
-                return
-            target = target.get_parent()
-        check.set_active(not check.get_active())
+    def _restore_copy_feedback(self, button, icon, display):
+        button.remove_css_class("amount-copied")
+        icon.set_from_icon_name("edit-copy-symbolic")
+        button.set_tooltip_text("Копіювати суму")
+        self._set_copy_accessible_label(button, display)
+
+    def _cancel_copy_feedback(self, button):
+        pending = self._copy_feedback.pop(button, None)
+        if pending is not None:
+            source, icon, display = pending
+            GLib.source_remove(source)
+            self._restore_copy_feedback(button, icon, display)
+
+    def _clear_copy_feedback(self):
+        for button in list(self._copy_feedback):
+            self._cancel_copy_feedback(button)
+
+    def _copy_amount(self, button, icon, display, amount, context):
+        self._cancel_copy_feedback(button)
+        copied = self._callbacks.copy_retained_amount(amount, context)
+        if copied is not True or not button.is_ancestor(self._root):
+            return
+        button.add_css_class("amount-copied")
+        icon.set_from_icon_name("object-select-symbolic")
+        button.set_tooltip_text("Скопійовано")
+        button.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            [f"Скопійовано: {display}. Копіювати знову"],
+        )
+
+        def expire():
+            self._copy_feedback.pop(button, None)
+            self._restore_copy_feedback(button, icon, display)
+            return GLib.SOURCE_REMOVE
+
+        source = GLib.timeout_add(1500, expire)
+        self._copy_feedback[button] = (source, icon, display)
 
     @staticmethod
     def _set_copy_accessible_label(copy, display):

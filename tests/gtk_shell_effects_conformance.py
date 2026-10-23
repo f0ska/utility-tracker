@@ -2,9 +2,12 @@
 
 import tempfile
 import unittest
+from decimal import Decimal
 from inspect import getsource
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import gi
 
@@ -164,6 +167,23 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
         source = getsource(UtilityTrackerApp.do_activate)
         self.assertIn("set_default_size(1200, 800)", source)
         self.assertIn("set_size_request(1024, 700)", source)
+
+    def test_retained_amount_copy_reports_effect_outcome(self):
+        shell = SimpleNamespace(
+            _validate_retained_context=Mock(return_value=True),
+            copy_amount=Mock(), show_error_dialog=Mock(),
+        )
+        amount = Decimal("12.34")
+        self.assertIs(UtilityTrackerApp.copy_retained_amount(cast(Any, shell), amount, None), True)
+        shell.copy_amount.assert_called_once_with(amount)
+        shell._validate_retained_context.return_value = False
+        shell.copy_amount.reset_mock()
+        self.assertIs(UtilityTrackerApp.copy_retained_amount(cast(Any, shell), amount, None), False)
+        shell.copy_amount.assert_not_called()
+        shell._validate_retained_context.return_value = True
+        shell.copy_amount.side_effect = RuntimeError("clipboard unavailable")
+        self.assertIs(UtilityTrackerApp.copy_retained_amount(cast(Any, shell), amount, None), False)
+        shell.show_error_dialog.assert_called_once_with("Помилка", "Не вдалося скопіювати суму")
 
     def test_copy_preserves_exact_text(self):
         effects = self.effects(RecordingFileDialog())

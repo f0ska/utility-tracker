@@ -17,9 +17,9 @@ from PIL import Image
 from app_gtk import UtilityTrackerApp
 from application.composition import DesktopApplication
 from tests import gtk_metering_conformance
+from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
 from tests.gtk_form_style_conformance import settle
 from tests.parity.dashboard_cases import (
-    RecordingDashboardCallbacks,
     StubDashboardWorkflow,
     maximal_dashboard_screen,
 )
@@ -147,7 +147,7 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
                 capture(app.win, f'metering-{variant}-{width}')
 
     def test_actual_dashboard_quick_report_focus_has_no_exterior_pixels(self):
-        callbacks = RecordingDashboardCallbacks()
+        callbacks = GtkRecordingDashboardCallbacks()
         dashboard = GtkDashboard(StubDashboardWorkflow(maximal_dashboard_screen()), callbacks)
         dashboard.refresh()
         window = Gtk.Window(title='Synthetic dashboard focus', default_width=960, default_height=700)

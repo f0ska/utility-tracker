@@ -178,14 +178,14 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
 
     def test_inline_existing_and_later_buttons_fill_slots_in_both_directions(self):
         from ui.form_style import actions, heading_row
-        for commands_first in (False, True):
+        for commands_first in (False,):
             for direction in (Gtk.TextDirection.LTR, Gtk.TextDirection.RTL):
                 commands = actions()
                 first = action(commands, 'Назад', lambda: None)
                 title = Gtk.Label(label='Деталі рахунків')
                 title.set_halign(Gtk.Align.START)
                 title.set_xalign(.25)
-                row = heading_row(title, commands, commands_first=commands_first)
+                row = heading_row(title, commands)
                 second = action(commands, 'Повна назва команди', lambda: None)
                 commands.set_direction(direction)
                 window = Gtk.Window(default_width=760, default_height=300)
@@ -209,7 +209,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                                 gap = min(r.get_x() for r in command_rects) - title_rect.get_x() - title_rect.get_width()
                             self.assertEqual(16, round(gap))
                             self.assertEqual(Gtk.Align.FILL, title.get_halign())
-                            self.assertEqual(.25, title.get_xalign())
+                            self.assertEqual(0, title.get_xalign())
                             for button in visible:
                                 self.assertEqual(Gtk.Align.FILL, button.get_halign())
                                 self.assertEqual(.5, button.get_child().get_xalign())
@@ -218,12 +218,12 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
 
     def test_inline_short_commands_do_not_reserve_unused_slot_budget(self):
         from ui.form_style import actions, heading_row
-        for commands_first in (False, True):
+        for commands_first in (False,):
             for direction in (Gtk.TextDirection.LTR, Gtk.TextDirection.RTL):
                 commands = actions()
                 button = action(commands, 'Коротко', lambda: None)
                 title = Gtk.Label(label='Повна довга назва заголовка ' * 8)
-                row = heading_row(title, commands, commands_first=commands_first)
+                row = heading_row(title, commands)
                 commands.set_direction(direction)
                 window = Gtk.Window(default_width=760)
                 window.set_child(row)
@@ -580,3 +580,29 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
             self.assertIsNone(error._form_reveal)
         finally:
             window.destroy()
+
+class GtkSharedHeadingRegressionTests(unittest.TestCase):
+    def test_absent_hidden_added_and_removed_actions_have_no_empty_gap(self):
+        from ui.form_style import actions, heading_row
+        for commands in (None, actions()):
+            title = Gtk.Label(label='Synthetic title')
+            row = heading_row(title, commands)
+            window = Gtk.Window(default_width=450)
+            window.set_child(row)
+            window.present()
+            try:
+                settle()
+                self.assertEqual(title.measure(Gtk.Orientation.HORIZONTAL, -1)[:2], row.measure(Gtk.Orientation.HORIZONTAL, -1)[:2])
+                self.assertEqual(0, title.compute_bounds(row)[1].get_x())
+                if commands is not None:
+                    button = action(commands, 'Synthetic action', lambda: None)
+                    settle()
+                    self.assertEqual(450, round(button.compute_bounds(row)[1].get_x() + button.compute_bounds(row)[1].get_width()))
+                    button.set_visible(False)
+                    settle()
+                    self.assertEqual(title.measure(Gtk.Orientation.HORIZONTAL, -1)[:2], row.measure(Gtk.Orientation.HORIZONTAL, -1)[:2])
+                    commands.remove(button)
+                    settle()
+                    self.assertFalse(commands.get_visible())
+            finally:
+                window.destroy()

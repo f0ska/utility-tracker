@@ -18,7 +18,7 @@ from application.desktop_contract import (
 )
 from core.tariff_dates import normalize_effective_date
 from ui.dialogs import ModalWindow
-from ui.form_style import FormPage, actions, content_card, entry_row
+from ui.form_style import FormPage, actions, content_card, entry_row, heading_row
 
 
 class TariffReader(Protocol):
@@ -117,7 +117,7 @@ class GtkTariffs:
         title.set_width_chars(1)
         title.add_css_class("card-title")
         title.set_halign(Gtk.Align.START)
-        self._box.append(title)
+        self._box.append(heading_row(title))
 
         if isinstance(form, TariffForm) and form.groups:
             grid = Gtk.Grid()

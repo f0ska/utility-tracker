@@ -11,7 +11,8 @@ from unittest.mock import patch
 import gi
 
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gdk, Gtk
+gi.require_version('Adw', '1')
+from gi.repository import Adw, Gdk, Gtk
 
 from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from app_gtk import UtilityTrackerApp
@@ -48,6 +49,16 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         return app
 
     def inspect(self, app, variant, route, width):
+        manager = Adw.StyleManager.get_for_display(Gdk.Display.get_default())
+        original = manager.get_color_scheme()
+        try:
+            for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
+                manager.set_color_scheme(scheme)
+                self._inspect(app, f'{variant}-{int(scheme)}', route, width)
+        finally:
+            manager.set_color_scheme(original)
+
+    def _inspect(self, app, variant, route, width):
         allocations = allocate_stack(self, app, width)
         root = app.stack.get_visible_child()
         nodes = list(descendants(root))
@@ -82,8 +93,10 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             if not hasattr(row, 'commands') or not row.get_mapped():
                 continue
             title = row.title
-            commands = row.commands.get_layout_manager()._children(row.commands)
+            commands = row.commands.get_layout_manager()._children(row.commands) if row.commands is not None else []
             row_rect = bounds(row, app.win)
+            self.assertEqual(0, title.get_xalign())
+            self.assertEqual(row_rect[0], bounds(title, app.win)[0])
             measured = [(node, bounds(node, app.win)) for node in [title, *commands]]
             for node, (x, y, w, h) in measured:
                 self.assertGreater(w, 0)
@@ -124,6 +137,11 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                     self.assertGreater(rects[4][0], rects[1][0])
                     self.assertEqual(rects[0][1], rects[4][1])
         image = capture(app.win, f'surfaces-{variant}-{route}-{width}')
+        for row in [n for n in nodes if hasattr(n, 'commands') and n.get_mapped()]:
+            x, y, w, h = map(round, bounds(row.title, app.win))
+            if 0 <= y and y + h <= image.height:
+                colors = set(image.crop((x, y, x + w, y + h)).getdata())
+                self.assertTrue({(37, 99, 235), (96, 165, 250)} & colors, (variant, route, row.title.get_text()))
         if details:
             tables = [node for node in nodes if node.get_mapped() and node.has_css_class('details-grid')]
             self.assertTrue(tables, (variant, route))
@@ -225,6 +243,85 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             return self.open_role(app, node.get_parent(), root, details)
         return None
 
+    def assert_native_tab_scroll(self, app):
+        import ctypes
+        from ctypes.util import find_library
+
+        from gi.repository import GdkX11
+
+        from tests.gtk_form_style_conformance import settle
+
+        x11 = ctypes.CDLL(find_library('X11'))
+        xtst = ctypes.CDLL(find_library('Xtst'))
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        display = x11.XOpenDisplay(None)
+        self.assertTrue(display)
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XTranslateCoordinates.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong)]
+        x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x11.XKeysymToKeycode.restype = ctypes.c_uint
+        xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+        xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        def key(symbol):
+            code = x11.XKeysymToKeycode(display, symbol)
+            for pressed in (1, 0):
+                xtst.XTestFakeKeyEvent(display, code, pressed, 0)
+            x11.XFlush(display)
+            settle()
+            settle()
+        try:
+            for activation, row_count, width in ((a, count, width) for count in (1, 40) for a, width in zip(('pointer', 'keyboard', 'programmatic'), (450, 760, 1200))):
+                # Each rebuild supplies a fresh Notebook and controller.
+                screen = maximal_details_screen()
+                tall = replace(screen, summary=replace(screen.summary, rows=screen.summary.rows * row_count))
+                app.details.show(tall)
+                allocate_stack(self, app, width)
+                notebook = next(n for n in descendants(app.details.widget) if isinstance(n, Gtk.Notebook))
+                back = next(n for n in descendants(app.details.widget) if isinstance(n, Gtk.Button) and n.get_label() == 'Назад')
+                back.grab_focus()
+                adjustment = app.details.widget.get_vadjustment()
+                adjustment.set_value(0)
+                settle()
+                if activation == 'pointer':
+                    tab = notebook.get_tab_label(notebook.get_nth_page(1))
+                    x, y, w, h = bounds(tab, app.win)
+                    ox, oy, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+                    xid = GdkX11.X11Surface.get_xid(app.win.get_surface())
+                    x11.XTranslateCoordinates(display, xid, x11.XDefaultRootWindow(display), 0, 0, ctypes.byref(ox), ctypes.byref(oy), ctypes.byref(child))
+                    xtst.XTestFakeMotionEvent(display, -1, ox.value + round(x + w / 2), oy.value + round(y + h / 2), 0)
+                    for pressed in (1, 0):
+                        xtst.XTestFakeButtonEvent(display, 1, pressed, 0)
+                    x11.XFlush(display)
+                elif activation == 'keyboard':
+                    key(0xFF09)
+                    key(0xFF53)
+                else:
+                    notebook.set_current_page(1)
+                settle()
+                settle()
+                self.assertEqual(1, notebook.get_current_page(), activation)
+                self.assertEqual(0, adjustment.get_value(), activation)
+                for value in (0, 300):
+                    value = min(value, max(0, adjustment.get_upper() - adjustment.get_page_size()))
+                    adjustment.set_value(value)
+                    for page in (0, 1, 0):
+                        notebook.set_current_page(page)
+                        settle()
+                        self.assertEqual(value, adjustment.get_value(), (activation, page))
+                notebook.grab_focus()
+                settle()
+                back.grab_focus()
+                settle()
+                self.assertLess(adjustment.get_value(), 100)
+        finally:
+            x11.XCloseDisplay(display)
+            app.details.show(app.workflows.details(app.details_period))
+
     def destinations(self, app, variant, details_period=None):
         model = app.stack.get_pages()
         names = {model.get_item(i).get_name() for i in range(model.get_n_items())}
@@ -251,6 +348,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual(origin, app.details_origin)
                 self.assertEqual(details_period, app.details_period)
                 self.assertEqual([app.btn_hist], [b for b in sidebar if b.has_css_class('sidebar-button-active')])
+                self.assert_native_tab_scroll(app)
                 notebook = next(n for n in descendants(app.details.widget) if isinstance(n, Gtk.Notebook))
                 for tab in range(notebook.get_n_pages()):
                     notebook.set_current_page(tab)
@@ -303,6 +401,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
         from application.onboarding import HouseholdOnboardingWorkflow
         from core.service_presets import BUILT_IN_PRESETS
+        from tests.gtk_form_standardization_conformance import presentation_observations
         from tests.gtk_form_style_conformance import settle
         from tests.gtk_onboarding_conformance import RecordingWorkflow, removal_button
         from ui.onboarding import GtkInitialConfiguration
@@ -356,6 +455,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                         self.assertGreaterEqual(x, 24)
                         self.assertLessEqual(x + w, width - 24)
                     capture(app.win, f'startup-{variant}-{state}-{width}')
+                self.records.extend(presentation_observations(self, app.win))
             app.win.destroy()
 
     def test_shell_destinations_visible_leaves_and_card_edges(self):

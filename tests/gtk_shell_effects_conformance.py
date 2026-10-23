@@ -548,9 +548,11 @@ class GtkTariffModalOutcomeTests(unittest.TestCase):
         household = self.workflow.create_household(context, "Synthetic household")
         self.workflow.select_household(household.household_id)
         self.save(editor)
+        error = self.child_window(editor.window)
+        self.addCleanup(error.destroy)
         self.assertEqual(retained, self.retained(editor))
         self.assertIs(editor, self.app.tariffs.active_editor)
-        self.assertTrue(self.child_window(editor.window))
+        self.assertTrue(error)
         self.assertEqual([], self.infos)
 
     def test_real_changed_date_activate_and_save_reload_before_submission(self):

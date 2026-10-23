@@ -12,7 +12,7 @@ from application.desktop_contract import (
     QuickReportScreen,
     SubmitExport,
 )
-from ui.form_style import FormPage, choice_row
+from ui.form_style import FormPage, choice_row, content_card, heading_row
 from ui.widgets import create_string_dropdown
 
 
@@ -47,7 +47,7 @@ class GtkQuickReport:
         title = Gtk.Label(label=screen.title)
         title.add_css_class("dashboard-section-title")
         title.set_halign(Gtk.Align.START)
-        self._root.append(title)
+        self._root.append(heading_row(title))
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -58,8 +58,7 @@ class GtkQuickReport:
         scroll.set_child(cards)
 
         for report_card in screen.cards:
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            card.add_css_class("card")
+            card = content_card(spacing=10)
             card_title = Gtk.Label(label=report_card.title)
             card_title.add_css_class("card-title")
             card_title.set_halign(Gtk.Align.START)

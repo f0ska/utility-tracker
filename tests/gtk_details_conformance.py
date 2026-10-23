@@ -174,7 +174,7 @@ class GtkDetailsConformanceTests(unittest.TestCase):
             and widget.has_css_class("details-grid")
         ]
         self.assertTrue(grids)
-        self.assertTrue(all(grid.get_row_spacing() >= 8 for grid in grids))
+        self.assertTrue(all(grid.get_row_spacing() == 0 for grid in grids))
         amount = next(
             label for label in labels(self.details.widget)
             if label.get_text() == "100.00 грн"
@@ -265,3 +265,110 @@ class GtkDetailsConformanceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class GtkDetailsPresentationRegressionTests(unittest.TestCase):
+    def test_heading_and_contiguous_cells(self):
+        details = GtkDetails(RecordingDetailsCallbacks())
+        details.show(maximal_details_screen())
+        header = details._box.get_first_child()
+        self.assertEqual(0, header.title.get_xalign())
+        self.assertIs(header.get_first_child(), header.title)
+        for grid in descendants(details.widget):
+            if isinstance(grid, Gtk.Grid):
+                self.assertEqual(0, grid.get_column_spacing())
+                self.assertEqual(0, grid.get_row_spacing())
+                for cell in labels(grid):
+                    self.assertEqual(Gtk.Align.FILL, cell.get_halign())
+
+    def test_first_notebook_focus_preserves_scroll_and_other_focus_reveals(self):
+        from tests.gtk_form_style_conformance import settle
+        screen = maximal_details_screen()
+        screen = replace(screen, summary=replace(screen.summary, rows=screen.summary.rows * 40))
+        details = GtkDetails(RecordingDetailsCallbacks())
+        details.show(screen)
+        window = Gtk.Window(default_width=760, default_height=500)
+        window.set_child(details.widget)
+        window.present()
+        try:
+            settle()
+            notebook = next(n for n in descendants(details.widget) if isinstance(n, Gtk.Notebook))
+            adjustment = details.widget.get_vadjustment()
+            window.set_focus(None)
+            adjustment.set_value(0)
+            notebook.grab_focus()
+            settle()
+            self.assertEqual(0, adjustment.get_value())
+            notebook.set_current_page(1)
+            settle()
+            self.assertEqual(0, adjustment.get_value())
+            adjustment.set_value(300)
+            notebook.set_current_page(0)
+            settle()
+            self.assertEqual(300, adjustment.get_value())
+            back = buttons(details.widget, 'Назад')[0]
+            back.grab_focus()
+            settle()
+            self.assertLess(adjustment.get_value(), 100)
+        finally:
+            window.destroy()
+
+    def test_rebuild_releases_old_guard_and_descendant_focus_reveals(self):
+        from tests.gtk_form_style_conformance import settle
+        details = GtkDetails(RecordingDetailsCallbacks())
+        screen = maximal_details_screen()
+        screen = replace(screen, summary=replace(screen.summary, rows=screen.summary.rows * 40))
+        details.show(screen)
+        window = Gtk.Window(default_width=760, default_height=500)
+        window.set_child(details.widget)
+        window.present()
+        try:
+            settle()
+            viewport = details.widget.get_child()
+            for _ in range(3):
+                notebook = next(n for n in descendants(details.widget) if isinstance(n, Gtk.Notebook))
+                notebook.grab_focus()
+                settle()
+                self.assertFalse(viewport.get_scroll_to_focus())
+                controllers = notebook.observe_controllers()
+                old_focus = next(controllers.get_item(i) for i in range(controllers.get_n_items())
+                                 if isinstance(controllers.get_item(i), Gtk.EventControllerFocus))
+                details.show(screen)
+                settle()
+                self.assertIsNone(notebook.get_parent())
+                current = next(n for n in descendants(details.widget) if isinstance(n, Gtk.Notebook))
+                current.grab_focus()
+                settle()
+                old_focus.notify('is-focus')
+                self.assertFalse(viewport.get_scroll_to_focus())
+                entry = Gtk.Entry()
+                current.get_nth_page(0).append(entry)
+                settle()
+                details.widget.get_vadjustment().set_value(0)
+                entry.grab_focus()
+                settle()
+                self.assertTrue(viewport.get_scroll_to_focus())
+                self.assertGreater(details.widget.get_vadjustment().get_value(), 0)
+        finally:
+            window.destroy()
+
+    def test_failed_rebuild_preserves_focused_notebook_and_guard(self):
+        from tests.gtk_form_style_conformance import settle
+        details = GtkDetails(RecordingDetailsCallbacks())
+        screen = maximal_details_screen()
+        details.show(screen)
+        window = Gtk.Window(default_width=760, default_height=500)
+        window.set_child(details.widget)
+        window.present()
+        try:
+            settle()
+            notebook = next(n for n in descendants(details.widget) if isinstance(n, Gtk.Notebook))
+            notebook.grab_focus()
+            settle()
+            malformed = replace(screen.utilities[0], totals=(cast(Any, ('broken',)),))
+            with self.assertRaises(ValueError):
+                details.show(replace(screen, utilities=(malformed,)))
+            self.assertIs(notebook, next(n for n in descendants(details.widget) if isinstance(n, Gtk.Notebook)))
+            self.assertTrue(notebook.has_focus())
+            self.assertFalse(details.widget.get_child().get_scroll_to_focus())
+        finally:
+            window.destroy()

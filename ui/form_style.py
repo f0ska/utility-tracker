@@ -17,9 +17,9 @@ class FormPage:
         padded(self.body, 20 if modal else 24)
         self.body.set_spacing(0)
         heading = Gtk.Label(label=title, xalign=0, wrap=True)
-        heading.add_css_class('title-2')
         self.header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.header.append(heading)
+        if title:
+            self.header.append(heading_row(heading))
         self.body.append(self.header)
         if description:
             self.header.append(Gtk.Label(label=description, xalign=0, wrap=True))
@@ -156,7 +156,7 @@ class _HeadingLayout(Gtk.LayoutManager):
 
     def placement(self, widget, width):
         title, area = widget.title, widget.commands
-        buttons = area.get_layout_manager()._children(area)
+        buttons = area.get_layout_manager()._children(area) if area is not None and area.should_layout() else []
         widths = [button.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for button in buttons]
         command_width = sum(widths) + max(0, len(widths) - 1) * 6
         title_width = title.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
@@ -168,58 +168,64 @@ class _HeadingLayout(Gtk.LayoutManager):
             command_width = min(command_width, slot * len(buttons) + max(0, len(buttons) - 1) * 6)
         title_width = max(1, width - command_width - gap)
         th = title.measure(Gtk.Orientation.VERTICAL, title_width)[1]
-        ah = area.measure(Gtk.Orientation.VERTICAL, command_width)[1] if buttons else 0
+        ah = area.measure(Gtk.Orientation.VERTICAL, command_width)[1] if buttons and area is not None else 0
         return title_width, command_width, max(th, ah), th, ah, gap
 
     def do_measure(self, widget, orientation, for_size):
         if orientation == Gtk.Orientation.HORIZONTAL:
             _, _, height, _, _, _ = self.placement(widget, -1)
             title = widget.title.measure(orientation, -1)
-            area = widget.commands.measure(orientation, -1)
-            return title[0] + area[0] + 16, title[1] + area[1] + 16, -1, -1
+            commands = widget.commands
+            visible = commands is not None and commands.should_layout()
+            area = commands.measure(orientation, -1) if visible and commands is not None else (0, 0)
+            gap = 16 if visible else 0
+            return title[0] + area[0] + gap, title[1] + area[1] + gap, -1, -1
         height = self.placement(widget, for_size)[2]
         return height, height, -1, -1
 
     def do_allocate(self, widget, width, height, baseline):
         tw, aw, _, th, ah, gap = self.placement(widget, width)
         items = [(widget.title, 0, tw, th), (widget.commands, tw + gap, aw, ah)]
-        if widget.commands_first:
-            items = [(widget.commands, 0, aw, ah), (widget.title, aw + gap, tw, th)]
         for child, x, w, h in items:
-            if child.should_layout():
+            if child is not None and child.should_layout():
                 point = Graphene.Point()
                 point.init(x, (height - h) // 2)
                 child.allocate(w, h, -1, Gsk.Transform().translate(point))
 
 
 class HeadingRow(Gtk.Box):
-    def __init__(self, title, commands, *, commands_first=False):
+    def __init__(self, title, commands=None):
         super().__init__()
         self.title, self.commands = title, commands
-        self.commands_first = commands_first
-        commands.inline = True
-        child = commands.get_first_child()
-        while child is not None:
-            if isinstance(child, Gtk.Button) and isinstance(child.get_child(), Gtk.Label):
-                child.set_halign(Gtk.Align.FILL)
-                child.get_child().set_wrap(True)
-                child.get_child().set_width_chars(1)
-                child.get_child().set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-                child.get_child().set_ellipsize(Pango.EllipsizeMode.NONE)
-            child = child.get_next_sibling()
-        commands.set_margin_top(0)
+        if commands is not None:
+            commands.inline = True
+            child = commands.get_first_child()
+            while child is not None:
+                if isinstance(child, Gtk.Button) and isinstance(child.get_child(), Gtk.Label):
+                    child.set_halign(Gtk.Align.FILL)
+                    child.get_child().set_wrap(True)
+                    child.get_child().set_width_chars(1)
+                    child.get_child().set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                    child.get_child().set_ellipsize(Pango.EllipsizeMode.NONE)
+                child = child.get_next_sibling()
+            commands.set_margin_top(0)
+        title.set_xalign(0)
+        for role in ('card-title', 'dashboard-section-title', 'settings-section-title'):
+            title.remove_css_class(role)
+        title.add_css_class('page-title')
         title.set_halign(Gtk.Align.FILL)
         title.set_wrap(True)
         title.set_width_chars(1)
         title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         title.set_hexpand(True)
-        for child in ((commands, title) if commands_first else (title, commands)):
-            self.append(child)
+        self.append(title)
+        if commands is not None:
+            self.append(commands)
         self.set_layout_manager(_HeadingLayout())
 
 
-def heading_row(title, commands, *, commands_first=False):
-    return HeadingRow(title, commands, commands_first=commands_first)
+def heading_row(title, commands=None):
+    return HeadingRow(title, commands)
 
 
 def field_row(group, title, control, *, help_text=None):
@@ -269,7 +275,7 @@ def padded(box, margin=20):
 
 
 def apply_card_style(widget):
-    """The common nonmodal content surface; modal cards keep their own styling."""
+    """The common substantive card surface at every width and embedding."""
     widget.add_css_class('main-content-card')
     return widget
 

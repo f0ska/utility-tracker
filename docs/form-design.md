@@ -12,16 +12,24 @@ This document does not select a Qt widget library or require a QML migration.
   24 px section spacing. Modal forms use 20 px outer margins and the same rhythm.
 - A field row owns its caption, control and optional hint, with 8 px internal gaps
   and 16 px between rows. A section stack adds no second gap at that boundary.
-- Main-page cards contain substantive sections, records or summaries: 24 px padding,
+- Existing cards contain substantive sections, records or summaries: 24 px padding,
   24 px between cards, a 1 px subtle border and 20 px corners on the theme base
-  surface. Page headings, descriptions, alerts, empty-page messages and standalone
+  surface, with a shared subtle shadow. These paint and geometry tokens stay the
+  same at every width and in existing modal cards, in light/dark and backdrop.
+  Page headings, descriptions, alerts, empty-page messages and standalone
   toolbars/footer actions stay in the open page flow. Modal containment is unchanged.
   Details tables and associated tab content retain standalone table presentation;
   their grids use a 1 px border, 12 px corners and 8 px padding, without a card.
+  Table cells fill adjacent rectangles without row/column gaps: a flat pale-blue
+  header band and continuous row rules share 10 px vertical and 14 px horizontal
+  cell padding. Text aligns left and numeric values right; long text wraps.
 - Dashboard cards use two equal columns when two measured card minimum widths plus
   the 24 px gap fit; otherwise they form one full-width column. The last odd card
   remains centered at the common column width in the two-column layout.
-- Heading commands stay beside the title, vertically centered. When space is tight,
+- Page and form headings use blue left-aligned text with optional commands at the
+  right of the same row, vertically centered. Details Back is a right-side command.
+  An absent, empty or fully hidden command area reserves no widget width or gap.
+  Empty form titles reserve no visible heading. When space is tight,
   the title and commands share bounded widths and wrap complete labels; command
   gaps remain 6 px and the title-to-command gap is 16 px. Content/footer actions
   keep their horizontal-fit or vertical arrangement.
@@ -34,7 +42,10 @@ This document does not select a Qt widget library or require a QML migration.
   6 px gaps. Arrange actions horizontally when their natural widths fit; stack them at constrained widths. Put cancellation before submission in
   reading and keyboard order. Give the primary action native suggested styling;
   destructive commands use native destructive styling. Provide explicit dismissal.
-- Allow vertical scrolling. Avoid fixed field minimum widths and horizontal scrolling.
+- Allow vertical scrolling. Details tab changes preserve the current valid scroll
+  position; notebook focus must not automatically reveal the entire tall notebook.
+  Other controls retain native focus reveal and notebook keyboard navigation.
+  Avoid fixed field minimum widths and horizontal scrolling.
   Choices retain stable opaque keys, duplicate captions, optional blank identities and
   visible empty-state explanations. Dynamic fields use the same standard as static fields.
 - Presentation helpers never parse values, construct commands, save data or navigate.
@@ -76,3 +87,9 @@ focusability and activation remain available. Entry editing focus retains its bl
 outline. Entries retain their rectangular shape and native editing;
 workspace selectors retain their pill shape. Wrapped actions may grow. Compact copy,
 sidebar, icon and banner controls retain their distinct functional geometry.
+
+GTK `heading_row` owns the shared 18 px bold blue title role and optional inline
+commands; descriptions remain below it. `content_card` owns existing card surfaces.
+`FormSection` native descendants do not add a second painted surface; modal open
+sections retain their existing containment. Details limits its synchronous
+scroll-to-focus guard to exact notebook focus on the current viewport.

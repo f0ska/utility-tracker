@@ -86,6 +86,14 @@ headerbar {
     background-color: rgba(146, 64, 14, 0.12);
 }
 
+
+/* One visible page/content heading role across all GTK adapters. */
+.page-title {
+    font-size: 18px;
+    font-weight: bold;
+    color: @app_accent;
+}
+
 .card, .main-content-card {
     background-color: @theme_base_color;
     border: 1px solid rgba(128, 128, 128, 0.15);
@@ -348,18 +356,16 @@ button.amount-copy-control:focus-visible {
     background-color: alpha(@app_accent, 0.08);
     color: @app_accent;
     padding: 10px 14px;
-    border-radius: 6px;
+    border-radius: 0;
 }
 
-.details-grid-cell {
+.details-grid-cell, .details-grid-cell-bold {
     padding: 10px 14px;
     border-bottom: 1px solid rgba(128, 128, 128, 0.08);
 }
 
 .details-grid-cell-bold {
-    padding: 10px 14px;
     font-weight: bold;
-    border-bottom: 1px solid rgba(128, 128, 128, 0.08);
 }
 
 .details-formula {

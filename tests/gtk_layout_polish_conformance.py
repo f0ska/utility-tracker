@@ -248,3 +248,135 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         inset = (x + 3, y + 3, x + width - 3, y + height - 3)
         self.assertNotEqual(normal.crop(inset).tobytes(), focused.crop(inset).tobytes(), role)
         button.set_state_flags(Gtk.StateFlags.NORMAL, True)
+
+class GtkPresentationConsistencyPixels(unittest.TestCase):
+    def test_table_header_and_row_rules_are_contiguous_at_all_widths(self):
+        from dataclasses import replace
+
+        from application.desktop_contract import DataRow, DataTable, RowRole
+        from tests.parity.details_cases import (
+            RecordingDetailsCallbacks,
+            maximal_details_screen,
+        )
+        from ui.details import GtkDetails
+
+        Gtk.init()
+        install_application_styles(Gdk.Display.get_default())
+        manager = Adw.StyleManager.get_for_display(Gdk.Display.get_default())
+        original = manager.get_color_scheme()
+        self.addCleanup(manager.set_color_scheme, original)
+        for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
+            manager.set_color_scheme(scheme)
+            for width in (450, 760, 1200):
+                details = GtkDetails(RecordingDetailsCallbacks())
+                screen = maximal_details_screen()
+                wrapped_table = DataTable(
+                    ('Synthetic service heading with enough words to wrap at narrow widths', 'Amount'),
+                    (
+                        DataRow(('Synthetic service description with enough words to wrap at narrow widths', '12.00 грн')),
+                        DataRow(('Synthetic total description with enough words to wrap at narrow widths', '24.00 грн'), role=RowRole.TOTAL),
+                    ),
+                )
+                details.show(replace(screen, title='Synthetic Details', summary=wrapped_table))
+                window = Gtk.Window(default_width=width, default_height=1400)
+                window.set_child(details.widget)
+                window.present()
+                try:
+                    settle()
+                    notebook = next(n for n in descendants(window) if isinstance(n, Gtk.Notebook))
+                    for index in range(notebook.get_n_pages()):
+                        notebook.set_current_page(index)
+                        settle()
+                        picture = capture(window, f'consistent-table-{int(scheme)}-{width}-{index}')
+                        for table in [n for n in descendants(notebook.get_nth_page(index)) if isinstance(n, Gtk.Grid)]:
+                            headers = sorted([n for n in descendants(table) if n.has_css_class('details-grid-header')], key=lambda n: bounds(n, window)[0])
+                            for left, right in zip(headers, headers[1:]):
+                                ax, ay, aw, ah = map(round, bounds(left, window))
+                                bx, by, bw, bh = map(round, bounds(right, window))
+                                self.assertEqual(ax + aw, bx)
+                                self.assertEqual((ay, ah), (by, bh))
+                                if 0 <= ay + 2 < picture.height:
+                                    samples = [picture.getpixel((x, ay + 2)) for x in (bx - 2, bx - 1, bx, bx + 1)]
+                                    self.assertEqual([samples[0]] * 4, samples)
+                                    self.assertNotEqual(samples[0], picture.getpixel((ax + 2, ay - 2)))
+                            cells = [n for n in descendants(table) if isinstance(n, Gtk.Label) and not n.has_css_class('details-grid-header')]
+                            if index == 0 and headers and headers[0].get_text() == wrapped_table.headers[0]:
+                                for row in range(3):
+                                    left = table.get_child_at(0, row)
+                                    right = table.get_child_at(1, row)
+                                    ax, ay, aw, ah = map(round, bounds(left, window))
+                                    bx, by, bw, bh = map(round, bounds(right, window))
+                                    self.assertEqual((ay, ah), (by, bh), (width, row))
+                                    self.assertEqual(ax + aw, bx)
+                                    if width == 450:
+                                        self.assertGreater(ah, 40, (row, ah))
+                                    if row and 0 <= ay + ah - 1 < picture.height:
+                                        samples = [picture.getpixel((x, ay + ah - 1)) for x in (bx - 2, bx - 1, bx, bx + 1)]
+                                        self.assertEqual([samples[0]] * 4, samples)
+                                self.assertFalse(any(n.has_css_class('main-content-card') for n in (table, table.get_parent())))
+                            for cell in cells:
+                                x, y, w, h = map(round, bounds(cell, window))
+                                self.assertEqual(Gtk.Align.FILL, cell.get_halign())
+                                self.assertIn(cell.get_xalign(), (0, 1))
+                                if 0 <= y + h - 1 < picture.height:
+                                    self.assertEqual(picture.getpixel((x + 2, y + h - 1)), picture.getpixel((x + w - 2, y + h - 1)))
+                finally:
+                    window.destroy()
+
+    def test_card_paint_matches_native_sections_and_report_at_every_width(self):
+        from tests.parity.reporting_cases import quick_report_screen
+        from ui.form_style import FormPage, content_card, entry_row
+        from ui.reporting_forms import GtkQuickReport
+
+        Gtk.init()
+        install_application_styles(Gdk.Display.get_default())
+        manager = Adw.StyleManager.get_for_display(Gdk.Display.get_default())
+        original = manager.get_color_scheme()
+        self.addCleanup(manager.set_color_scheme, original)
+        for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
+            manager.set_color_scheme(scheme)
+            reference = None
+            for width in (450, 760, 1200):
+                page = FormPage('Synthetic cards')
+                group = page.add_section('Native section')
+                entry_row(group, 'Field', 'Value')
+                box = content_card()
+                box.append(Gtk.Label(label='Plain substantive content'))
+                page._append(box)
+                report = GtkQuickReport(quick_report_screen(), lambda _text: None)
+                for family, widget in (('page', page.widget), ('report', report.widget)):
+                    window = Gtk.Window(default_width=width, default_height=1200)
+                    window.set_child(widget)
+                    window.present()
+                    try:
+                        settle()
+                        cards = [n for n in descendants(window) if n.has_css_class('main-content-card')]
+                        self.assertTrue(cards)
+                        # PreferencesGroup keeps an unused native boxed list beside
+                        # our arbitrary-widget content; it must paint no nested card.
+                        for native in [n for n in descendants(window) if isinstance(n, Gtk.ListBox)]:
+                            self.assertEqual((0, 0), (native.get_width(), native.get_height()))
+                        for backdrop in (False, True):
+                            for card in cards:
+                                if backdrop:
+                                    card.set_state_flags(Gtk.StateFlags.BACKDROP, False)
+                                else:
+                                    card.unset_state_flags(Gtk.StateFlags.BACKDROP)
+                            settle()
+                            picture = capture(window, f'consistent-card-{family}-{int(scheme)}-{width}-{backdrop}')
+                            for card in cards:
+                                x, y, w, h = map(round, bounds(card, window))
+                                child = card.get_first_child()
+                                cx, cy, _, _ = bounds(child, window)
+                                self.assertEqual((25, 25), (round(cx - x), round(cy - y)))
+                                if y + h > picture.height:
+                                    continue
+                                # Compare straight edge, surface and rounded corner paint.
+                                observed = tuple(picture.getpixel((x + dx, y + dy)) for dx, dy in ((w // 2, 0), (w // 2, 8), (0, 0), (2, 2), (10, 1)))
+                                self.assertNotEqual(observed[0], observed[1])
+                                self.assertNotEqual(observed[0], observed[2])
+                                if reference is None:
+                                    reference = observed
+                                self.assertEqual(reference, observed, (scheme, width, family, backdrop))
+                    finally:
+                        window.destroy()

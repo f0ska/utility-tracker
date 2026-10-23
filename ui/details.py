@@ -39,6 +39,9 @@ class GtkDetails:
     def show(self, screen: DetailsScreen):
         content = self._build_content(screen)
         self._clear_container(self._box)
+        viewport = self._root.get_child()
+        if isinstance(viewport, Gtk.Viewport):
+            viewport.set_scroll_to_focus(True)
         for child in content:
             self._box.append(child)
 
@@ -60,11 +63,24 @@ class GtkDetails:
         title.add_css_class("dashboard-section-title")
         title.set_hexpand(True)
         title.set_halign(Gtk.Align.START)
-        header = heading_row(title, commands, commands_first=True)
+        header = heading_row(title, commands)
         header.add_css_class("details-header-box")
 
         notebook = Gtk.Notebook()
         notebook.set_scrollable(True)
+        focus = Gtk.EventControllerFocus()
+
+        def notebook_focus_changed(controller, _param):
+            # Only the notebook itself must avoid revealing its full tall extent.
+            # Resolve the current viewport synchronously; no old view is retained.
+            viewport = notebook.get_parent()
+            while viewport is not None and not isinstance(viewport, Gtk.Viewport):
+                viewport = viewport.get_parent()
+            if viewport is not None:
+                viewport.set_scroll_to_focus(not controller.is_focus())
+
+        focus.connect('notify::is-focus', notebook_focus_changed)
+        notebook.add_controller(focus)
         notebook.append_page(
             self._summary_tab(screen),
             Gtk.Label(label="Зведена"),
@@ -132,8 +148,8 @@ class GtkDetails:
 
         totals = Gtk.Grid()
         totals.add_css_class("details-grid")
-        totals.set_row_spacing(8)
-        totals.set_column_spacing(8)
+        totals.set_row_spacing(0)
+        totals.set_column_spacing(0)
         tab.append(totals)
         for row, (label, value) in enumerate(utility.totals):
             totals.attach(
@@ -155,8 +171,8 @@ class GtkDetails:
     def _append_table(self, container, table):
         grid = Gtk.Grid()
         grid.add_css_class("details-grid")
-        grid.set_row_spacing(8)
-        grid.set_column_spacing(8)
+        grid.set_row_spacing(0)
+        grid.set_column_spacing(0)
         container.append(grid)
         for column, heading in enumerate(table.headers):
             grid.attach(
@@ -183,9 +199,9 @@ class GtkDetails:
     @staticmethod
     def _make_cell(text, is_header=False, is_bold=False, is_numeric=False):
         label = Gtk.Label(label=str(text))
-        label.set_halign(Gtk.Align.END if is_numeric else Gtk.Align.START)
+        label.set_halign(Gtk.Align.FILL)
         label.set_xalign(1 if is_numeric else 0)
-        label.set_valign(Gtk.Align.CENTER)
+        label.set_valign(Gtk.Align.FILL)
         label.set_hexpand(True)
         label.set_wrap(True)
         label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)

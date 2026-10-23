@@ -45,6 +45,64 @@ def descendants(widget):
         child = child.get_next_sibling()
 
 
+def presentation_observations(case, window):
+    """Observe real modal headings and native surface topology across schemes."""
+    from gi.repository import Gdk
+
+    from tests.gtk_layout_polish_conformance import bounds, capture, settle
+
+    manager = Adw.StyleManager.get_for_display(Gdk.Display.get_default())
+    original_scheme = manager.get_color_scheme()
+    original_size = window.get_default_size()
+    records = []
+    try:
+        for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
+            manager.set_color_scheme(scheme)
+            for width in (450, 760):
+                window.set_default_size(width, original_size[1])
+                settle()
+                nodes = [node for node in descendants(window) if node.get_mapped()]
+                headings = [node for node in nodes if hasattr(node, 'commands')]
+                if not headings:
+                    continue  # Native confirmation/headerbar windows are not form headings.
+                image = capture(window, f'form-presentation-{window.get_title()}-{int(scheme)}-{width}'.replace('/', '-'))
+                for heading in headings:
+                    title = heading.title
+                    x, y, w, h = map(round, bounds(title, window))
+                    case.assertEqual(0, title.get_xalign())
+                    case.assertEqual(bounds(heading, window)[0], bounds(title, window)[0])
+                    case.assertGreater(w, 0)
+                    case.assertLessEqual(x + w, window.get_width())
+                    if 0 <= y and y + h <= image.height:
+                        colors = set(image.crop((x, y, x + w, y + h)).getdata())
+                        case.assertTrue({(37, 99, 235), (96, 165, 250)} & colors)
+                cards = [node for node in nodes if node.has_css_class('main-content-card')]
+                for card in cards:
+                    x, y, w, h = map(round, bounds(card, window))
+                    child = card.get_first_child()
+                    while child is not None and not child.should_layout():
+                        child = child.get_next_sibling()
+                    case.assertIsNotNone(child)
+                    cx, cy, _, _ = bounds(child, window)
+                    case.assertEqual((25, 25), (round(cx - x), round(cy - y)))
+                    if 0 <= y and y + h <= image.height:
+                        case.assertNotEqual(image.getpixel((x + w // 2, y)), image.getpixel((x + w // 2, y + 10)))
+                native = [node for node in nodes if isinstance(node, Gtk.ListBox)]
+                for node in native:
+                    if isinstance(node.get_parent().get_parent(), Adw.PreferencesGroup):
+                        case.assertEqual((0, 0), (node.get_width(), node.get_height()))
+                records.append({'scheme': int(scheme), 'requested_width': width,
+                                'width': window.get_width(),
+                                'headings': [node.title.get_text() for node in headings],
+                                'cards': len(cards),
+                                'native_lists': [(node.get_width(), node.get_height()) for node in native]})
+    finally:
+        manager.set_color_scheme(original_scheme)
+        window.set_default_size(*original_size)
+        settle()
+    return records
+
+
 def initial_modal_geometry(case, window):
     """Observe production allocation before changing focus, size or adjustment."""
     scrolls = [node for node in descendants(window)
@@ -118,6 +176,7 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
             return original_size(window, width, height)
         for family, (fixture, methods) in ROUTES.items():
             record = {'violations': [], 'routes': methods, 'windows': 0, 'classic_entries': 0, 'groups': 0, 'actions': 0, 'geometry': [], 'fields': [], 'action_order': [], 'action_rectangles': [], 'semantic_colors': [], 'initial': []}
+            presentation_seen = set()
 
             def observe(window):
                 from gi.repository import Gdk
@@ -173,6 +232,14 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                                 for first, second in zip(row_rects, row_rects[1:]):
                                     self.assertEqual(6, second.get_x() - first.get_x() - first.get_width(), family)
                 record['geometry'].append([window.get_width(), window.get_height(), len(rows), len(groups)])
+                presentation_key = (window.get_title(), tuple(node.title.get_text() for node in nodes if hasattr(node, 'commands')),
+                                    len(rows), len(groups))
+                # Live shell destinations have their own exact-content-width
+                # matrix; this observer owns form/modal embeddings only.
+                shell = any(node.has_css_class('sidebar-button') for node in nodes)
+                if not shell and presentation_key not in presentation_seen:
+                    presentation_seen.add(presentation_key)
+                    record.setdefault('presentation', []).extend(presentation_observations(self, window))
 
             suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName('tests.' + fixture + '.' + method) for method in methods)
             if family == 'F05':

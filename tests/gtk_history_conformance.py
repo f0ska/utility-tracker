@@ -123,11 +123,14 @@ class GtkHistoryConformanceTests(unittest.TestCase):
                     total = title.get_next_sibling()
                     card = header.get_parent()
                     detail = buttons(card, 'Детально')[0]
-                    footer = card.get_last_child()
-                    summaries = header.get_next_sibling()
+                    body = card.get_last_child()
+                    summaries = body.get_first_child()
+                    footer = body.get_last_child()
                     self.assertIs(summaries.get_next_sibling(), footer)
                     self.assertIs(detail.get_parent(), footer)
-                    self.assertGreaterEqual(footer.compute_bounds(card)[1].get_y(), summaries.compute_bounds(card)[1].get_y() + summaries.get_height())
+                    a = summaries.compute_bounds(body)[1]
+                    b = footer.compute_bounds(body)[1]
+                    self.assertTrue(a.get_x() + a.get_width() <= b.get_x() or a.get_y() + a.get_height() <= b.get_y())
                     self.assertTrue(total.has_css_class('status-badge-paid'))
                     total_rect = total.compute_bounds(header)[1]
                     detail_rect = detail.compute_bounds(footer)[1]
@@ -324,12 +327,12 @@ class GtkHistoryConformanceTests(unittest.TestCase):
             self.assertEqual(width, self.history.widget.get_width())
             natural = max(child.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for child in children(area))
             expected = 3 if area.get_width() >= 3 * natural + 36 else 2 if area.get_width() >= 2 * natural + 18 else 1
-            if width >= 760:
+            if expected == 3:
                 actual = self._rects(area)
                 self.assertGreater(actual[4][0], actual[1][0])
                 self.assertEqual(actual[0][1], actual[4][1])
             rects = self._assert_summary_geometry(area, expected)
-            if width >= 760:
+            if expected == 3:
                 self.assertEqual(3, expected)
                 self.assertEqual(rects[0][1], rects[1][1])
                 self.assertEqual(rects[2][1], rects[3][1])
@@ -337,6 +340,34 @@ class GtkHistoryConformanceTests(unittest.TestCase):
                 self.assertEqual(rects[1][0], rects[3][0])
                 self.assertEqual(rects[0][1], rects[4][1])
                 self.assertGreater(rects[4][0], rects[1][0])
+
+    def test_period_body_threshold_rtl_empty_actions_and_wrapping(self):
+        from tests.gtk_form_style_conformance import settle
+        from ui.styles import install_application_styles
+        install_application_styles(self.window.get_display())
+        for long in (False, True):
+            area = self._ordinary_summaries(long=long)
+            body = area.get_parent()
+            actions = body.get_last_child()
+            retained = tuple(descendants(body))
+            threshold = area.measure(Gtk.Orientation.HORIZONTAL, -1)[1] + actions.measure(Gtk.Orientation.HORIZONTAL, -1)[1] + 16
+            for rtl in (False, True):
+                body.set_direction(Gtk.TextDirection.RTL if rtl else Gtk.TextDirection.LTR)
+                for width in (threshold - 1, threshold):
+                    height = body.measure(Gtk.Orientation.VERTICAL, width)[1]
+                    body.allocate(width, height, -1, None)
+                    settle()
+                    a, b = area.compute_bounds(body)[1], actions.compute_bounds(body)[1]
+                    if width < threshold:
+                        self.assertEqual(16, round(b.get_y() - a.get_y() - a.get_height()))
+                    elif rtl:
+                        self.assertEqual(16, round(a.get_x() - b.get_x() - b.get_width()))
+                    else:
+                        self.assertEqual(16, round(b.get_x() - a.get_x() - a.get_width()))
+                    self.assertEqual(retained, tuple(descendants(body)))
+            actions.get_first_child().set_visible(False)
+            width = 450
+            self.assertEqual(area.measure(Gtk.Orientation.VERTICAL, width)[1], body.measure(Gtk.Orientation.VERTICAL, width)[1])
 
     def test_summary_variants_thresholds_rtl_visibility_and_identity(self):
         from tests.gtk_form_style_conformance import settle

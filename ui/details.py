@@ -67,6 +67,7 @@ class GtkDetails:
         header.add_css_class("details-header-box")
 
         notebook = Gtk.Notebook()
+        notebook.add_css_class("details-notebook")
         notebook.set_scrollable(True)
         focus = Gtk.EventControllerFocus()
 
@@ -109,7 +110,6 @@ class GtkDetails:
         settlements_title.set_width_chars(1)
         settlements_title.add_css_class("details-tab-title")
         settlements_title.set_halign(Gtk.Align.START)
-        settlements_title.set_margin_top(12)
         summary.append(settlements_title)
         self._append_table(summary, screen.settlements)
         return summary
@@ -223,6 +223,7 @@ class GtkDetails:
     @staticmethod
     def _tab_box():
         tab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        tab.add_css_class("details-tab-content")
         return tab
 
     @staticmethod

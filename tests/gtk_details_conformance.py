@@ -213,6 +213,35 @@ class GtkDetailsConformanceTests(unittest.TestCase):
                 self.assertTrue(visible)
                 self.assertLessEqual(bounds.get_x() + bounds.get_width(), main.get_width())
 
+    def test_scoped_notebook_insets_and_distinct_section_titles(self):
+        from tests.gtk_form_style_conformance import settle
+        from ui.styles import install_application_styles
+        install_application_styles(self.window.get_display())
+        notebook = next(n for n in descendants(self.details.widget) if isinstance(n, Gtk.Notebook))
+        for width in (450, 1200):
+            self.window.destroy()
+            self.window = Gtk.Window()
+            self._present_in_shell(width + 200)
+            settle()
+            self.assertTrue(notebook.has_css_class('details-notebook'))
+            self.assertEqual(1, notebook.get_style_context().get_border().left)
+            for index in range(notebook.get_n_pages()):
+                notebook.set_current_page(index)
+                settle()
+                page = notebook.get_nth_page(index)
+                self.assertEqual(16, page.get_style_context().get_padding().left)
+                title = page.get_first_child()
+                table = title.get_next_sibling()
+                a, b = title.compute_bounds(self.window)[1], table.compute_bounds(self.window)[1]
+                page_bounds = page.compute_bounds(self.window)[1]
+                self.assertEqual(16, round(a.get_x() - page_bounds.get_x()))
+                self.assertEqual(16, round(a.get_y() - page_bounds.get_y()))
+                self.assertEqual(16, round(b.get_y() - a.get_y() - a.get_height()))
+                self.assertTrue(title.has_css_class('details-tab-title'))
+                for grid in [n for n in descendants(page) if n.has_css_class('details-grid')]:
+                    self.assertEqual(0, grid.get_style_context().get_border().left)
+                    self.assertEqual(0, grid.get_style_context().get_padding().left)
+
     def test_production_shaped_details_tables_fit_the_minimum_desktop_main_pane(self):
         """Five summary and six settlement columns remain reachable in an 824px pane."""
         summary = DataTable(

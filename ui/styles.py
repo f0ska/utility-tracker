@@ -338,18 +338,40 @@ button.amount-copy-control:focus-visible {
 
 }
 
+.details-notebook {
+    border: 1px solid alpha(@theme_fg_color, 0.15);
+    border-radius: 12px;
+    background-color: @theme_base_color;
+}
+
+.details-notebook > header {
+    border: none;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.15);
+    border-radius: 12px 12px 0 0;
+    background: transparent;
+}
+
+.details-notebook > stack {
+    border: none;
+    background: transparent;
+}
+
+.details-tab-content {
+    padding: 16px;
+}
+
 .details-tab-title {
-    font-size: 18px;
+    font-size: 15px;
     font-weight: bold;
-    color: @app_accent;
-    margin-bottom: 14px;
+    color: @theme_fg_color;
+    margin: 0;
 }
 
 .details-grid {
     background-color: @theme_base_color;
-    border: 1px solid rgba(128, 128, 128, 0.15);
-    border-radius: 12px;
-    padding: 8px;
+    border: none;
+    border-radius: 0;
+    padding: 0;
 }
 
 .details-grid-header {

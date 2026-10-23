@@ -91,6 +91,67 @@ class _SummaryArea(Gtk.Box):
         self.set_layout_manager(_SummaryLayout())
 
 
+class _PeriodBodyLayout(Gtk.LayoutManager):
+    """Keep summaries and retained actions together across width changes."""
+
+    def do_get_request_mode(self, widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def _parts(self, widget):
+        summary = widget.get_first_child()
+        actions = summary.get_next_sibling()
+        return [part for part in (summary, actions)
+                if part.should_layout() and part.get_first_child() is not None
+                and any(child.should_layout() for child in self._children(part))]
+
+    @staticmethod
+    def _children(widget):
+        child = widget.get_first_child()
+        while child is not None:
+            yield child
+            child = child.get_next_sibling()
+
+    def _geometry(self, widget, width):
+        parts = self._parts(widget)
+        natural = [part.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for part in parts]
+        horizontal = len(parts) == 2 and width >= sum(natural) + 16
+        widths = [width - natural[1] - 16, natural[1]] if horizontal else [width] * len(parts)
+        heights = [part.measure(Gtk.Orientation.VERTICAL, size)[1] for part, size in zip(parts, widths)]
+        return parts, widths, heights, horizontal
+
+    def do_measure(self, widget, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            sizes = [part.measure(orientation, -1) for part in self._parts(widget)]
+            return max((size[0] for size in sizes), default=0), sum(size[1] for size in sizes) + (16 if len(sizes) == 2 else 0), -1, -1
+        _, _, heights, horizontal = self._geometry(widget, max(0, for_size))
+        height = max(heights, default=0) if horizontal else sum(heights) + (16 if len(heights) == 2 else 0)
+        return height, height, -1, -1
+
+    def do_allocate(self, widget, width, height, baseline):
+        parts, widths, heights, horizontal = self._geometry(widget, width)
+        for child in self._children(widget):
+            if child.should_layout() and child not in parts:
+                child.allocate(width, child.measure(Gtk.Orientation.VERTICAL, width)[0], -1, None)
+        offset = 0
+        for part, child_width, child_height in zip(parts, widths, heights):
+            x = offset if horizontal else 0
+            if horizontal and widget.get_direction() == Gtk.TextDirection.RTL:
+                x = width - x - child_width
+            y = (height - child_height) // 2 if horizontal else offset
+            point = Graphene.Point()
+            point.init(x, y)
+            part.allocate(child_width, child_height, -1, Gsk.Transform().translate(point))
+            offset += (child_width if horizontal else child_height) + 16
+
+
+class _PeriodBody(Gtk.Box):
+    def __init__(self, summaries, actions):
+        super().__init__()
+        self.set_layout_manager(_PeriodBodyLayout())
+        self.append(summaries)
+        self.append(actions)
+
+
 class HistoryReader(Protocol):
     """Narrow type view of the existing DesktopWorkflow seam."""
 
@@ -172,6 +233,7 @@ class GtkHistory:
         card.append(card_header(model.title, totals))
 
         actions = action_area()
+        actions.set_margin_top(0)
         for action in model.actions:
             button = Gtk.Button(label=action.label)
             button.add_css_class(f"btn-{action.tone.value}")
@@ -190,8 +252,7 @@ class GtkHistory:
         summaries = _SummaryArea()
         summaries.set_halign(Gtk.Align.FILL)
         summaries.set_margin_top(4)
-        card.append(summaries)
-        card.append(actions)
+        card.append(_PeriodBody(summaries, actions))
         for summary in model.services:
             label = Gtk.Label()
             label.set_halign(Gtk.Align.FILL)

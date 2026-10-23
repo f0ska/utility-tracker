@@ -122,7 +122,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual([f'{item.title}: {item.status_text}' for item in period.services],
                                  [label.get_text() for label in summaries])
                 rects = [bounds(label, area) for label in summaries]
-                card = area.get_parent()
+                card = area.get_parent().get_parent()
                 ax, ay, aw, ah = bounds(area, app.win)
                 cx, cy, cw, ch = bounds(card, app.win)
                 self.assertEqual(25, round(ax - cx))
@@ -133,7 +133,8 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                     self.assertGreaterEqual(y, 0)
                     self.assertLessEqual(x + w, aw)
                     self.assertLessEqual(y + h, ah)
-                if len(summaries) == 5 and width == 760:
+                natural = max((label.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for label in summaries), default=0)
+                if len(summaries) == 5 and area.get_width() >= 3 * natural + 36:
                     self.assertGreater(rects[4][0], rects[1][0])
                     self.assertEqual(rects[0][1], rects[4][1])
         image = capture(app.win, f'surfaces-{variant}-{route}-{width}')
@@ -151,13 +152,17 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 if cells:
                     # Grid coordinates start at its content origin; window bounds include CSS.
                     left = min(bounds(cell, app.win)[0] for cell in cells)
-                    self.assertEqual(9, round(left - bounds(table, app.win)[0]), (variant, route))
-                    self.assertTrue(all(bounds(cell, app.win)[1] >= y + 9 for cell in cells))
-                if y >= 0 and y + h <= image.height and x >= 0 and x + w <= image.width:
-                    edge = image.getpixel((x + w // 2, y))
-                    surface = image.getpixel((x + w // 2, y + 5))
-                    self.assertNotEqual(edge, surface, (variant, route))
-                    self.assertNotEqual(edge, image.getpixel((x, y)), (variant, route))
+                    self.assertEqual(0, round(left - bounds(table, app.win)[0]), (variant, route))
+                    self.assertTrue(all(bounds(cell, app.win)[1] >= y for cell in cells))
+                context = table.get_style_context()
+                self.assertEqual(0, context.get_border().left)
+                self.assertEqual(0, context.get_padding().left)
+                tab = table.get_parent()
+                self.assertTrue(tab.has_css_class('details-tab-content'))
+                self.assertEqual(16, tab.get_style_context().get_padding().left)
+                notebook = next(n for n in nodes if isinstance(n, Gtk.Notebook))
+                self.assertTrue(notebook.has_css_class('details-notebook'))
+                self.assertEqual(1, notebook.get_style_context().get_border().left)
         geometry = []
         edges = []
         for card in cards:

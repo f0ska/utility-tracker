@@ -352,12 +352,14 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                 manager.set_color_scheme(scheme)
                 window.present()
                 settle()
+                role_pixels = {'warning': {}}
                 for state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP,
                               Gtk.StateFlags.PRELIGHT, Gtk.StateFlags.ACTIVE,
                               Gtk.StateFlags.FOCUSED | Gtk.StateFlags.FOCUS_VISIBLE,
                               Gtk.StateFlags.INSENSITIVE):
                     for node in tuple(button for pair in role_pairs for button in pair):
                         node.set_state_flags(state, True)
+                    settle()
                     settle()
                     raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
                     image = Image.open(io.BytesIO(raw)).convert('RGB')
@@ -368,6 +370,9 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                             x, y, width, height = map(round, (rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()))
                             interior = image.getpixel((x + width // 2, y + 5))
                             corner = image.getpixel((x, y))
+                            for role, pixels in role_pixels.items():
+                                if button.has_css_class('btn-' + role):
+                                    pixels[state] = interior
                             if button.has_css_class('btn-primary') and state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP):
                                 self.assertEqual((37, 99, 235), interior)
                             if button.has_css_class('btn-secondary') and state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP):
@@ -384,6 +389,14 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                     artifact = os.environ.get('GTK_FORM_RENDER_DIR')
                     if artifact:
                         image.save(artifact + '/c7-palette-' + str(int(scheme)) + '-' + str(int(state)) + '.png')
+                for role, pixels in role_pixels.items():
+                    with self.subTest(scheme=scheme, role=role):
+                        normal = pixels[Gtk.StateFlags.NORMAL]
+                        hover = pixels[Gtk.StateFlags.PRELIGHT]
+                        active = pixels[Gtk.StateFlags.ACTIVE]
+                        self.assertGreater(sum(abs(a - b) for a, b in zip(normal, hover)), 15)
+                        self.assertGreater(sum(abs(a - b) for a, b in zip(hover, active)), 10)
+                        self.assertEqual(hover, pixels[Gtk.StateFlags.FOCUSED | Gtk.StateFlags.FOCUS_VISIBLE])
             self.assertEqual([], errors)
         finally:
             window.destroy()

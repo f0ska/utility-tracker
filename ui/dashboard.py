@@ -15,7 +15,7 @@ from application.desktop_contract import (
     ReminderTone,
 )
 from ui.form_style import actions as action_area
-from ui.form_style import apply_card_style, content_card, heading_row
+from ui.form_style import apply_card_style, card_header, content_card, heading_row
 
 
 class _CardLayout(Gtk.LayoutManager):
@@ -265,28 +265,9 @@ class GtkDashboard:
         card.set_hexpand(True)
         card.set_halign(Gtk.Align.FILL)
 
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        header.add_css_class("card-header")
-        header.set_valign(Gtk.Align.CENTER)
-
-        title = Gtk.Label(label=model.title)
-        title.set_wrap(True)
-        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        title.set_width_chars(1)
-        title.add_css_class("card-title")
-        title.set_hexpand(True)
-        title.set_halign(Gtk.Align.START)
-        title.set_valign(Gtk.Align.CENTER)
-        header.append(title)
-
         badge = Gtk.Label(label=model.status_label)
-        badge.set_wrap(True)
-        badge.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        badge.set_width_chars(1)
-        badge.set_valign(Gtk.Align.CENTER)
         badge.add_css_class(f"status-badge-{model.status_tone.value}")
-        header.append(badge)
-        card.append(header)
+        card.append(card_header(model.title, badge))
 
         reference = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,

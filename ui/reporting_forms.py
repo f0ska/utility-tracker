@@ -12,7 +12,7 @@ from application.desktop_contract import (
     QuickReportScreen,
     SubmitExport,
 )
-from ui.form_style import FormPage, choice_row, content_card, heading_row
+from ui.form_style import FormPage, card_header, choice_row, content_card, heading_row
 from ui.widgets import create_string_dropdown
 
 
@@ -59,10 +59,7 @@ class GtkQuickReport:
 
         for report_card in screen.cards:
             card = content_card(spacing=10)
-            card_title = Gtk.Label(label=report_card.title)
-            card_title.add_css_class("card-title")
-            card_title.set_halign(Gtk.Align.START)
-            card.append(card_title)
+            card.append(card_header(report_card.title))
             cards.append(card)
 
             for item in report_card.items:

@@ -121,12 +121,19 @@ class GtkHistoryConformanceTests(unittest.TestCase):
                     self.assertEqual(text, title.get_text())
                     header = title.get_parent()
                     total = title.get_next_sibling()
-                    detail = buttons(header, 'Детально')[0]
+                    card = header.get_parent()
+                    detail = buttons(card, 'Детально')[0]
+                    footer = card.get_last_child()
+                    summaries = header.get_next_sibling()
+                    self.assertIs(summaries.get_next_sibling(), footer)
+                    self.assertIs(detail.get_parent(), footer)
+                    self.assertGreaterEqual(footer.compute_bounds(card)[1].get_y(), summaries.compute_bounds(card)[1].get_y() + summaries.get_height())
+                    self.assertTrue(total.has_css_class('status-badge-paid'))
                     total_rect = total.compute_bounds(header)[1]
-                    detail_rect = detail.compute_bounds(header)[1]
+                    detail_rect = detail.compute_bounds(footer)[1]
                     self.assertLessEqual(title.compute_bounds(header)[1].get_x() + title.get_width(), total_rect.get_x())
-                    self.assertLessEqual(total_rect.get_x() + total_rect.get_width(), detail_rect.get_x())
-                    self.assertLessEqual(detail_rect.get_x() + detail_rect.get_width(), header.get_width())
+                    self.assertLessEqual(total_rect.get_x() + total_rect.get_width(), header.get_width())
+                    self.assertLessEqual(detail_rect.get_x() + detail_rect.get_width(), footer.get_width())
                     self.assertTrue(title.compute_bounds(main)[0])
                     self.assertLessEqual(title.compute_bounds(main)[1].get_x() + title.get_width(), width)
                     if text == 'Вересень 2026':

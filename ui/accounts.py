@@ -79,8 +79,8 @@ class GtkAccounts:
         self._box.append(self._page.clamp)
 
         for field in form.fields:
-            section = self._page.add_section()
-            entry = entry_row(section, f"{field.label} (Особовий рахунок):", field.initial)
+            section = self._page.add_section(field.label)
+            entry = entry_row(section, "Особовий рахунок", field.initial)
             self._entries[field.key] = entry
 
             adjustment = Gtk.Button(label="Скоригувати баланс")

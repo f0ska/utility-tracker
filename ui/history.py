@@ -10,7 +10,7 @@ from gi.repository import GLib, Graphene, Gsk, Gtk, Pango
 
 from application.desktop_contract import ActionKey, HistoryScreen
 from ui.form_style import actions as action_area
-from ui.form_style import content_card, heading_row
+from ui.form_style import card_header, content_card, heading_row
 from ui.styles import HISTORY_TONE_COLORS
 
 
@@ -167,36 +167,11 @@ class GtkHistory:
     def _append_period(self, model, context):
         card = content_card()
 
-        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        top_row.set_valign(Gtk.Align.CENTER)
-        card.append(top_row)
-
-        title = Gtk.Label(label=model.title)
-        title.set_wrap(True)
-        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        title.set_width_chars(1)
-        title.add_css_class("card-title")
-        title.set_hexpand(True)
-        title.set_halign(Gtk.Align.FILL)
-        title.set_xalign(0)
-        top_row.append(title)
-
-        paid_total = GLib.markup_escape_text(model.paid_total_display)
-        totals = Gtk.Label()
-        totals.set_wrap(True)
-        totals.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        totals.set_width_chars(1)
-        totals.set_markup(
-            f"<span size='medium'>Сплачено: "
-            f"<span foreground='#15803d'><b>{paid_total}</b></span></span>"
-        )
-        totals.set_margin_end(15)
-        totals.set_valign(Gtk.Align.CENTER)
-        top_row.append(totals)
+        totals = Gtk.Label(label=f"Сплачено: {model.paid_total_display}")
+        totals.add_css_class("status-badge-paid")
+        card.append(card_header(model.title, totals))
 
         actions = action_area()
-        actions.set_margin_top(0)
-        top_row.append(actions)
         for action in model.actions:
             button = Gtk.Button(label=action.label)
             button.add_css_class(f"btn-{action.tone.value}")
@@ -216,6 +191,7 @@ class GtkHistory:
         summaries.set_halign(Gtk.Align.FILL)
         summaries.set_margin_top(4)
         card.append(summaries)
+        card.append(actions)
         for summary in model.services:
             label = Gtk.Label()
             label.set_halign(Gtk.Align.FILL)

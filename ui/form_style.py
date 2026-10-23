@@ -228,6 +228,29 @@ def heading_row(title, commands=None):
     return HeadingRow(title, commands)
 
 
+def card_header(title, badge=None):
+    """Shared card title and optional trailing status, without action ownership."""
+    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+    row.add_css_class('card-header')
+    row.set_hexpand(True)
+    row.set_halign(Gtk.Align.FILL)
+    title = Gtk.Label(label=title, xalign=0) if isinstance(title, str) else title
+    title.add_css_class('card-title')
+    title.set_xalign(0)
+    title.set_hexpand(True)
+    title.set_halign(Gtk.Align.FILL)
+    for label in (title, badge):
+        if label is not None:
+            label.set_wrap(True)
+            label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            label.set_width_chars(1)
+            label.set_valign(Gtk.Align.CENTER)
+    row.append(title)
+    if badge is not None:
+        row.append(badge)
+    return row
+
+
 def field_row(group, title, control, *, help_text=None):
     """One field owns its caption, control slot, hint and external rhythm."""
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -277,6 +300,8 @@ def padded(box, margin=20):
 def apply_card_style(widget):
     """The common substantive card surface at every width and embedding."""
     widget.add_css_class('main-content-card')
+    widget.set_hexpand(True)
+    widget.set_halign(Gtk.Align.FILL)
     return widget
 
 

@@ -18,7 +18,14 @@ from application.desktop_contract import (
 )
 from core.tariff_dates import normalize_effective_date
 from ui.dialogs import ModalWindow
-from ui.form_style import FormPage, actions, content_card, entry_row, heading_row
+from ui.form_style import (
+    FormPage,
+    actions,
+    card_header,
+    content_card,
+    entry_row,
+    heading_row,
+)
 
 
 class TariffReader(Protocol):
@@ -129,13 +136,7 @@ class GtkTariffs:
                 group_box = content_card()
                 group_box.set_hexpand(True)
                 group_box.set_halign(Gtk.Align.FILL)
-                section = Gtk.Label(label=group.title)
-                section.set_wrap(True)
-                section.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-                section.set_width_chars(1)
-                section.set_halign(Gtk.Align.START)
-                section.add_css_class("settings-section-title")
-                group_box.append(section)
+                group_box.append(card_header(group.title))
                 for field in group.fields:
                     value = Gtk.Label(label=f"{field.label}: {field.initial}")
                     value.set_wrap(True)
@@ -159,13 +160,7 @@ class GtkTariffs:
                 group_box = content_card()
                 group_box.set_hexpand(True)
                 group_box.set_halign(Gtk.Align.FILL)
-                section = Gtk.Label(label="Типові обсяги")
-                section.set_wrap(True)
-                section.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-                section.set_width_chars(1)
-                section.set_halign(Gtk.Align.START)
-                section.add_css_class("settings-section-title")
-                group_box.append(section)
+                group_box.append(card_header("Типові обсяги"))
                 for field in form.quantity_defaults:
                     value = Gtk.Label(label=f"{field.label}: {field.initial}")
                     value.set_wrap(True)

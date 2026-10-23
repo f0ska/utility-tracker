@@ -111,7 +111,8 @@ headerbar {
     margin-bottom: 16px;
 }
 
-.card-title {
+.card-title,
+.form-section > box > .header > box > label.heading {
     font-size: 16px;
     font-weight: bold;
     color: @app_accent; /* Dynamic system accent color */
@@ -394,7 +395,8 @@ def _stylesheet(dark=False):
         'primary': '#2563eb', 'on_primary': '#ffffff',
         'accent': '#60a5fa' if dark else '#2563eb',
         'error': '#fca5a5' if dark else '#b91c1c',
-        'warning': '#fcd34d' if dark else '#92400e',
+        'warning': '#fde047' if dark else '#854d0e',
+        'warning_surface': '#facc15',
         'success': '#86efac' if dark else '#15803d',
         'neutral': '#e2e8f0' if dark else '#334155',
     }
@@ -410,11 +412,19 @@ def _stylesheet(dark=False):
     """
     for role, token in roles.items():
         selector = f'button.btn-{role}'
+        surface_token = 'warning_surface' if role == 'warning' else token
         alpha = 0.10
-        background = '@app_primary' if role == 'primary' else f'alpha(@app_{token}, {alpha:.2f})'
+        background = '@app_primary' if role == 'primary' else f'alpha(@app_{surface_token}, {alpha:.2f})'
         foreground = '@app_on_primary' if role == 'primary' else f'@app_{token}'
-        border = 'transparent' if role == 'primary' else f'alpha(@app_{token}, 0.28)'
+        border = ('transparent' if role == 'primary' else
+                  'alpha(@app_warning, 0.55)' if role == 'warning' else
+                  f'alpha(@app_{surface_token}, 0.28)')
         css += f'{selector}, {selector}:backdrop {{background-color: {background}; color: {foreground}; border-color: {border};}}\n'
+        if role == 'warning':
+            css += f'{selector}:hover, {selector}:focus-visible {{background-color: alpha(@app_{surface_token}, 0.24);}}\n'
+            css += f'{selector}:active {{background-color: alpha(@app_{surface_token}, 0.34);}}\n'
+            css += f'{selector}:disabled {{opacity: 0.45;}}\n'
+            continue
         css += f'{selector}:hover {{background-color: shade({background}, 0.94);}}\n'
         css += f'{selector}:active {{background-color: shade({background}, 0.85);}}\n'
         css += f'{selector}:focus-visible {{background-color: shade({background}, 0.94);}}\n'

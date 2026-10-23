@@ -116,8 +116,9 @@ class GtkAccountsConformanceTests(unittest.TestCase):
         text = {label.get_text() for label in labels(self.accounts.widget)}
         self.assertTrue({
             "Особові рахунки",
-            "Газ (Споживання) (Особовий рахунок):",
-            "Газ (Розподіл) (Особовий рахунок):",
+            "Особовий рахунок",
+            "Газ (Споживання)",
+            "Газ (Розподіл)",
         }.issubset(text))
         self.assertEqual(
             ["SUPPLY-123", "DIST-456"],
@@ -215,7 +216,7 @@ class GtkAccountsConformanceTests(unittest.TestCase):
 
         text = {label.get_text() for label in labels(self.accounts.widget)}
         self.assertIn(
-            "Газ (Розподіл) (Особовий рахунок):",
+            "Газ (Розподіл)",
             text,
         )
 

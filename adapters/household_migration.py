@@ -1,0 +1,591 @@
+"""Offline, atomic normalized-to-household transfer with an immutable archive."""
+import json
+import sqlite3
+import tempfile
+from collections import defaultdict
+from dataclasses import asdict, replace
+from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import db
+import db_households
+import db_metering
+from adapters.household_ledger import HouseholdLedger
+from adapters.household_migration_history import encode_imported_history
+from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
+from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.sqlite_account_ledger import SQLiteAccountLedger
+from adapters.sqlite_catalog_reader import load_utility_definition
+from adapters.sqlite_households import SQLiteHouseholds, charge_write_scope
+from adapters.sqlite_metering import SQLiteMetering
+from core.catalog import MeterChannelDefinition
+from core.household_migration import (
+    MIGRATION_FAMILIES,
+    SOURCE_FAMILIES,
+    TARGET_FAMILIES,
+    FamilyAccounting,
+    MigrationError,
+    MigrationManifest,
+    MigrationPreview,
+    MigrationResult,
+    MigrationStreamSnapshot,
+    SavedEndpoint,
+    SavedMeteredLine,
+    SchemaSignature,
+    SourceChannel,
+    SourceComponent,
+    SourceInventory,
+    SourceService,
+    TableInventory,
+    TargetIdentity,
+    canonical_digest,
+    canonical_value,
+    family_disposition,
+    historical_import,
+    mapping_digest,
+    serialize_manifest,
+    validate_manifest,
+)
+from core.households import HouseholdPlan, preset_structure_signature
+from core.metering import (
+    ChannelValue,
+    MeasurementChannel,
+    MeasurementStream,
+    MeterBoundary,
+    MeterEpisode,
+    MonthlyReading,
+    calculate_monthly_consumption,
+)
+from core.period_workflow import NamedValue, UtilityPeriodInput
+from core.service_presets import BUILT_IN_PRESETS
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=lambda v: str(v) if isinstance(v, Decimal) else v.value)
+
+
+def _quote(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _schema(conn, name):
+    columns = tuple((str(r[1]), str(r[2]), int(r[3]), r[4], int(r[5])) for r in conn.execute(f'PRAGMA table_info({_quote(name)})'))
+    foreign = tuple(tuple(r)[2:] for r in conn.execute(f'PRAGMA foreign_key_list({_quote(name)})'))
+    indexes = tuple(r[0] for r in conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL ORDER BY name", (name,)))
+    guards = tuple(r[0] for r in conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name=? ORDER BY name", (name,)))
+    definition = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()[0]
+    return SchemaSignature(columns, foreign, indexes, guards, definition)
+
+
+@lru_cache(maxsize=1)
+def _supported_schema():
+    # Ask the authoritative schema owners, independently of the observed input.
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'supported.sqlite3'
+        db.init_db(path)
+        with sqlite3.connect(path) as reference:
+            db_metering.initialize(reference)
+            db_households.initialize(reference)
+            return tuple((name, _schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES)
+
+
+def _rows(conn, name):
+    pk = tuple(r[1] for r in sorted(conn.execute(f'PRAGMA table_info({_quote(name)})'), key=lambda r: r[5]) if r[5])
+    # Rowid distinguishes supported compatibility tables without declared PKs.
+    order = ','.join(map(_quote, pk)) if pk else 'rowid'
+    return pk, tuple(dict(r) for r in conn.execute(f'SELECT * FROM {_quote(name)} ORDER BY {order}'))
+
+
+def _pk(row, columns):
+    return _json(canonical_value(tuple(row[c] for c in columns)))
+
+
+def _table_payload(rows):
+    return tuple(tuple(row.values()) for row in rows)
+
+
+def inventory(conn: sqlite3.Connection) -> SourceInventory:
+    """Inventory every user table and every row; unknown schemas fail closed."""
+    conn.row_factory = sqlite3.Row
+    names = tuple(r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"))
+    tables = []
+    rowsets = {}
+    for name in names:
+        pk, rows = _rows(conn, name)
+        rowsets[name] = rows
+        tables.append(TableInventory(name, pk, len(rows), canonical_digest(_table_payload(rows)), _schema(conn, name)))
+    expected = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES)
+    if set(names) != expected:
+        raise MigrationError(f'Unsupported table population: missing={sorted(expected-set(names))}, unknown={sorted(set(names)-expected)}')
+    digest = canonical_digest(tuple((t.name, t.primary_key, _table_payload(rowsets[t.name])) for t in tables if t.name in SOURCE_FAMILIES))
+    services = []
+    channels = tuple(SourceChannel(str(r['id']), r['key'], r['unit']) for r in rowsets['meter_channels'])
+    for row in rowsets['utility_services']:
+        key = row['key']
+        components = tuple(SourceComponent(str(c['id']), c['charge_kind'], c['unit'], None if c['channel_id'] is None else str(c['channel_id'])) for c in rowsets['tariff_components'] if c['service_key'] == key and c['active'])
+        ids = tuple(str(c['id']) for c in rowsets['meter_channels'] if c['service_key'] == key)
+        months = {c['period'] for c in rowsets['charges'] if c['service_key'] == key}
+        months.update(c['period'] for c in rowsets['meter_readings'] if str(c['channel_id']) in ids)
+        services.append(SourceService(key, row['account_key'], row['billing_mode'], row['catalog_mode'], components, ids, tuple(sorted(months))))
+    snapshots = []
+    for row in rowsets['metering_streams']:
+        snap = SQLiteMetering._load(conn, row['stream_id'])
+        saved = {e.opening.month for e in snap.episodes}
+        saved.update(r.month for e in snap.episodes for r in e.readings)
+        saved.update(e.closing.month for e in snap.episodes if e.closing)
+        present = any(e.closing is None for e in snap.episodes)
+        snapshots.append(MigrationStreamSnapshot(snap.stream.stream_id, snap.stream.household_id, tuple(SourceChannel(c.channel_id, c.role, c.unit) for c in snap.stream.channels), tuple(sorted(saved)), True, present))
+    identities = [TargetIdentity('household', r['household_id'], r['household_id'], (r['name'], r['address'])) for r in rowsets['metering_households']]
+    for table, kind, identity in (('household_accounts', 'account', 'account_id'), ('household_services', 'service', 'service_id'), ('household_plans', 'plan', 'plan_id'), ('metering_supplier_accounts', 'supplier_account', 'supplier_account_id')):
+        identities.extend(TargetIdentity(kind, r[identity], r.get('household_id', '')) for r in rowsets[table])
+    account_keys = {r['account_key'] for r in rowsets['account_payments'] + rowsets['account_balance_adjustments']}
+    endpoints = tuple(SavedEndpoint(str(r['channel_id']), r['period'], r['value'], (r['period'], str(r['channel_id']))) for r in rowsets['meter_readings'])
+    components = {(r['service_key'], r['key']): r for r in rowsets['tariff_components']}
+    lines = []
+    for row in rowsets['charge_lines']:
+        component = components.get((row['service_key'], row['component_key']))
+        lines.append(SavedMeteredLine(None if component is None or component['channel_id'] is None else str(component['channel_id']), None if component is None else str(component['id']), row['service_key'], row['component_key'], None if component is None else component['charge_kind'], None if component is None else component['unit'], row['charge_kind'], row['unit'], row['period'], row['quantity'], row['interval_start'], row['interval_end'], (row['period'], row['service_key'], str(row['line_index']))))
+    provenance_errors = []
+    from adapters.metering_provenance import read_episode
+    for row in rowsets['metering_charge_provenance']:
+        try:
+            read_episode(conn, row['period'], row['service_key'])
+        except ValueError as error:
+            provenance_errors.append(str(error))
+    real = tuple(str(r['legacy_channel_id']) for r in conn.execute('SELECT DISTINCT l.legacy_channel_id FROM metering_legacy_channels l JOIN metering_episodes e USING(stream_id)'))
+    normalized = dict(conn.execute('SELECT key,value FROM normalized_state'))
+    versions = [r[0] for r in conn.execute('SELECT version FROM schema_migrations')]
+    nonempty = {r['household_id'] for name in TARGET_FAMILIES if name not in ('household_workspace_state', 'household_plans', 'household_plan_components', 'household_plan_rates') for r in rowsets[name] if 'household_id' in r}
+    return SourceInventory(digest, tuple(tables), _supported_schema(), max(versions, default=0), normalized.get('authoritative') == '1', _version(conn, 'metering_schema_versions'), _version(conn, 'household_schema_versions'), tuple(services), channels, tuple(sorted(account_keys)), tuple(snapshots), tuple(identities), (), tuple(sorted(nonempty)), tuple(provenance_errors), endpoints, tuple(lines), real)
+
+
+def _version(conn, table):
+    rows = tuple(r[0] for r in conn.execute(f'SELECT version FROM {table}'))
+    return rows[0] if len(rows) == 1 else -1
+
+
+def _source_details(conn):
+    reader = NormalizedPeriodReader()
+    accounts = dict(conn.execute('SELECT service_name,account_number FROM accounts'))
+    result = {}
+    for row in conn.execute('SELECT s.*, c.period,c.calculated,c.billed FROM charges c JOIN utility_services s ON s.key=c.service_key ORDER BY c.period,s.sort_order,s.key'):
+        result[(row['period'], row['key'])] = (reader._details(conn, row['period'], row, accounts), reader._project(conn, row['period'], row, accounts))
+    return result
+
+
+def _oracle(conn, source, manifest):
+    details = _source_details(conn)
+    ledger = {a.source_account_key: asdict(SQLiteAccountLedger._read(conn, a.source_account_key)) for a in manifest.accounts}
+    baselines = {s.stream_id: asdict(historical_import(manifest, s, source)) for s in manifest.streams if s.historical_episode}
+    return _json({'details': [(list(key), asdict(detail), asdict(projected)) for key, (detail, projected) in details.items()], 'ledger': ledger, 'baselines': baselines})
+
+
+def preview(conn: sqlite3.Connection, manifest: MigrationManifest) -> MigrationPreview:
+    """Read-only preparation; all checks bind to the complete source content."""
+    source = inventory(conn)
+    from datetime import date, timedelta
+    prior = (date.fromisoformat(manifest.cutover_month + '-01') - timedelta(days=1)).strftime('%Y-%m')
+    endpoints = {(e.channel_id, e.month): e.value for e in source.endpoints}
+    candidates = []
+    for stream in manifest.streams:
+        if stream.channels and all((channel, prior) in endpoints for channel, _ in stream.channels):
+            candidates.append((stream.stream_id, tuple(sorted((target, endpoints[(channel, prior)]) for channel, target in stream.channels))))
+    source = replace(source, prior_month_candidates=tuple(candidates))
+    diagnostics = validate_manifest(manifest, source)
+    counts = {} if diagnostics else _proposed_target_counts(conn, manifest)
+    accounting = tuple(FamilyAccounting(t.name, t.count, t.digest, family_disposition(t.name), target_count=counts.get(t.name, 0), retained_count=t.count) for t in source.tables if t.name in SOURCE_FAMILIES)
+    return MigrationPreview(source.source_digest, mapping_digest(manifest), accounting, diagnostics, '' if diagnostics else _oracle(conn, source, manifest))
+
+
+def stable_id(migration_id, table, primary_key):
+    return 'migration-' + canonical_digest((migration_id, table, primary_key))
+
+
+class _ConnectionView:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def transaction(self, *, write=False):
+        from contextlib import nullcontext
+        return nullcontext(self.conn)
+
+
+def _insert(conn, table, values):
+    conn.execute(f'INSERT INTO {_quote(table)} ({",".join(map(_quote, values))}) VALUES ({",".join("?" for _ in values)})', tuple(values.values()))
+
+
+def _record_key(conn, manifest, table, row, target, identity):
+    columns, _ = _rows(conn, table)
+    if not columns:
+        raise MigrationError('Copied family lacks a stable key: ' + table)
+    conn.execute('INSERT INTO household_migration_keys VALUES (?,?,?,?,?)', (manifest.migration_id, table, _pk(row, columns), target, _json(identity)))
+
+
+def _archive(conn, manifest):
+    for table in SOURCE_FAMILIES:
+        columns, rows = _rows(conn, table)
+        for index, row in enumerate(rows):
+            pk = _pk(row, columns) if columns else _json(canonical_value((index,)))
+            conn.execute('INSERT INTO household_migration_source_rows VALUES (?,?,?,?)', (manifest.migration_id, table, pk, _json(canonical_value(tuple(row.values())))))
+
+
+def _configuration(conn, manifest, source):
+    source_services = {r['key']: dict(r) for r in conn.execute('SELECT * FROM utility_services')}
+    for household in manifest.households:
+        if not conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (household.household_id,)).fetchone():
+            conn.execute('INSERT INTO metering_households VALUES (?,?,?)', (household.household_id, household.name, household.address))
+        conn.execute('INSERT INTO household_migration_households VALUES (?,?,?)', (manifest.migration_id, household.household_id, manifest.cutover_month))
+    accounts = {a.source_account_key: a for a in manifest.accounts}
+    for account in manifest.accounts:
+        conn.execute('INSERT INTO household_accounts(account_id,household_id,title,supplier_account_id) VALUES (?,?,?,?)', (account.account_id, account.household_id, account.title, account.supplier_account_id))
+    for service in manifest.services:
+        original = source_services[service.source_service_key]
+        preset = BUILT_IN_PRESETS.get(service.preset_key)
+        conn.execute('INSERT INTO household_services(service_id,household_id,preset_key,preset_version,title,sort_order) VALUES (?,?,?,?,?,?)', (service.service_id, service.household_id, preset.key, preset.version, service.title, original['sort_order']))
+        definition = load_utility_definition(conn, service.source_service_key)
+        if definition is None:
+            raise MigrationError('Source service definition missing')
+        component_map = dict(service.component_map)
+        active = {str(r['id']): r['key'] for r in conn.execute('SELECT id,key FROM tariff_components WHERE service_key=? AND active=1', (service.source_service_key,))}
+        key_map = {active[c]: target for c, target in component_map.items()}
+        target_components = []
+        from dataclasses import replace
+        preset_components = {c.key: c for c in preset.components}
+        for component in definition.components:
+            target = key_map[component.key]
+            target_components.append(replace(component, key=target, channel_key=preset_components[target].channel_key))
+        plan = HouseholdPlan(service.plan_id, service.title, preset_structure_signature(preset), tuple(target_components))
+        SQLiteHouseholds._insert_plan(conn, plan, {c.key: c.unit for c in preset.channels})
+        # Historical FK ownership is technical; activity begins only at cutover.
+        months = [r[0] for r in conn.execute('SELECT period FROM charges WHERE service_key=?', (service.source_service_key,))]
+        assignment = min(months + [manifest.cutover_month])
+        account = accounts[original['account_key']]
+        conn.execute('INSERT INTO household_assignments VALUES (?,?,?,?,?,?,0)', (service.household_id, service.service_id, assignment, account.account_id, service.submission_supplier_account_id, service.plan_id))
+        if assignment != manifest.cutover_month:
+            conn.execute('INSERT INTO household_assignments VALUES (?,?,?,?,?,?,0)', (service.household_id, service.service_id, manifest.cutover_month, account.account_id, service.submission_supplier_account_id, service.plan_id))
+        conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,0)', (service.household_id, service.service_id, manifest.cutover_month, int(service.cutover_active)))
+        _record_key(conn, manifest, 'utility_services', original, 'household_services', service.service_id)
+        for row in conn.execute('SELECT * FROM tariff_components WHERE service_key=? AND active=1 ORDER BY id', (service.source_service_key,)):
+            target = component_map[str(row['id'])]
+            _record_key(conn, manifest, 'tariff_components', row, 'household_plan_components', (service.plan_id, target))
+            for rate in conn.execute('SELECT * FROM tariff_rates WHERE component_id=?', (row['id'],)):
+                _record_key(conn, manifest, 'tariff_rates', rate, 'household_plan_rates', (service.plan_id, target, rate['effective_from']))
+            default = conn.execute('SELECT * FROM quantity_defaults WHERE component_id=?', (row['id'],)).fetchone()
+            if default is not None and row['charge_kind'] == 'quantity':
+                conn.execute('INSERT INTO household_quantity_defaults VALUES (?,?,?,?)', (service.household_id, service.service_id, target, default['value']))
+                _record_key(conn, manifest, 'quantity_defaults', default, 'household_quantity_defaults', (service.household_id, service.service_id, target))
+    _streams(conn, manifest, source)
+    stream_channels = {legacy: (s.stream_id, target) for s in manifest.streams for legacy, target in s.channels}
+    for service in manifest.services:
+        for source_component, target_component in service.component_map:
+            row = conn.execute('SELECT charge_kind,channel_id FROM tariff_components WHERE id=?', (source_component,)).fetchone()
+            if row['charge_kind'] == 'metered':
+                stream, channel = stream_channels[str(row['channel_id'])]
+                conn.execute('INSERT INTO household_component_bindings VALUES (?,?,?,?,?)', (service.household_id, service.service_id, target_component, stream, channel))
+    return source_services
+
+
+def _streams(conn, manifest, source):
+    channels = {c.channel_id: c for c in source.channels}
+    for stream in manifest.streams:
+        if stream.mode == 'new':
+            conn.execute('INSERT INTO metering_streams(stream_id,household_id) VALUES (?,?)', (stream.stream_id, stream.household_id))
+            for index, (legacy, target) in enumerate(stream.channels):
+                channel = channels[legacy]
+                conn.execute('INSERT INTO metering_channels VALUES (?,?,?,?,?)', (stream.stream_id, target, channel.role, channel.unit, index))
+            if stream.meter_present:
+                imported = historical_import(manifest, stream, source) if stream.historical_episode else None
+                opening_month = imported.opening_month if imported else manifest.cutover_month
+                openings = imported.openings if imported else stream.opening_values
+                episode_id = stable_id(manifest.migration_id, 'historical_episode', stream.stream_id)
+                episode = MeterEpisode(episode_id, stream.stream_id, MeterBoundary(opening_month, 0), tuple(ChannelValue(k, Decimal(v)) for k, v in openings))
+                grouped = defaultdict(list)
+                if imported:
+                    targets = dict(stream.channels)
+                    for endpoint in imported.endpoints:
+                        grouped[endpoint.month].append(ChannelValue(targets[endpoint.channel_id], Decimal(endpoint.value)))
+                episode = replace(episode, readings=tuple(MonthlyReading(month, tuple(values)) for month, values in sorted(grouped.items())))
+                physical = MeasurementStream(stream.stream_id, stream.household_id, tuple(MeasurementChannel(target, channels[legacy].role, channels[legacy].unit) for legacy, target in stream.channels))
+                calculate_monthly_consumption(physical, (episode,), manifest.cutover_month)
+                conn.execute('INSERT INTO metering_episodes VALUES (?,?,?,?,NULL,NULL)', (episode_id, stream.stream_id, opening_month, 0))
+                SQLiteMetering._write_values(conn, episode, 'opening', opening_month, episode.opening_values)
+                for reading in episode.readings:
+                    conn.execute('INSERT INTO metering_reading_months VALUES (?,?)', (episode_id, reading.month))
+                    SQLiteMetering._write_values(conn, episode, 'monthly', reading.month, reading.values)
+        conn.execute('INSERT INTO household_migration_streams VALUES (?,?,?,?)', (manifest.migration_id, stream.stream_id, stream.household_id, manifest.cutover_month))
+
+
+def _period_population(conn, manifest):
+    """Read-only ownership population, including ledger-only and empty months."""
+    services = {s.source_service_key: s for s in manifest.services}
+    accounts = {a.source_account_key: a for a in manifest.accounts}
+    populations = defaultdict(set)
+    for row in conn.execute('SELECT period,service_key FROM charges UNION SELECT r.period,c.service_key FROM meter_readings r JOIN meter_channels c ON c.id=r.channel_id UNION SELECT q.period,c.service_key FROM charge_quantities q JOIN tariff_components c ON c.id=q.component_id'):
+        populations[row['period']].add(services[row['service_key']].household_id)
+    for table in ('account_payments', 'account_balance_adjustments'):
+        for row in conn.execute(f'SELECT period,account_key FROM {table}'):
+            populations[row['period']].add(accounts[row['account_key']].household_id)
+    return {row['period']: tuple(sorted(populations[row['period']] or {manifest.empty_period_household_id})) for row in conn.execute('SELECT period FROM periods ORDER BY period')}
+
+
+def _proposed_target_counts(conn, manifest):
+    counts = dict.fromkeys(SOURCE_FAMILIES, 0)
+    for table in ('utility_services', 'charges', 'charge_lines', 'account_payments',
+                  'account_balance_adjustments', 'account_payment_reversals',
+                  'account_balance_adjustment_reversals', 'charge_skips', 'charge_skip_reversals'):
+        counts[table] = conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
+    counts['periods'] = sum(len(households) for households in _period_population(conn, manifest).values())
+    counts['tariff_components'] = conn.execute('SELECT count(*) FROM tariff_components WHERE active=1').fetchone()[0]
+    counts['tariff_rates'] = conn.execute('SELECT count(*) FROM tariff_rates r JOIN tariff_components c ON c.id=r.component_id WHERE c.active=1').fetchone()[0]
+    counts['quantity_defaults'] = conn.execute("SELECT count(*) FROM quantity_defaults d JOIN tariff_components c ON c.id=d.component_id WHERE c.active=1 AND c.charge_kind='quantity'").fetchone()[0]
+    mapped_components = {component for service in manifest.services for component, _ in service.component_map}
+    counts['charge_quantities'] = sum(str(row[0]) in mapped_components for row in conn.execute('SELECT q.component_id FROM charge_quantities q JOIN tariff_components c ON c.id=q.component_id JOIN charges ch ON ch.service_key=c.service_key AND ch.period=q.period'))
+    return counts
+
+
+def _periods(conn, manifest):
+    populations = _period_population(conn, manifest)
+    for row in conn.execute('SELECT * FROM periods ORDER BY period'):
+        for household in populations[row['period']]:
+            conn.execute('INSERT INTO household_periods(household_id,month) VALUES (?,?)', (household, row['period']))
+            _record_key(conn, manifest, 'periods', row, 'household_periods', (household, row['period']))
+
+
+def _charges(conn, manifest, originals, details, inject):
+    accounts = {a.source_account_key: a for a in manifest.accounts}
+    mappings = {s.source_service_key: s for s in manifest.services}
+    for index, row in enumerate(conn.execute('SELECT * FROM charges ORDER BY period,service_key').fetchall()):
+        service = mappings[row['service_key']]
+        original = originals[row['service_key']]
+        detail, projected = details[(row['period'], row['service_key'])]
+        account = accounts[original['account_key']]
+        preset = BUILT_IN_PRESETS.get(service.preset_key)
+        identity = (service.household_id, row['period'], service.service_id)
+        assignment = conn.execute('SELECT min(effective_month) FROM household_assignments WHERE household_id=? AND service_id=?', (service.household_id, service.service_id)).fetchone()[0]
+        component_map = dict(service.component_map)
+        source_components = {str(r['id']): dict(r) for r in conn.execute('SELECT * FROM tariff_components WHERE service_key=?', (row['service_key'],))}
+        key_map = {source_components[k]['key']: target for k, target in component_map.items()}
+        source_definition = load_utility_definition(conn, row['service_key'])
+        if source_definition is None:
+            raise MigrationError('Source service definition missing')
+        roles = {c.key: c for c in preset.channels}
+        source_channels = {str(r['id']): r['key'] for r in conn.execute('SELECT id,key FROM meter_channels WHERE service_key=?', (row['service_key'],))}
+        channel_map = {}
+        for source_id, target in service.component_map:
+            component = source_components[source_id]
+            if component['channel_id'] is not None:
+                target_role = next(c.channel_key for c in preset.components if c.key == target)
+                channel_map[source_channels[str(component['channel_id'])]] = target_role
+        definition = replace(source_definition, key=service.service_id, channels=tuple(MeterChannelDefinition(c.key,c.title,c.unit,c.show_unit) for c in roles.values()), components=tuple(replace(c,key=key_map[c.key],channel_key=channel_map.get(c.channel_key)) for c in source_definition.components))
+        # Correction uses the immediate prior month, as the original writer does.
+        from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
+        previous = SQLiteNormalizedPeriodWorkflow._previous_readings(conn, row['period'], {key: identity for identity, key in source_channels.items()})
+        current = tuple(NamedValue(channel_map[r['key']], Decimal(r['value'])) for r in conn.execute('SELECT c.key,r.value FROM meter_readings r JOIN meter_channels c ON c.id=r.channel_id WHERE r.period=? AND c.service_key=? AND c.active=1', (row['period'], row['service_key'])) if r['key'] in channel_map)
+        previous = tuple(NamedValue(channel_map[key], value) for key, value in previous.items() if key in channel_map)
+        quantities = tuple(NamedValue(component_map[str(r['component_id'])], Decimal(r['value'])) for r in conn.execute('SELECT q.* FROM charge_quantities q JOIN tariff_components c ON c.id=q.component_id WHERE q.period=? AND c.service_key=? AND c.active=1', (row['period'], row['service_key'])) if str(r['component_id']) in component_map)
+        episode = detail.episode_provenance
+        metered = None if episode is None else tuple(NamedValue(key_map[v.key], v.value) for v in episode.metered_quantities)
+        earlier = conn.execute('SELECT 1 FROM meter_readings r JOIN meter_channels c ON c.id=r.channel_id WHERE c.service_key=? AND r.period<? LIMIT 1', (row['service_key'], row['period'])).fetchone() is not None
+        eligible = earlier or episode is not None
+        raw_provenance = conn.execute('SELECT * FROM metering_charge_provenance WHERE period=? AND service_key=?', (row['period'], row['service_key'])).fetchone()
+        raw_source = {'charge': dict(row), 'service': original, 'provenance': None if raw_provenance is None else dict(raw_provenance), 'manifest': serialize_manifest(manifest), 'projection': asdict(projected), 'source_order': [k for k in details if k[0] == row['period']].index((row['period'], row['service_key']))}
+        payload = encode_imported_history(detail, definition, UtilityPeriodInput(service.service_id, readings=current, quantities=quantities), previous_readings=previous, metered_quantities=metered, raw_source=raw_source, calculated_eligible=eligible)
+        with charge_write_scope(conn, 'period_save', (identity,)):
+            conn.execute('''INSERT INTO household_charges(household_id,month,service_id,account_id,plan_id,assignment_month,preset_key,preset_version,title,payment_account_text,submission_account_text,payment_supplier_account_id,submission_supplier_account_id,calculated,billed,obligation_basis)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (*identity, account.account_id, service.plan_id, assignment, preset.key, preset.version, detail.title, detail.account_number, detail.reading_account_number, account.supplier_account_id, service.submission_supplier_account_id, row['calculated'], row['billed'], original['obligation_basis']))
+            for line in conn.execute('SELECT * FROM charge_lines WHERE period=? AND service_key=? ORDER BY line_index', (row['period'],row['service_key'])).fetchall():
+                target_key = key_map.get(line['component_key'], line['component_key'])
+                conn.execute('INSERT INTO household_charge_lines VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', (*identity, line['line_index'], target_key, line['title'], line['charge_kind'], line['unit'], line['quantity'], line['rate'], line['amount'], line['interval_start'], line['interval_end']))
+                _record_key(conn, manifest, 'charge_lines', line, 'household_charge_lines', (*identity,line['line_index']))
+            for quantity in conn.execute('SELECT q.* FROM charge_quantities q JOIN tariff_components c ON c.id=q.component_id WHERE q.period=? AND c.service_key=?', (row['period'],row['service_key'])).fetchall():
+                if str(quantity['component_id']) in component_map:
+                    target_key = component_map[str(quantity['component_id'])]
+                    conn.execute('INSERT INTO household_charge_inputs VALUES (?,?,?,?,?)', (*identity,target_key,quantity['value']))
+                    _record_key(conn, manifest, 'charge_quantities', quantity, 'household_charge_inputs', (*identity,target_key))
+            conn.execute('INSERT INTO household_charge_provenance VALUES (?,?,?,?,?)', (*identity,1,payload))
+        conn.execute('INSERT INTO household_migration_charge_facts VALUES (?,?,?,?,?)', (manifest.migration_id,*identity,int(eligible)))
+        _record_key(conn, manifest, 'charges', row, 'household_charges', identity)
+        if index == 0:
+            inject('after_first_charge')
+
+
+def _ledger(conn, manifest, inject):
+    accounts = {a.source_account_key: a for a in manifest.accounts}
+    services = {s.source_service_key: s for s in manifest.services}
+    for table, target in (('account_payments','household_payments'), ('account_balance_adjustments','household_adjustments')):
+        for row in conn.execute(f'SELECT * FROM {table} ORDER BY id').fetchall():
+            account = accounts[row['account_key']]
+            identity = stable_id(manifest.migration_id, table, row['id'])
+            values: dict[str, Any] = dict(fact_id=identity,household_id=account.household_id,account_id=account.account_id,effective_month=row['period'],amount=row['amount'])
+            if table == 'account_payments':
+                source_service = row['source_service_key']
+                source_month = (row['source_period'] or row['period']) if source_service else None
+                values.update(paid_date=row['paid_date'],source_month=source_month,source_service_id=None if source_service is None else services[source_service].service_id)
+            else:
+                values.update(reason=row['reason'],created_at=row['created_at'])
+            _insert(conn,target,values)
+            _record_key(conn,manifest,table,row,target,identity)
+            inject('midway_ledger')
+    for row in conn.execute('SELECT * FROM charge_skips ORDER BY id').fetchall():
+        service = services[row['service_key']]
+        identity = stable_id(manifest.migration_id,'charge_skips',row['id'])
+        _insert(conn,'household_skips',dict(fact_id=identity,household_id=service.household_id,month=row['period'],service_id=service.service_id))
+        _record_key(conn,manifest,'charge_skips',row,'household_skips',identity)
+    for table,target,parent,key in (('account_payment_reversals','household_payment_reversals','account_payments','payment_id'), ('account_balance_adjustment_reversals','household_adjustment_reversals','account_balance_adjustments','adjustment_id'), ('charge_skip_reversals','household_skip_reversals','charge_skips','skip_id')):
+        for row in conn.execute(f'SELECT * FROM {table}').fetchall():
+            original = conn.execute(f'SELECT * FROM {parent} WHERE id=?', (row[key],)).fetchone()
+            if parent == 'charge_skips':
+                household = services[original['service_key']].household_id
+            else:
+                household = accounts[original['account_key']].household_id
+            identity = stable_id(manifest.migration_id,parent,row[key])
+            values = dict(fact_id=identity,household_id=household,reason=row['reason'],created_at=row['created_at'])
+            if parent != 'charge_skips':
+                values['account_id'] = accounts[original['account_key']].account_id
+            _insert(conn,target,values)
+            _record_key(conn,manifest,table,row,target,identity)
+
+
+def _reconcile(conn, manifest, source, details, ledger, proposed):
+    view = _ConnectionView(conn)
+    for account in manifest.accounts:
+        if HouseholdLedger(view, account.household_id)._read(conn, account.account_id) != ledger[account.source_account_key]:
+            raise MigrationError('Full account settlement mismatch: ' + account.source_account_key)
+    mappings = {s.source_service_key:s for s in manifest.services}
+    for key,(original, projected) in details.items():
+        month, source_key = key
+        mapped = mappings[source_key]
+        charge = next(c for c in HouseholdPeriods._read(conn,mapped.household_id,month).charges if c.service_id == mapped.service_id)
+        target = HouseholdPeriodReader._details(charge)
+        # Compare every public field after explicit identity translation.
+        from application.household_storage import QuickReportContext
+        expected_context = QuickReportContext(original.service_key, getattr(original, 'preset_key', ''), original.account_key, getattr(original, 'submission_account_explicit', False))
+        if target.quick_report_context != expected_context:
+            raise MigrationError('Historical quick-report context mismatch: ' + str(key))
+        expected = asdict(original)
+        actual = asdict(target)
+        for extra in ('preset_key','household_id','plan_id','submission_account_explicit','quick_report_context'):
+            actual.pop(extra,None)
+        expected.update(service_key=mapped.service_id,account_key=charge.account_id)
+        component_keys = {r['key']:dict(mapped.component_map).get(str(r['id']), r['key']) for r in conn.execute('SELECT id,key FROM tariff_components WHERE service_key=?', (source_key,))}
+        for line in expected['lines']:
+            line['component_key'] = component_keys.get(line['component_key'],line['component_key'])
+        if actual != expected:
+            raise MigrationError('Historical public detail mismatch: ' + str(key))
+        from adapters.household_migration_history import imported_projection
+        target_projection = imported_projection(charge)
+        projected_expected = replace(projected,key=mapped.service_id,account_key=charge.account_id)
+        if target_projection != projected_expected:
+            raise MigrationError('Historical public utility projection mismatch: ' + str(key))
+    if conn.execute('PRAGMA foreign_key_check').fetchone():
+        raise MigrationError('Foreign key reconciliation failed')
+    for table in ('household_write_scope','metering_write_scope'):
+        if conn.execute(f'SELECT 1 FROM {table}').fetchone():
+            raise MigrationError('Leaked write scope: ' + table)
+    if {r[0] for r in conn.execute('SELECT household_id FROM household_migration_households WHERE migration_id=?',(manifest.migration_id,))} != {h.household_id for h in manifest.households}:
+        raise MigrationError('Incomplete household ownership coverage')
+    # Every mandatory copied fact has exactly one identity; periods may fan out.
+    mandatory = {
+        'utility_services': '1',
+        'tariff_components': 'active=1',
+        'tariff_rates': 'component_id IN (SELECT id FROM tariff_components WHERE active=1)',
+        'quantity_defaults': "component_id IN (SELECT id FROM tariff_components WHERE active=1 AND charge_kind='quantity')",
+        'periods': '1', 'charges': '1', 'charge_lines': '1',
+        'charge_quantities': 'EXISTS(SELECT 1 FROM tariff_components c JOIN charges ch ON ch.service_key=c.service_key WHERE c.id=charge_quantities.component_id AND ch.period=charge_quantities.period)',
+        'account_payments': '1', 'account_balance_adjustments': '1',
+        'account_payment_reversals': '1', 'account_balance_adjustment_reversals': '1',
+        'charge_skips': '1', 'charge_skip_reversals': '1',
+    }
+    mapped_components = {component for service in manifest.services for component, _ in service.component_map}
+    for table, predicate in mandatory.items():
+        columns, _ = _rows(conn, table)
+        for row in conn.execute(f'SELECT * FROM {table} WHERE {predicate}'):
+            if table == 'charge_quantities' and str(row['component_id']) not in mapped_components:
+                continue
+            count = conn.execute('SELECT count(*) FROM household_migration_keys WHERE migration_id=? AND source_table=? AND source_pk=?', (manifest.migration_id, table, _pk(row, columns))).fetchone()[0]
+            if (count < 1 if table == 'periods' else count != 1):
+                raise MigrationError('Incomplete/excess target identity coverage: ' + table)
+    # Archive accounting is exhaustive, including retained-only facts.
+    accounting = []
+    predicted = {item.family: item.target_count for item in proposed}
+    for table in source.tables:
+        if table.name not in SOURCE_FAMILIES:
+            continue
+        archived = conn.execute('SELECT count(*) FROM household_migration_source_rows WHERE migration_id=? AND source_table=?',(manifest.migration_id,table.name)).fetchone()[0]
+        if archived != table.count:
+            raise MigrationError('Source archive coverage mismatch: ' + table.name)
+        copied = conn.execute('SELECT count(*) FROM household_migration_keys WHERE migration_id=? AND source_table=?',(manifest.migration_id,table.name)).fetchone()[0]
+        if copied != predicted[table.name]:
+            raise MigrationError('Target identity count mismatch: ' + table.name)
+        accounting.append(FamilyAccounting(table.name,table.count,table.digest,family_disposition(table.name),copied,archived,0))
+    return tuple(accounting)
+
+
+def _completed(conn, manifest):
+    row = conn.execute('SELECT * FROM household_migration_runs WHERE migration_id=?', (manifest.migration_id,)).fetchone()
+    if row is None:
+        if conn.execute('SELECT 1 FROM household_migration_runs').fetchone():
+            raise MigrationError('Normalized source namespace already imported')
+        return None
+    if not row['completed'] or row['source_digest'] != manifest.source_digest or row['mapping_digest'] != mapping_digest(manifest):
+        raise MigrationError('Migration identity/source/mapping differs or run incomplete')
+    result = json.loads(row['reconciliation'])
+    # Shared metering facts may legitimately advance; frozen normalized sources may not.
+    from db_household_migration import FROZEN_SOURCE_TABLES
+    for table in FROZEN_SOURCE_TABLES:
+        _, rows = _rows(conn,table)
+        archived = tuple(r[0] for r in conn.execute('SELECT payload FROM household_migration_source_rows WHERE migration_id=? AND source_table=? ORDER BY source_pk',(manifest.migration_id,table)))
+        current = tuple(_json(canonical_value(tuple(r.values()))) for r in rows)
+        if sorted(archived) != sorted(current):
+            raise MigrationError('Frozen source archive differs: ' + table)
+    for key in conn.execute('SELECT * FROM household_migration_keys WHERE migration_id=?',(manifest.migration_id,)):
+        identity = json.loads(key['target_id'])
+        table = key['target_table']
+        pk,_ = _rows(conn,table)
+        values = identity if isinstance(identity,list) else [identity]
+        if len(values) != len(pk) or not conn.execute(f'SELECT 1 FROM {_quote(table)} WHERE ' + ' AND '.join(f'{_quote(k)}=?' for k in pk), values).fetchone():
+            raise MigrationError('Imported immutable identity missing: ' + table)
+    return MigrationResult(result['migration_id'],result['source_digest'],result['mapping_digest'],tuple(FamilyAccounting(**r) for r in result['inventory']),result['identity_count'],result['completed'])
+
+
+def apply(conn: sqlite3.Connection, manifest: MigrationManifest, expected_preview: MigrationPreview, *, failure_injector=None) -> MigrationResult:
+    """Own exactly one SQLite transaction, including archive/facts/reconciliation."""
+    if conn.in_transaction:
+        raise MigrationError('Apply requires no pending transaction')
+    conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA foreign_keys=ON')
+    inject = failure_injector or (lambda phase: None)
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        completed = _completed(conn,manifest)
+        if completed is not None:
+            conn.commit()
+            return completed
+        fresh = preview(conn,manifest)
+        if fresh != expected_preview or fresh.diagnostics:
+            raise MigrationError('Stale or invalid migration preview: ' + str(fresh.diagnostics))
+        source = inventory(conn)
+        details = _source_details(conn)
+        ledger = {a.source_account_key:SQLiteAccountLedger._read(conn,a.source_account_key) for a in manifest.accounts}
+        # Reconciliation holds the exact canonical manifest, independent of runtime state.
+        conn.execute('INSERT INTO household_migration_runs VALUES (?,?,?,?,?,?,0)',(manifest.migration_id,source.source_digest,mapping_digest(manifest),manifest.cutover_month,manifest.version,serialize_manifest(manifest)))
+        _archive(conn,manifest)
+        originals = _configuration(conn,manifest,source)
+        inject('after_endpoints')
+        _periods(conn,manifest)
+        _charges(conn,manifest,originals,details,inject)
+        _ledger(conn,manifest,inject)
+        inject('during_reconciliation')
+        accounting = _reconcile(conn,manifest,source,details,ledger,fresh.inventory)
+        count = conn.execute('SELECT count(*) FROM household_migration_keys WHERE migration_id=?',(manifest.migration_id,)).fetchone()[0]
+        result = MigrationResult(manifest.migration_id,source.source_digest,mapping_digest(manifest),accounting,count,True)
+        conn.execute("INSERT INTO household_workspace_state VALUES (1,'household',?) ON CONFLICT(singleton) DO UPDATE SET workspace_kind=excluded.workspace_kind,household_id=excluded.household_id",(manifest.selected_household_id,))
+        inject('before_completion')
+        conn.execute('UPDATE household_migration_runs SET reconciliation=?,completed=1 WHERE migration_id=?',(_json({'manifest':json.loads(serialize_manifest(manifest)),**asdict(result)}),manifest.migration_id))
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise

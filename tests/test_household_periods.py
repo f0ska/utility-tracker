@@ -26,6 +26,7 @@ class HouseholdFixture(unittest.TestCase):
         self.addCleanup(self.conn.close)
         self.conn.execute('CREATE TABLE readings(period TEXT PRIMARY KEY)')
         self.conn.execute('CREATE TABLE tariffs(key TEXT PRIMARY KEY)')
+        self.conn.execute("CREATE TABLE accounts(service_name TEXT PRIMARY KEY, account_number TEXT NOT NULL)")
         _create_schema(self.conn)
         self.conn.commit()
         db_metering.initialize(self.conn)
@@ -284,6 +285,14 @@ class HouseholdPeriodTests(HouseholdFixture):
         self.assertIsNone(charge.calculated)
         self.assertEqual(charge.billed, Decimal('42'))
         self.assertEqual(charge.lines, ())
+
+    def test_native_saved_empty_period_remains_saved(self):
+        empty = self.store.create_household('Empty').household_id
+        saved = self.periods.save(self.periods.editor(empty, '2026-01'), ())
+        self.assertEqual(0, saved.revision)
+        self.assertEqual(0, self.periods.editor(empty, '2026-01').period_revision)
+        with self.assertRaisesRegex(HouseholdError, 'already saved'):
+            self.periods.save(self.periods.editor(empty, '2026-01'), ())
 
     def test_charge_scope_normal_nested_invalid_and_exception_rollback(self):
         identity = ((self.a, '2026-01', self.services[self.a].service_id),)

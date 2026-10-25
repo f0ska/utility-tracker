@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 RUNTIME_DIRECTORIES = ('core', 'adapters', 'application', 'presentation', 'ui', 'qt_ui')
-RUNTIME_ROOT_FILES = ('app_gtk.py', 'app_qt.py', 'db.py', 'db_migrations.py', 'db_metering.py', 'db_households.py')
+RUNTIME_ROOT_FILES = ('app_gtk.py', 'app_qt.py', 'db.py', 'db_migrations.py', 'db_metering.py', 'db_households.py', 'db_household_migration.py', 'household_migration.py')
 DISPOSITIONS = {'integrated', 'retained-legacy', 'generic-non-target'}
 
 

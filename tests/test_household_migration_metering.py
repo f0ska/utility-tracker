@@ -1,0 +1,241 @@
+"""Explicit physical continuity, derived baselines and post-cutover authority."""
+import json
+import sqlite3
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+
+from adapters.household_metering import HouseholdMetering
+from adapters.household_migration import apply, inventory, preview
+from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
+from adapters.sqlite_metering import SQLiteMetering
+from application.household_storage import HouseholdStreamInput
+from core.household_migration import MigrationError, historical_import, parse_manifest
+from core.households import HouseholdError
+from core.metering import ChannelValue, MonthlyReading, calculate_monthly_consumption
+from core.metering_records import MeteringStorageError
+from core.period_workflow import UtilityPeriodInput
+from tests.test_household_migration import MigrationFixture
+
+
+class MigrationMeteringTests(MigrationFixture):
+    def history(self, kind='derived_saved_quantity', service='water'):
+        stream = next(s for s in self.raw['streams'] if s['stream_id']=='stream-'+service)
+        stream['opening_values'] = {}
+        saved = {str(r['channel_id']):r['value'] for r in self.conn.execute("SELECT r.* FROM meter_readings r JOIN meter_channels c ON c.id=r.channel_id WHERE c.service_key=? AND r.period='2026-06'",(service,))}
+        openings = {} if kind=='derived_saved_quantity' else {target:str(Decimal(saved[channel])-(Decimal(20) if kind=='manual' else Decimal(0))) for channel,target in stream['channels'].items()}
+        stream['historical_episode'] = dict(continuity_confirmed=True,baseline_kind=kind,opening_month='2026-06',opening_values=openings)
+        return stream
+
+    def test_three_baselines_preserve_financial_authority_and_endpoint_semantics(self):
+        # Each baseline is tested against the same original saved financial oracle.
+        for kind in ('earliest_saved','manual','derived_saved_quantity'):
+            with self.subTest(kind=kind):
+                self.history(kind)
+                manifest = self.manifest()
+                source = inventory(self.conn)
+                resolved = historical_import(manifest,next(s for s in manifest.streams if s.stream_id=='stream-water'),source)
+                opening = Decimal('105.5') if kind=='earliest_saved' else Decimal('85.5')
+                self.assertEqual((('main',str(opening)),),resolved.openings)
+                prepared = preview(self.conn,manifest)
+                self.assertEqual((),prepared.diagnostics)
+                observed = {}
+                def inspect(phase):
+                    if phase == 'after_endpoints':
+                        snapshot = SQLiteMetering._load(self.conn,'stream-water')
+                        consumption = calculate_monthly_consumption(snapshot.stream,snapshot.episodes,'2026-06')
+                        observed['quantity'] = consumption.channels[0].quantity
+                        raise RuntimeError('inspection rollback')
+                with self.assertRaisesRegex(RuntimeError,'inspection rollback'):
+                    apply(self.conn,manifest,prepared,failure_injector=inspect)
+                self.assertEqual(None if kind=='earliest_saved' else Decimal(20),observed['quantity'])
+                self.assertEqual(0,self.conn.execute('SELECT count(*) FROM household_migration_runs').fetchone()[0])
+        manifest=self.manifest()
+        prepared=preview(self.conn,manifest)
+        result=apply(self.conn,manifest,prepared)
+        self.assertEqual(result,apply(self.conn,manifest,prepared))
+        target=HouseholdPeriodReader(HouseholdPeriods(self.store),self.household)
+        water=target.get_utility_details('2026-06','service-water')
+        assert water is not None
+        self.assertIsNone(water.readings[0].previous)
+        self.assertEqual(Decimal('178.75'),water.calculated)
+        self.assertEqual(Decimal('105.5'),water.readings[0].value)
+
+    def test_independent_electricity_channels_and_water_alias_agreement(self):
+        self.history(service='electricity')
+        self.history()
+        manifest=self.manifest()
+        source=inventory(self.conn)
+        expected={'stream-electricity':{'day':Decimal(230),'night':Decimal(110)},'stream-water':{'main':Decimal('85.5')}}
+        for stream in manifest.streams:
+            if stream.historical_episode:
+                resolved=historical_import(manifest,stream,source)
+                self.assertEqual(expected[stream.stream_id],{k:Decimal(v) for k,v in resolved.openings})
+        result=apply(self.conn,manifest,preview(self.conn,manifest))
+        self.assertTrue(result.completed)
+        self.assertEqual(Decimal(20),SQLiteMetering(self.factory).calculate_monthly_consumption('stream-water','2026-06').channels[0].quantity)
+
+    def test_derived_rejects_missing_conflicting_invalid_and_ordinary_evidence(self):
+        self.history()
+        manifest=self.manifest()
+        source=inventory(self.conn)
+        stream=next(s for s in manifest.streams if s.stream_id=='stream-water')
+        water=next(line for line in source.saved_lines if line.service_key=='water' and line.component_key=='supply')
+        mutations=(
+            tuple(line for line in source.saved_lines if line.channel_id!=water.channel_id),
+            tuple(replace(line,quantity='21') if line is water else line for line in source.saved_lines),
+            tuple(replace(line,quantity=None) if line is water else line for line in source.saved_lines),
+            tuple(replace(line,quantity='NaN') if line is water else line for line in source.saved_lines),
+            tuple(replace(line,quantity='-1') if line is water else line for line in source.saved_lines),
+            tuple(replace(line,quantity='200') if line.channel_id==water.channel_id else line for line in source.saved_lines),
+            tuple(replace(line,quantity='0') if line.channel_id==water.channel_id else line for line in source.saved_lines),
+            tuple(replace(line,charge_kind='quantity') if line is water else line for line in source.saved_lines),
+            tuple(replace(line,component_id=None,channel_id=None) if line is water else line for line in source.saved_lines),
+            tuple(replace(line,unit='wrong') if line is water else line for line in source.saved_lines),
+        )
+        for lines in mutations:
+            with self.subTest(lines=lines[:1]):
+                with self.assertRaises(MigrationError):
+                    historical_import(manifest,stream,replace(source,saved_lines=lines))
+        with self.assertRaises(MigrationError):
+            historical_import(manifest,stream,replace(source,real_episode_channels=(water.channel_id,)))
+        with self.assertRaises(MigrationError):
+            historical_import(manifest,stream,replace(source,endpoints=()))
+
+    def test_complete_split_intervals_decimal_sum_and_reject_gaps_overlap_mixed(self):
+        self.history()
+        manifest=self.manifest()
+        source=inventory(self.conn)
+        stream=next(s for s in manifest.streams if s.stream_id=='stream-water')
+        lines=[]
+        for line in source.saved_lines:
+            if line.service_key=='water' and line.charge_kind=='metered':
+                lines.extend((replace(line,quantity='7.25',interval_start='2026-06-01',interval_end='2026-06-10',source_pk=(*line.source_pk,'first')),replace(line,quantity='12.75',interval_start='2026-06-11',interval_end='2026-06-30',source_pk=(*line.source_pk,'last'))))
+            else:
+                lines.append(line)
+        self.assertEqual(Decimal('85.50'),Decimal(dict(historical_import(manifest,stream,replace(source,saved_lines=tuple(lines))).openings)['main']))
+        index=next(i for i,line in enumerate(lines) if line.service_key=='water' and line.interval_start=='2026-06-11')
+        for changes in (dict(interval_start='2026-06-12'),dict(interval_start='2026-06-10'),dict(interval_start=None,interval_end=None),dict(interval_end='2026-06-29')):
+            modified=list(lines)
+            modified[index]=replace(modified[index],**changes)
+            with self.assertRaises(MigrationError):
+                historical_import(manifest,stream,replace(source,saved_lines=tuple(modified)))
+
+    def test_derived_decimal_precision_is_independent_of_process_context(self):
+        from decimal import localcontext
+        self.history()
+        manifest=self.manifest()
+        source=inventory(self.conn)
+        stream=next(s for s in manifest.streams if s.stream_id=='stream-water')
+        channel=stream.channels[0][0]
+        endpoints=tuple(replace(e,value='100000000000000000000000000000.123456789') if e.channel_id==channel else e for e in source.endpoints)
+        lines=tuple(replace(line,quantity='0.000000001') if line.channel_id==channel else line for line in source.saved_lines)
+        with localcontext() as context:
+            context.prec=6
+            resolved=historical_import(manifest,stream,replace(source,endpoints=endpoints,saved_lines=lines))
+        self.assertEqual('100000000000000000000000000000.123456788',dict(resolved.openings)['main'])
+
+    def test_changed_saved_quantity_invalidates_preview(self):
+        self.history()
+        manifest=self.manifest()
+        prepared=preview(self.conn,manifest)
+        self.conn.execute("UPDATE charge_lines SET quantity='19' WHERE service_key='water' AND component_key='supply'")
+        self.conn.commit()
+        with self.assertRaises(MigrationError):
+            apply(self.conn,manifest,prepared)
+        self.assertEqual(0,self.conn.execute('SELECT count(*) FROM household_migration_runs').fetchone()[0])
+
+    def test_earliest_partial_decreasing_and_illegal_options_reject(self):
+        self.history('earliest_saved',service='electricity')
+        manifest=self.manifest()
+        source=inventory(self.conn)
+        stream=next(s for s in manifest.streams if s.stream_id=='stream-electricity')
+        removed=next(e for e in source.endpoints if e.channel_id in dict(stream.channels))
+        with self.assertRaises(MigrationError):
+            historical_import(manifest,stream,replace(source,endpoints=tuple(e for e in source.endpoints if e is not removed)))
+        later=replace(removed,month='2026-08',value='0')
+        with self.assertRaises(MigrationError):
+            historical_import(manifest,stream,replace(source,endpoints=source.endpoints+(later,)))
+        for changed in (replace(stream,baseline_confirmed=True),replace(stream,mode='existing'),replace(stream,meter_present=False),replace(stream,opening_values=(('night','0'),))):
+            with self.assertRaises(MigrationError):
+                historical_import(manifest,changed,source)
+        data=json.loads(json.dumps(self.raw))
+        episode=data['streams'][0].get('historical_episode')
+        if episode:
+            episode['continuity_confirmed']=False
+            with self.assertRaises(MigrationError):
+                parse_manifest(data)
+
+    def test_historical_tariff_correction_uses_saved_legacy_authority(self):
+        from adapters.household_tariffs import HouseholdTariffs
+        from application.desktop_household_contract import SharedRateEdit
+        from core.households import HouseholdContext
+        self.history()
+        manifest=self.manifest()
+        prepared=preview(self.conn,manifest)
+        apply(self.conn,manifest,prepared)
+        # The new physical baseline makes consumption 20 readable; the legacy
+        # financial correction still has no prior saved cumulative endpoint.
+        self.assertEqual(Decimal(20),SQLiteMetering(self.factory).calculate_monthly_consumption('stream-water','2026-06').channels[0].quantity)
+        tariffs=HouseholdTariffs(self.store,lambda:date(2026,7,15))
+        context=HouseholdContext('household',self.household,1)
+        proposed=tariffs.preview(context,'plan-water',0,(SharedRateEdit('supply','2026-06-01',Decimal(20)),))
+        tariffs.confirm(context,proposed.token,True)
+        charge=HouseholdPeriodReader(HouseholdPeriods(self.store),self.household).get_utility_details('2026-06','service-water')
+        assert charge is not None
+        # Saved legacy rules produce zero metered quantity plus subscription.
+        self.assertEqual(Decimal('28.1'),charge.calculated)
+        self.assertIsNone(charge.readings[0].previous)
+        self.assertEqual(Decimal(180),charge.billed)
+        self.assertEqual(prepared.source_digest,apply(self.conn,manifest,prepared).source_digest)
+
+    def test_continuation_cutover_foreign_and_legacy_writer_rejection(self):
+        self.history('manual')
+        self.history('manual',service='electricity')
+        # Keep original gaps; add only actual saved endpoints at the boundary.
+        for channel in self.conn.execute("SELECT id,service_key,key FROM meter_channels WHERE active=1 AND service_key IN ('water','electricity')").fetchall():
+            value='125.5' if channel['service_key']=='water' else ('140' if channel['key']=='night' else '290')
+            self.conn.execute('INSERT INTO meter_readings VALUES (?,?,?)',('2026-08',channel['id'],value))
+        self.conn.commit()
+        meter=SQLiteMetering(self.factory)
+        # Real persisted state can also continue across its missing source months.
+        with self.store.transaction(write=True) as conn:
+            conn.execute("INSERT INTO metering_reading_months VALUES ('new','2026-08')")
+            conn.execute("INSERT INTO metering_episode_values VALUES ('new','real-gas','monthly','2026-08','main','13.5')")
+        self.raw['source_digest']=inventory(self.conn).source_digest
+        manifest=self.manifest()
+        apply(self.conn,manifest,preview(self.conn,manifest))
+        periods=HouseholdPeriods(self.store)
+        for household in (self.household,'empty'):
+            with self.assertRaisesRegex(HouseholdError,'cutover'):
+                periods.editor(household,'2026-08')
+        with self.assertRaises(HouseholdError):
+            HouseholdMetering(self.store).owned(self.conn,'empty','stream-water')
+        for stream_id in ('stream-water','real-gas'):
+            snap=meter.load_stream(stream_id)
+            with self.assertRaisesRegex(MeteringStorageError,'household'):
+                meter.save_monthly_reading(stream_id,snap.episodes[-1].episode_id,MonthlyReading('2026-09',(ChannelValue('main',Decimal(150)),)),expected_revision=snap.revision)
+            with self.assertRaisesRegex(MeteringStorageError,'household'):
+                meter.load_preparation_facts(self.household,stream_id,lambda:date(2026,9,15))
+        with self.assertRaisesRegex(HouseholdError,'cutover'):
+            HouseholdMetering._assert_mutable(self.conn,self.household,'stream-water','2026-08')
+        transitions=HouseholdMetering(self.store,lambda:date(2026,9,15))
+        removal=transitions.prepare(self.household,'stream-water','remove')
+        transitions.commit(removal,(ChannelValue('main',Decimal(130)),))
+        installation=transitions.prepare(self.household,'stream-water','install')
+        transitions.commit(installation,(ChannelValue('main',Decimal(0)),))
+        editor=periods.editor(self.household,'2026-09')
+        endpoints=[]
+        for snap in editor.streams:
+            values=tuple(ChannelValue(c.channel_id,Decimal(160 if c.role=='night' else 310 if c.role=='day' else 7 if snap.stream.stream_id=='stream-water' else 20)) for c in snap.stream.channels)
+            endpoints.append(HouseholdStreamInput(snap.stream.stream_id,snap.episodes[-1].episode_id,values))
+        saved=periods.save(editor,tuple(UtilityPeriodInput(s.service.service_id,quantities=next(q.values for q in editor.quantity_values if q.service_id==s.service.service_id)) for s in editor.services),tuple(endpoints))
+        self.assertEqual('2026-09',saved.month)
+        self.assertEqual(Decimal('11.5'),meter.calculate_monthly_consumption('stream-water','2026-09').channels[0].quantity)
+        with self.store.transaction(write=True) as conn:
+            # A future legacy ledger period is outside household save authority.
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM periods WHERE period='2026-12'").fetchone())
+            SQLiteMetering._mutable_month(conn,'real-gas','2026-12')
+        self.assertEqual([],self.conn.execute('SELECT * FROM household_write_scope').fetchall())
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("INSERT INTO periods VALUES ('2027-01')")

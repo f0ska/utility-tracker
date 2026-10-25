@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from adapters.sqlite_households import (
     SQLiteHouseholds,
+    assert_household_stream,
     close_dormant_stream,
     stream_collecting,
 )
@@ -36,7 +37,7 @@ class HouseholdMetering:
         snapshot = SQLiteMetering._load(conn, stream_id)
         if snapshot.stream.household_id != household_id:
             raise HouseholdError('Foreign stream')
-        SQLiteMetering._reject_activated(conn, stream_id)
+        assert_household_stream(conn, household_id, stream_id)
         return snapshot
 
     def create_stream(self, stream: MeasurementStream) -> StreamSnapshot:
@@ -44,7 +45,7 @@ class HouseholdMetering:
 
     def list_streams(self, household_id: str) -> tuple[StreamSnapshot, ...]:
         with self.households.transaction() as conn:
-            return tuple(self.owned(conn, household_id, row[0]) for row in conn.execute('SELECT stream_id FROM metering_streams WHERE household_id=? AND stream_id NOT IN (SELECT stream_id FROM metering_activations) ORDER BY rowid', (household_id,)))
+            return tuple(self.owned(conn, household_id, row[0]) for row in conn.execute('SELECT stream_id FROM metering_streams WHERE household_id=? AND (stream_id NOT IN (SELECT stream_id FROM metering_activations) OR stream_id IN (SELECT s.stream_id FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE r.completed=1)) ORDER BY rowid', (household_id,)))
 
     collecting = staticmethod(stream_collecting)
 
@@ -79,6 +80,8 @@ class HouseholdMetering:
 
     @staticmethod
     def _assert_mutable(conn: sqlite3.Connection, household_id: str, stream_id: str, month: str) -> None:
+        from db_household_migration import assert_cutover
+        assert_cutover(conn, household_id, month)
         if conn.execute('SELECT 1 FROM household_charges c JOIN household_component_bindings b USING(household_id,service_id) WHERE c.household_id=? AND b.stream_id=? AND c.month>=?', (household_id, stream_id, month)).fetchone():
             raise HouseholdError('Saved measurement months are immutable')
 
@@ -118,6 +121,8 @@ class HouseholdMetering:
 
     def _resume_preparation(self, conn: sqlite3.Connection, household_id: str, service_id: str, month: str) -> HouseholdResumePreparation:
         validate_month(month)
+        from db_household_migration import assert_cutover
+        assert_cutover(conn, household_id, month)
         service = self.households._service(conn, household_id, service_id)
         bindings = self.households._bindings(conn, household_id, service_id)
         streams = tuple(self.owned(conn, household_id, stream) for stream in sorted({b.stream_id for b in bindings}))

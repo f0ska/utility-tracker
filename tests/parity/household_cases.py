@@ -17,8 +17,6 @@ from tests.test_household_periods import HouseholdFixture
 class HouseholdCases(HouseholdFixture):
     def setUp(self):
         super().setUp()
-        self.conn.execute("CREATE TABLE accounts(service_name TEXT PRIMARY KEY, account_number TEXT NOT NULL)")
-        self.conn.commit()
         @contextmanager
         def connections():
             with self.conn:

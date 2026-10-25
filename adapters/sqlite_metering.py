@@ -370,6 +370,7 @@ class SQLiteMetering:
         previous = previous_date.strftime('%Y-%m')
         baseline_month = (previous_date.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
         self._identity_row(conn, 'households', 'household_id', household_id)
+        self._reject_migrated(conn, stream_id)
         snapshot = self._load(conn, stream_id)
         if snapshot.stream.household_id != household_id:
             raise MeteringStorageError('Stream belongs to another household')
@@ -588,11 +589,23 @@ class SQLiteMetering:
 
     @staticmethod
     def _reject_activated(conn: sqlite3.Connection, stream_id: str) -> None:
+        SQLiteMetering._reject_migrated(conn, stream_id)
         if enabled(conn) and conn.execute('SELECT 1 FROM metering_activations WHERE stream_id = ?', (stream_id,)).fetchone():
             raise MeteringStorageError('Activated stream requires the trusted operation or period workflow')
 
     @staticmethod
+    def _reject_migrated(conn: sqlite3.Connection, stream_id: str) -> None:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='household_migration_streams'").fetchone() and conn.execute('SELECT 1 FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE s.stream_id=? AND r.completed=1', (stream_id,)).fetchone():
+            raise MeteringStorageError('Migrated stream requires the household workspace')
+
+    @staticmethod
     def _mutable_month(conn: sqlite3.Connection, stream_id: str, month: str) -> None:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='household_migration_streams'").fetchone():
+            migrated = conn.execute('SELECT s.cutover_month FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE s.stream_id=? AND r.completed=1', (stream_id,)).fetchone()
+            if migrated:
+                if month < migrated[0]:
+                    raise MeteringStorageError('Month precedes migration cutover')
+                return
         if not enabled(conn):
             return
         activation = conn.execute('SELECT first_month FROM metering_activations WHERE stream_id = ?', (stream_id,)).fetchone()

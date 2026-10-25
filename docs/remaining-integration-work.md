@@ -10,18 +10,13 @@ No production database, external CI result or clean-machine acceptance was inspe
 
 ### Legacy-to-metering migration preparation
 
-Explicit adoption, replacement, episode-aware monthly saves and saved projections
-are implemented; unadopted services retain legacy runtime authority. A production
-migration procedure and its reviewed data mapping remain to be prepared.
-
-The next deliverable is an explicit service/channel/account mapping and a reviewed
-opening/cutover boundary with known opening facts. Existing monthly readings cannot
-establish historical episode openings or replacements; unavailable history must not
-be invented. Build synthetic fixtures, rehearse backup and restore, and assert
-preservation of saved charge/payment snapshots, ledger facts and settlement keys
-without recalculation. Completion evidence is a reviewed mapping and repeatable
-synthetic migration/restore results with those assertions. Production execution
-requires separate authorization. See the [meter contract](meter-replacement-spec.md).
+The offline [household migration procedure](household-migration.md) supplies explicit
+mapping validation, complete source inventory, immutable historical transfer,
+reconciliation and backup/restore rehearsal. Migration runs only on a new isolated
+copy; application startup does not transfer facts. See the procedure for synthetic
+evidence and the remaining production-specific mapping, baseline and cutover inputs.
+Production execution requires separate authorization. Legacy source remains immutable
+for one or two successful monthly cycles; later cleanup is a separate operation.
 
 ### Delivered household and account integration
 
@@ -36,7 +31,7 @@ continuity or requires fresh manual openings after a collection gap.
 New onboarding publishes an explicitly configured household workspace atomically.
 Existing legacy workspaces remain legacy until explicitly switched; creating or
 selecting an empty household performs no migration. Production mapping, opening/
-cutover facts, rehearsal, execution and eventual legacy removal remain separate.
+cutover facts, production rehearsal, execution and eventual legacy removal remain separate.
 See the [household contract and evidence matrix](household-integration-spec.md).
 
 ## Unaccepted product options
@@ -112,3 +107,31 @@ and completed publication review under the existing
 Completed Qt bootstrap/parity stages, historical test counts and commit sequences
 are no longer future tasks. Their current operational guidance remains in the
 references above rather than in a second implementation checklist.
+
+## Remaining-feature persistence audit
+
+The bounded audit covers tracked CONTEXT.md, README.md, docs/*.md, docs/adr/*.md
+and Python/SQL TODO/FIXME/NotImplementedError markers. No additional accepted missing
+product feature requiring pre-cutover persistence work was identified beyond migration
+preparation. Unaccepted options below remain product decisions. Future schema upgrades
+and later cleanup can occur without repeating the bounded historical transfer.
+
+| Feature / source | Status | Persistence impact and pre-cutover disposition |
+| --- | --- | --- |
+| Household scope, repeated named presets, independent account roles, month-effective assignments/activity, old-account settlement, shared plans/copy, outputs and onboarding; docs/household-integration-spec.md:3-6, 138-211 | Delivered | Existing household tables cover accepted features; preservation and continuation checks in M2/M3 |
+| Meter install/remove/return, real episodes, absence, dormant resume/shared collection; docs/meter-replacement-spec.md:25-31; docs/household-integration-spec.md:138-164 | Delivered | Existing stream/episode records; explicit migration ownership and opening boundary in M3 |
+| Complete historical transfer/reconciliation/backup/cutover; docs/remaining-integration-work.md:11-24 | Delivered migration tooling; production evidence pending | M1–M4 implement preparation; separately reviewed production mapping/rehearsal and execution remain |
+| Custom components/zones/presets, heating and area-based charges; docs/remaining-integration-work.md:44-53; CONTEXT.md:8-14 | Unaccepted | Likely future service/preset structure and quantity configuration additions; preserve original catalog definitions and typed snapshots now; no invented custom contract |
+| Previous/current report comparison; docs/remaining-integration-work.md:55-62 | Unaccepted | Existing saved endpoints provide input; presentation policy needed, no schema requirement established |
+| Bulk selected-charge payment; docs/remaining-integration-work.md:55-62 | Unaccepted | Existing payment facts may suffice; grouping/allocation/atomicity contract remains open, no schema requirement established |
+| Supplier-specific rounding; docs/remaining-integration-work.md:64-76 | Unaccepted | May require future versioned policy/snapshots; retain priced lines and raw source now without recalculation |
+| Retrospective episode correction/deletion; docs/remaining-integration-work.md:79-89 | Deferred/unaccepted | Likely new correction/audit semantics; preserve real episode IDs and immutable charge provenance, no inferred historical replacements |
+| Identity editing/deletion; docs/remaining-integration-work.md:79-89 | Deferred/unaccepted | May require tombstone/audit policy; stable opaque identities prevent forced remapping, no destructive cleanup now |
+| Reset/rollover; docs/meter-replacement-spec.md:68,121 | Deferred/unaccepted | Likely explicit event/register semantics; existing readings cannot supply missing reset facts, so do not prepopulate them |
+| Independent-stream aggregation; docs/remaining-integration-work.md:79-89 | Deferred/unaccepted | May add component-to-many-stream rules; preserve separate source identities, no automatic aggregation |
+| Persistent physical device/register identity; docs/remaining-integration-work.md:81-85 | Not required | Possible additive future model; cannot reconstruct physical identities from historical readings |
+| Remove inert charges paid/status/paid_date; docs/adr/0002-payment-ledger-and-immutable-history.md:36-39 | Deferred cleanup | Explicit future SQLite table rebuild remains; compatibility data retained rather than dropped during preparation |
+| Remove legacy tables/runtime; docs/remaining-integration-work.md:38-40 | Deferred cleanup | Would require later explicit deletion/table cleanup authority; source archive keeps transfer independent from cleanup |
+| Native release/CI/manual/legal evidence; docs/remaining-integration-work.md:91-100 | Delivered tooling, evidence pending | No accepted database feature/schema change; remains release evidence outside migration |
+| UI feedback UI-01 through UI-23; docs/ui-feedback-backlog.md:8-30 | Delivered | No missing persistence feature stated |
+| Application dependency remediation; docs/architecture-remediation-spec.md:163-167 | Code-only contract | No data migration required by this architecture work |

@@ -4,6 +4,7 @@ import os
 import sqlite3
 from pathlib import Path
 from types import TracebackType
+from urllib.parse import quote
 
 from paths import user_state_dir
 
@@ -128,6 +129,8 @@ def create_verified_database_backup(
     destination: str | os.PathLike[str],
 ) -> Path:
     """Create an atomic SQLite backup and prove it can be restored."""
+    if Path(destination).expanduser().is_symlink():
+        raise ValueError("Preview database destination already exists")
     source_path = Path(source).expanduser().resolve()
     destination_path = Path(destination).expanduser().resolve()
     return create_verified_database_backup_canonical(source_path, destination_path)
@@ -140,17 +143,17 @@ def create_verified_database_backup_canonical(
     """Backup paths already canonicalized by a preceding safety validation."""
     if not source_path.is_file():
         raise ValueError("Backup source must be an existing database file")
-    if destination_path.exists():
+    if destination_path.exists() or destination_path.is_symlink():
         raise ValueError("Preview database destination already exists")
     destination_path.parent.mkdir(parents=True, exist_ok=True)
 
     temporary = destination_path.with_name(f".{destination_path.name}.tmp")
     restore = destination_path.with_name(f".{destination_path.name}.restore")
-    if temporary.exists() or restore.exists():
+    if temporary.exists() or temporary.is_symlink() or restore.exists() or restore.is_symlink():
         raise ValueError("Preview backup temporary path already exists")
     try:
         with (
-            sqlite3.connect(f"file:{source_path}?mode=ro", uri=True) as source_db,
+            sqlite3.connect(f"file:{quote(str(source_path))}?mode=ro", uri=True) as source_db,
             sqlite3.connect(temporary) as backup_db,
         ):
             source_db.backup(backup_db)
@@ -161,6 +164,8 @@ def create_verified_database_backup_canonical(
         ):
             backup_db.backup(restored_db)
             _verify_database(restored_db)
+            if tuple(backup_db.iterdump()) != tuple(restored_db.iterdump()):
+                raise ValueError("SQLite backup restore content differs")
         try:
             os.link(temporary, destination_path)
         except FileExistsError as error:
@@ -180,11 +185,20 @@ def validate_preview_database_paths(
     protected_paths: tuple[Path, ...],
 ) -> tuple[Path, Path]:
     """Reject preview backup paths that could alter packaged or GTK data."""
+    if Path(destination).expanduser().is_symlink():
+        raise ValueError("Preview destination aliases another path")
     source_path = Path(source).expanduser().resolve()
     destination_path = Path(destination).expanduser().resolve()
     protected = {path.expanduser().resolve() for path in protected_paths}
-    if source_path in protected or destination_path in protected:
+    if any(
+        candidate == path or (candidate.exists() and path.exists() and candidate.samefile(path))
+        for candidate in (source_path, destination_path) for path in protected
+    ):
         raise ValueError("Preview paths cannot use a production database location")
+    if source_path == destination_path or (
+        source_path.exists() and destination_path.exists() and source_path.samefile(destination_path)
+    ):
+        raise ValueError("Preview source and destination must be distinct")
     return source_path, destination_path
 
 
@@ -203,3 +217,5 @@ def _verify_database(connection: sqlite3.Connection) -> None:
     result = connection.execute("PRAGMA integrity_check").fetchone()
     if result is None or result[0] != "ok":
         raise ValueError("SQLite backup failed integrity verification")
+    if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise ValueError("SQLite backup failed foreign key verification")

@@ -62,19 +62,22 @@ class HouseholdPeriods:
 
     def _editor(self, conn: sqlite3.Connection, household_id: str, month: str) -> HouseholdPeriodEditor:
         validate_month(month)
+        from db_household_migration import assert_cutover, is_imported_placeholder
+        assert_cutover(conn, household_id, month)
         services = self._resolved(conn, household_id, month)
         streams = tuple(self.metering.owned(conn, household_id, stream) for stream in sorted({b.stream_id for s in services for b in s.bindings}))
         row = conn.execute('SELECT revision FROM household_periods WHERE household_id=? AND month=?', (household_id, month)).fetchone()
+        unsaved = row is None or is_imported_placeholder(conn, household_id, month)
         quantities = []
         for service in services:
             service_id = service.service.service_id
             keys = {c.key for c in service.plan.components if c.kind == ChargeKind.QUANTITY}
-            if row is None:
+            if unsaved:
                 _, values = self.households._quantity_defaults(conn, household_id, service_id)
             else:
                 values = tuple(NamedValue(r[0], Decimal(r[1])) for r in conn.execute('SELECT component_key,value FROM household_charge_inputs WHERE household_id=? AND month=? AND service_id=? ORDER BY component_key', (household_id, month, service_id)))
             quantities.append(HouseholdServiceQuantities(service_id, tuple(v for v in values if v.key in keys)))
-        return HouseholdPeriodEditor(household_id, month, services, streams, None if row is None else row[0], tuple(quantities))
+        return HouseholdPeriodEditor(household_id, month, services, streams, None if unsaved or row is None else row[0], tuple(quantities))
 
     def editor(self, household_id: str, month: str) -> HouseholdPeriodEditor:
         with self.households.transaction() as conn:
@@ -134,7 +137,11 @@ class HouseholdPeriods:
                 if opened is not None and opened.opening.month < month and not self.metering.collecting(conn, household, stream_id, previous):
                     raise HouseholdError('Inactive gap requires a fresh opening episode')
                 consumptions[stream_id] = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
-            conn.execute('INSERT INTO household_periods(household_id,month) VALUES (?,?)', (household, month))
+            from db_household_migration import is_imported_placeholder
+            if is_imported_placeholder(conn, household, month):
+                conn.execute('UPDATE household_periods SET revision=1 WHERE household_id=? AND month=? AND revision=0', (household, month))
+            else:
+                conn.execute('INSERT INTO household_periods(household_id,month) VALUES (?,?)', (household, month))
             identities = tuple((household, month, s.service.service_id) for s in fresh.services)
             if identities:
                 with charge_write_scope(conn, 'period_save', identities):
@@ -236,6 +243,9 @@ class HouseholdPeriodReader:
         from core.period_workflow import CalculationDetailsStatus, MeterReadingSnapshot
 
         payload = json.loads(charge.provenance)
+        if 'source_kind' in payload:
+            from adapters.household_migration_history import imported_details
+            return imported_details(charge)
         readings = []
         active = []
         preset = BUILT_IN_PRESETS.get(charge.preset_key)
@@ -297,7 +307,10 @@ class HouseholdPeriodReader:
             return None
         snapshot = self.periods.read(self.household_id, month)
         household = next(h for h in self.periods.households.list_households() if h.household_id == self.household_id)
-        utilities = tuple(self._details(c) for c in snapshot.charges)
+        charges = snapshot.charges
+        if charges and all(json.loads(c.provenance).get('source_kind') == 'legacy_import' for c in charges):
+            charges = tuple(sorted(charges, key=lambda c: json.loads(c.provenance)['raw_source'].get('source_order', 0)))
+        utilities = tuple(self._details(c) for c in charges)
         billed = [u.billed for u in utilities if u.billed is not None]
         return HouseholdPeriodDetails(month, utilities,
             sum((u.calculated or Decimal('0') for u in utilities), Decimal('0')),
@@ -322,7 +335,12 @@ class HouseholdPeriodReader:
         from core.services import PeriodUtility
 
         details = self.get_period_details(month)
-        return tuple(PeriodUtility(u.service_key, u.title, '', u.account_number, u.account_key, u.calculated, u.billed, u.billing_mode, u.reading_account_number, u.reading_account_key) for u in details.utilities) if details else ()
+        if details is None:
+            return ()
+        from adapters.household_migration_history import imported_projection
+        charges = {c.service_id: c for c in self.periods.read(self.household_id, month).charges}
+        return tuple(imported_projection(charges[u.service_key]) if json.loads(charges[u.service_key].provenance).get('source_kind') == 'legacy_import'
+            else PeriodUtility(u.service_key, u.title, '', u.account_number, u.account_key, u.calculated, u.billed, u.billing_mode, u.reading_account_number, u.reading_account_key) for u in details.utilities)
 
     def get_reminders(self, now):
         from core.reminders import Reminder, ReminderKind

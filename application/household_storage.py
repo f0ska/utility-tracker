@@ -143,12 +143,22 @@ class HouseholdMeterStorage(Protocol):
 
 
 @dataclass(frozen=True)
+class QuickReportContext:
+    """Original decision inputs for an imported historical quick report."""
+    service_key: str
+    preset_key: str
+    account_key: str
+    submission_account_explicit: bool
+
+
+@dataclass(frozen=True)
 class HouseholdBillDetails(UtilityBillDetails):
     """Frozen identity and explicit classification for an instance bill."""
     preset_key: str = ''
     household_id: str = ''
     plan_id: str = ''
     submission_account_explicit: bool = True
+    quick_report_context: QuickReportContext | None = None
 
 
 @dataclass(frozen=True)

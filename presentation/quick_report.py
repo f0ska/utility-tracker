@@ -19,16 +19,23 @@ def build_quick_report(details):
 
     def reading_account(utility):
         reading_number = getattr(utility, 'reading_account_number', '')
-        if getattr(utility, 'submission_account_explicit', False):
+        context = getattr(utility, 'quick_report_context', None)
+        explicit = context.submission_account_explicit if context is not None else getattr(utility, 'submission_account_explicit', False)
+        if explicit:
             return reading_number
         reading_key = getattr(utility, 'reading_account_key', '')
-        if reading_key and reading_key != getattr(utility, 'account_key', ''):
+        account_key = context.account_key if context is not None else getattr(utility, 'account_key', '')
+        if reading_key and reading_key != account_key:
             return reading_number
         return reading_number or utility.account_number
 
     # Iterate instances; preset classification must never collapse duplicates.
     for utility in details.utilities:
-        kind = getattr(utility, 'preset_key', '') or utility.service_key
+        context = getattr(utility, 'quick_report_context', None)
+        preset_key = context.preset_key if context is not None else getattr(utility, 'preset_key', '')
+        service_key = context.service_key if context is not None else utility.service_key
+        explicit = context.submission_account_explicit if context is not None else getattr(utility, 'submission_account_explicit', False)
+        kind = preset_key or service_key
         account = reading_account(utility)
         if kind == 'electricity':
             zone_labels = {1: 'Реквізити + показник:', 2: 'Реквізити + показники (Ніч/День):', 3: 'Реквізити + показники (Ніч/День/Пік):'}
@@ -39,7 +46,7 @@ def build_quick_report(details):
                 continue
         if kind == 'gas_dist':
             continue
-        if not utility.readings and (getattr(utility, 'submission_account_explicit', False) or getattr(utility, 'episode_provenance', None) is not None):
+        if not utility.readings and (explicit or getattr(utility, 'episode_provenance', None) is not None):
             continue
         if kind not in ('gas', 'water', 'electricity') and not (getattr(utility, 'active_channel_keys', ()) or utility.readings):
             continue
@@ -51,7 +58,7 @@ def build_quick_report(details):
             label = ('Показник лічильника споживання:' if kind == 'gas' else 'Показник лічильника:') if kind in ('gas', 'water') else f'{reading.title}:'
             items.append(QuickReportItem(label, _whole(reading.value) if kind in ('electricity', 'gas', 'water') else _decimal(reading.value)))
         if items:
-            title = utility.title or '' if getattr(utility, 'preset_key', '') else {'gas': 'Газ', 'water': 'Водоканал'}.get(kind, utility.title or '')
+            title = utility.title or '' if preset_key else {'gas': 'Газ', 'water': 'Водоканал'}.get(kind, utility.title or '')
             cards.append(QuickReportCard(title, tuple(items)))
     return tuple(cards)
 

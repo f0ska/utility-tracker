@@ -129,6 +129,8 @@ def initialize(connection: sqlite3.Connection) -> None:
             connection.execute('INSERT INTO household_schema_versions VALUES (1)')
         if connection.execute('SELECT 1 FROM household_write_scope').fetchone() is not None:
             raise HouseholdError('Persisted household write scope is invalid')
+        from db_household_migration import initialize as initialize_migration
+        initialize_migration(connection)
         connection.commit()
     except Exception:
         connection.rollback()

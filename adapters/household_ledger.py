@@ -134,8 +134,12 @@ class HouseholdLedger:
         for row in conn.execute('SELECT * FROM household_charges WHERE household_id=? AND account_id=? ORDER BY month,service_id', (self.household_id, account_id)):
             amount, skipped, alternatives = grouped.get(row['month'], (Decimal(0), True, {Decimal(0)}))
             if not self._skipped(conn, row['month'], row['service_id']):
-                preferred = row['calculated'] if row['obligation_basis'] == 'calculated' else row['billed']
-                alternate = row['billed'] if row['obligation_basis'] == 'calculated' else row['calculated']
+                calculated = row['calculated']
+                imported = conn.execute('SELECT calculated_eligible FROM household_migration_charge_facts WHERE household_id=? AND month=? AND service_id=?', (self.household_id, row['month'], row['service_id'])).fetchone()
+                if imported is not None and not imported[0] and calculated is not None and Decimal(calculated) == 0:
+                    calculated = None
+                preferred = calculated if row['obligation_basis'] == 'calculated' else row['billed']
+                alternate = row['billed'] if row['obligation_basis'] == 'calculated' else calculated
                 amount += Decimal(preferred if preferred is not None else alternate or '0')
                 alternatives = {a + b for a in alternatives for b in ({Decimal(v) for v in (preferred, alternate) if v is not None} or {Decimal(0)})}
                 skipped = False

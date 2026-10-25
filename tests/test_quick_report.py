@@ -1,6 +1,7 @@
 import unittest
 from decimal import Decimal
 
+from application.household_storage import QuickReportContext
 from core.period_workflow import MeterReadingSnapshot
 from presentation.quick_report import build_quick_report
 from tests.test_household_periods import HouseholdFixture
@@ -11,6 +12,10 @@ class Utility:
         self, key, title, account="", readings=(), channel_keys=(),
         reading_account="", reading_account_key="",
     ):
+        self.preset_key = ''
+        self.submission_account_explicit = False
+        self.quick_report_context: QuickReportContext | None = None
+        self.episode_provenance: object | None = None
         self.service_key = key
         self.title = title
         self.account_number = account
@@ -31,6 +36,40 @@ def reading(key, title, value):
 
 
 class QuickReportTests(unittest.TestCase):
+    def test_imported_context_preserves_all_original_report_decisions(self):
+        cases = (
+            ('electricity', 'Custom electricity', 'E', ('night','day'), ('100','250'), 'E', 'electricity', False),
+            ('electricity', '', 'E', ('main',), ('500',), '', 'electricity', False),
+            ('electricity', 'Three zones', 'E', ('night','day','peak'), ('100','250','75'), '', 'foreign-reading', False),
+            ('gas', 'Custom gas', 'G', ('main',), ('321',), '', 'gas', False),
+            ('gas', '', 'G', ('main',), ('321',), '', 'foreign-reading', False),
+            ('water', 'Custom water', 'W', ('main',), ('88',), 'R', 'foreign-reading', False),
+            ('water', 'No readings', 'W', (), (), '', 'water', False),
+            ('gas', 'No readings', 'G', (), (), '', 'gas', False),
+            ('gas_dist', 'Skipped', 'G', ('main',), ('70',), 'R', 'gas_dist', False),
+            ('water', 'Explicit empty', 'W', (), (), '', 'water', True),
+        )
+        for kind,title,account,keys,values,reading_account,reading_key,explicit in cases:
+            source = Utility(kind,title,account,tuple(reading(key,key,value) for key,value in zip(keys,values,strict=True)),keys,reading_account,reading_key)
+            source.submission_account_explicit = explicit
+            target = Utility('translated-instance',title,account,source.readings,keys,reading_account,reading_key)
+            target.account_key = 'translated-account'
+            target.preset_key = kind
+            target.submission_account_explicit = True
+            target.quick_report_context = QuickReportContext(source.service_key,'',source.account_key,explicit)
+            with self.subTest(kind=kind,title=title):
+                self.assertEqual(build_quick_report(Details((source,))),build_quick_report(Details((target,))))
+        source = Utility('gas','Episode absent','G',(),(),'', 'gas')
+        source.episode_provenance = object()
+        target = Utility('target','Episode absent','G',(),(),'', 'gas')
+        target.episode_provenance = source.episode_provenance
+        target.preset_key = 'gas'
+        target.quick_report_context = QuickReportContext('gas','','gas',False)
+        self.assertEqual(build_quick_report(Details((source,))),build_quick_report(Details((target,))))
+        # Distinct translated instances must each retain their own card.
+        target.readings = (reading('main','Main','10'),)
+        self.assertEqual(2,len(build_quick_report(Details((target,target)))))
+
     def test_electricity_uses_known_one_two_and_three_zone_templates(self):
         cases = (
             ((reading("main", "Показник", "500"),), "E-1 500"),

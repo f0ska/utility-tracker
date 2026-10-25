@@ -226,7 +226,7 @@ class SQLiteHouseholds:
             row = conn.execute('SELECT c.role,c.unit FROM metering_channels c JOIN metering_streams s USING(stream_id) WHERE s.household_id=? AND c.stream_id=? AND c.channel_id=?', (service.household_id, binding.stream_id, binding.channel_id)).fetchone()
             if row is None or tuple(row) != (role, channels[role].unit):
                 raise HouseholdError('Incompatible or foreign measurement channel')
-            if conn.execute('SELECT 1 FROM metering_activations WHERE stream_id=?', (binding.stream_id,)).fetchone():
+            if conn.execute('SELECT 1 FROM metering_activations WHERE stream_id=?', (binding.stream_id,)).fetchone() and not migrated_stream_owned(conn, service.household_id, binding.stream_id):
                 raise HouseholdError('Legacy activated stream requires reviewed migration')
             source = (binding.stream_id, binding.channel_id)
             if role in role_sources and role_sources[role] != source:
@@ -241,6 +241,8 @@ class SQLiteHouseholds:
         service = HouseholdService(uuid4().hex, household_id, preset_key, preset.version, _name(title), sort_order)
         records = tuple(HouseholdComponentBinding(household_id, service.service_id, *b) for b in bindings)
         with self.transaction(write=True) as conn:
+            from db_household_migration import assert_cutover
+            assert_cutover(conn, household_id, effective_month)
             self._validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id)
             self._validate_bindings(conn, service, records)
             conn.execute('INSERT INTO household_services VALUES (?,?,?,?,?,?,?)', (service.service_id, household_id, preset_key, preset.version, service.title, sort_order, 0))
@@ -284,6 +286,8 @@ class SQLiteHouseholds:
                        *, expected_revision: int, submission_supplier_account_id: str | None = None) -> HouseholdService:
         validate_month(effective_month)
         with self.transaction(write=True) as conn:
+            from db_household_migration import assert_cutover
+            assert_cutover(conn, household_id, effective_month)
             service = self._service(conn, household_id, service_id)
             self._revision(service, expected_revision)
             self._validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id)
@@ -304,6 +308,8 @@ class SQLiteHouseholds:
         if type(active) is not bool:
             raise HouseholdError('Activity must be boolean')
         with self.transaction(write=True) as conn:
+            from db_household_migration import assert_cutover
+            assert_cutover(conn, household_id, effective_month)
             service = self._service(conn, household_id, service_id)
             self._revision(service, expected_revision)
             _, history = self._histories(conn, household_id, service_id)
@@ -397,6 +403,10 @@ def charge_write_scope(conn: sqlite3.Connection, purpose: str,
 
 def stream_collecting(conn: sqlite3.Connection, household_id: str, stream_id: str, month: str) -> bool:
     validate_month(month)
+    migrated = conn.execute('SELECT s.cutover_month FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE s.household_id=? AND s.stream_id=? AND r.completed=1', (household_id, stream_id)).fetchone()
+    if migrated and next_month(month) == migrated[0]:
+        # The imported continuation owns the boundary preceding new activity.
+        return True
     for row in conn.execute('SELECT DISTINCT service_id FROM household_component_bindings WHERE household_id=? AND stream_id=?', (household_id, stream_id)):
         _, history = SQLiteHouseholds._histories(conn, household_id, row[0])
         if history and month >= history[0].effective_month and resolve_effective(history, household_id, row[0], month).active:
@@ -409,7 +419,7 @@ def close_dormant_stream(conn: sqlite3.Connection, household_id: str, stream_id:
     snapshot = SQLiteMetering._load(conn, stream_id)
     if snapshot.stream.household_id != household_id:
         raise HouseholdError('Foreign stream')
-    SQLiteMetering._reject_activated(conn, stream_id)
+    assert_household_stream(conn, household_id, stream_id)
     if stream_collecting(conn, household_id, stream_id, next_month(final_month)):
         return snapshot
     opened = next((e for e in snapshot.episodes if e.closing is None), None)
@@ -421,3 +431,12 @@ def close_dormant_stream(conn: sqlite3.Connection, household_id: str, stream_id:
         snapshot = meters._remove(conn, stream_id, opened.episode_id, final_month, reading.values, snapshot.revision)
     conn.execute('INSERT INTO household_stream_collection(stream_id,household_id,last_active_month,dormant_after_month) VALUES (?,?,?,?) ON CONFLICT(stream_id) DO UPDATE SET last_active_month=excluded.last_active_month,dormant_after_month=excluded.dormant_after_month,revision=revision+1', (stream_id, household_id, final_month, final_month))
     return snapshot
+
+
+def migrated_stream_owned(conn: sqlite3.Connection, household_id: str, stream_id: str) -> bool:
+    return conn.execute('SELECT 1 FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE s.stream_id=? AND s.household_id=? AND r.completed=1', (stream_id, household_id)).fetchone() is not None
+
+
+def assert_household_stream(conn: sqlite3.Connection, household_id: str, stream_id: str) -> None:
+    if not migrated_stream_owned(conn, household_id, stream_id):
+        SQLiteMetering._reject_activated(conn, stream_id)

@@ -69,6 +69,9 @@ class HouseholdTariffs:
     def _calculation(conn, row, proposed):
         identity = (row['household_id'], row['month'], row['service_id'])
         payload = json.loads(conn.execute('SELECT payload FROM household_charge_provenance WHERE household_id=? AND month=? AND service_id=?', identity).fetchone()[0])
+        if 'source_kind' in payload:
+            from adapters.household_migration_history import imported_calculation
+            return imported_calculation(row, proposed, json.dumps(payload))
         frozen = payload['plan']
         rates = {c.key: c.rates for c in proposed.components}
         components = tuple(TariffComponentDefinition(c['key'], c['title'], ChargeKind(c['kind']), c['unit'], c['channel_key'], rates[c['key']]) for c in frozen['components'])

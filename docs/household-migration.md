@@ -126,3 +126,10 @@ baseline variants, ownership and idempotence. Run the focused file gate with:
 ```sh
 .venv/bin/python -m unittest tests.test_household_migration_rehearsal tests.test_database_safety -q
 ```
+
+The SQLite inventory accepts the fresh `utility_services` layout and the exact
+historical ten-column layout followed by `obligation_basis` and then
+`reading_account_key` added with the supported declarations. Recognition retains
+the actual column order, SQL, rows and typed digests; it does not rebuild source
+tables. Other column orders, altered constraints, indexes or protective triggers
+remain unsupported.

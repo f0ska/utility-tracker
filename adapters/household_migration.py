@@ -91,6 +91,40 @@ def _supported_schema():
             return tuple((name, _schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES)
 
 
+@lru_cache(maxsize=1)
+def _supported_upgraded_services_schema():
+    # Historical ten-column owner definition, followed by the exact supported
+    # append operations. Never derive this allowlist from the observed source.
+    reference = sqlite3.connect(':memory:')
+    try:
+        reference.execute("""CREATE TABLE utility_services (
+            key TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            billing_mode TEXT NOT NULL CHECK (billing_mode IN ('calculated', 'billed_only')),
+            catalog_mode TEXT NOT NULL DEFAULT 'fixed' CHECK (catalog_mode IN ('metered', 'fixed', 'billed_only')),
+            account_number TEXT NOT NULL DEFAULT '',
+            account_key TEXT NOT NULL DEFAULT '',
+            reading_caption TEXT NOT NULL DEFAULT '',
+            empty_description TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+        )""")
+        reference.execute("ALTER TABLE utility_services ADD COLUMN obligation_basis TEXT NOT NULL DEFAULT 'billed' CHECK (obligation_basis IN ('calculated', 'billed'))")
+        reference.execute("ALTER TABLE utility_services ADD COLUMN reading_account_key TEXT NOT NULL DEFAULT ''")
+        historical = _schema(reference, 'utility_services')
+    finally:
+        reference.close()
+    fresh = dict(_supported_schema())['utility_services']
+    return replace(fresh, columns=historical.columns, table_definition=historical.table_definition)
+
+
+def _select_supported_schema(tables):
+    upgraded = _supported_upgraded_services_schema()
+    selected = any(table.name == 'utility_services' and table.schema == upgraded for table in tables)
+    return tuple((name, upgraded if selected and name == 'utility_services' else schema)
+                 for name, schema in _supported_schema())
+
+
 def _rows(conn, name):
     pk = tuple(r[1] for r in sorted(conn.execute(f'PRAGMA table_info({_quote(name)})'), key=lambda r: r[5]) if r[5])
     # Rowid distinguishes supported compatibility tables without declared PKs.
@@ -158,7 +192,7 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
     normalized = dict(conn.execute('SELECT key,value FROM normalized_state'))
     versions = [r[0] for r in conn.execute('SELECT version FROM schema_migrations')]
     nonempty = {r['household_id'] for name in TARGET_FAMILIES if name not in ('household_workspace_state', 'household_plans', 'household_plan_components', 'household_plan_rates') for r in rowsets[name] if 'household_id' in r}
-    return SourceInventory(digest, tuple(tables), _supported_schema(), max(versions, default=0), normalized.get('authoritative') == '1', _version(conn, 'metering_schema_versions'), _version(conn, 'household_schema_versions'), tuple(services), channels, tuple(sorted(account_keys)), tuple(snapshots), tuple(identities), (), tuple(sorted(nonempty)), tuple(provenance_errors), endpoints, tuple(lines), real)
+    return SourceInventory(digest, tuple(tables), _select_supported_schema(tables), max(versions, default=0), normalized.get('authoritative') == '1', _version(conn, 'metering_schema_versions'), _version(conn, 'household_schema_versions'), tuple(services), channels, tuple(sorted(account_keys)), tuple(snapshots), tuple(identities), (), tuple(sorted(nonempty)), tuple(provenance_errors), endpoints, tuple(lines), real)
 
 
 def _version(conn, table):

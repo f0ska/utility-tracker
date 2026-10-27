@@ -507,6 +507,86 @@ class HouseholdCases(HouseholdFixture):
         self.assertEqual(Decimal('-123'), self.workflow.account_settlement(old).balance)
         self.assertEqual(Decimal('0'), self.workflow.account_settlement(new.account_id).balance)
 
+    @staticmethod
+    def choice_labels(control):
+        """Read the real toolkit model, including choices not currently selected."""
+        if hasattr(control, 'itemText'):
+            return tuple(control.itemText(i) for i in range(control.count()))
+        model = control.get_model()
+        return tuple(model.get_string(i) for i in range(model.get_n_items()))
+
+    def test_tariff_list_exposes_all_dated_rates_without_opening_editor(self):
+        self.store.create_plan('water', 'Schedule fixture', rates={
+            'supply': (TariffRateDefinition('2025-12-01', Decimal('1.23450')),
+                       TariffRateDefinition('2026-01-01', Decimal('0')),
+                       TariffRateDefinition('2026-03-01', None)),
+            'drainage': (),
+            'subscription': (TariffRateDefinition('2027-01-01', Decimal('7.8900')),),
+        })
+        page = self.make_page('tariffs')
+        text = self.rendered(page.widget)
+        for value in ('Schedule fixture', '2025-12-01', '1.23450', '2026-01-01',
+                      '2026-03-01', '2027-01-01', '7.8900', 'грн/місяць', 'м³'):
+            with self.subTest(value=value):
+                self.assertIn(value, text)
+        self.assertRegex(text, r'2026-01-01[^\n;]*\b0\b')
+        self.assertNotIn('None', text)
+        self.assertGreaterEqual(text.lower().count('не задано'), 2)
+        self.assertEqual([], page.dialogs)
+
+    def test_meter_labels_hide_opaque_ids_and_keep_binding_and_action_keys(self):
+        from core.metering import MeasurementStream
+
+        stream_id = 'opaque-stream-f19'
+        self.meters.create_stream(MeasurementStream(stream_id, self.a, (
+            MeasurementChannel('opaque-channel-a', 'main', 'м³'),
+            MeasurementChannel('opaque-channel-b', 'main', 'м³'),
+        )))
+        service = self.store.create_service(self.a, 'water', 'Second water', '2026-01',
+            self.accounts[self.a].account_id, self.plan.plan_id,
+            bindings=(('supply', stream_id, 'opaque-channel-a'), ('drainage', stream_id, 'opaque-channel-a')))
+        def values(value):
+            return tuple(ChannelValue(channel, Decimal(value)) for channel in ('opaque-channel-a', 'opaque-channel-b'))
+        snapshot = self.meters.meters.install(stream_id, 'opaque-episode-first', '2026-01', values('5'), expected_revision=0)
+        snapshot = self.meters.meters.remove(stream_id, 'opaque-episode-first', '2026-01', values('8'), expected_revision=snapshot.revision)
+        self.meters.meters.install(stream_id, 'opaque-episode-second', '2026-02', values('10'), expected_revision=snapshot.revision)
+        page = self.make_page('meters')
+        self.choose(page.services, service.service_id)
+        self.choose(page.streams, stream_id)
+        binding = self.open(page, 'binding')
+        labels = self.choice_labels(page.services) + self.choice_labels(page.streams)
+        for control in binding.choices.values():
+            labels += self.choice_labels(control)
+        text = self.rendered(page.widget) + '\n' + self.rendered(binding.box) + '\n' + '\n'.join(labels)
+        for identity in (self.a, service.service_id, stream_id, 'opaque-channel-a', 'opaque-channel-b', 'opaque-episode-first', 'opaque-episode-second'):
+            with self.subTest(identity=identity):
+                self.assertNotIn(identity, text)
+        with self.subTest(surface='human meter labels'):
+            self.assertIn('Оселя: A', text)
+            self.assertIn('Second water', text)
+            self.assertIn('м³', text)
+            history = self.rendered(page.history)
+            for value in ('2026-01', '2026-02', '5', '8', '10', 'м³'):
+                self.assertIn(value, history)
+            stream_labels = self.choice_labels(page.streams)
+            self.assertEqual(2, len(set(stream_labels)))
+        options = [(s.stream.stream_id, c.channel_id) for s in page.screen.streams for c in s.stream.channels if c.unit == 'м³' and c.role == 'main']
+        chosen = str(options.index((stream_id, 'opaque-channel-b')))
+        for key in ('supply', 'drainage'):
+            self.choose(binding.choices[key], chosen)
+        self.submit(binding)
+        resolved = self.workflow.resolve_service(service.service_id, '2026-02')
+        self.assertEqual({(stream_id, 'opaque-channel-b')}, {(b.stream_id, b.channel_id) for b in resolved.bindings})
+        self.choose(page.streams, stream_id)
+        remove = self.open(page, 'remove')
+        self.submit(remove, **{'opaque-channel-a': '12', 'opaque-channel-b': '13'})
+        streams = {s.stream.stream_id: s for s in self.workflow.list_streams()}
+        self.assertEqual(2, len(streams[stream_id].episodes))
+        closing = streams[stream_id].episodes[-1].closing
+        assert closing is not None
+        self.assertEqual('2026-02', closing.month)
+        self.assertIsNone(streams['a'].episodes[-1].closing)
+
     def test_plan_copy_preview_save_only_correct_all_and_defaults(self):
         tariffs = self.make_page('tariffs')
         copied = self.open(tariffs, self.plan.plan_id)

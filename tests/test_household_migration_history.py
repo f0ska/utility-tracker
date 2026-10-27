@@ -10,9 +10,12 @@ from adapters.household_migration_history import (
     decode_imported_history,
     encode_imported_history,
     imported_calculation,
+    imported_details,
 )
 from adapters.household_periods import HouseholdPeriodReader
 from adapters.sqlite_households import charge_write_scope
+from application.desktop_read_workflow import DesktopReadWorkflow
+from application.household_storage import HouseholdBillDetails
 from core.catalog import (
     ChargeKind,
     MeterChannelDefinition,
@@ -41,6 +44,59 @@ class MigrationHistoryTests(HouseholdFixture):
             components=(TariffComponentDefinition('supply', 'Supply', ChargeKind.METERED, 'm3', 'main', (TariffRateDefinition('2026-01-01', Decimal(1)),)),))
         return encode_imported_history(details, definition, UtilityPeriodInput('target', readings=(NamedValue('main', Decimal(120)),)),
             previous_readings=() if previous is None else (NamedValue('main', previous),), raw_source={'source_kind': 'legacy', 'source_payload': None}, calculated_eligible=previous is not None)
+
+    def test_imported_details_preserve_literal_source_account_roles(self):
+        self.save(self.a, '2026-01')
+        charge = self.periods.read(self.a, '2026-01').charges[0]
+        settlement = HouseholdLedger(self.store, self.a).get(charge.account_id)
+        definition = UtilityDefinition('target', 'Water', BillingMode.METERED)
+
+        def account_text(detail):
+            period = SimpleNamespace(period='2026-01', utilities=(detail,),
+                calculated_total=Decimal(0), billed_total=Decimal(9))
+            reader = SimpleNamespace(get_period_details=lambda month: period)
+            ledger = SimpleNamespace(get=lambda key: settlement)
+            return DesktopReadWorkflow(reader, ledger, None, None).details('2026-01').utilities[0].account_text
+
+        cases = (
+            ('shared', 'source-account', 'PAY', 'READ', False, 'Особовий рахунок: PAY'),
+            ('separate', 'submission', 'PAY', 'READ', False,
+                'Платіжний особовий рахунок: PAY\nОсобовий рахунок подання показників: READ'),
+            ('separate equal numbers', 'submission', 'SAME', 'SAME', False,
+                'Платіжний особовий рахунок: SAME\nОсобовий рахунок подання показників: SAME'),
+            ('empty reading key', '', 'PAY', '', False, 'Особовий рахунок: PAY'),
+            ('empty numbers', 'source-account', '', '', False, None),
+            ('separate empty numbers', 'submission', '', '', False,
+                'Особовий рахунок подання показників не вказаний'),
+            ('explicit shared', 'source-account', 'PAY', 'READ', True,
+                'Платіжний особовий рахунок: PAY\nОсобовий рахунок подання показників: READ'),
+            ('explicit empty key', '', 'PAY', '', True,
+                'Платіжний особовий рахунок: PAY\nОсобовий рахунок подання показників не вказаний'),
+        )
+        for name, reading_key, payment, submission, explicit, expected in cases:
+            with self.subTest(name=name):
+                source_type = HouseholdBillDetails if explicit else UtilityBillDetails
+                source = source_type(period='2026-01', service_key='source', title='Water',
+                    account_number=payment, billing_mode=BillingMode.METERED, readings=(), lines=(),
+                    calculation_details=CalculationDetailsStatus.UNAVAILABLE_LEGACY,
+                    calculated=Decimal(0), billed=Decimal(9), account_key='source-account',
+                    reading_account_key=reading_key, reading_account_number=submission)
+                raw = encode_imported_history(source, definition, UtilityPeriodInput('target'),
+                    raw_source={}, calculated_eligible=False)
+                imported = imported_details(replace(charge, provenance=raw,
+                    payment_account_text=payment, submission_account_text=submission))
+                self.assertNotEqual(source.account_key, imported.account_key)
+                self.assertEqual(charge.account_id, imported.account_key)
+                self.assertEqual(expected, account_text(source))
+                self.assertEqual(expected, account_text(imported))
+                native = HouseholdBillDetails(period=source.period, service_key=source.service_key,
+                    title=source.title, account_number=payment, billing_mode=source.billing_mode,
+                    readings=(), lines=(), calculation_details=source.calculation_details,
+                    calculated=source.calculated, billed=source.billed, account_key=source.account_key,
+                    reading_account_key=reading_key, reading_account_number=submission,
+                    submission_account_explicit=explicit)
+                self.assertIsNone(native.quick_report_context)
+                self.assertEqual(expected, account_text(native))
 
     def test_projection_preserves_saved_detail_dimensions_and_live_money(self):
         self.save(self.a, '2026-01')

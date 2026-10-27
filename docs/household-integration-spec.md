@@ -464,6 +464,7 @@
 | `db_metering.py` | retained-legacy | Existing schema/bootstrap compatibility retained; additive household schema is initialized separately | db_metering.py:1 |
 | `db_migrations.py` | retained-legacy | Existing schema/bootstrap compatibility retained; additive household schema is initialized separately | db_migrations.py:1 |
 | `presentation/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | presentation/__init__.py:1 |
+| `presentation/household_display.py` | integrated | Format household tariff schedules and human meter labels while retaining selection identities | presentation/household_display.py:1; tests/test_household_display.py |
 | `presentation/quick_report.py` | integrated | Workbook and quick-report project explicit saved household/service records | presentation/quick_report.py:1; tests/test_household_completeness.py:DestinationFalsifierTests.test_restart_all_read_destinations_and_saved_workbook_literal_cells |
 | `qt_ui/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | qt_ui/__init__.py:1 |
 | `qt_ui/accounts.py` | integrated | Qt destinations consume shared scoped DTOs/forms and household controls | qt_ui/accounts.py:1; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |

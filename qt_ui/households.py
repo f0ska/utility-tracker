@@ -23,6 +23,12 @@ from core.households import HouseholdComponentBinding
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
+from presentation.household_display import (
+    channel_labels,
+    episode_history,
+    stream_label,
+    tariff_schedule,
+)
 
 
 class KeyDropDown(QComboBox):
@@ -376,6 +382,7 @@ class QtHouseholdTariffs(HouseholdPage):
         self.add('new', 'Новий план', self.new)
         for plan in self.workflows.list_plans():
             self.box.addWidget(label(f'{plan.name} · {plan.plan_id}'))
+            self.box.addWidget(label(tariff_schedule(plan)))
             self.add(plan.plan_id, 'Редагувати / копіювати', lambda p=plan: self.edit(p.plan_id))
 
     def new(self):
@@ -421,14 +428,17 @@ class QtHouseholdMeters(HouseholdPage):
         if not isinstance(screen, HouseholdMeteringScreen):
             raise ValueError('Оберіть оселю')
         self.screen = screen
-        self.box.addWidget(label(f'Оселя: {screen.household_id}'))
+        household = next(h for h in self.workflows.list_households() if h.household_id == screen.household_id)
+        self.stream_labels = {s.stream.stream_id: stream_label(s.stream, i) for i, s in enumerate(screen.streams, 1)}
+        self.channel_labels = {s.stream.stream_id: channel_labels(s.stream) for s in screen.streams}
+        self.box.addWidget(label(f'Оселя: {household.name}'))
         self.services = KeyDropDown()
-        self.services.replace_choices([(s.service.service_id, f'{s.service.title} · {s.service.service_id}') for s in screen.services])
+        self.services.replace_choices([(s.service.service_id, s.service.title) for s in screen.services])
         self.box.addWidget(self.services)
         self.add('create', 'Створити окремий потік для вибраної послуги', self.create)
         self.add('binding', 'Прив’язати складові до потоку', self.binding)
         self.streams = KeyDropDown()
-        self.streams.replace_choices([(s.stream.stream_id, s.stream.stream_id) for s in screen.streams])
+        self.streams.replace_choices([(s.stream.stream_id, self.stream_labels[s.stream.stream_id]) for s in screen.streams])
         self.box.addWidget(self.streams)
         self.state = label('')
         self.history = label('')
@@ -452,12 +462,7 @@ class QtHouseholdMeters(HouseholdPage):
         self.controls['install'].setEnabled(not opened)
         self.controls['absent'].setEnabled(not snapshot.episodes)
         self.controls['remove'].setEnabled(opened)
-        lines = []
-        for episode in snapshot.episodes:
-            opening = ', '.join(f'{v.channel_id}: {v.value}' for v in episode.opening_values)
-            closing = ', '.join(f'{v.channel_id}: {v.value}' for v in episode.closing_values or ())
-            lines.append(f'{episode.episode_id}: {episode.opening.month} ({opening}) → {episode.closing.month if episode.closing else "відкритий"} ({closing})')
-        self.history.setText('\n'.join(lines))
+        self.history.setText(episode_history(snapshot))
 
     def create(self):
         context = self.screen.context
@@ -479,7 +484,7 @@ class QtHouseholdMeters(HouseholdPage):
             channel = next(c for c in selected.preset.channels if c.key == component.channel_key)
             sources = [(s.stream.stream_id, c.channel_id) for s in self.screen.streams for c in s.stream.channels if c.unit == channel.unit and c.role == component.channel_key]
             choices[component.key] = sources
-            editor.choice(component.key, component.title, [(str(i), f'{s} · {c}') for i, (s, c) in enumerate(sources)])
+            editor.choice(component.key, component.title, [(str(i), f'{self.stream_labels[s]} · {self.channel_labels[s][c]}') for i, (s, c) in enumerate(sources)])
         def save():
             bindings = tuple(HouseholdComponentBinding(context.household_id or '', selected.service.service_id, component, *sources[int(editor.key(component))]) for component, sources in choices.items())
             self.workflows.replace_service_bindings(context, selected.service.service_id, bindings, expected_revision=selected.service.revision)
@@ -491,6 +496,6 @@ class QtHouseholdMeters(HouseholdPage):
         editor = self.editor('Встановлення' if action == 'install' else 'Зняття')
         editor.box.addWidget(label(f'Місяць операції: {form.preparation.operation_month}'))
         for channel in form.preparation.snapshot.stream.channels:
-            editor.entry(channel.channel_id, f'{channel.role} ({channel.unit})')
+            editor.entry(channel.channel_id, channel_labels(form.preparation.snapshot.stream)[channel.channel_id])
         editor.action('Зберегти', lambda: self.workflows.submit_meter(form, tuple(ChannelValue(c.channel_id, Decimal(editor.text(c.channel_id))) for c in form.preparation.snapshot.stream.channels)))
         return editor

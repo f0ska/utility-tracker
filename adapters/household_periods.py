@@ -349,8 +349,14 @@ class HouseholdPeriodReader:
         editor = self.periods.editor(self.household_id, month)
         reminders = []
         if month not in self.list_periods():
+            consumer_titles: dict[str, list[str]] = {}
+            for resolved in editor.services:
+                for stream_id in dict.fromkeys(binding.stream_id for binding in resolved.bindings):
+                    consumer_titles.setdefault(stream_id, []).append(resolved.service.title)
             for snapshot in editor.streams:
                 consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
                 if consumption.missing_endpoints:
-                    reminders.append(Reminder(ReminderKind.READINGS_MISSING, 'Потрібні показники', snapshot.stream.stream_id))
+                    titles = ', '.join(consumer_titles[snapshot.stream.stream_id])
+                    months = ', '.join(sorted({endpoint.month for endpoint in consumption.missing_endpoints}))
+                    reminders.append(Reminder(ReminderKind.READINGS_MISSING, 'Потрібні показники', f'{titles}: потрібні показники за {months}'))
         return tuple(reminders)

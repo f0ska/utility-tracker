@@ -437,7 +437,13 @@ def _utility_details_tab(utility):
 def _utility_account_text(utility):
     reading_account_key = getattr(utility, "reading_account_key", "")
     reading_account_number = getattr(utility, "reading_account_number", "")
-    if getattr(utility, 'submission_account_explicit', False) or (reading_account_key and reading_account_key != utility.account_key):
+    context = getattr(utility, "quick_report_context", None)
+    account_key = context.account_key if context is not None else utility.account_key
+    submission_account_explicit = (
+        context.submission_account_explicit if context is not None
+        else getattr(utility, 'submission_account_explicit', False)
+    )
+    if submission_account_explicit or (reading_account_key and reading_account_key != account_key):
         lines = []
         if utility.account_number:
             lines.append(f"Платіжний особовий рахунок: {utility.account_number}")

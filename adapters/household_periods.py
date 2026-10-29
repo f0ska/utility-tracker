@@ -345,7 +345,7 @@ class HouseholdPeriodReader:
     def get_reminders(self, now):
         from core.reminders import Reminder, ReminderKind
 
-        month = now.strftime('%Y-%m')
+        month = (now.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
         editor = self.periods.editor(self.household_id, month)
         reminders = []
         if month not in self.list_periods():

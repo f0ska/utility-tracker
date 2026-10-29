@@ -1,4 +1,4 @@
-"""Current collection prompts explain missing endpoints without altering saved history."""
+"""Completed-month collection prompts explain endpoints without altering history."""
 from datetime import datetime
 
 from adapters.household_periods import HouseholdPeriodReader
@@ -8,7 +8,7 @@ from tests.test_household_periods import HouseholdFixture
 
 
 class HouseholdReminderTests(HouseholdFixture):
-    def reminders(self, month='2026-02'):
+    def reminders(self, month='2026-03'):
         return HouseholdPeriodReader(self.periods, self.a).get_reminders(datetime.fromisoformat(month + '-21'))
 
     def assert_explanation(self, reminders, *months, titles=('Water',)):
@@ -31,7 +31,7 @@ class HouseholdReminderTests(HouseholdFixture):
 
     def test_missing_previous_baseline_names_both_endpoint_months(self):
         self.install(self.a, 'a')
-        self.assert_explanation(self.reminders('2026-03'), '2026-02', '2026-03')
+        self.assert_explanation(self.reminders('2026-04'), '2026-02', '2026-03')
 
     def test_absent_meter_has_no_reading_prompt(self):
         self.assertEqual((), self.reminders())
@@ -51,7 +51,7 @@ class HouseholdReminderTests(HouseholdFixture):
         self.assert_explanation(reminders, '2026-02', titles=('Water', 'Hot water'))
         self.assertNotIn('Inactive consumer', reminders[0].message)
 
-    def test_saved_current_month_suppresses_prompt(self):
+    def test_saved_due_month_suppresses_prompt(self):
         self.install(self.a, 'a')
         self.save(self.a, '2026-01', '110')
         self.save(self.a, '2026-02', '120')
@@ -64,3 +64,19 @@ class HouseholdReminderTests(HouseholdFixture):
             snapshot = self.meters.meters.save_monthly_reading('a', episode, MonthlyReading(month, self.values(value)), expected_revision=snapshot.revision)
         self.assertEqual((), self.reminders())
         self.assertEqual((), HouseholdPeriodReader(self.periods, self.a).list_periods())
+
+    def test_month_boundaries_request_only_the_previous_month_without_writes(self):
+        self.install(self.a, 'a')
+        reader = HouseholdPeriodReader(self.periods, self.a)
+        before = tuple(self.conn.iterdump())
+        for today, due_month, preceding_month in (
+            ('2026-10-27', '2026-09', '2026-08'),
+            ('2026-10-31', '2026-09', '2026-08'),
+            ('2026-11-01', '2026-10', '2026-09'),
+            ('2027-01-01', '2026-12', '2026-11'),
+        ):
+            with self.subTest(today=today):
+                reminders = reader.get_reminders(datetime.fromisoformat(today))
+                self.assert_explanation(reminders, preceding_month, due_month)
+                self.assertNotIn(today[:7], reminders[0].message)
+                self.assertEqual(before, tuple(self.conn.iterdump()))

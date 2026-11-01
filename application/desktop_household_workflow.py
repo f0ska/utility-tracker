@@ -2,16 +2,23 @@
 from application.desktop_household_contract import (
     HouseholdActivityForm,
     HouseholdAssignmentForm,
+    HouseholdMeterCreationForm,
     HouseholdMeterForm,
     HouseholdMonthForm,
     HouseholdResumeForm,
+    HouseholdUtilityForm,
+    UtilityCatalogueForm,
 )
 from application.household_storage import (
+    HouseholdMeterCreation,
     HouseholdMeterStorage,
     HouseholdPeriodSnapshot,
     HouseholdPeriodStorage,
     HouseholdStorage,
     HouseholdStreamInput,
+    UtilityAgreementChange,
+    UtilityAgreementSetup,
+    UtilityCatalogueCommand,
 )
 from core.households import (
     HouseholdConflictError,
@@ -52,6 +59,36 @@ class DesktopHouseholdWorkflow:
         if context.household_id is None:
             raise HouseholdError('Select a household')
         return context.household_id
+
+    def list_service_types(self):
+        return self.storage.list_service_types()
+
+    def list_provider_offerings(self, provider_id=None, service_type_id=None):
+        return tuple(o for o in self.storage.list_provider_offerings()
+                     if (provider_id is None or o.provider_id == provider_id)
+                     and (service_type_id is None or o.service_type_id == service_type_id))
+
+    def list_utility_plans(self, offering_id=None):
+        return self.storage.list_utility_plans(offering_id)
+
+    def create_provider(self, name):
+        return self.storage.create_supplier(name)
+
+    def utility_form(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> HouseholdUtilityForm:
+        if command.household_id != self.require_context(self.context):
+            raise HouseholdError('Foreign utility command')
+        return HouseholdUtilityForm(self.context, self.storage.prepare_utility(command))
+
+    def submit_utility(self, form: HouseholdUtilityForm) -> HouseholdService:
+        if form.preparation.command.household_id != self.require_context(form.context):
+            raise HouseholdError('Foreign utility preparation')
+        return self.storage.commit_utility(form.preparation)
+
+    def catalogue_form(self, command: UtilityCatalogueCommand) -> UtilityCatalogueForm:
+        return UtilityCatalogueForm(self.storage.prepare_catalogue(command))
+
+    def submit_catalogue(self, form: UtilityCatalogueForm):
+        return self.storage.commit_catalogue(form.preparation)
 
     def assignment_form(self, service_id: str, month: str) -> HouseholdAssignmentForm:
         household_id = self.require_context(self.context)
@@ -172,6 +209,27 @@ class DesktopHouseholdWorkflow:
 
     def replace_service_bindings(self, context, service_id, bindings, *, expected_revision):
         return self.storage.replace_bindings(self.require_context(context), service_id, bindings, expected_revision=expected_revision)
+
+    def list_meters(self):
+        if self.meters is None:
+            raise HouseholdError('Household meter storage is unavailable')
+        return self.meters.list_meters(self.require_context(self.context))
+
+    def meter_creation_form(self, service_type_id, name, channels):
+        from uuid import uuid4
+
+        from core.metering import MeasurementStream
+        household = self.require_context(self.context)
+        if self.meters is None:
+            raise HouseholdError('Household meter storage is unavailable')
+        command = HouseholdMeterCreation(MeasurementStream(uuid4().hex, household, channels), service_type_id, name)
+        return HouseholdMeterCreationForm(self.context, self.meters.prepare_creation(command))
+
+    def submit_meter_creation(self, form):
+        household = self.require_context(form.context)
+        if self.meters is None or form.preparation.command.stream.household_id != household:
+            raise HouseholdError('Meter household changed')
+        return self.meters.commit_creation(form.preparation)
 
     def list_streams(self):
         if self.meters is None:

@@ -11,6 +11,7 @@ from core.household_migration import (
     MIGRATION_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
+    UTILITY_CONFIGURATION_FAMILIES,
     MigrationError,
 )
 from tests.test_household_migration import MigrationFixture
@@ -109,7 +110,7 @@ class SchemaCompatibilityTests(MigrationFixture):
         actual = inventory(upgraded)
         last = inventory(self.conn)
         self.assertEqual(first, last)
-        expected_names = SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES
+        expected_names = SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES
         self.assertEqual(expected_names, tuple(name for name, _ in actual.supported_schema))
         self.assertEqual(len(expected_names), len(set(name for name, _ in actual.supported_schema)))
         differences = [name for (name, before), (_, after) in zip(first.supported_schema, actual.supported_schema, strict=True) if before != after]
@@ -289,3 +290,43 @@ def sqlite_columns(sql):
         return tuple(connection.execute('PRAGMA table_info(utility_services)'))
     finally:
         connection.close()
+
+
+class ExtensionIntegrityTests(MigrationFixture):
+    def test_invalid_extension_owners_fail_closed_without_writes(self):
+        mutations = (
+            ("UPDATE utility_meter_metadata SET household_id='foreign'", 'utility_meter_metadata'),
+            ("UPDATE utility_meter_capabilities SET unit='wrong'", 'utility_meter_capabilities'),
+            ("UPDATE utility_meter_capabilities SET channel_id='absent'", 'utility_meter_capabilities'),
+            ("UPDATE utility_compatibility_issues SET owner_id='absent'", 'utility_compatibility_issues'),
+            ("UPDATE utility_compatibility_issues SET owner_kind='unknown'", 'utility_compatibility_issues'),
+            ("DELETE FROM utility_meter_metadata", 'utility_meter_capabilities'),
+            ("INSERT INTO utility_agreements VALUES ('absent','foreign',NULL,'legacy',0)", 'utility_agreements'),
+            ("INSERT INTO utility_measurement_bindings VALUES ('foreign','absent','x','2026-01','main','single','legacy')", 'utility_measurement_bindings'),
+            ("INSERT INTO utility_source_terms VALUES ('absent','x','2026-01','real-gas','main')", 'utility_source_terms'),
+        )
+        self.conn.execute('PRAGMA foreign_keys=OFF')
+        for sql, table in mutations:
+            with self.subTest(table=table, sql=sql):
+                self.conn.execute('SAVEPOINT invalid_owner')
+                self.conn.execute(sql)
+                before = tuple(self.conn.iterdump())
+                with self.assertRaisesRegex(MigrationError, table):
+                    preview(self.conn, self.manifest())
+                self.assertEqual(before, tuple(self.conn.iterdump()))
+                self.conn.execute('ROLLBACK TO invalid_owner')
+                self.conn.execute('RELEASE invalid_owner')
+
+    def test_extension_population_and_schema_are_mandatory(self):
+        for table in UTILITY_CONFIGURATION_FAMILIES:
+            with self.subTest(table=table):
+                self.conn.execute('PRAGMA foreign_keys=OFF')
+                self.conn.execute('SAVEPOINT missing_table')
+                self.conn.execute('DROP TABLE ' + table)
+                with self.assertRaisesRegex(MigrationError, 'Unsupported table population'):
+                    inventory(self.conn)
+                self.conn.execute('ROLLBACK TO missing_table')
+                self.conn.execute('RELEASE missing_table')
+        self.conn.execute('ALTER TABLE utility_meter_metadata ADD COLUMN unexpected TEXT')
+        prepared = preview(self.conn, self.manifest())
+        self.assertIn(('schema-mismatch', 'utility_meter_metadata'), {(d.code, d.location) for d in prepared.diagnostics})

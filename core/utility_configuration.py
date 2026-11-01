@@ -1,0 +1,182 @@
+"""Pure global catalogue, tariff requirements and explicit measurement policy.
+
+Legacy presets remain templates. These records never infer provider ownership,
+register semantics, units or missing consumption from a preset or display label.
+"""
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Literal, Mapping
+
+from core.catalog import ChargeKind, TariffComponentDefinition
+from core.households import HouseholdError, HouseholdPlan, validate_month
+from core.metering_records import Supplier
+
+Provider = Supplier
+MeasurementKind = Literal['energy', 'volume', 'count', 'none']
+
+
+class UtilityConfigurationError(HouseholdError):
+    """Invalid catalogue configuration or incompatible measurement sources."""
+
+
+def _required(*values: str) -> None:
+    if any(not value.strip() for value in values):
+        raise UtilityConfigurationError('Identity, title and unit must be nonempty')
+
+
+def _revision(value: int) -> None:
+    if value < 0:
+        raise UtilityConfigurationError('Revision must be nonnegative')
+
+
+@dataclass(frozen=True)
+class ServiceType:
+    service_type_id: str
+    title: str
+    measurement_kind: MeasurementKind
+    revision: int = 0
+    archived: bool = False
+
+    def __post_init__(self):
+        _required(self.service_type_id, self.title)
+        _revision(self.revision)
+        if self.measurement_kind not in ('energy', 'volume', 'count', 'none'):
+            raise UtilityConfigurationError('Unsupported measurement kind')
+
+
+@dataclass(frozen=True)
+class ProviderOffering:
+    offering_id: str
+    provider_id: str
+    service_type_id: str
+    revision: int = 0
+    active: bool = True
+
+    def __post_init__(self):
+        _required(self.offering_id, self.provider_id, self.service_type_id)
+        _revision(self.revision)
+
+
+@dataclass(frozen=True)
+class TariffMeasurementRole:
+    role_key: str
+    title: str
+    unit: str
+
+    def __post_init__(self):
+        _required(self.role_key, self.title, self.unit)
+
+
+@dataclass(frozen=True)
+class TariffPlan:
+    plan_id: str
+    offering_id: str
+    name: str
+    components: tuple[TariffComponentDefinition, ...]
+    measurement_roles: tuple[TariffMeasurementRole, ...] = ()
+    revision: int = 0
+
+    def __post_init__(self):
+        _required(self.plan_id, self.offering_id, self.name)
+        _revision(self.revision)
+        roles = {role.role_key: role for role in self.measurement_roles}
+        if len(roles) != len(self.measurement_roles):
+            raise UtilityConfigurationError('Duplicate measurement role')
+        if not self.components or len({c.key for c in self.components}) != len(self.components):
+            raise UtilityConfigurationError('Tariff requires unique components')
+        used = set()
+        for component in self.components:
+            _required(component.key, component.title)
+            if component.kind is ChargeKind.METERED:
+                if component.channel_key not in roles:
+                    raise UtilityConfigurationError('Missing tariff measurement role')
+                role = roles[component.channel_key]
+                if component.unit != role.unit:
+                    raise UtilityConfigurationError('Incompatible component measurement unit')
+                used.add(component.channel_key)
+            elif component.kind in (ChargeKind.FIXED, ChargeKind.QUANTITY):
+                if component.channel_key is not None:
+                    raise UtilityConfigurationError('Non-metered component cannot bind a role')
+                if component.kind is ChargeKind.QUANTITY:
+                    _required(component.unit)
+            else:
+                raise UtilityConfigurationError('Unsupported calculation kind')
+        if used != set(roles):
+            raise UtilityConfigurationError('Unused tariff measurement role')
+
+
+@dataclass(frozen=True)
+class MeterCapability:
+    """A physical register; role mapping is always an explicit source selection."""
+    stream_id: str
+    channel_id: str
+    unit: str
+
+    def __post_init__(self):
+        _required(self.stream_id, self.channel_id, self.unit)
+
+
+@dataclass(frozen=True)
+class MeasurementBinding:
+    agreement_id: str
+    component_key: str
+    role_key: str
+    effective_month: str
+    sources: tuple[MeterCapability, ...]
+    operation: Literal['single', 'SUM'] = 'single'
+
+    def __post_init__(self):
+        _required(self.agreement_id, self.component_key, self.role_key)
+        validate_month(self.effective_month)
+        if self.operation not in ('single', 'SUM'):
+            raise UtilityConfigurationError('Unsupported source operation')
+        if not self.sources or (self.operation == 'single' and len(self.sources) != 1):
+            raise UtilityConfigurationError('Expected one source or a nonempty SUM')
+        identities = {(s.stream_id, s.channel_id) for s in self.sources}
+        if len(identities) != len(self.sources):
+            raise UtilityConfigurationError('Duplicate measurement source')
+        if len({s.unit for s in self.sources}) != 1:
+            raise UtilityConfigurationError('Incompatible source units')
+
+
+def assert_measurement_compatible(plan: HouseholdPlan | TariffPlan, bindings: tuple[MeasurementBinding, ...],
+                                  capabilities: tuple[MeterCapability, ...]) -> None:
+    """Require every metered component exactly once and explicit available registers."""
+    expected = {c.key: c for c in plan.components if c.kind is ChargeKind.METERED}
+    if len(bindings) != len(expected) or {b.component_key for b in bindings} != set(expected):
+        raise UtilityConfigurationError('Incomplete or duplicate component bindings')
+    if len({(b.agreement_id, b.effective_month) for b in bindings}) > 1:
+        raise UtilityConfigurationError('Foreign agreement or mixed configuration month')
+    available = {(s.stream_id, s.channel_id): s.unit for s in capabilities}
+    if len(available) != len(capabilities):
+        raise UtilityConfigurationError('Duplicate available register')
+    for binding in bindings:
+        component = expected[binding.component_key]
+        if binding.role_key != component.channel_key:
+            raise UtilityConfigurationError('Wrong tariff measurement role')
+        for source in binding.sources:
+            if source.unit != component.unit or available.get((source.stream_id, source.channel_id)) != source.unit:
+                raise UtilityConfigurationError('Missing or incompatible meter register')
+
+
+def aggregate_measurement(binding: MeasurementBinding,
+                          quantities: Mapping[tuple[str, str], Decimal | None]) -> Decimal | None:
+    """Reuse derived source quantities; an absent endpoint makes the whole sum unavailable."""
+    result = Decimal(0)
+    for source in binding.sources:
+        quantity = quantities.get((source.stream_id, source.channel_id))
+        if quantity is None:
+            return None
+        if not quantity.is_finite() or quantity < 0:
+            raise UtilityConfigurationError('Consumption must be finite and nonnegative')
+        result += quantity
+    return result
+
+
+def assert_offering_compatible(service_type: ServiceType, provider: Provider,
+                               offering: ProviderOffering, plan: TariffPlan) -> None:
+    if (offering.service_type_id != service_type.service_type_id
+            or offering.provider_id != provider.supplier_id or plan.offering_id != offering.offering_id):
+        raise UtilityConfigurationError('Provider, type and tariff ownership disagree')
+    if service_type.archived or provider.archived or not offering.active:
+        raise UtilityConfigurationError('Catalogue selection is inactive')

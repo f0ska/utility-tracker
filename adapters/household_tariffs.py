@@ -95,10 +95,8 @@ class HouseholdTariffs:
         return tuple(result)
 
     def preview(self, context: HouseholdContext, plan_id: str, expected_revision: int, edits: tuple[SharedRateEdit, ...]):
-        if context.household_id is None:
-            raise HouseholdError('Select a household')
         with self.households.transaction() as conn:
-            if not conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (context.household_id,)).fetchone():
+            if context.household_id is not None and not conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (context.household_id,)).fetchone():
                 raise HouseholdError('Unknown household')
             plan = self.households._plan(conn, plan_id)
             if plan.revision != expected_revision:

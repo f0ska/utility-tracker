@@ -4,11 +4,14 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Literal, Mapping, Protocol
 
+from core.account_ledger import HouseholdHistoryCharge, HouseholdHistoryFact
 from core.households import HouseholdContext
 from core.payments import PaymentAmountChoice
 from presentation.quick_report import QuickReportCard
 
 __all__ = [
+    "HistoryFilter", "HistoryFilterChoice", "HistoryFactRow", "HistoryReversalForm",
+    "DashboardGroup", "DashboardAccountSummary",
     "DesktopActionCommand", "HouseholdFinancialForm", "SubmitHouseholdFinancial",
     "PeriodFormMode", "ActionKey", "RefreshTarget", "ReminderTone",
     "ActionTone", "StatusTone", "RowRole", "DecimalField",
@@ -453,6 +456,24 @@ class DashboardCard:
     amounts: tuple[DashboardAmount, ...]
     actions: tuple[DashboardAction, ...]
     context: HouseholdContext | None = None
+    account_id: str | None = None
+    provider_id: str | None = None
+    service_type_id: str | None = None
+
+
+@dataclass(frozen=True)
+class DashboardGroup:
+    service_type_id: str | None
+    title: str
+    cards: tuple[DashboardCard, ...]
+
+
+@dataclass(frozen=True)
+class DashboardAccountSummary:
+    account_id: str
+    title: str
+    balance_display: str
+    status: str
 
 
 @dataclass(frozen=True)
@@ -467,6 +488,8 @@ class DashboardScreen:
     selection_policy: str
     selection_summary_label: str
     context: HouseholdContext | None = None
+    groups: tuple[DashboardGroup, ...] = ()
+    accounts: tuple[DashboardAccountSummary, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -487,6 +510,36 @@ class HistoryAction:
 
 
 @dataclass(frozen=True)
+class HistoryFilter:
+    account_id: str | None = None
+    provider_id: str | None = None
+    service_type_id: str | None = None
+    start_month: str | None = None
+    end_month: str | None = None
+    unknown_provider: bool = False
+    unknown_type: bool = False
+
+
+@dataclass(frozen=True)
+class HistoryFilterChoice:
+    identity: str | None
+    label: str
+    kind: Literal['all', 'unknown', 'id'] = 'id'
+
+
+@dataclass(frozen=True)
+class HistoryFactRow:
+    fact: HouseholdHistoryFact
+    account_title: str
+    kind_label: str
+    amount_display: str
+    explanation: str
+    status: str
+    reversible: bool
+    is_reversal: bool = False
+
+
+@dataclass(frozen=True)
 class HistoryPeriod:
     period: str
     title: str
@@ -494,6 +547,9 @@ class HistoryPeriod:
     services: tuple[HistoryServiceSummary, ...]
     actions: tuple[HistoryAction, ...]
     context: HouseholdContext | None = None
+    charges: tuple[HouseholdHistoryCharge, ...] = ()
+    facts: tuple[HistoryFactRow, ...] = ()
+    scope_text: str = "Деталі містять повний збережений період"
 
 
 @dataclass(frozen=True)
@@ -503,6 +559,12 @@ class HistoryScreen:
     empty_message: str | None
     export_label: str
     context: HouseholdContext | None = None
+    filters: HistoryFilter = HistoryFilter()
+    account_choices: tuple[HistoryFilterChoice, ...] = ()
+    provider_choices: tuple[HistoryFilterChoice, ...] = ()
+    type_choices: tuple[HistoryFilterChoice, ...] = ()
+    accounts: tuple[DashboardAccountSummary, ...] = ()
+    filter_explanation: str = ""
 
 
 @dataclass(frozen=True)
@@ -616,6 +678,7 @@ class HouseholdFinancialForm:
     expected_revision: int
     month: str
     service_id: str | None = None
+    expected_fact: HouseholdHistoryFact | None = None
 
 
 @dataclass(frozen=True)
@@ -634,3 +697,13 @@ class DesktopActionCommand:
     action: ActionKey
     period: str
     service_key: str
+
+
+@dataclass(frozen=True)
+class HistoryReversalForm:
+    fact: HouseholdHistoryFact
+    account_title: str
+    financial_form: HouseholdFinancialForm
+
+    def submission(self, reason: str) -> SubmitHouseholdFinancial:
+        return SubmitHouseholdFinancial(self.financial_form, 'reverse_payment' if self.fact.kind == 'payment' else 'reverse_adjustment', fact_id=self.fact.fact_id, reason=reason)

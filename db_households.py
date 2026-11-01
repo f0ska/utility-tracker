@@ -131,6 +131,8 @@ def initialize(connection: sqlite3.Connection) -> None:
             raise HouseholdError('Persisted household write scope is invalid')
         from db_household_migration import initialize as initialize_migration
         initialize_migration(connection)
+        from db_utility_configuration import initialize as initialize_configuration
+        initialize_configuration(connection)
         connection.commit()
     except Exception:
         connection.rollback()

@@ -2,7 +2,10 @@
 import json
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Literal, Protocol, TypeVar
+
+if TYPE_CHECKING:
+    from core.utility_configuration import MeasurementBinding
 
 from core.catalog import ChargeKind, TariffComponentDefinition
 from core.service_presets import ServicePreset
@@ -121,6 +124,7 @@ class ResolvedService:
     activity: ServiceActivity
     plan: HouseholdPlan
     bindings: tuple[HouseholdComponentBinding, ...]
+    measurement_bindings: tuple["MeasurementBinding", ...] | None = None
 
 
 class _Effective(Protocol):
@@ -192,3 +196,33 @@ def resolve_service(service: HouseholdService, month: str, assignments: tuple[Se
     if any((b.household_id, b.service_id) != (service.household_id, service.service_id) for b in bindings):
         raise HouseholdError('Foreign component binding')
     return ResolvedService(service, assignment, state, plan, bindings)
+
+
+@dataclass(frozen=True)
+class HouseholdConnection:
+    """Household grouping; separate agreements retain independent payment ownership."""
+    connection_id: str
+    household_id: str
+    service_type_id: str
+    title: str
+    revision: int = 0
+
+
+@dataclass(frozen=True)
+class BillingAgreement:
+    """Dated configuration attached to a stable legacy service/agreement identity."""
+    agreement_id: str
+    connection_id: str
+    offering_id: str
+    plan_id: str
+    account_id: str
+    effective_month: str
+    active: bool = True
+    revision: int = 0
+
+    def __post_init__(self):
+        validate_month(self.effective_month)
+        if not all((self.agreement_id, self.connection_id, self.offering_id, self.plan_id, self.account_id)):
+            raise HouseholdError('Incomplete billing agreement identity')
+        if self.revision < 0:
+            raise HouseholdError('Invalid agreement revision')

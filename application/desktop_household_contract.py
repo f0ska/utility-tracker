@@ -3,9 +3,12 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from application.household_storage import (
+    HouseholdMeterCreationPreparation,
     HouseholdMeterPreparation,
     HouseholdPeriodEditor,
     HouseholdResumePreparation,
+    UtilityCataloguePreparation,
+    UtilityConfigurationPreparation,
 )
 from core.households import HouseholdContext, HouseholdPlan
 from core.period_workflow import NamedValue
@@ -78,3 +81,20 @@ class HouseholdDefaultsForm:
     service_id: str
     expected_revision: int
     values: tuple[NamedValue, ...]
+
+
+@dataclass(frozen=True)
+class HouseholdUtilityForm:
+    context: HouseholdContext
+    preparation: UtilityConfigurationPreparation
+
+
+@dataclass(frozen=True)
+class UtilityCatalogueForm:
+    preparation: UtilityCataloguePreparation
+
+
+@dataclass(frozen=True)
+class HouseholdMeterCreationForm:
+    context: HouseholdContext
+    preparation: HouseholdMeterCreationPreparation

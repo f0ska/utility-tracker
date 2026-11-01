@@ -12,6 +12,7 @@ from typing import Any
 import db
 import db_households
 import db_metering
+import db_utility_configuration
 from adapters.household_ledger import HouseholdLedger
 from adapters.household_migration_history import encode_imported_history
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
@@ -25,6 +26,7 @@ from core.household_migration import (
     MIGRATION_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
+    UTILITY_CONFIGURATION_FAMILIES,
     FamilyAccounting,
     MigrationError,
     MigrationManifest,
@@ -88,7 +90,7 @@ def _supported_schema():
         with sqlite3.connect(path) as reference:
             db_metering.initialize(reference)
             db_households.initialize(reference)
-            return tuple((name, _schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES)
+            return tuple((name, _schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES)
 
 
 @lru_cache(maxsize=1)
@@ -140,6 +142,99 @@ def _table_payload(rows):
     return tuple(tuple(row.values()) for row in rows)
 
 
+def _configuration_occupancy(rows):
+    """Classify the finite extension population, rejecting broken owner evidence."""
+    occupied = set()
+
+    def indexed(table, keys):
+        return {tuple(row[key] for key in keys): row for row in rows[table]}
+
+    def owner(table, key, owners, identity, *, household=None):
+        found = owners.get(identity)
+        if found is None or (household is not None and found['household_id'] != household):
+            raise MigrationError(f'{table} {key!r}: missing or mismatched owner {identity!r}')
+        return found
+
+    households = indexed('metering_households', ('household_id',))
+    streams = indexed('metering_streams', ('stream_id',))
+    channels = indexed('metering_channels', ('stream_id', 'channel_id'))
+    services = indexed('household_services', ('service_id',))
+    accounts = indexed('household_accounts', ('account_id',))
+    plans = indexed('household_plans', ('plan_id',))
+    connections = indexed('utility_connections', ('connection_id',))
+    agreements = indexed('utility_agreements', ('service_id',))
+    meters = indexed('utility_meter_metadata', ('stream_id',))
+    bindings = indexed('utility_measurement_bindings', ('service_id', 'component_key', 'effective_month'))
+    types = indexed('utility_service_types', ('service_type_id',))
+    providers = indexed('metering_suppliers', ('supplier_id',))
+    offerings = indexed('utility_provider_offerings', ('offering_id',))
+    plan_metadata = indexed('utility_plan_metadata', ('plan_id',))
+    for row in rows['utility_provider_offerings']:
+        owner('utility_provider_offerings', row['offering_id'], providers, (row['provider_id'],))
+        owner('utility_provider_offerings', row['offering_id'], types, (row['service_type_id'],))
+    for row in rows['utility_plan_metadata']:
+        owner('utility_plan_metadata', row['plan_id'], plans, (row['plan_id'],))
+        if row['service_type_id'] is not None:
+            owner('utility_plan_metadata', row['plan_id'], types, (row['service_type_id'],))
+        if row['offering_id'] is not None:
+            owner('utility_plan_metadata', row['plan_id'], offerings, (row['offering_id'],))
+    for row in rows['utility_plan_roles']:
+        owner('utility_plan_roles', (row['plan_id'], row['role_key']), plan_metadata, (row['plan_id'],))
+    for row in rows['utility_connections']:
+        owner('utility_connections', row['connection_id'], households, (row['household_id'],))
+        owner('utility_connections', row['connection_id'], types, (row['service_type_id'],))
+        occupied.add(row['household_id'])
+    for row in rows['utility_agreements']:
+        key = row['service_id']
+        owner('utility_agreements', key, services, (key,), household=row['household_id'])
+        if row['connection_id'] is not None:
+            owner('utility_agreements', key, connections, (row['connection_id'],), household=row['household_id'])
+        occupied.add(row['household_id'])
+    for table, legacy in (('utility_assignment_metadata', 'household_assignments'), ('utility_activity_metadata', 'household_activity')):
+        parents = indexed(legacy, ('household_id', 'service_id', 'effective_month'))
+        for row in rows[table]:
+            key = (row['household_id'], row['service_id'], row['effective_month'])
+            owner(table, key, parents, key)
+            owner(table, key, agreements, (row['service_id'],), household=row['household_id'])
+            if table == 'utility_assignment_metadata':
+                owner(table, key, accounts, (row['account_id'],), household=row['household_id'])
+                owner(table, key, plans, (row['plan_id'],))
+            occupied.add(row['household_id'])
+    for row in rows['utility_account_metadata']:
+        owner('utility_account_metadata', row['account_id'], accounts, (row['account_id'],), household=row['household_id'])
+        occupied.add(row['household_id'])
+    for row in rows['utility_meter_metadata']:
+        owner('utility_meter_metadata', row['stream_id'], streams, (row['stream_id'],), household=row['household_id'])
+        if row['origin'] == 'explicit':
+            occupied.add(row['household_id'])
+        elif row['origin'] != 'legacy':
+            raise MigrationError(f"utility_meter_metadata {row['stream_id']!r}: unsupported origin")
+    for row in rows['utility_meter_capabilities']:
+        key = (row['stream_id'], row['channel_id'])
+        owner('utility_meter_capabilities', key, meters, (row['stream_id'],))
+        channel = owner('utility_meter_capabilities', key, channels, key)
+        if channel['unit'] != row['unit']:
+            raise MigrationError(f'utility_meter_capabilities {key!r}: channel unit mismatch')
+    for row in rows['utility_measurement_bindings']:
+        key = (row['service_id'], row['component_key'], row['effective_month'])
+        owner('utility_measurement_bindings', key, agreements, (row['service_id'],), household=row['household_id'])
+        occupied.add(row['household_id'])
+    for row in rows['utility_source_terms']:
+        key = (row['service_id'], row['component_key'], row['effective_month'])
+        binding = owner('utility_source_terms', key, bindings, key)
+        owner('utility_source_terms', key, channels, (row['stream_id'], row['channel_id']))
+        owner('utility_source_terms', key, meters, (row['stream_id'],), household=binding['household_id'])
+    roots = {'account': accounts, 'agreement': services, 'meter': meters, 'plan': plans}
+    for row in rows['utility_compatibility_issues']:
+        kind, identity = row['owner_kind'], row['owner_id']
+        if kind not in roots:
+            raise MigrationError(f'utility_compatibility_issues {(kind, identity)!r}: unknown owner kind')
+        root = owner('utility_compatibility_issues', (kind, identity), roots[kind], (identity,))
+        if kind in ('account', 'agreement') or (kind == 'meter' and root['origin'] == 'explicit'):
+            occupied.add(root['household_id'])
+    return occupied
+
+
 def inventory(conn: sqlite3.Connection) -> SourceInventory:
     """Inventory every user table and every row; unknown schemas fail closed."""
     conn.row_factory = sqlite3.Row
@@ -150,9 +245,11 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
         pk, rows = _rows(conn, name)
         rowsets[name] = rows
         tables.append(TableInventory(name, pk, len(rows), canonical_digest(_table_payload(rows)), _schema(conn, name)))
-    expected = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES)
+    expected = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES)
     if set(names) != expected:
         raise MigrationError(f'Unsupported table population: missing={sorted(expected-set(names))}, unknown={sorted(set(names)-expected)}')
+    if _version(conn, 'utility_configuration_schema_versions') != 1:
+        raise MigrationError('Unsupported utility configuration version')
     digest = canonical_digest(tuple((t.name, t.primary_key, _table_payload(rowsets[t.name])) for t in tables if t.name in SOURCE_FAMILIES))
     services = []
     channels = tuple(SourceChannel(str(r['id']), r['key'], r['unit']) for r in rowsets['meter_channels'])
@@ -192,6 +289,7 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
     normalized = dict(conn.execute('SELECT key,value FROM normalized_state'))
     versions = [r[0] for r in conn.execute('SELECT version FROM schema_migrations')]
     nonempty = {r['household_id'] for name in TARGET_FAMILIES if name not in ('household_workspace_state', 'household_plans', 'household_plan_components', 'household_plan_rates') for r in rowsets[name] if 'household_id' in r}
+    nonempty.update(_configuration_occupancy(rowsets))
     return SourceInventory(digest, tuple(tables), _select_supported_schema(tables), max(versions, default=0), normalized.get('authoritative') == '1', _version(conn, 'metering_schema_versions'), _version(conn, 'household_schema_versions'), tuple(services), channels, tuple(sorted(account_keys)), tuple(snapshots), tuple(identities), (), tuple(sorted(nonempty)), tuple(provenance_errors), endpoints, tuple(lines), real)
 
 
@@ -213,7 +311,7 @@ def _oracle(conn, source, manifest):
     details = _source_details(conn)
     ledger = {a.source_account_key: asdict(SQLiteAccountLedger._read(conn, a.source_account_key)) for a in manifest.accounts}
     baselines = {s.stream_id: asdict(historical_import(manifest, s, source)) for s in manifest.streams if s.historical_episode}
-    return _json({'details': [(list(key), asdict(detail), asdict(projected)) for key, (detail, projected) in details.items()], 'ledger': ledger, 'baselines': baselines})
+    return _json({'details': [(list(key), asdict(detail), asdict(projected)) for key, (detail, projected) in details.items()], 'ledger': ledger, 'baselines': baselines, 'utility_configuration': [(t.name, t.primary_key, t.count, t.digest) for t in sorted(source.tables, key=lambda t: t.name) if t.name in UTILITY_CONFIGURATION_FAMILIES]})
 
 
 def preview(conn: sqlite3.Connection, manifest: MigrationManifest) -> MigrationPreview:
@@ -607,6 +705,8 @@ def apply(conn: sqlite3.Connection, manifest: MigrationManifest, expected_previe
         conn.execute('INSERT INTO household_migration_runs VALUES (?,?,?,?,?,?,0)',(manifest.migration_id,source.source_digest,mapping_digest(manifest),manifest.cutover_month,manifest.version,serialize_manifest(manifest)))
         _archive(conn,manifest)
         originals = _configuration(conn,manifest,source)
+        db_utility_configuration.backfill(conn)
+        inject('after_utility_configuration')
         inject('after_endpoints')
         _periods(conn,manifest)
         _charges(conn,manifest,originals,details,inject)

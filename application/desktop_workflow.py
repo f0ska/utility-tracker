@@ -138,6 +138,9 @@ class DesktopWorkflow:
             return _household_financial_call(operation)
         return operation()
 
+    def history_reversal_form(self, context, account_id, kind, fact_id):
+        return self._finance().history_reversal_form(context, account_id, kind, fact_id)
+
     def financial_form(self, month, *, account_id=None, service_id=None):
         return self._finance().financial_form(month, account_id=account_id, service_id=service_id)
 
@@ -269,8 +272,8 @@ class DesktopWorkflow:
     def dashboard(self) -> DashboardScreen:
         return self._form_context(self._read_workflow.dashboard())
 
-    def history(self) -> HistoryScreen:
-        return self._form_context(self._read_workflow.history())
+    def history(self, filters: HistoryFilter | None = None) -> HistoryScreen:
+        return self._form_context(self._read_workflow.history(filters))
 
     def details(self, period: str) -> DetailsScreen:
         return self._form_context(self._read_workflow.details(period))
@@ -345,6 +348,30 @@ class DesktopWorkflow:
         self._check_command(command.form)
         return self._meters().submit_metering_preparation(command)
 
+    def list_service_types(self):
+        return self._households().list_service_types()
+
+    def list_provider_offerings(self, provider_id=None, service_type_id=None):
+        return self._households().list_provider_offerings(provider_id, service_type_id)
+
+    def list_utility_plans(self, offering_id=None):
+        return self._households().list_utility_plans(offering_id)
+
+    def create_provider(self, name):
+        return self._households().create_provider(name)
+
+    def utility_form(self, command):
+        return self._households().utility_form(command)
+
+    def submit_utility(self, form):
+        return self._households().submit_utility(form)
+
+    def catalogue_form(self, command):
+        return self._households().catalogue_form(command)
+
+    def submit_catalogue(self, form):
+        return self._households().submit_catalogue(form)
+
     def list_households(self):
         return self._households().list_households()
 
@@ -389,6 +416,15 @@ class DesktopWorkflow:
 
     def replace_service_bindings(self, context, service_id, bindings, *, expected_revision):
         return self._households().replace_service_bindings(context, service_id, bindings, expected_revision=expected_revision)
+
+    def list_meters(self):
+        return self._households().list_meters()
+
+    def meter_creation_form(self, service_type_id, name, channels):
+        return self._households().meter_creation_form(service_type_id, name, channels)
+
+    def submit_meter_creation(self, form):
+        return self._households().submit_meter_creation(form)
 
     def list_streams(self):
         return self._households().list_streams()

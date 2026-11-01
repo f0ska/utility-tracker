@@ -4,6 +4,7 @@ import unittest
 
 import db_households
 import db_metering
+import db_utility_configuration
 from core.households import HouseholdError
 from db_migrations import _create_schema
 
@@ -46,7 +47,7 @@ class HouseholdSchemaTests(unittest.TestCase):
         db_households.initialize(self.conn)
         for (name,) in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'household_%' AND name<>'household_schema_versions'"):
             self.assertEqual(self.conn.execute(f'SELECT count(*) FROM {name}').fetchone()[0], 0, name)
-        after = tuple(line for line in self.conn.iterdump() if 'household_' not in line and not line.startswith(('CREATE TRIGGER household_', 'CREATE INDEX household_')))
+        after = tuple(line for line in self.conn.iterdump() if 'household_' not in line and not any('\"' + name + '\"' in line for name in db_utility_configuration.TABLES) and not line.startswith(('CREATE TRIGGER household_', 'CREATE INDEX household_')))
         # Independently compare every original table's row payload, including legacy money.
         self.assertEqual([line for line in self.before if line.startswith('INSERT INTO')], [line for line in after if line.startswith('INSERT INTO')])
         self.assertEqual(self.conn.execute('PRAGMA foreign_key_check').fetchall(), [])

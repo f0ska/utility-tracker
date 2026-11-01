@@ -2,7 +2,7 @@
 # Month and meter values are retained independently of toolkit form widgets.
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Protocol
+from typing import Literal, Protocol
 
 from core.catalog import TariffRateDefinition, UtilityDefinition
 from core.households import (
@@ -23,9 +23,36 @@ from core.period_workflow import (
     UtilityBillDetails,
     UtilityPeriodInput,
 )
+from core.utility_configuration import (
+    MeasurementBinding,
+    MeterCapability,
+    ProviderOffering,
+    ServiceType,
+    TariffPlan,
+)
+
+
+@dataclass(frozen=True)
+class HouseholdMeterServiceConfiguration:
+    service: HouseholdService
+    origin: Literal['legacy', 'explicit']
+    service_type: ServiceType | None
+    has_explicit_measurement: bool
 
 
 class HouseholdStorage(Protocol):
+    def list_metering_service_configurations(self, household_id: str) -> tuple[HouseholdMeterServiceConfiguration, ...]: ...
+    def list_utility_plans(self, offering_id: str | None = None) -> tuple[TariffPlan, ...]: ...
+    def prepare_utility(self, command: 'UtilityAgreementSetup | UtilityAgreementChange') -> 'UtilityConfigurationPreparation': ...
+    def commit_utility(self, expected: 'UtilityConfigurationPreparation') -> HouseholdService: ...
+    def prepare_catalogue(self, command: 'UtilityCatalogueCommand') -> 'UtilityCataloguePreparation': ...
+    def commit_catalogue(self, expected: 'UtilityCataloguePreparation') -> ServiceType | ProviderOffering | TariffPlan: ...
+    def create_service_type(self, record: ServiceType) -> None: ...
+    def list_service_types(self) -> tuple[ServiceType, ...]: ...
+    def create_provider_offering(self, record: ProviderOffering) -> None: ...
+    def list_provider_offerings(self) -> tuple[ProviderOffering, ...]: ...
+    def create_utility_plan(self, record: TariffPlan) -> None: ...
+    def configure_utility(self, setup: 'UtilityAgreementSetup') -> HouseholdService: ...
     def workspace_context(self) -> HouseholdContext: ...
     def save_workspace(self, context: HouseholdContext) -> None: ...
     def list_households(self) -> tuple[Household, ...]: ...
@@ -133,7 +160,33 @@ class HouseholdResumePreparation:
     configuration: tuple[tuple[object, ...], ...]
 
 
+@dataclass(frozen=True)
+class HouseholdMeterCreation:
+    stream: MeasurementStream
+    service_type_id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class HouseholdMeterCreationPreparation:
+    command: HouseholdMeterCreation
+    configuration: tuple[tuple[object, ...], ...]
+
+
+@dataclass(frozen=True)
+class HouseholdMeterConfiguration:
+    snapshot: StreamSnapshot
+    name: str
+    service_type: ServiceType | None
+    origin: Literal['legacy', 'explicit']
+    revision: int
+    capabilities: tuple[MeterCapability, ...]
+
+
 class HouseholdMeterStorage(Protocol):
+    def list_meters(self, household_id: str) -> tuple[HouseholdMeterConfiguration, ...]: ...
+    def prepare_creation(self, command: HouseholdMeterCreation) -> HouseholdMeterCreationPreparation: ...
+    def commit_creation(self, expected: HouseholdMeterCreationPreparation) -> HouseholdMeterConfiguration: ...
     def list_streams(self, household_id: str) -> tuple[StreamSnapshot, ...]: ...
     def create_stream(self, stream: MeasurementStream) -> StreamSnapshot: ...
     def prepare(self, household_id: str, stream_id: str, action: str) -> HouseholdMeterPreparation: ...
@@ -169,3 +222,46 @@ class HouseholdPeriodDetails:
     billed_total: Decimal | None
     household_id: str
     household_name: str
+
+
+@dataclass(frozen=True)
+class UtilityAgreementSetup:
+    """Complete atomic setup; catalogue identities already exist before preparation."""
+    household_id: str
+    service_type_id: str
+    offering_id: str
+    plan_id: str
+    account_id: str
+    effective_month: str
+    title: str
+    bindings: tuple['MeasurementBinding', ...] = ()
+
+
+@dataclass(frozen=True)
+class UtilityAgreementChange:
+    household_id: str
+    service_id: str
+    effective_month: str
+    account_id: str
+    plan_id: str
+    offering_id: str | None
+    bindings: tuple[MeasurementBinding, ...]
+
+
+@dataclass(frozen=True)
+class UtilityConfigurationPreparation:
+    command: UtilityAgreementSetup | UtilityAgreementChange
+    service_revision: int | None
+    configuration: tuple[tuple[object, ...], ...]
+
+
+@dataclass(frozen=True)
+class UtilityCatalogueCommand:
+    operation: str
+    record: ServiceType | ProviderOffering | TariffPlan
+
+
+@dataclass(frozen=True)
+class UtilityCataloguePreparation:
+    command: UtilityCatalogueCommand
+    configuration: tuple[tuple[object, ...], ...]

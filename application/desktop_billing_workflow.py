@@ -8,6 +8,7 @@ from application.desktop_contract import (
     ConflictError,
     DecimalField,
     FieldProblem,
+    HistoryReversalForm,
     HouseholdFinancialForm,
     MutationResult,
     NotFoundError,
@@ -299,6 +300,20 @@ class DesktopHouseholdBillingWorkflow:
         def operation():
             household = self.selection.require_context(command.form.context)
             return self.ledger_factory(household).submit(command)
+        return _household_financial_call(operation)
+
+    def history_reversal_form(self, context, account_id, kind, fact_id):
+        def operation():
+            household = self.selection.require_context(context)
+            ledger = self.ledger_factory(household)
+            snapshot = ledger.history_snapshot()
+            fact = next((f for f in snapshot.facts if f.account_id == account_id and f.kind == kind and f.fact_id == fact_id and f.reversal is None), None)
+            if fact is None:
+                raise HouseholdConflictError('Active fact unavailable')
+            account = next(a for a in snapshot.accounts if a.account_id == account_id)
+            _, revision = ledger.financial_form_state(fact.effective_month, account_id=account_id)
+            title = ' · '.join(filter(None, (account.provider_name, account.account_number, account.title)))
+            return HistoryReversalForm(fact, title, HouseholdFinancialForm(context, account_id, revision, fact.effective_month, expected_fact=fact))
         return _household_financial_call(operation)
 
     def account_settlement(self, context, account_id):

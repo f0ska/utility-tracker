@@ -11,10 +11,12 @@ from typing import Any
 import db
 import db_households
 import db_metering
+import db_utility_configuration
 from core.household_migration import (
     MIGRATION_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
+    UTILITY_CONFIGURATION_FAMILIES,
     MigrationError,
     MigrationStreamSnapshot,
     SchemaSignature,
@@ -47,9 +49,9 @@ def raw_manifest() -> dict[str, Any]:
 
 def inventory():
     signature = SchemaSignature((('id', 'TEXT', 1, None, 1),))
-    names = SOURCE_FAMILIES + TARGET_FAMILIES
+    names = SOURCE_FAMILIES + TARGET_FAMILIES + UTILITY_CONFIGURATION_FAMILIES
     return SourceInventory('a' * 64,
-                           tuple(TableInventory(n, ('id',), 0, 'b' * 64, signature) for n in names),
+                           tuple(TableInventory(n, ('id',), 1 if n == 'utility_configuration_schema_versions' else 0, canonical_digest(((1,),)) if n == 'utility_configuration_schema_versions' else 'b' * 64, signature) for n in names),
                            tuple((n, signature) for n in names), 21, True, 2, 1,
                            services=(SourceService('gas', 'gas', 'calculated', 'metered',
                                                    (SourceComponent('1', 'metered', '', '10'),), ('10',), ('2026-01',)),),
@@ -184,7 +186,8 @@ class MigrationContractTests(unittest.TestCase):
         self.assertEqual(actual_households, set(TARGET_FAMILIES) | {'household_schema_versions', 'household_write_scope'})
         actual_metering = {'metering_' + key for key in {**db_metering._TABLES, **db_metering._V2_TABLES}}
         self.assertEqual(actual_metering, {n for n in SOURCE_FAMILIES if n.startswith('metering_')})
-        for name in SOURCE_FAMILIES + TARGET_FAMILIES:
+        self.assertEqual(set(db_utility_configuration.TABLES), set(UTILITY_CONFIGURATION_FAMILIES))
+        for name in SOURCE_FAMILIES + TARGET_FAMILIES + UTILITY_CONFIGURATION_FAMILIES:
             self.assertTrue(family_disposition(name))
         with self.assertRaises(MigrationError):
             family_disposition('future_table')
@@ -198,7 +201,20 @@ class MigrationContractTests(unittest.TestCase):
                 db_households.initialize(connection)
                 tables = {row[0] for row in connection.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-            self.assertEqual(set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES), tables)
+            self.assertEqual(set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES), tables)
+
+    def test_extension_evidence_is_required_typed_and_unique(self):
+        source = inventory()
+        for name in UTILITY_CONFIGURATION_FAMILIES:
+            with self.subTest(name=name):
+                self.assertIn('missing-family', self.codes(source=replace(source, tables=tuple(t for t in source.tables if t.name != name))))
+                self.assertIn('missing-supported-schema', self.codes(source=replace(source, supported_schema=tuple(t for t in source.supported_schema if t[0] != name))))
+                table = next(t for t in source.tables if t.name == name)
+                self.assertIn('duplicate-evidence', self.codes(source=replace(source, tables=source.tables + (table,))))
+                self.assertEqual('validate-existing-configuration', family_disposition(name))
+        for count, digest in ((0, canonical_digest(())), (1, canonical_digest((('1',),))), (2, canonical_digest(((1,), (1,))))):
+            tables = tuple(replace(t, count=count, digest=digest) if t.name == 'utility_configuration_schema_versions' else t for t in source.tables)
+            self.assertIn('unsupported-version', self.codes(source=replace(source, tables=tables)))
 
     def test_v1_and_v2_historical_roundtrip_exact_fields(self):
         data = raw_manifest()

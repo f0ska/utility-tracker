@@ -239,3 +239,84 @@ class MigrationMeteringTests(MigrationFixture):
         self.assertEqual([],self.conn.execute('SELECT * FROM household_write_scope').fetchall())
         with self.assertRaises(sqlite3.IntegrityError):
             self.conn.execute("INSERT INTO periods VALUES ('2027-01')")
+
+    def test_legacy_meter_partition_and_exempt_preview_fingerprint(self):
+        self.assertEqual((), inventory(self.conn).nonempty_destination_households)
+        self.assertEqual(('real-gas', self.household, None, '', 'legacy', 0), tuple(self.conn.execute('SELECT * FROM utility_meter_metadata').fetchone()))
+        self.assertEqual(('real-gas', 'main', 'м³'), tuple(self.conn.execute('SELECT * FROM utility_meter_capabilities').fetchone()))
+        manifest = self.manifest()
+        prepared = preview(self.conn, manifest)
+        self.conn.execute("UPDATE utility_meter_metadata SET name='changed' WHERE stream_id='real-gas'")
+        self.conn.commit()
+        before = tuple(self.conn.iterdump())
+        self.assertEqual(manifest.source_digest, inventory(self.conn).source_digest)
+        with self.assertRaises(MigrationError):
+            apply(self.conn, manifest, prepared)
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+        self.conn.execute("UPDATE utility_meter_metadata SET name='' WHERE stream_id='real-gas'")
+        self.conn.commit()
+        physical = tuple(tuple(r) for r in self.conn.execute("SELECT * FROM metering_episode_values WHERE stream_id='real-gas' ORDER BY 1,2,3,4,5"))
+        apply(self.conn, manifest, preview(self.conn, manifest))
+        self.assertEqual(physical, tuple(tuple(r) for r in self.conn.execute("SELECT * FROM metering_episode_values WHERE stream_id='real-gas' ORDER BY 1,2,3,4,5")))
+
+    def test_explicit_meter_and_standalone_connection_occupy_only_their_household(self):
+        manifest = self.manifest()
+        for sql in (
+            "UPDATE utility_meter_metadata SET origin='explicit' WHERE stream_id='real-gas'",
+            "INSERT INTO utility_connections VALUES ('independent',?,'gas')",
+        ):
+            self.conn.execute('SAVEPOINT scenario')
+            self.conn.execute(sql, (self.household,) if '?' in sql else ())
+            self.assertEqual((self.household,), inventory(self.conn).nonempty_destination_households)
+            self.assertIn('nonempty-destination', {d.code for d in preview(self.conn, manifest).diagnostics})
+            self.conn.execute('ROLLBACK TO scenario')
+            self.conn.execute('RELEASE scenario')
+        self.conn.execute("INSERT INTO metering_households VALUES ('outside','Outside',NULL)")
+        self.conn.execute("INSERT INTO utility_connections VALUES ('outside-connection','outside','gas')")
+        self.conn.commit()
+        manifest = replace(manifest, source_digest=inventory(self.conn).source_digest)
+        self.assertEqual(('outside',), inventory(self.conn).nonempty_destination_households)
+        self.assertEqual((), preview(self.conn, manifest).diagnostics)
+
+    def test_legacy_stream_before_extension_initialization_and_completed_retry(self):
+        import db_households
+        from core.household_migration import UTILITY_CONFIGURATION_FAMILIES
+        # Reconstruct a pre-extension database with its original physical records.
+        self.conn.execute('PRAGMA foreign_keys=OFF')
+        for name in reversed(UTILITY_CONFIGURATION_FAMILIES):
+            self.conn.execute('DROP TABLE ' + name)
+        self.conn.commit()
+        digest = self.raw['source_digest']
+        db_households.initialize(self.conn)
+        self.assertEqual(digest, inventory(self.conn).source_digest)
+        self.assertEqual((), inventory(self.conn).nonempty_destination_households)
+        manifest = self.manifest()
+        prepared = preview(self.conn, manifest)
+        result = apply(self.conn, manifest, prepared)
+        # The completed record is authoritative even after extension reconstruction.
+        self.conn.execute('PRAGMA foreign_keys=OFF')
+        for name in reversed(UTILITY_CONFIGURATION_FAMILIES):
+            self.conn.execute('DROP TABLE ' + name)
+        self.conn.commit()
+        retained = {name: tuple(tuple(r) for r in self.conn.execute('SELECT * FROM ' + name)) for name in ('household_migration_runs', 'household_migration_source_rows', 'household_migration_keys', 'household_charges', 'household_payments')}
+        db_households.initialize(self.conn)
+        self.assertEqual(result, apply(self.conn, manifest, prepared))
+        for name, rows in retained.items():
+            self.assertEqual(rows, tuple(tuple(r) for r in self.conn.execute('SELECT * FROM ' + name)), name)
+        self.assertEqual([], self.conn.execute('PRAGMA foreign_key_check').fetchall())
+
+    def test_extension_write_failure_rolls_back_every_table_and_retries(self):
+        manifest = self.manifest()
+        prepared = preview(self.conn, manifest)
+        before = tuple(self.conn.iterdump())
+        def fail(phase):
+            if phase == 'after_utility_configuration':
+                self.assertGreater(self.conn.execute('SELECT count(*) FROM utility_agreements').fetchone()[0], 0)
+                raise RuntimeError('extension rollback')
+        with self.assertRaisesRegex(RuntimeError, 'extension rollback'):
+            apply(self.conn, manifest, prepared, failure_injector=fail)
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+        result = apply(self.conn, manifest, prepared)
+        saved = tuple(self.conn.iterdump())
+        self.assertEqual(result, apply(self.conn, manifest, prepared))
+        self.assertEqual(saved, tuple(self.conn.iterdump()))

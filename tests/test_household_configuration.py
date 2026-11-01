@@ -59,6 +59,57 @@ class HouseholdConfigurationTests(unittest.TestCase):
         c.execute('DELETE FROM household_write_scope')
         c.commit()
 
+    def test_metering_identity_origin_boundaries_and_read_only_projection(self):
+        from application.household_storage import UtilityAgreementSetup
+        from core.catalog import ChargeKind, TariffComponentDefinition
+        from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+        for identity in ('electricity', 'arbitrary'):
+            if identity == 'arbitrary':
+                self.store.create_service_type(ServiceType(identity, 'Custom', 'none'))
+            self.store.create_provider_offering(ProviderOffering('offer-' + identity, self.supplier, identity))
+            self.store.create_utility_plan(TariffPlan('plan-' + identity, 'offer-' + identity, identity, (TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, '', None, ()),), ()))
+            self.store.configure_utility(UtilityAgreementSetup(self.a, identity, 'offer-' + identity,
+                'plan-' + identity, self.aa.account_id, '2030-01', identity, ()))
+        self.conn.execute("UPDATE utility_service_types SET archived=1 WHERE service_type_id='arbitrary'")
+        self.conn.execute("INSERT INTO utility_measurement_bindings VALUES (?,?, 'future','2031-01','future','single','explicit')", (self.a, self.cold.service_id))
+        self.conn.execute('UPDATE household_services SET preset_version=99 WHERE service_id=?', (self.hot.service_id,))
+        self.conn.commit()
+        before = tuple(self.conn.iterdump())
+        records = self.store.list_metering_service_configurations(self.a)
+        self.assertEqual(4, len(records))
+        self.assertEqual(sorted(r.service.service_id for r in records), [r.service.service_id for r in records])
+        by_title = {r.service.title: r for r in records}
+        self.assertEqual(('legacy', True), (by_title['Cold'].origin, by_title['Cold'].has_explicit_measurement))
+        self.assertEqual(('explicit', False), (by_title['electricity'].origin, by_title['electricity'].has_explicit_measurement))
+        custom_type = by_title['arbitrary'].service_type
+        assert custom_type is not None
+        self.assertTrue(custom_type.archived)
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+        from application.composition import build_desktop_workflow
+        from application.desktop_metering_contract import (
+            HouseholdMeteringScreen,
+            HouseholdMeterService,
+        )
+        from core.service_presets import BUILT_IN_PRESETS
+        workflow = build_desktop_workflow(self.store.connection_factory)
+        workflow.select_household(self.a)
+        screen = workflow.metering_screen()
+        assert isinstance(screen, HouseholdMeteringScreen)
+        projection = {r.service.title: r for r in screen.services}
+        self.assertIs(BUILT_IN_PRESETS.get('water'), projection['Cold'].preset)
+        self.assertIsNone(projection['Hot'].preset)
+        self.assertIsNone(projection['electricity'].preset)
+        self.assertIsNone(projection['arbitrary'].preset)
+        self.assertEqual('legacy', HouseholdMeterService(self.cold, BUILT_IN_PRESETS.get('water')).origin)
+        reopened = SQLiteHouseholds(self.store.connection_factory)
+        self.assertEqual(records, reopened.list_metering_service_configurations(self.a))
+        self.conn.execute('UPDATE utility_connections SET household_id=? WHERE connection_id=(SELECT connection_id FROM utility_agreements WHERE service_id=?)', (self.b, by_title['electricity'].service.service_id))
+        self.conn.commit()
+        before = tuple(self.conn.iterdump())
+        with self.assertRaises(HouseholdError):
+            reopened.list_metering_service_configurations(self.a)
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+
     def test_repeat_instances_and_account_identity(self):
         self.assertNotEqual(self.aa.account_id, self.ab.account_id)
         self.assertNotEqual(self.sa.supplier_account_id, self.sb.supplier_account_id)

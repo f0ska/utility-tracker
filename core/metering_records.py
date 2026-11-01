@@ -30,6 +30,8 @@ class Household:
 class Supplier:
     supplier_id: str
     name: str
+    revision: int = 0
+    archived: bool = False
 
 
 @dataclass(frozen=True)

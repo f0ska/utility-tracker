@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 import db
+import db_utility_configuration as configuration
 from adapters.sqlite_catalog_reader import load_utility_definition
 from application.metering_storage import MeterOperationResult, PreparedMeterOperation
 from core.catalog import ChargeKind, MeterChannelDefinition
@@ -424,12 +425,21 @@ class SQLiteMetering:
         return PreparationFacts(current, previous, snapshot, tuple(bindings), tuple(catalog), tuple(mappings), exists, readings, payments,
                                 self._activation_facts(conn, stream_id))
 
+    @staticmethod
+    def _create_stream(conn: sqlite3.Connection, stream: MeasurementStream, *, sync_legacy: bool = True) -> StreamSnapshot:
+        if not conn.in_transaction:
+            raise MeteringStorageError('Stream insertion requires a transaction')
+        calculate_monthly_consumption(stream, (), '2000-01')
+        conn.execute('INSERT INTO metering_streams(stream_id, household_id) VALUES (?, ?)', (stream.stream_id, stream.household_id))
+        conn.executemany('INSERT INTO metering_channels VALUES (?, ?, ?, ?, ?)', [(stream.stream_id, channel.channel_id, channel.role, channel.unit, index) for index, channel in enumerate(stream.channels)])
+        if sync_legacy and configuration.initialized(conn):
+            configuration.sync_stream(conn, stream.stream_id)
+        return StreamSnapshot(stream, (), 0)
+
     def create_stream(self, stream: MeasurementStream) -> StreamSnapshot:
         calculate_monthly_consumption(stream, (), '2000-01')
         with self._transaction(write=True) as conn:
-            conn.execute('INSERT INTO metering_streams(stream_id, household_id) VALUES (?, ?)', (stream.stream_id, stream.household_id))
-            conn.executemany('INSERT INTO metering_channels VALUES (?, ?, ?, ?, ?)', [(stream.stream_id, channel.channel_id, channel.role, channel.unit, index) for index, channel in enumerate(stream.channels)])
-        return StreamSnapshot(stream, (), 0)
+            return self._create_stream(conn, stream)
 
     @staticmethod
     def _load(conn: sqlite3.Connection, stream_id: str) -> StreamSnapshot:

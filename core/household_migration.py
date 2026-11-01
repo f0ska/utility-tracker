@@ -38,6 +38,15 @@ TARGET_FAMILIES = tuple('household_' + name for name in (
 MIGRATION_FAMILIES = tuple('household_migration_' + name for name in (
     'runs', 'source_rows', 'keys', 'households', 'streams', 'charge_facts'))
 
+UTILITY_CONFIGURATION_FAMILIES = (
+    'utility_configuration_schema_versions', 'utility_service_types',
+    'utility_provider_offerings', 'utility_plan_metadata', 'utility_plan_roles',
+    'utility_connections', 'utility_agreements', 'utility_assignment_metadata',
+    'utility_activity_metadata', 'utility_account_metadata', 'utility_meter_metadata',
+    'utility_meter_capabilities', 'utility_measurement_bindings', 'utility_source_terms',
+    'utility_compatibility_issues',
+)
+
 METADATA_FAMILIES = ('schema_migrations', 'normalized_state', 'metering_schema_versions',
                      'household_schema_versions', 'metering_write_scope', 'household_write_scope')
 COPIED_FAMILIES = ('utility_services', 'tariff_components', 'tariff_rates', 'quantity_defaults',
@@ -47,6 +56,8 @@ COPIED_FAMILIES = ('utility_services', 'tariff_components', 'tariff_rates', 'qua
 
 
 def family_disposition(name: str) -> str:
+    if name in UTILITY_CONFIGURATION_FAMILIES:
+        return 'validate-existing-configuration'
     if name in METADATA_FAMILIES or name in MIGRATION_FAMILIES:
         return 'metadata'
     if name in COPIED_FAMILIES:
@@ -416,7 +427,7 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
         reject('non-authoritative', 'normalized_state', 'Normalized authority is required')
     schemas = dict(source.supported_schema)
     tables = {table.name: table for table in source.tables}
-    required = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES)
+    required = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES)
     recognized = required | set(MIGRATION_FAMILIES)
     for name in sorted(required - set(schemas)):
         reject('missing-supported-schema', name, 'Supported fixture signature missing')
@@ -434,6 +445,9 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
             reject('primary-key-mismatch', table.name, 'Stable primary key differs from schema')
         if table.name in ('metering_write_scope', 'household_write_scope') and table.count:
             reject('active-write-scope', table.name, 'Write scopes must be empty')
+    extension_version = tables.get('utility_configuration_schema_versions')
+    if extension_version is not None and (extension_version.count != 1 or extension_version.digest != canonical_digest(((1,),))):
+        reject('unsupported-version', 'utility_configuration_schema_versions', 'Requires exactly utility configuration version 1')
     if len(tables) != len(source.tables) or len(schemas) != len(source.supported_schema):
         reject('duplicate-evidence', 'tables', 'Duplicate table/schema evidence')
 

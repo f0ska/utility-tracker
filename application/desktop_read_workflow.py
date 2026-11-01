@@ -5,9 +5,11 @@ from application.desktop_contract import (
     ActionKey,
     ActionTone,
     ConflictError,
+    DashboardAccountSummary,
     DashboardAction,
     DashboardAmount,
     DashboardCard,
+    DashboardGroup,
     DashboardReminder,
     DashboardScreen,
     DataRow,
@@ -18,6 +20,9 @@ from application.desktop_contract import (
     ExportForm,
     FieldProblem,
     HistoryAction,
+    HistoryFactRow,
+    HistoryFilter,
+    HistoryFilterChoice,
     HistoryPeriod,
     HistoryScreen,
     HistoryServiceSummary,
@@ -31,6 +36,7 @@ from application.desktop_contract import (
 )
 from application.desktop_support import payment_due_date
 from constants import UKR_MONTHS
+from core.households import HouseholdError, validate_month
 from core.period_workflow import CalculationDetailsStatus
 from core.reminders import Reminder, ReminderKind
 from core.settlement import AccountPeriodSettlementView, SettlementStatus
@@ -78,12 +84,15 @@ class DesktopReadWorkflow:
             )
             for item in reminder_items
         )
-        return DashboardScreen(
+        household = bool(self.context and self.context.household_id)
+        snapshot = self._account_ledger.history_snapshot() if household else None
+        classified = {(c.month, c.service_id): c for c in snapshot.charges} if snapshot else {}
+        screen = DashboardScreen(
             period=period,
             title=f"Поточний стан на {_period_name(period)}",
             reminders=reminders,
             cards=tuple(
-                _dashboard_card(
+                _household_dashboard_card(utility, classified[(period, utility.key)], snapshot.facts, self.context) if snapshot is not None else _dashboard_card(
                     utility,
                     next((
                         item for item in settlements[utility.account_key].periods
@@ -108,8 +117,28 @@ class DesktopReadWorkflow:
             context=self.context,
         )
 
-    def history(self):
-        periods = self._period_reader.list_period_details()
+        if snapshot is not None:
+            cards = []
+            grouped = {}
+            for card in screen.cards:
+                charge = classified[(period, card.service_key)]
+                cards.append(card)
+                grouped.setdefault(charge.service_type_id, []).append(card)
+            titles = dict(snapshot.service_types)
+            screen = replace(screen, cards=tuple(cards), groups=tuple(
+                DashboardGroup(key, titles.get(key, 'Невідомий тип послуги'), tuple(sorted(value, key=lambda c: (c.provider_id or '', c.account_id or ''))))
+                for key, value in grouped.items()), accounts=_account_summaries(snapshot))
+        return screen
+
+    def history(self, filters=None):
+        filters = filters or HistoryFilter()
+        _validate_history_dates(filters)
+        if self.context and self.context.household_id:
+            return self._household_history(filters)
+        if any((filters.account_id, filters.provider_id, filters.service_type_id, filters.unknown_provider, filters.unknown_type)):
+            raise ValidationError('Фільтри оселі недоступні в попередньому режимі', (FieldProblem('history.account_id', 'Оберіть оселю'),))
+
+        periods = tuple(d for d in self._period_reader.list_period_details() if _history_month_matches(d.period, filters))
         account_keys = {
             utility.account_key or utility.service_key
             for details in periods for utility in details.utilities
@@ -122,9 +151,82 @@ class DesktopReadWorkflow:
             title="Історія платежів та показників",
             periods=tuple(_history_period(details, settlements, self.context) for details in periods),
             empty_message=None if periods else "Історія порожня.",
-            export_label="Експорт",
-            context=self.context,
+            export_label="Експорт повного діапазону",
+            context=self.context, filters=filters,
+            filter_explanation="У попередньому режимі доступний лише фільтр облікового місяця",
         )
+
+    def _household_history(self, filters):
+        snapshot = self._account_ledger.history_snapshot()
+        accounts = {a.account_id: a for a in snapshot.accounts}
+        providers, types = dict(snapshot.providers), dict(snapshot.service_types)
+        available_providers = {c.provider_id for c in snapshot.charges} | {a.provider_id for a in snapshot.accounts}
+        available_types = {c.service_type_id for c in snapshot.charges}
+        for field, value, available in (
+            ('account_id', filters.account_id, accounts),
+            ('provider_id', filters.provider_id, available_providers),
+            ('service_type_id', filters.service_type_id, available_types),
+        ):
+            if value is not None and value not in available:
+                raise ValidationError('Недоступний фільтр історії', (FieldProblem('history.' + field, 'Оберіть доступне значення'),))
+        def matches(account, provider, type_ids):
+            return ((filters.account_id is None or account == filters.account_id)
+                    and (filters.provider_id is None or provider == filters.provider_id)
+                    and (not filters.unknown_provider or provider is None)
+                    and (filters.service_type_id is None or filters.service_type_id in type_ids)
+                    and (not filters.unknown_type or None in type_ids))
+        charges = tuple(c for c in snapshot.charges if _history_month_matches(c.month, filters)
+                        and matches(c.account_id, c.provider_id, {c.service_type_id}))
+        source_charges = {(c.month, c.service_id): c for c in snapshot.charges}
+        facts = []
+        for fact in snapshot.facts:
+            if not _history_month_matches(fact.effective_month, filters):
+                continue
+            source = source_charges.get((fact.source_month, fact.service_id))
+            membership = {c.service_type_id for c in snapshot.charges if c.account_id == fact.account_id and c.month == fact.effective_month} or {None}
+            provider = source.provider_id if source else accounts[fact.account_id].provider_id
+            type_ids = {source.service_type_id} if source else membership
+            if not matches(fact.account_id, provider, type_ids):
+                continue
+            explanation = ('Оплата конкретного збереженого нарахування' if source else
+                           'Факт усього рахунку; без розподілу за послугами: ' + ', '.join(sorted(types.get(t, 'Невідомий / непризначений тип') for t in type_ids)))
+            title = _history_account_title(accounts[fact.account_id])
+            facts.append(HistoryFactRow(fact, title, 'Оплата' if fact.kind == 'payment' else 'Коригування',
+                                       _money_text(fact.amount), explanation, 'Сторновано' if fact.reversal else 'Дійсний', fact.reversal is None))
+            if fact.reversal:
+                facts.append(HistoryFactRow(fact, title, 'Сторнування', _money_text(-fact.amount), explanation,
+                                           fact.reversal.reason, False, True))
+        saved = {d.period: d for d in self._period_reader.list_period_details()}
+        unfiltered_identity = (filters.account_id is None and filters.provider_id is None
+                               and filters.service_type_id is None and not filters.unknown_provider
+                               and not filters.unknown_type)
+        saved_months = {month for month in saved if _history_month_matches(month, filters)} if unfiltered_identity else set()
+        months = sorted({c.month for c in charges} | {f.fact.effective_month for f in facts} | saved_months, reverse=True)
+        periods = []
+        for month in months:
+            month_charges = tuple(c for c in charges if c.month == month)
+            month_facts = tuple(f for f in facts if f.fact.effective_month == month)
+            selected_accounts = {c.account_id for c in month_charges} | {f.fact.account_id for f in month_facts}
+            paid = sum((fact.amount for fact in snapshot.facts
+                        if fact.account_id in selected_accounts and fact.effective_month == month
+                        and fact.kind == 'payment' and fact.reversal is None), Decimal(0))
+            base = _history_period(saved[month], {key: a.settlement for key, a in accounts.items()}, self.context) if month in saved else None
+            services = ()
+            if base:
+                selected_services = {c.service_id for c in month_charges}
+                details = replace(saved[month], utilities=tuple(u for u in saved[month].utilities if u.service_key in selected_services))
+                services = _history_period(details, {key: a.settlement for key, a in accounts.items()}, self.context).services
+            periods.append(HistoryPeriod(month, _period_name(month), _money_text(paid), services,
+                                         base.actions if base else (), self.context, month_charges, month_facts,
+                                         'Деталі містять повний збережений період' if base else 'Немає збереженого періоду; доступні лише фінансові факти'))
+        all_choice = HistoryFilterChoice(None, 'Усі', 'all')
+        unknown = HistoryFilterChoice(None, 'Невідомий / непризначений', 'unknown')
+        return HistoryScreen('Історія платежів та показників', tuple(periods), None if periods else 'Історія порожня.',
+                             'Експорт повного діапазону', self.context, filters,
+                             (all_choice,) + tuple(HistoryFilterChoice(a.account_id, _history_account_title(a)) for a in snapshot.accounts),
+                             (all_choice, unknown) + tuple(HistoryFilterChoice(key, providers.get(key, key)) for key in sorted(available_providers - {None})),
+                             (all_choice, unknown) + tuple(HistoryFilterChoice(key, types.get(key, key)) for key in sorted(available_types - {None})),
+                             _account_summaries(snapshot), 'Обліковий місяць; підсумок оплат усього рахунку без розподілу за типами')
 
     def details(self, period):
         details = self._period_reader.get_period_details(period)
@@ -283,6 +385,32 @@ def _period_name(period):
         return f"{UKR_MONTHS[month]} {year}"
     except (ValueError, KeyError):
         return period
+
+
+def _household_dashboard_card(utility, charge, facts, context):
+    if charge.skipped:
+        actions = [(ActionKey.CANCEL_SKIP, "Скасувати пропуск", ActionTone.WARNING)]
+    else:
+        actions = [(ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY),
+                   (ActionKey.PAY, "Сплатити", ActionTone.SUCCESS)]
+        source_payment = any(
+            fact.kind == 'payment' and fact.reversal is None
+            and fact.account_id == charge.account_id and fact.source_month == charge.month
+            and fact.service_id == charge.service_id for fact in facts
+        )
+        if not source_payment:
+            actions.append((ActionKey.SKIP, "Пропустити", ActionTone.WARNING))
+    return DashboardCard(
+        service_key=utility.key, title=utility.title, description=utility.description,
+        account_number=utility.account_number, account_balance_display=None,
+        status_label="Пропущено" if charge.skipped else "Нарахування послуги",
+        status_tone=StatusTone.PREPAID if charge.skipped else StatusTone.NEUTRAL,
+        amounts=(_dashboard_amount("calculated", "Розраховано програмою", utility.calculated, utility.key),
+                 _dashboard_amount("billed", "Нараховано компанією", utility.billed, utility.key)),
+        actions=tuple(DashboardAction(key, title, tone, command=DesktopActionCommand(context, key, charge.month, charge.service_id)) for key, title, tone in actions),
+        context=context, account_id=charge.account_id, provider_id=charge.provider_id,
+        service_type_id=charge.service_type_id,
+    )
 
 
 def _dashboard_card(utility, settlement, account_settlement, now, context=None):
@@ -530,3 +658,33 @@ def _balance_text(value):
 
 def _decimal_text(value):
     return "—" if value is None else format(value.normalize(), "f")
+
+
+def _history_account_title(account):
+    return ' · '.join(filter(None, (account.provider_name, account.account_number, account.title,
+                                   ', '.join(dict.fromkeys(title for _, title in account.agreements))))) or 'Рахунок без назви'
+
+
+def _account_summaries(snapshot):
+    return tuple(DashboardAccountSummary(a.account_id, _history_account_title(a),
+                                        _balance_text(a.settlement.balance),
+                                        'Баланс усього рахунку') for a in snapshot.accounts)
+
+
+def _history_month_matches(month, filters):
+    return (filters.start_month is None or month >= filters.start_month) and (filters.end_month is None or month <= filters.end_month)
+
+
+def _validate_history_dates(filters):
+    for field in ('start_month', 'end_month'):
+        value = getattr(filters, field)
+        if value is not None:
+            try:
+                validate_month(value)
+            except (HouseholdError, TypeError, ValueError) as error:
+                raise ValidationError('Некоректний обліковий місяць', (FieldProblem('history.' + field, 'Введіть YYYY-MM'),)) from error
+    if filters.start_month and filters.end_month and filters.start_month > filters.end_month:
+        raise ValidationError('Початок пізніше кінця', (FieldProblem('history.start_month', 'Виправте діапазон'),))
+    for field, unknown in (('provider_id', filters.unknown_provider), ('service_type_id', filters.unknown_type)):
+        if unknown and getattr(filters, field) is not None:
+            raise ValidationError('Суперечливий фільтр', (FieldProblem('history.' + field, 'Оберіть одне значення'),))

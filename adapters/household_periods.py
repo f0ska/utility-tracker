@@ -21,7 +21,6 @@ from core.households import (
     ResolvedService,
     next_month,
     resolve_effective,
-    resolve_service,
     validate_month,
 )
 from core.metering import MonthlyReading, calculate_monthly_consumption
@@ -34,6 +33,7 @@ from core.period_workflow import (
 )
 from core.service_presets import BUILT_IN_PRESETS
 from core.services import BillingMode
+from core.utility_configuration import aggregate_measurement
 
 
 class HouseholdPeriods:
@@ -48,16 +48,12 @@ class HouseholdPeriods:
         services = []
         for row in conn.execute('SELECT service_id FROM household_services WHERE household_id=? ORDER BY sort_order,service_id', (household_id,)):
             service = SQLiteHouseholds._service(conn, household_id, row[0])
-            assignments, history = SQLiteHouseholds._histories(conn, household_id, service.service_id)
+            _, history = SQLiteHouseholds._histories(conn, household_id, service.service_id)
             if month < history[0].effective_month:
                 continue
             if not resolve_effective(history, household_id, service.service_id, month).active:
                 continue
-            assignment = resolve_effective(assignments, household_id, service.service_id, month)
-            bindings = SQLiteHouseholds._bindings(conn, household_id, service.service_id)
-            SQLiteHouseholds._validate_assignment(conn, service, assignment.account_id, assignment.plan_id, assignment.submission_supplier_account_id)
-            SQLiteHouseholds._validate_bindings(conn, service, bindings)
-            services.append(resolve_service(service, month, assignments, history, SQLiteHouseholds._plan(conn, assignment.plan_id), bindings, BUILT_IN_PRESETS.get(service.preset_key)))
+            services.append(SQLiteHouseholds._resolve_service(conn, household_id, service.service_id, month))
         return tuple(services)
 
     def _editor(self, conn: sqlite3.Connection, household_id: str, month: str) -> HouseholdPeriodEditor:
@@ -86,6 +82,8 @@ class HouseholdPeriods:
     @staticmethod
     def definition(resolved: ResolvedService) -> UtilityDefinition:
         service = resolved.service
+        if resolved.plan.structure_signature.startswith('utility:'):
+            return UtilityDefinition(service.service_id, service.title, BillingMode.METERED, account_key=resolved.assignment.account_id, components=resolved.plan.components, household_id=service.household_id)
         preset = BUILT_IN_PRESETS.get(service.preset_key)
         return UtilityDefinition(service.service_id, service.title, BillingMode.BILLED_ONLY if preset.billing_mode == 'billed_only' else BillingMode(preset.catalog_mode), account_key=resolved.assignment.account_id,
                                  channels=tuple(MeterChannelDefinition(c.key, c.title, c.unit, c.show_unit) for c in preset.channels),
@@ -114,6 +112,9 @@ class HouseholdPeriods:
             if len({(r.stream_id, r.month or month) for r in readings}) != len(readings):
                 raise HouseholdError('Duplicate stream endpoint')
             streams = {s.stream.stream_id: s for s in fresh.streams}
+            strict_streams = {source.stream_id for service in fresh.services
+                              if service.measurement_bindings is not None
+                              for binding in service.measurement_bindings for source in binding.sources}
             if {r.stream_id for r in readings} - streams.keys():
                 raise HouseholdError('Inactive or foreign stream endpoint')
             for endpoint in readings:
@@ -132,8 +133,8 @@ class HouseholdPeriods:
                 previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
                 opened = next((e for e in snapshot.episodes if e.opening.month <= month and (e.closing is None or e.closing.month >= month)), None)
                 dormant = conn.execute('SELECT dormant_after_month FROM household_stream_collection WHERE stream_id=?', (stream_id,)).fetchone()
-                if opened is None and dormant is not None and dormant[0] is not None:
-                    raise HouseholdError('Dormant stream requires a confirmed resumption opening')
+                if opened is None and (stream_id in strict_streams or (dormant is not None and dormant[0] is not None)):
+                    raise HouseholdError('Stream requires a confirmed installation or resumption opening')
                 if opened is not None and opened.opening.month < month and not self.metering.collecting(conn, household, stream_id, previous):
                     raise HouseholdError('Inactive gap requires a fresh opening episode')
                 consumptions[stream_id] = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
@@ -166,24 +167,26 @@ class HouseholdPeriods:
             raise HouseholdError('Duplicate quantity')
         metered = []
         complete = True
+        quantities = {}
         for binding in resolved.bindings:
             consumption = consumptions[binding.stream_id]
             channel = next(c for c in consumption.channels if c.channel_id == binding.channel_id)
-            if channel.quantity is None:
-                complete = False
-            # A missing meter is absence of a calculation, never invented zero.
-            if not snapshots[binding.stream_id].episodes or not any(e.opening.month <= month and (e.closing is None or e.closing.month >= month) for e in snapshots[binding.stream_id].episodes):
-                complete = False
-            metered.append(NamedValue(binding.component_key, channel.quantity if any(e.opening.month <= month and (e.closing is None or e.closing.month >= month) for e in snapshots[binding.stream_id].episodes) else None))
+            installed = any(e.opening.month <= month and (e.closing is None or e.closing.month >= month) for e in snapshots[binding.stream_id].episodes)
+            quantities[binding.stream_id, binding.channel_id] = channel.quantity if installed else None
+        if resolved.measurement_bindings is not None:
+            metered = [NamedValue(b.component_key, aggregate_measurement(b, quantities)) for b in resolved.measurement_bindings]
+        else:
+            metered = [NamedValue(b.component_key, quantities[b.stream_id, b.channel_id]) for b in resolved.bindings]
+        complete = all(q.value is not None for q in metered)
         calculation = calculate_utility_period(month, self.definition(resolved), period_input, metered_quantities=tuple(metered)) if complete else None
         if not complete and any(c.missing_endpoints for c in consumptions.values()):
             raise HouseholdError('Complete immediately preceding and current endpoints required')
         billed = None if period_input.billed is None else period_input.billed.value
         BilledUpdate(identity, billed).validate()
         account = conn.execute('SELECT supplier_account_id FROM household_accounts WHERE household_id=? AND account_id=?', (household, resolved.assignment.account_id)).fetchone()[0]
-        preset = BUILT_IN_PRESETS.get(service.preset_key)
+        obligation_basis = 'calculated' if resolved.plan.structure_signature.startswith('utility:') else BUILT_IN_PRESETS.get(service.preset_key).obligation_basis
         conn.execute('''INSERT INTO household_charges(household_id,month,service_id,account_id,plan_id,assignment_month,preset_key,preset_version,title,payment_account_text,submission_account_text,payment_supplier_account_id,submission_supplier_account_id,calculated,billed,obligation_basis)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (household, month, identity, resolved.assignment.account_id, resolved.plan.plan_id, resolved.assignment.effective_month, service.preset_key, service.preset_version, service.title, self._account_text(conn, account), self._account_text(conn, resolved.assignment.submission_supplier_account_id), account, resolved.assignment.submission_supplier_account_id, None if calculation is None else str(calculation.total), None if billed is None else str(billed), preset.obligation_basis))
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (household, month, identity, resolved.assignment.account_id, resolved.plan.plan_id, resolved.assignment.effective_month, service.preset_key, service.preset_version, service.title, self._account_text(conn, account), self._account_text(conn, resolved.assignment.submission_supplier_account_id), account, resolved.assignment.submission_supplier_account_id, None if calculation is None else str(calculation.total), None if billed is None else str(billed), obligation_basis))
         components = {c.key: c for c in resolved.plan.components}
         if calculation is not None:
             for index, line in enumerate(calculation.lines):
@@ -194,13 +197,19 @@ class HouseholdPeriods:
                 raise HouseholdError('Missing quantity')
             conn.execute('INSERT INTO household_charge_inputs VALUES (?,?,?,?,?)', (household, month, identity, quantity.key, str(quantity.value)))
         # Versioned self-contained provenance is also the future correction input.
-        payload = json.dumps({'household_id': household, 'month': month, 'service_id': identity,
+        metadata = {}
+        if resolved.measurement_bindings is not None:
+            metadata = {'measurement_bindings': [asdict(b) for b in resolved.measurement_bindings],
+                        'billing_mode': self.definition(resolved).billing_mode.value,
+                        'configuration': dict(conn.execute('SELECT a.offering_id,c.service_type_id,o.provider_id,g.origin FROM utility_agreements g LEFT JOIN utility_assignment_metadata a ON a.service_id=g.service_id AND a.household_id=g.household_id AND a.effective_month=? LEFT JOIN utility_connections c USING(connection_id) LEFT JOIN utility_provider_offerings o ON o.offering_id=a.offering_id WHERE g.household_id=? AND g.service_id=?', (resolved.assignment.effective_month, household, identity)).fetchone()),
+                        'measurement_roles': [dict(r) for r in conn.execute('SELECT role_key,title,unit FROM utility_plan_roles WHERE plan_id=? ORDER BY role_key', (resolved.plan.plan_id,))]}
+        payload = json.dumps({**metadata, 'household_id': household, 'month': month, 'service_id': identity,
                               'assignment': asdict(resolved.assignment), 'plan': asdict(resolved.plan),
                               'bindings': [asdict(b) for b in resolved.bindings],
                               'streams': [asdict(snapshots[key]) for key in sorted({b.stream_id for b in resolved.bindings})],
                               'metered_quantities': [asdict(q) for q in metered], 'corrections': []},
                              default=lambda value: value.value if isinstance(value, ChargeKind) else str(value), sort_keys=True, separators=(',', ':'))
-        conn.execute('INSERT INTO household_charge_provenance VALUES (?,?,?,?,?)', (household, month, identity, 1, payload))
+        conn.execute('INSERT INTO household_charge_provenance VALUES (?,?,?,?,?)', (household, month, identity, 2 if resolved.measurement_bindings is not None else 1, payload))
 
     @staticmethod
     def _read(conn: sqlite3.Connection, household_id: str, month: str) -> HouseholdPeriodSnapshot:
@@ -248,7 +257,13 @@ class HouseholdPeriodReader:
             return imported_details(charge)
         readings = []
         active = []
-        preset = BUILT_IN_PRESETS.get(charge.preset_key)
+        if 'measurement_bindings' in payload:
+            roles = tuple(MeterChannelDefinition(r['role_key'], r['title'], r['unit']) for r in payload['measurement_roles'])
+            mode = BillingMode(payload['billing_mode'])
+        else:
+            preset = BUILT_IN_PRESETS.get(charge.preset_key)
+            roles = tuple(MeterChannelDefinition(r.key, r.title, r.unit) for r in sorted(preset.channels, key=lambda r: r.sort_order))
+            mode = BillingMode.BILLED_ONLY if preset.billing_mode == 'billed_only' else BillingMode(preset.catalog_mode)
         components = {component['key']: component for component in payload['plan']['components']}
         sources = {}
         for saved in payload['streams']:
@@ -259,7 +274,7 @@ class HouseholdPeriodReader:
             role = components[binding['component_key']]['channel_key']
             source = (binding['stream_id'], binding['channel_id'])
             bound[(role, source)] = sources[source]
-        for role in sorted(preset.channels, key=lambda item: item.sort_order):
+        for role in roles:
             for (key, source), (saved, channel) in bound.items():
                 if key != role.key:
                     continue
@@ -288,9 +303,9 @@ class HouseholdPeriodReader:
         return HouseholdBillDetails(
             period=charge.month, service_key=charge.service_id, title=charge.title,
             account_number=charge.payment_account_text or '',
-            billing_mode=BillingMode.BILLED_ONLY if preset.billing_mode == 'billed_only' else BillingMode(preset.catalog_mode),
+            billing_mode=mode,
             readings=tuple(readings), lines=charge.lines,
-            calculation_details=CalculationDetailsStatus.NOT_APPLICABLE if preset.billing_mode == 'billed_only' else CalculationDetailsStatus.SNAPSHOT,
+            calculation_details=CalculationDetailsStatus.NOT_APPLICABLE if mode is BillingMode.BILLED_ONLY else CalculationDetailsStatus.SNAPSHOT,
             calculated=charge.calculated, billed=charge.billed,
             active_channel_keys=tuple(active), account_key=charge.account_id,
             reading_account_number=charge.submission_account_text or '',

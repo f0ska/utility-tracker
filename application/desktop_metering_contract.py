@@ -2,7 +2,9 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Literal
 
+from application.household_storage import HouseholdMeterConfiguration
 from core.households import HouseholdContext, HouseholdService
 from core.metering import ChannelValue, MeasurementChannel
 from core.metering_records import (
@@ -12,6 +14,7 @@ from core.metering_records import (
     StreamSnapshot,
 )
 from core.service_presets import ServicePreset
+from core.utility_configuration import ServiceType
 
 
 @dataclass(frozen=True)
@@ -117,7 +120,10 @@ class SubmitMeteringPreparation:
 @dataclass(frozen=True)
 class HouseholdMeterService:
     service: HouseholdService
-    preset: ServicePreset
+    preset: ServicePreset | None
+    service_type: ServiceType | None = None
+    origin: Literal['legacy', 'explicit'] = 'legacy'
+    has_explicit_measurement: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,3 +133,4 @@ class HouseholdMeteringScreen:
     services: tuple[HouseholdMeterService, ...]
     streams: tuple[StreamSnapshot, ...]
     sources: tuple[MeteringSource, ...]
+    meters: tuple[HouseholdMeterConfiguration, ...] = ()

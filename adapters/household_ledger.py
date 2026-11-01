@@ -1,11 +1,20 @@
 """Append-only household money and frozen-account settlement."""
+import json
 from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
-from core.account_ledger import HouseholdLedgerFact
+from core.account_ledger import (
+    HouseholdHistoryAccount,
+    HouseholdHistoryCharge,
+    HouseholdHistoryFact,
+    HouseholdHistoryReversal,
+    HouseholdHistorySnapshot,
+    HouseholdLedgerFact,
+)
 from core.households import HouseholdError, validate_month
 from core.period_workflow import BilledUpdate
+from core.service_presets import built_in_service_type_key
 from core.settlement import (
     AccountAdjustment,
     AccountCharge,
@@ -157,6 +166,83 @@ class HouseholdLedger:
         with self.households.transaction() as conn:
             return tuple((r['account_id'], self._read(conn, r['account_id'])) for r in conn.execute('SELECT account_id FROM household_accounts WHERE household_id=? ORDER BY account_id', (self.household_id,)))
 
+    @staticmethod
+    def _history_fact(conn, row, kind):
+        reversal = conn.execute(
+            f'SELECT reason,created_at FROM household_{kind}_reversals WHERE fact_id=?',
+            (row['fact_id'],),
+        ).fetchone()
+        return HouseholdHistoryFact(
+            kind, row['fact_id'], row['household_id'], row['account_id'],
+            row['effective_month'], Decimal(row['amount']),
+            row['paid_date'] if kind == 'payment' else None,
+            row['reason'] if kind == 'adjustment' else None,
+            row['source_month'] if kind == 'payment' else None,
+            row['source_service_id'] if kind == 'payment' else None,
+            row['created_at'],
+            HouseholdHistoryReversal(*reversal) if reversal else None,
+        )
+
+    def history_snapshot(self):
+        """Read identities, frozen classifications and all facts in one snapshot."""
+        with self.households.transaction() as conn:
+            accounts = []
+            for row in conn.execute(
+                'SELECT a.*,s.account_number,s.supplier_id,p.name FROM household_accounts a '
+                'LEFT JOIN metering_supplier_accounts s USING(supplier_account_id) '
+                'LEFT JOIN metering_suppliers p USING(supplier_id) '
+                'WHERE a.household_id=? ORDER BY a.account_id', (self.household_id,),
+            ):
+                agreements = tuple((r[0], r[1]) for r in conn.execute(
+                    'SELECT service_id,title FROM household_charges WHERE household_id=? AND account_id=? '
+                    'UNION SELECT s.service_id,s.title FROM household_assignments a '
+                    'JOIN household_services s USING(household_id,service_id) '
+                    'WHERE a.household_id=? AND a.account_id=? ORDER BY service_id,title',
+                    (self.household_id, row['account_id'], self.household_id, row['account_id']),
+                ))
+                accounts.append(HouseholdHistoryAccount(
+                    row['account_id'], row['title'], row['supplier_account_id'],
+                    row['account_number'] or '', row['supplier_id'], row['name'],
+                    agreements, self._read(conn, row['account_id']),
+                ))
+            charges = []
+            for row in conn.execute(
+                'SELECT c.*,p.payload,p.payload_version FROM household_charges c '
+                'LEFT JOIN household_charge_provenance p USING(household_id,month,service_id) '
+                'JOIN household_services s USING(household_id,service_id) '
+                'WHERE c.household_id=? ORDER BY c.month DESC,s.sort_order,c.service_id',
+                (self.household_id,),
+            ):
+                payload = json.loads(row['payload']) if row['payload'] else {}
+                if row['payload_version'] == 2 and payload.get('source_kind') != 'legacy_import':
+                    configuration = payload.get('configuration', {})
+                    service_type = configuration.get('service_type_id')
+                    provider = configuration.get('provider_id')
+                else:
+                    service_type = built_in_service_type_key(row['preset_key'], row['preset_version'])
+                    provider = (payload.get('plan', {}).get('supplier_id')
+                                if payload.get('source_kind') != 'legacy_import' else None)
+                    if provider is None and row['payment_supplier_account_id']:
+                        supplier = conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
+                                                (row['payment_supplier_account_id'],)).fetchone()
+                        provider = supplier[0] if supplier else None
+                charges.append(HouseholdHistoryCharge(
+                    row['month'], row['service_id'], row['account_id'], row['title'],
+                    row['payment_account_text'], row['plan_id'], service_type, provider,
+                    bool(self._skipped(conn, row['month'], row['service_id'])),
+                ))
+            facts = []
+            for kind in ('payment', 'adjustment'):
+                facts.extend(self._history_fact(conn, row, kind) for row in conn.execute(
+                    f'SELECT * FROM household_{kind}s WHERE household_id=?', (self.household_id,),
+                ))
+            return HouseholdHistorySnapshot(
+                tuple(accounts), tuple(charges),
+                tuple(sorted(facts, key=lambda f: (f.effective_month, f.created_at, f.kind, f.fact_id))),
+                tuple(tuple(r) for r in conn.execute('SELECT service_type_id,title FROM utility_service_types ORDER BY title,service_type_id')),
+                tuple(tuple(r) for r in conn.execute('SELECT supplier_id,name FROM metering_suppliers ORDER BY name,supplier_id')),
+            )
+
     def financial_form_state(self, month, *, account_id=None, service_id=None):
         validate_month(month)
         with self.households.transaction() as conn:
@@ -184,6 +270,16 @@ class HouseholdLedger:
                 row = conn.execute('SELECT * FROM household_accounts WHERE household_id=? AND account_id=?', (self.household_id, form.account_id)).fetchone()
             if row['revision'] != form.expected_revision or row['account_id'] != form.account_id:
                 raise HouseholdConflictError('Financial form changed')
+            if form.expected_fact is not None:
+                fact = form.expected_fact
+                if (fact.kind not in ('payment', 'adjustment') or command.action != 'reverse_' + fact.kind
+                        or command.fact_id != fact.fact_id or form.account_id != fact.account_id
+                        or form.month != fact.effective_month or form.service_id is not None):
+                    raise HouseholdConflictError('Reversal target mismatch')
+                original = conn.execute(f'SELECT * FROM household_{fact.kind}s WHERE household_id=? AND account_id=? AND fact_id=?',
+                                        (self.household_id, form.account_id, fact.fact_id)).fetchone()
+                if original is None or fact.reversal is not None or self._history_fact(conn, original, fact.kind) != fact:
+                    raise HouseholdConflictError('Reversal target changed')
             local = HouseholdLedger(_TransactionView(conn), self.household_id)
             action = command.action
             if action == 'payment':

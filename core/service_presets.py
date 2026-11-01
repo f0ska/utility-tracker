@@ -97,3 +97,16 @@ BUILT_IN_PRESETS = PresetRegistry((
     ServicePreset("garbage", 1, "Вивіз сміття", "billed_only", "fixed", "billed", "garbage", "garbage", "", "Фіксований тариф", 4,
                   (), (PresetComponent("monthly", "Місячна плата", "fixed", None, 0),)),
 ))
+
+
+def built_in_service_type_key(preset_key: str, preset_version: int) -> str | None:
+    """Explicit legacy mapping; unknown versions/keys require user reconciliation."""
+    if preset_version != 1:
+        return None
+    return {
+        'electricity': 'electricity',
+        'gas': 'gas',
+        'gas_dist': 'gas',
+        'water': 'cold_water',
+        'garbage': 'waste',
+    }.get(preset_key)

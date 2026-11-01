@@ -9,15 +9,18 @@ from unittest.mock import patch
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk
+from gi.repository import GLib, Gtk, Pango
 
 from application.desktop_contract import (
     ActionKey,
     ActionTone,
     DashboardAction,
     DashboardAmount,
+    DashboardGroup,
+    DashboardAccountSummary,
     DashboardCard,
     DashboardScreen,
+    DesktopActionCommand,
 )
 from core.households import HouseholdContext
 from tests.parity.dashboard_cases import (
@@ -30,7 +33,7 @@ from tests.parity.dashboard_cases import (
 )
 from ui.dashboard import GtkDashboard
 from ui.form_style import Adw
-from ui.styles import CSS_STYLE, install_application_styles
+from ui.styles import CSS_STYLE, _BASE_STYLE, _stylesheet, install_application_styles
 
 
 def descendants(widget):
@@ -250,6 +253,23 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         finally:
             window.destroy()
 
+    def test_reading_reminder_uses_warning_palette_in_both_themes(self):
+        base_rule = _BASE_STYLE.split('.reminder-banner {', 1)[1].split('}', 1)[0]
+        self.assertIn('background-color: rgba(245, 158, 11, 0.06)', base_rule)
+        self.assertIn('border: 1px solid rgba(245, 158, 11, 0.25)', base_rule)
+        self.assertIn('color: @app_warning', base_rule)
+        title_rule = _BASE_STYLE.split('.reminder-banner .banner-title {', 1)[1].split('}', 1)[0]
+        self.assertIn('color: @app_warning', title_rule)
+        for dark, color in ((False, '#854d0e'), (True, '#fde047')):
+            with self.subTest(dark=dark):
+                css = _stylesheet(dark)
+                self.assertIn(f'@define-color app_warning {color};', css)
+                self.assertIn('.reminder-banner {color: @app_warning; '
+                              'background-color: alpha(@app_warning, 0.10); '
+                              'border-color: alpha(@app_warning, 0.28);}', css)
+                self.assertIn('.reminder-banner label {color: @app_warning;}', css)
+                self.assertIn('.reminder-banner-info label {color: @app_warning;}', css)
+
     def test_maximal_screen_renders_sections_styles_and_all_actions(self):
         text = {label.get_text() for label in labels(self.dashboard.widget)}
         self.assertTrue({
@@ -266,11 +286,11 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         }.issubset(text))
 
         widgets = list(descendants(self.dashboard.widget))
-        self.assertTrue(any(
+        self.assertEqual(1, sum(
             widget.has_css_class("reminder-banner")
             for widget in widgets
         ))
-        self.assertTrue(any(
+        self.assertEqual(1, sum(
             widget.has_css_class("reminder-banner-info")
             for widget in widgets
         ))
@@ -873,6 +893,75 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         text = {label.get_text() for label in labels(self.dashboard.widget)}
         self.assertIn("Немає даних", text)
         self.assertNotIn("Газ", text)
+
+    def test_metadata_does_not_change_flat_realized_dashboard(self):
+        screen = maximal_dashboard_screen()
+        cards = (screen.cards[0], replace(screen.cards[0], title="Second"), replace(screen.cards[0], title="Third"))
+        plain = replace(screen, cards=cards, groups=(), accounts=())
+        annotated = replace(plain, groups=(DashboardGroup("x", "Hidden group", tuple(reversed(cards))),),
+                            accounts=(DashboardAccountSummary("a", "Hidden account", "12", "status"),))
+
+        def snapshot(model, width):
+            dashboard = GtkDashboard(StubDashboardWorkflow(model), self.callbacks)
+            dashboard.refresh()
+            window = Gtk.Window()
+            window.set_child(dashboard.widget)
+            window.set_default_size(width, 800)
+            window.present()
+            while GLib.MainContext.default().iteration(False):
+                pass
+            dashboard.widget.allocate(width, 800, -1, None)
+            nodes = list(descendants(dashboard.widget))
+            areas = [w for w in nodes if w.has_css_class("dashboard-cards")]
+            self.assertEqual(1, len(areas))
+            rendered_cards = [w for w in children(areas[0])]
+            self.assertEqual(3, len(rendered_cards))
+            result = ([(type(w).__name__, tuple(sorted(w.get_css_classes())),
+                        w.get_text() if isinstance(w, Gtk.Label) else
+                        w.get_label() if isinstance(w, Gtk.Button) else None)
+                       for w in nodes],
+                      [(w.compute_bounds(areas[0])[1].get_x(), w.compute_bounds(areas[0])[1].get_y(),
+                        w.get_width(), w.get_height()) for w in rendered_cards])
+            self.assertNotIn("Hidden group", [w.get_text() for w in nodes if isinstance(w, Gtk.Label)])
+            self.assertFalse(any(w.get_label() == "Історія рахунку" for w in nodes if isinstance(w, Gtk.Button)))
+            window.destroy()
+            return result
+
+        for width in (620, 1024, 1200):
+            self.assertEqual(snapshot(plain, width), snapshot(annotated, width))
+
+        self.workflow.screen = replace(annotated, empty_message="Empty")
+        self.dashboard.refresh()
+        nodes = list(descendants(self.dashboard.widget))
+        empty = next(w for w in nodes if isinstance(w, Gtk.Label) and w.get_text() == "Empty")
+        self.assertTrue(empty.get_wrap())
+        self.assertEqual(1, empty.get_width_chars())
+        self.assertEqual(Pango.WrapMode.WORD_CHAR, empty.get_wrap_mode())
+        self.assertFalse(any(w.has_css_class("dashboard-cards") for w in nodes))
+
+    def test_independent_agreement_amounts_and_retained_command(self):
+        screen = maximal_dashboard_screen()
+        context = HouseholdContext("household", "household-id", 1)
+        base = screen.cards[0]
+        amount = next(a for a in base.amounts if a.selectable and a.copyable)
+        first = replace(base, service_key="agreement-1", amounts=(replace(amount, value=Decimal("12.50"), selection_group="agreement-1"),))
+        command = DesktopActionCommand(context, ActionKey.SKIP, screen.period, "agreement-2")
+        second = replace(base, service_key="agreement-2", title="Second", amounts=(replace(amount, value=Decimal("7.25"), display="7.25 грн", selection_group="agreement-2"),),
+                         actions=(DashboardAction(ActionKey.SKIP, "Skip second", ActionTone.SECONDARY, command),))
+        self.workflow.screen = replace(screen, cards=(first, second), context=context)
+        self.dashboard.refresh()
+        checks = [w for w in descendants(self.dashboard.widget) if isinstance(w, Gtk.CheckButton)]
+        for check in checks:
+            check.set_active(True)
+        self.assertIn("19.75", self.dashboard._total_label.get_text())
+        copies = [b for b in buttons(self.dashboard.widget) if b.has_css_class("amount-copy-control")]
+        copies[0].emit("clicked")
+        copies[1].emit("clicked")
+        self.assertEqual((Decimal("7.25"), context), self.callbacks.retained)
+        retained = []
+        self.callbacks.perform_retained_dashboard_action = retained.append
+        buttons(self.dashboard.widget, "Skip second")[0].emit("clicked")
+        self.assertEqual([command], retained)
 
     def test_unknown_selection_policy_fails_fast(self):
         screen = maximal_dashboard_screen()

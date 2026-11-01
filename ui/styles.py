@@ -27,9 +27,9 @@ headerbar {
 }
 
 .reminder-banner {
-    background-color: rgba(239, 68, 68, 0.06); /* Soft, light pastel red */
-    border: 1px solid rgba(239, 68, 68, 0.25);  /* Clean crimson border */
-    color: @app_error;                             /* High-contrast dark red text */
+    background-color: rgba(245, 158, 11, 0.06);
+    border: 1px solid rgba(245, 158, 11, 0.25);
+    color: @app_warning;
     padding: 16px;
     border-radius: 16px;
 
@@ -51,7 +51,7 @@ headerbar {
 }
 
 .reminder-banner .banner-title {
-    color: @app_error; /* Darker red for bold title */
+    color: @app_warning;
 }
 
 .reminder-banner-info .banner-title {
@@ -477,7 +477,7 @@ def _stylesheet(dark=False):
             color: {neutral['disabled']}; border-color: {neutral['border']}; opacity: 1;}}
 
         """
-    for selector, token in (('.reminder-banner', 'error'), ('.reminder-banner-info', 'warning'),
+    for selector, token in (('.reminder-banner', 'warning'), ('.reminder-banner-info', 'warning'),
                             ('.log-banner', 'warning'), ('.status-badge-unpaid', 'error'),
                             ('.status-badge-paid', 'success'), ('.status-badge-warning', 'warning')):
         css += f'{selector} {{color: @app_{token}; background-color: alpha(@app_{token}, 0.10); border-color: alpha(@app_{token}, 0.28);}}\n'

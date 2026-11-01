@@ -151,13 +151,11 @@ class GtkDashboard:
         self._append_selection_total()
 
         if screen.empty_message:
-            no_data = Gtk.Label(label=screen.empty_message)
-            no_data.set_wrap(True)
-            no_data.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            no_data.set_width_chars(1)
-            self._box.append(no_data)
+            empty = Gtk.Label(label=screen.empty_message, wrap=True, xalign=0)
+            empty.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            empty.set_width_chars(1)
+            self._box.append(empty)
             return
-
         cards = _CardArea()
         self._box.append(cards)
         for card_model in screen.cards:

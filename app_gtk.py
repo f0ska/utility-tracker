@@ -30,7 +30,7 @@ from application import (
 )
 from application.composition import kyiv_clock
 from application.desktop_contract import ActionKey, ConflictError
-from application.gtk_startup import GtkStartupCoordinator
+from application.gtk_startup import GtkStartupCoordinator, run_gtk_application
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
 from ui.accounts import GtkAccounts
@@ -59,9 +59,10 @@ from ui.tariffs import GtkTariffs
 
 
 class UtilityTrackerApp(Gtk.Application):
-    def __init__(self, desktop=None, database=None, writer_lock=None):
+    def __init__(self, desktop=None, database=None, writer_lock=None, standalone=False):
         super().__init__(application_id=APP_ID,
-                         flags=Gio.ApplicationFlags.FLAGS_NONE)
+                         flags=(Gio.ApplicationFlags.NON_UNIQUE if standalone
+                                else Gio.ApplicationFlags.FLAGS_NONE))
         self._database = database
         self._writer_lock = writer_lock
         self._startup = None if desktop is not None else GtkStartupCoordinator(
@@ -1057,11 +1058,10 @@ if __name__ == "__main__":
     GLib.set_prgname(APP_ID)
     GLib.set_application_name('UtilityTracker')
     try:
-        database = database_path()
-        with DatabaseWriterLock(database) as writer_lock:
-            app = UtilityTrackerApp(database=database, writer_lock=writer_lock)
-            sys.exit(app.run(sys.argv))
-    except DatabaseWriterLockError as error:
+        sys.exit(run_gtk_application(
+            sys.argv, database_path, DatabaseWriterLock, UtilityTrackerApp,
+        ))
+    except (DatabaseWriterLockError, ValueError) as error:
         LOGGER.error("%s", error)
         print(str(error), file=sys.stderr)
         raise SystemExit(2) from error

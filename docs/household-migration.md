@@ -133,3 +133,25 @@ historical ten-column layout followed by `obligation_basis` and then
 the actual column order, SQL, rows and typed digests; it does not rebuild source
 tables. Other column orders, altered constraints, indexes or protective triggers
 remain unsupported.
+
+### Isolated legacy continuation
+
+Stop all writers to the migrated database before recovery. Create a separate
+legacy database from the completed migration archive with an absent destination:
+
+```bash
+.venv/bin/python legacy_recovery.py --source /absolute/path/migrated.db --destination /absolute/path/legacy-restored.db
+```
+
+Keep both files. Start GTK against the recovered database with:
+
+```bash
+.venv/bin/python app_gtk.py --database /absolute/path/legacy-restored.db
+```
+
+The restored legacy facts represent the migration cutover. Later household
+payments, periods, meter changes and explicit household configuration remain in
+the original database and are not synchronized into the legacy continuation.
+The legacy database regenerates compatibility configuration; the source archive
+is not a complete backup of the migrated database. Historical deleted reading ID
+high-water marks cannot be recovered from the archive.

@@ -1,5 +1,7 @@
 """Import-safe startup decision for the GTK adapter."""
+import argparse
 import os
+from pathlib import Path
 
 from adapters.onboarding_sqlite import (
     SQLiteHouseholdInitialConfiguration,
@@ -7,6 +9,32 @@ from adapters.onboarding_sqlite import (
 )
 from application.composition import kyiv_clock
 from application.onboarding import HouseholdOnboardingWorkflow, OnboardingWorkflow
+
+
+def prepare_gtk_arguments(argv, default_database):
+    """Select an explicit existing SQLite database and preserve GTK arguments."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--database")
+    options, remaining = parser.parse_known_args(argv[1:])
+    if options.database is None:
+        return default_database(), False, [argv[0], *remaining]
+    path = Path(options.database).expanduser().resolve()
+    try:
+        if not path.is_file():
+            raise ValueError("not a regular file")
+        with path.open("rb") as database:
+            if database.read(16) != b"SQLite format 3\x00":
+                raise ValueError("not a SQLite database")
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Invalid --database path {path}: {error}") from error
+    return path, True, [argv[0], *remaining]
+
+
+def run_gtk_application(argv, default_database, lock_factory, app_factory):
+    database, standalone, gtk_argv = prepare_gtk_arguments(argv, default_database)
+    with lock_factory(database) as writer_lock:
+        app = app_factory(database=database, writer_lock=writer_lock, standalone=standalone)
+        return app.run(gtk_argv)
 
 
 class GtkStartupCoordinator:

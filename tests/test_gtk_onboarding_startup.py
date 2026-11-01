@@ -109,3 +109,58 @@ class GtkOnboardingStartupTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "lock failed"):
                 coordinator.complete(CompleteInitialConfiguration(("gas",), {}))
             build.assert_not_called()
+
+
+class GtkArgumentTests(unittest.TestCase):
+    def test_default_and_gtk_arguments_are_preserved(self):
+        from application.gtk_startup import prepare_gtk_arguments
+
+        default = Mock(return_value='default.db')
+        self.assertEqual(('default.db', False, ['app', '--gapplication-service']),
+                         prepare_gtk_arguments(['app', '--gapplication-service'], default))
+        default.assert_called_once_with()
+
+    def test_explicit_path_is_resolved_and_removed_from_gtk_arguments(self):
+        import sqlite3
+
+        from application.gtk_startup import prepare_gtk_arguments
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'db.sqlite'
+            with sqlite3.connect(path) as connection:
+                connection.execute('CREATE TABLE item(id INTEGER)')
+            default = Mock()
+            self.assertEqual((path.resolve(), True, ['app', '--display', ':1']),
+                             prepare_gtk_arguments(['app', '--display', ':1', '--database', str(path)], default))
+            default.assert_not_called()
+            for invalid in (path.parent / 'missing', path.parent):
+                with self.assertRaisesRegex(ValueError, 'Invalid --database'):
+                    prepare_gtk_arguments(['app', '--database', str(invalid)], default)
+            path.write_text('not sqlite')
+            with self.assertRaisesRegex(ValueError, 'not a SQLite database'):
+                prepare_gtk_arguments(['app', '--database', str(path)], default)
+
+    def test_selected_path_reaches_lock_and_application(self):
+        import sqlite3
+
+        from application.gtk_startup import run_gtk_application
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'db.sqlite'
+            with sqlite3.connect(path) as connection:
+                connection.execute('CREATE TABLE item(id INTEGER)')
+            from unittest.mock import MagicMock
+
+            lock = MagicMock()
+            lock.__enter__ = Mock(return_value='held-lock')
+            lock.__exit__ = Mock(return_value=False)
+            lock_factory = Mock(return_value=lock)
+            app = Mock()
+            app.run.return_value = 7
+            factory = Mock(return_value=app)
+            result = run_gtk_application(['app', '--database', str(path), '--help'],
+                                         Mock(), lock_factory, factory)
+            self.assertEqual(7, result)
+            lock_factory.assert_called_once_with(path.resolve())
+            factory.assert_called_once_with(database=path.resolve(), writer_lock='held-lock', standalone=True)
+            app.run.assert_called_once_with(['app', '--help'])

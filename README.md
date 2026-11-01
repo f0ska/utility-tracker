@@ -78,6 +78,17 @@ Use it for new forms and future native Qt form standardization.
 python3 app_gtk.py
 ```
 
+To continue legacy accounting after household migration, stop applications using
+the migrated database and create a separate restored database:
+
+```bash
+python3 legacy_recovery.py --source /absolute/path/migrated.db --destination /absolute/path/legacy-restored.db
+python3 app_gtk.py --database /absolute/path/legacy-restored.db
+```
+
+Keep both databases. Household changes made after migration remain in the original
+and must be entered separately into household accounting later.
+
 The Qt adapter has a separate dependency set. With no arguments it uses its
 own durable packaged-runtime database (Linux: `$XDG_DATA_HOME/utilitytracker-qt`
 or `~/.local/share/utilitytracker-qt`; Windows: `%LOCALAPPDATA%/utilitytracker-qt`).

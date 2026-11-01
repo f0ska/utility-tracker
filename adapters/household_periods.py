@@ -364,14 +364,19 @@ class HouseholdPeriodReader:
         editor = self.periods.editor(self.household_id, month)
         reminders = []
         if month not in self.list_periods():
-            consumer_titles: dict[str, list[str]] = {}
-            for resolved in editor.services:
-                for stream_id in dict.fromkeys(binding.stream_id for binding in resolved.bindings):
-                    consumer_titles.setdefault(stream_id, []).append(resolved.service.title)
+            missing_by_stream = {}
             for snapshot in editor.streams:
                 consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
-                if consumption.missing_endpoints:
-                    titles = ', '.join(consumer_titles[snapshot.stream.stream_id])
-                    months = ', '.join(sorted({endpoint.month for endpoint in consumption.missing_endpoints}))
-                    reminders.append(Reminder(ReminderKind.READINGS_MISSING, 'Потрібні показники', f'{titles}: потрібні показники за {months}'))
+                missing_by_stream[snapshot.stream.stream_id] = {
+                    endpoint.month for endpoint in consumption.missing_endpoints
+                }
+            clauses = []
+            for resolved in editor.services:
+                months = set()
+                for stream_id in {binding.stream_id for binding in resolved.bindings}:
+                    months.update(missing_by_stream[stream_id])
+                if months:
+                    clauses.append(f"{resolved.service.title}: потрібні показники за {', '.join(sorted(months))}")
+            if clauses:
+                reminders.append(Reminder(ReminderKind.READINGS_MISSING, 'Потрібні показники', '\n'.join(clauses)))
         return tuple(reminders)

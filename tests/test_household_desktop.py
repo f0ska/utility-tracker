@@ -183,6 +183,26 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.submit_financial(workflow.history_reversal_form(workflow.context, account, 'payment', fact.fact_id).submission('Undo zero source payment'))
         observe(Decimal('54'))
 
+    def test_dashboard_consolidates_readings_and_keeps_payment_reminder(self):
+        from tests.test_household_reminders import multi_stream_fixture
+        expected = multi_stream_fixture(self)
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 4, 21))
+        workflow.select_household(self.a)
+        before = tuple(self.conn.iterdump())
+        for _ in range(2):
+            reminders = workflow.dashboard().reminders
+            missing = [r for r in reminders if r.title == 'Потрібні показники']
+            self.assertEqual(1, len(missing))
+            self.assertCountEqual(expected.split('\n'), missing[0].message.split('\n'))
+            self.assertEqual(1, sum(r.title == 'Наближається термін оплати (до 20 числа)!' for r in reminders))
+            self.assertEqual(before, tuple(self.conn.iterdump()))
+        workflow.select_legacy()
+        self.conn.commit()
+        workflow.select_household(self.a)
+        self.conn.commit()
+        self.assertCountEqual(expected.split('\n'), next(r.message for r in workflow.dashboard().reminders if r.title == 'Потрібні показники').split('\n'))
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+
     def test_dashboard_previous_month_rollover_shared_stream_reminders(self):
         self.install(self.a, 'a')
         self.add_service(self.a, 'a', 'Hot water')

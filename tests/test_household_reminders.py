@@ -2,9 +2,58 @@
 from datetime import datetime
 
 from adapters.household_periods import HouseholdPeriodReader
-from core.metering import MonthlyReading
+from core.metering import MeasurementChannel, MeasurementStream, MonthlyReading
 from core.reminders import ReminderKind
 from tests.test_household_periods import HouseholdFixture
+
+
+def multi_stream_fixture(case):
+    case.install(case.a, 'a')
+    case.save(case.a, '2026-01', '110')
+    snapshot = case.meters.owned(case.conn, case.a, 'a')
+    case.meters.meters.save_monthly_reading('a', snapshot.episodes[0].episode_id,
+        MonthlyReading('2026-02', case.values('120')), expected_revision=snapshot.revision)
+    for stream in ('second', 'third', 'complete', 'inactive'):
+        case.meters.create_stream(MeasurementStream(stream, case.a, (MeasurementChannel('main', 'main', 'м³'),)))
+    case.add_service(case.a, 'second', 'Second')
+    case.add_service(case.a, 'third', 'Third')
+    case.add_service(case.a, 'a', 'Shared')
+    from decimal import Decimal
+    from application.household_storage import UtilityAgreementSetup
+    from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
+    from core.utility_configuration import (MeasurementBinding, MeterCapability, ProviderOffering,
+        ServiceType, TariffMeasurementRole, TariffPlan)
+    provider = case.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
+        (case.accounts[case.a].supplier_account_id,)).fetchone()[0]
+    case.store.create_service_type(ServiceType('combined-type', 'Combined', 'volume'))
+    case.store.create_provider_offering(ProviderOffering('combined-offer', provider, 'combined-type'))
+    component = TariffComponentDefinition('sum', 'Sum', ChargeKind.METERED, 'м³', 'sum',
+        (TariffRateDefinition('2026-01-01', Decimal('1')),))
+    case.store.create_utility_plan(TariffPlan('combined-plan', 'combined-offer', 'Combined',
+        (component,), (TariffMeasurementRole('sum', 'Sum', 'м³'),)))
+    binding = MeasurementBinding('prepared', 'sum', 'sum', '2026-02',
+        tuple(MeterCapability(stream, 'main', 'м³') for stream in ('a', 'second')), 'SUM')
+    case.store.configure_utility(UtilityAgreementSetup(case.a, 'combined-type', 'combined-offer',
+        'combined-plan', case.accounts[case.a].account_id, '2026-02', 'Combined', (binding,)))
+    case.add_service(case.a, 'second', 'Same')
+    case.add_service(case.a, 'third', 'Same')
+    case.add_service(case.a, 'complete', 'Complete')
+    inactive = case.add_service(case.a, 'inactive', 'Inactive')
+    for stream in ('second', 'third', 'complete', 'inactive'):
+        snapshot = case.install(case.a, stream)
+        if stream == 'complete':
+            for month, value in (('2026-02', '110'), ('2026-03', '120')):
+                snapshot = case.meters.meters.save_monthly_reading(stream, snapshot.episodes[0].episode_id,
+                    MonthlyReading(month, case.values(value)), expected_revision=snapshot.revision)
+    case.store.set_activity(case.a, inactive.service_id, '2026-03', False, expected_revision=inactive.revision)
+    case.install(case.b, 'b')
+    return ('Water: потрібні показники за 2026-03\n'
+        'Second: потрібні показники за 2026-02, 2026-03\n'
+        'Third: потрібні показники за 2026-02, 2026-03\n'
+        'Shared: потрібні показники за 2026-03\n'
+        'Combined: потрібні показники за 2026-02, 2026-03\n'
+        'Same: потрібні показники за 2026-02, 2026-03\n'
+        'Same: потрібні показники за 2026-02, 2026-03')
 
 
 class HouseholdReminderTests(HouseholdFixture):
@@ -21,6 +70,16 @@ class HouseholdReminderTests(HouseholdFixture):
         for month in months:
             self.assertIn(month, reminder.message)
         self.assertNotEqual('a', reminder.message)
+
+    def test_multi_stream_consumer_associations_and_read_only(self):
+        expected = multi_stream_fixture(self)
+        before = tuple(self.conn.iterdump())
+        for _ in range(2):
+            reminders = self.reminders('2026-04')
+            self.assertEqual(1, len(reminders))
+            self.assertEqual(ReminderKind.READINGS_MISSING, reminders[0].kind)
+            self.assertCountEqual(expected.split('\n'), reminders[0].message.split('\n'))
+            self.assertEqual(before, tuple(self.conn.iterdump()))
 
     def test_saved_january_does_not_suppress_missing_february(self):
         self.install(self.a, 'a')

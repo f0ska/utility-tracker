@@ -7,6 +7,7 @@ from unittest.mock import Mock
 from application.composition import build_desktop_workflow
 from application.desktop_contract import (
     ActionKey,
+    StatusTone,
     ConflictError,
     DesktopActionCommand,
     LegacySubmitTariffs,
@@ -118,8 +119,79 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow = self.prepared()
         card = workflow.dashboard().cards[0]
         self.assertEqual(Decimal('123'), card.amounts[0].value)
-        self.assertEqual('Нарахування послуги', card.status_label)
+        self.assertEqual('Рахунок не сплачено', card.status_label)
         self.assertEqual({ActionKey.BILLED, ActionKey.PAY, ActionKey.SKIP}, {a.key for a in card.actions})
+
+    def test_dashboard_full_payment_matches_history(self):
+        workflow = self.prepared()
+        service = self.services[self.a].service_id
+        workflow.submit_payment(workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CALCULATED))
+        history = next(p for p in workflow.history().periods if p.period == '2026-01')
+        self.assertEqual(StatusTone.PAID, history.services[0].tone)
+        self.assertEqual(StatusTone.PAID, workflow.dashboard().cards[0].status_tone)
+        self.assertNotIn(ActionKey.PAY, {a.key for a in workflow.dashboard().cards[0].actions})
+
+    def test_dashboard_source_partial_zero_and_account_full_payment(self):
+        workflow = self.prepared()
+        account = self.accounts[self.a].account_id
+        service = self.services[self.a].service_id
+        def source_payment(amount):
+            form = workflow.financial_form('2026-01', service_id=service)
+            workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal(amount), '2026-02-21'))
+        source_payment('0')
+        card = workflow.dashboard().cards[0]
+        self.assertEqual('Рахунок не сплачено', card.status_label)
+        self.assertEqual({ActionKey.BILLED, ActionKey.PAY}, {a.key for a in card.actions})
+        source_payment('20')
+        card = workflow.dashboard().cards[0]
+        self.assertEqual('Рахунок частково сплачено', card.status_label)
+        self.assertEqual(StatusTone.WARNING, card.status_tone)
+        self.assertEqual({ActionKey.BILLED, ActionKey.PAY}, {a.key for a in card.actions})
+        form = workflow.financial_form('2026-01', account_id=account)
+        workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal('103'), '2026-02-21'))
+        self.assertEqual('Рахунок сплачено', workflow.dashboard().cards[0].status_label)
+        self.assertEqual(StatusTone.PAID, next(p for p in workflow.history().periods if p.period == '2026-01').services[0].tone)
+
+    def test_dashboard_carried_credit_and_later_payment(self):
+        workflow = self.prepared()
+        account = self.accounts[self.a].account_id
+        form = workflow.financial_form('2025-12', account_id=account)
+        workflow.submit_financial(SubmitHouseholdFinancial(form, 'adjustment', Decimal('123'), reason='Opening credit'))
+        before = self.facts()
+        for current in (workflow, self.build()):
+            if current is not workflow:
+                current.select_household(self.a)
+            card = current.dashboard().cards[0]
+            history = next(p for p in current.history().periods if p.period == '2026-01')
+            self.assertEqual('Рахунок покрито переплатою', card.status_label)
+            self.assertEqual(StatusTone.PAID, history.services[0].tone)
+            self.assertEqual({ActionKey.BILLED}, {a.key for a in card.actions})
+            self.assertEqual(Decimal('123'), card.amounts[0].value)
+            for action in card.actions:
+                self.assertEqual(current.context, action.command.context)
+        self.assertEqual(before, self.facts())
+
+    def test_dashboard_no_obligation(self):
+        workflow = self.prepared()
+        service = self.services[self.a].service_id
+        workflow.submit_billed(workflow.billed_form('2026-01', service).submission('0'))
+        card = workflow.dashboard().cards[0]
+        self.assertEqual('Немає нарахування за рахунком', card.status_label)
+        self.assertEqual(StatusTone.NEUTRAL, card.status_tone)
+        self.assertEqual({ActionKey.BILLED}, {a.key for a in card.actions})
+
+    def test_dashboard_later_payment_settles_displayed_period(self):
+        workflow = self.prepared()
+        account = self.accounts[self.a].account_id
+        form = workflow.financial_form('2026-02', account_id=account)
+        workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal('123'), '2026-02-21'))
+        period = next(p for p in workflow.account_settlement(account).periods if p.period == '2026-01')
+        self.assertEqual(Decimal('-123'), period.balance_as_of_period)
+        card = workflow.dashboard().cards[0]
+        self.assertEqual('Рахунок сплачено', card.status_label)
+        self.assertEqual({ActionKey.BILLED}, {a.key for a in card.actions})
+        history = next(p for p in workflow.history().periods if p.period == '2026-01')
+        self.assertEqual(StatusTone.PAID, history.services[0].tone)
 
     def test_shared_account_dashboard_skip_and_payment_transitions(self):
         self.install(self.a, 'a')
@@ -145,12 +217,14 @@ class HouseholdDesktopTests(HouseholdFixture):
                 self.assertEqual([Decimal('123'), Decimal('123')], [c.amounts[0].value for c in screen.cards])
                 self.assertEqual(1, len(screen.accounts))
                 self.assertEqual(balance, current.account_settlement(account).balance)
-                self.assertEqual({ActionKey.CANCEL_SKIP} if skipped else
-                                 {ActionKey.BILLED, ActionKey.PAY} | (set() if paid else {ActionKey.SKIP}),
+                outstanding = balance < 0
+                expected = {ActionKey.BILLED} | ({ActionKey.PAY} if outstanding else set()) | ({ActionKey.SKIP} if outstanding and not paid else set())
+                self.assertEqual({ActionKey.CANCEL_SKIP} if skipped else expected,
                                  {a.key for a in cards[first].actions})
-                self.assertEqual({ActionKey.BILLED, ActionKey.PAY, ActionKey.SKIP}, {a.key for a in cards[second.service_id].actions})
-                self.assertEqual('Пропущено' if skipped else 'Нарахування послуги', cards[first].status_label)
-                self.assertEqual('Нарахування послуги', cards[second.service_id].status_label)
+                self.assertEqual({ActionKey.BILLED} | ({ActionKey.PAY, ActionKey.SKIP} if outstanding else set()), {a.key for a in cards[second.service_id].actions})
+                label = 'Рахунок покрито переплатою' if not outstanding else ('Рахунок частково сплачено' if balance == Decimal('-123') and not skipped else 'Рахунок не сплачено')
+                self.assertEqual('Пропущено' if skipped else label, cards[first].status_label)
+                self.assertEqual(label, cards[second.service_id].status_label)
                 current.history()
             self.assertEqual(before, all_rows())
 
@@ -175,6 +249,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.submit_financial(workflow.history_reversal_form(workflow.context, account, 'payment', fact.fact_id).submission('Undo account payment'))
         form = workflow.financial_form('2026-01', account_id=account)
         workflow.submit_financial(SubmitHouseholdFinancial(form, 'adjustment', Decimal('300'), reason='Credit'))
+        self.assertTrue(all(ActionKey.PAY not in {a.key for a in c.actions} for c in workflow.dashboard().cards))
         observe(Decimal('54'))
         form = workflow.financial_form('2026-01', service_id=first)
         workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal('0'), '2026-02-21'))

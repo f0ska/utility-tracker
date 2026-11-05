@@ -92,7 +92,7 @@ class DesktopReadWorkflow:
             title=f"Поточний стан на {_period_name(period)}",
             reminders=reminders,
             cards=tuple(
-                _household_dashboard_card(utility, classified[(period, utility.key)], snapshot.facts, self.context) if snapshot is not None else _dashboard_card(
+                _household_dashboard_card(utility, classified[(period, utility.key)], snapshot.facts, self.context, next(item for account in snapshot.accounts if account.account_id == classified[(period, utility.key)].account_id for item in account.settlement.periods if item.period == period)) if snapshot is not None else _dashboard_card(
                     utility,
                     next((
                         item for item in settlements[utility.account_key].periods
@@ -387,24 +387,31 @@ def _period_name(period):
         return period
 
 
-def _household_dashboard_card(utility, charge, facts, context):
+def _household_dashboard_card(utility, charge, facts, context, settlement):
     if charge.skipped:
         actions = [(ActionKey.CANCEL_SKIP, "Скасувати пропуск", ActionTone.WARNING)]
     else:
-        actions = [(ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY),
-                   (ActionKey.PAY, "Сплатити", ActionTone.SUCCESS)]
+        actions = [(ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY)]
+        if settlement.status is SettlementStatus.OUTSTANDING:
+            actions.append((ActionKey.PAY, "Сплатити", ActionTone.SUCCESS))
         source_payment = any(
             fact.kind == 'payment' and fact.reversal is None
             and fact.account_id == charge.account_id and fact.source_month == charge.month
             and fact.service_id == charge.service_id for fact in facts
         )
-        if not source_payment:
+        if settlement.status is SettlementStatus.OUTSTANDING and not source_payment:
             actions.append((ActionKey.SKIP, "Пропустити", ActionTone.WARNING))
+    if charge.skipped:
+        label, tone = "Пропущено", StatusTone.PREPAID
+    elif settlement.status is SettlementStatus.OUTSTANDING:
+        partial = bool(settlement.payments or settlement.credit_applied)
+        label, tone = ("Рахунок частково сплачено", StatusTone.WARNING) if partial else ("Рахунок не сплачено", StatusTone.UNPAID)
+    else:
+        label, tone = {SettlementStatus.SETTLED: ("Рахунок сплачено", StatusTone.PAID), SettlementStatus.COVERED_BY_CREDIT: ("Рахунок покрито переплатою", StatusTone.PAID), SettlementStatus.NO_OBLIGATION: ("Немає нарахування за рахунком", StatusTone.NEUTRAL)}[settlement.status]
     return DashboardCard(
         service_key=utility.key, title=utility.title, description=utility.description,
         account_number=utility.account_number, account_balance_display=None,
-        status_label="Пропущено" if charge.skipped else "Нарахування послуги",
-        status_tone=StatusTone.PREPAID if charge.skipped else StatusTone.NEUTRAL,
+        status_label=label, status_tone=tone,
         amounts=(_dashboard_amount("calculated", "Розраховано програмою", utility.calculated, utility.key),
                  _dashboard_amount("billed", "Нараховано компанією", utility.billed, utility.key)),
         actions=tuple(DashboardAction(key, title, tone, command=DesktopActionCommand(context, key, charge.month, charge.service_id)) for key, title, tone in actions),

@@ -183,22 +183,81 @@ class DesktopHouseholdPeriodWorkflow:
 
         retained = self.selection.month_form(period or previous_period(self.clock()))
         editor = retained.editor
-        groups = []
-        for snapshot in editor.streams:
-            consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, editor.month)
-            missing = {(m.month, m.channel_id) for m in consumption.missing_endpoints}
-            previous = (date.fromisoformat(editor.month + '-01') - timedelta(days=1)).strftime('%Y-%m')
-            fields = []
-            for month in (previous, editor.month):
-                for channel in snapshot.stream.channels:
-                    if (month, channel.channel_id) in missing:
-                        fields.append(DecimalField(f'stream.{snapshot.stream.stream_id}.{month}.{channel.channel_id}', f'{channel.role} ({month})', channel.unit, None, True, editor.period_revision is None))
-            if fields:
-                groups.append(UtilityFieldGroup(snapshot.stream.stream_id, 'Показники потоку', tuple(fields), editor.period_revision is None))
-        quantities = {q.service_id: {v.key: v.value for v in q.values} for q in editor.quantity_values}
+        from core.service_presets import BUILT_IN_PRESETS
+
+        snapshots = {s.stream.stream_id: s for s in editor.streams}
+        owners = {}
+        consumers = {stream_id: [] for stream_id in snapshots}
+        ordered = {}
+        def components(service):
+            if service.plan.structure_signature.startswith('utility:'):
+                return service.plan.components
+            preset = BUILT_IN_PRESETS.get(service.service.preset_key)
+            order = {c.key: c.sort_order for c in preset.components}
+            return sorted(service.plan.components, key=lambda c: order.get(c.key, len(order)))
+
         for service in editor.services:
-            fields = tuple(DecimalField(f'{service.service.service_id}.quantity.{c.key}', c.title, c.unit, quantities[service.service.service_id].get(c.key), True, editor.period_revision is None) for c in service.plan.components if c.kind.value == 'quantity')
-            groups.append(UtilityFieldGroup(service.service.service_id, service.service.title, fields, editor.period_revision is None))
+            service_id = service.service.service_id
+            bindings = [b for c in components(service) for b in service.bindings
+                        if b.component_key == c.key]
+            ordered[service_id] = []
+            for binding in bindings:
+                stream_id = binding.stream_id
+                if service_id not in consumers[stream_id]:
+                    consumers[stream_id].append(service_id)
+                if stream_id not in owners:
+                    owners[stream_id] = service_id
+                    ordered[service_id].append(stream_id)
+
+        quantities = {q.service_id: {v.key: v.value for v in q.values} for q in editor.quantity_values}
+        titles = {s.service.service_id: s.service.title for s in editor.services}
+        previous = (date.fromisoformat(editor.month + '-01') - timedelta(days=1)).strftime('%Y-%m')
+        groups = []
+        for service in editor.services:
+            service_id = service.service.service_id
+            channels = []
+            for stream_id in ordered[service_id]:
+                snapshot = snapshots[stream_id]
+                bindings = [b for c in components(service) for b in service.bindings
+                            if b.component_key == c.key and b.stream_id == stream_id]
+                channel_ids = list(dict.fromkeys(b.channel_id for b in bindings))
+                channel_ids.extend(c.channel_id for c in snapshot.stream.channels if c.channel_id not in channel_ids)
+                for channel_id in channel_ids:
+                    channel = next(c for c in snapshot.stream.channels if c.channel_id == channel_id)
+                    label = None
+                    if not service.plan.structure_signature.startswith('utility:'):
+                        preset = BUILT_IN_PRESETS.get(service.service.preset_key)
+                        if preset.version == service.service.preset_version:
+                            for binding in bindings:
+                                component = next(c for c in service.plan.components if c.key == binding.component_key)
+                                if binding.channel_id == channel_id:
+                                    match = next((c for c in preset.channels if c.key == component.channel_key
+                                                  and channel.role in (c.key, c.title) and channel.unit == c.unit), None)
+                                    if match:
+                                        label = match.title
+                                        break
+                    label = label or {'night': 'Ніч', 'day': 'День', 'main': 'Основний'}.get(channel.role)
+                    label = label or (channel.role.replace('_', ' ').strip().capitalize() if channel.role else 'Канал')
+                    channels.append((snapshot, channel, label))
+            counts = {label: sum(1 for _, _, other in channels if other == label) for _, _, label in channels}
+            numbers = {}
+            fields = []
+            for snapshot, channel, label in channels:
+                if counts[label] > 1:
+                    numbers[label] = numbers.get(label, 0) + 1
+                    label = f'{label} {numbers[label]}'
+                consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, editor.month)
+                missing = {(m.month, m.channel_id) for m in consumption.missing_endpoints}
+                for month in (previous, editor.month):
+                    if (month, channel.channel_id) in missing:
+                        caption = f'{label} ({month})' if month == previous else label
+                        fields.append(DecimalField(f'stream.{snapshot.stream.stream_id}.{month}.{channel.channel_id}', caption, channel.unit, None, True, editor.period_revision is None))
+            fields.extend(DecimalField(f'{service_id}.quantity.{c.key}', c.title, c.unit, quantities[service_id].get(c.key), True, editor.period_revision is None) for c in service.plan.components if c.kind.value == 'quantity')
+            others = list(dict.fromkeys(other for stream_id in ordered[service_id]
+                                        for other in consumers[stream_id] if other != service_id))
+            hint = 'Спільне джерело: ' + ', '.join(titles[other] for other in others) if others else None
+            if fields:
+                groups.append(UtilityFieldGroup(service_id, service.service.title, tuple(fields), editor.period_revision is None, hint))
         return PeriodForm(editor.month, PeriodFormMode.CREATE if editor.period_revision is None else PeriodFormMode.AMEND, tuple(groups), (retained,), retained.context)
 
     def _submit_period(self, command):

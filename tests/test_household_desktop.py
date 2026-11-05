@@ -56,6 +56,112 @@ def history_filter_fixture(case, workflow):
 
 
 class HouseholdDesktopTests(HouseholdFixture):
+    def test_builtin_projection_order_defaults_and_empty_sections(self):
+        from core.metering import MeasurementChannel, MeasurementStream, ChannelValue
+        from core.period_workflow import NamedValue
+
+        household = self.store.create_household('Built-in').household_id
+        account = self.store.create_account(household, 'Account').account_id
+        specs = (
+            ('electricity', 'Електрика', (('night', 'power', 'night'), ('day', 'power', 'day'))),
+            ('gas', 'Газ (Споживання)', (('usage', 'gas', 'main'),)),
+            ('gas_dist', 'Газ (Розподіл)', ()),
+            ('water', 'Водоканал', (('supply', 'water', 'main'), ('drainage', 'water', 'main'))),
+            ('garbage', 'Сміття', ()),
+        )
+        for stream, channels in (('power', (MeasurementChannel('night', 'night', 'кВт·год'), MeasurementChannel('day', 'day', 'кВт·год'))),
+                                 ('gas', (MeasurementChannel('main', 'main', 'м³'),)),
+                                 ('water', (MeasurementChannel('main', 'main', 'м³'),))):
+            self.meters.create_stream(MeasurementStream(stream, household, channels))
+        for order, (preset, title, bindings) in enumerate(specs):
+            plan = self.store.create_plan(preset, title)
+            service = self.store.create_service(household, preset, title, '2026-01', account, plan.plan_id, bindings=bindings, sort_order=order)
+            if preset == 'gas_dist':
+                self.store.save_quantity_defaults(household, service.service_id, service.revision, (NamedValue('distribution', Decimal('7')),))
+        for stream in ('power', 'gas', 'water'):
+            snapshot = self.meters.owned(self.conn, household, stream)
+            self.meters.commit(self.meters.prepare(household, stream, 'install'), tuple(ChannelValue(c.channel_id, Decimal('100')) for c in snapshot.stream.channels))
+        workflow = self.build()
+        workflow.select_household(household)
+        form = workflow.period_form('2026-01')
+        self.assertEqual(['Електрика', 'Газ (Споживання)', 'Газ (Розподіл)', 'Водоканал'], [g.title for g in form.groups])
+        self.assertEqual([['Ніч', 'День'], ['Газ'], ['Розподіл'], ['Вода']], [[f.label for f in g.fields] for g in form.groups])
+        self.assertEqual(Decimal('7'), form.groups[2].fields[0].initial)
+        self.assertEqual(['кВт·год', 'кВт·год', 'м³', 'м³', 'м³'], [f.unit for g in form.groups for f in g.fields])
+
+    def test_projection_missing_previous_month_submits_both_endpoints(self):
+        self.install(self.a, 'a')
+        self.save(self.a, '2026-01', '110')
+        workflow = self.build()
+        workflow.select_household(self.a)
+        form = workflow.period_form('2026-03')
+        fields = form.groups[0].fields
+        self.assertEqual([('Вода (2026-02)', 'stream.a.2026-02.main'), ('Вода', 'stream.a.2026-03.main')], [(f.label, f.key) for f in fields])
+        workflow.submit_period(form.submission({fields[0].key: '120', fields[1].key: '130'}))
+        self.assertEqual('2026-03', self.periods.read(self.a, '2026-03').month)
+
+    def test_explicit_utility_shared_source_quantity_and_charges(self):
+        from application.household_storage import UtilityAgreementSetup
+        from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
+        from core.utility_configuration import (MeasurementBinding, MeterCapability, ProviderOffering,
+            ServiceType, TariffMeasurementRole, TariffPlan)
+
+        self.install(self.a, 'a')
+        provider = self.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
+            (self.accounts[self.a].supplier_account_id,)).fetchone()[0]
+        self.store.create_service_type(ServiceType('custom-water', 'Custom', 'volume'))
+        self.store.create_provider_offering(ProviderOffering('custom-offer', provider, 'custom-water'))
+        rate = (TariffRateDefinition('2026-01-01', Decimal('2')),)
+        components = (TariffComponentDefinition('usage', 'Usage', ChargeKind.METERED, 'м³', 'main', rate),
+                      TariffComponentDefinition('extra', 'Extra', ChargeKind.QUANTITY, 'м³', None, rate))
+        self.store.create_utility_plan(TariffPlan('custom-plan', 'custom-offer', 'Custom', components,
+            (TariffMeasurementRole('main', 'Main', 'м³'),)))
+        binding = MeasurementBinding('prepared', 'usage', 'main', '2026-01', (MeterCapability('a', 'main', 'м³'),), 'single')
+        service = self.store.configure_utility(UtilityAgreementSetup(self.a, 'custom-water', 'custom-offer', 'custom-plan',
+            self.accounts[self.a].account_id, '2026-01', 'Custom title', (binding,)))
+        self.conn.execute('UPDATE household_services SET sort_order=1 WHERE service_id=?', (self.services[self.a].service_id,))
+        self.conn.commit()
+        workflow = self.build()
+        workflow.select_household(self.a)
+        form = workflow.period_form('2026-01')
+        fields = [f for g in form.groups for f in g.fields]
+        self.assertEqual(1, sum(f.key == 'stream.a.2026-01.main' for f in fields))
+        custom = next(g for g in form.groups if g.title == 'Custom title')
+        self.assertIn(service.service_id + '.quantity.extra', [f.key for f in custom.fields])
+        owner = next(g for g in form.groups if any(f.key.startswith('stream.') for f in g.fields))
+        self.assertIn('Custom title' if owner.title == 'Water' else 'Water', owner.reading_status)
+        self.assertEqual('Custom title', owner.title)
+        self.assertEqual('Основний', next(f.label for f in owner.fields if f.key.startswith('stream.')))
+        workflow.submit_period(form.submission({f.key: '110' if f.key.startswith('stream.') else '3' for f in fields}))
+        charges = {c.service_id: c.calculated for c in self.periods.read(self.a, '2026-01').charges}
+        self.assertEqual(Decimal('26'), charges[service.service_id])
+        self.assertEqual(Decimal('123'), charges[self.services[self.a].service_id])
+
+    def test_projection_shared_source_and_submission(self):
+        self.install(self.a, 'a')
+        self.add_service(self.a, 'a', 'Shared water')
+        workflow = self.build()
+        workflow.select_household(self.a)
+        form = workflow.period_form('2026-01')
+        group, = form.groups
+        self.assertEqual({'Water', 'Shared water'}, {group.title, group.reading_status.removeprefix('Спільне джерело: ')})
+        field, = group.fields
+        self.assertEqual(('Вода', 'stream.a.2026-01.main'), (field.label, field.key))
+        workflow.submit_period(form.submission({field.key: '110'}))
+        self.assertEqual(2, len(self.periods.editor(self.a, '2026-01').services))
+
+    def test_projection_split_streams_preserves_all_channels(self):
+        household, _, _, _ = self.saved_role_fixture()
+        workflow = self.build()
+        workflow.select_household(household)
+        form = workflow.period_form('2026-02')
+        group, = form.groups
+        self.assertEqual(['Ніч 1', 'Ніч 2', 'День 1', 'День 2'], [field.label for field in group.fields])
+        self.assertEqual(['stream.report-z-night.2026-02.main', 'stream.report-z-night.2026-02.spare',
+                          'stream.report-a-day.2026-02.main', 'stream.report-a-day.2026-02.spare'],
+                         [field.key for field in group.fields])
+        workflow.submit_period(form.submission({field.key: '1000' for field in group.fields}))
+
     def test_saved_empty_month_history_survives_restart_and_date_filters(self):
         from application.desktop_contract import HistoryFilter
         household = self.store.create_household('Empty history').household_id

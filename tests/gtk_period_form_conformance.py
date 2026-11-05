@@ -73,6 +73,28 @@ class GtkPeriodFormConformanceTests(unittest.TestCase):
     def _cancel(self):
         self.cancel_count += 1
 
+    def test_real_household_projection_renders_and_submits_keys(self):
+        from datetime import datetime
+        from application.composition import build_desktop_workflow
+        from tests.test_household_periods import HouseholdFixture
+
+        fixture = HouseholdFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.install(fixture.a, 'a')
+        workflow = build_desktop_workflow(fixture.store.connection_factory, clock=lambda: datetime(2026, 2, 21))
+        workflow.select_household(fixture.a)
+        projection = workflow.period_form('2026-01')
+        submitted = []
+        form = GtkPeriodForm(projection, submitted.append, lambda: None)
+        text = [label.get_text() for label in labels(form.widget)]
+        self.assertIn('Water', text)
+        self.assertIn('Вода (м³):', text)
+        self.assertEqual({'stream.a.2026-01.main'}, set(form._entries))
+        form._entries['stream.a.2026-01.main'].set_text('110')
+        buttons(form.widget, 'Зберегти')[0].emit('clicked')
+        self.assertEqual({'stream.a.2026-01.main': '110'}, submitted[0].values)
+
     def test_repeated_lock_hints_are_deduplicated_but_tooltips_survive(self):
         from dataclasses import replace
         base = period_form()

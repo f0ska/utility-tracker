@@ -122,6 +122,54 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         self.dashboard = GtkDashboard(self.workflow, self.callbacks)
         self.dashboard.refresh()
 
+    def test_real_household_fixed_credit_card(self):
+        from application.desktop_contract import SubmitHouseholdFinancial
+        from core.catalog import TariffRateDefinition
+        from core.period_workflow import UtilityPeriodInput
+        from tests.test_household_desktop import HouseholdDesktopTests
+
+        fixture = HouseholdDesktopTests('test_household_dashboard_ordinary_saved_charge')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        household = fixture.store.create_household('Waste').household_id
+        account = fixture.store.create_account(household, 'Waste account')
+        plan = fixture.store.create_plan('garbage', 'Waste rate', rates={'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
+        service = fixture.store.create_service(household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
+        fixture.periods.save(fixture.periods.editor(household, '2026-02'), (UtilityPeriodInput(service.service_id),))
+        workflow = fixture.build()
+        workflow.select_household(household)
+        form = workflow.financial_form('2026-01', account_id=account.account_id)
+        workflow.submit_financial(SubmitHouseholdFinancial(form, 'adjustment', Decimal('377.42'), reason='Opening credit'))
+        self.workflow.screen = workflow.dashboard()
+        self.dashboard.refresh()
+        nodes = list(descendants(self.dashboard.widget))
+        text = {label.get_text() for label in labels(self.dashboard.widget)}
+        self.assertTrue({'Фіксований тариф', 'Переплата рахунку: 330.36 грн', '47.06 грн', 'Рахунок покрито переплатою'}.issubset(text))
+        self.assertFalse(any(t.startswith('Особовий рахунок:') for t in text))
+        self.assertTrue(any(w.has_css_class('dashboard-card') for w in nodes))
+        self.assertTrue(any(w.has_css_class('status-badge-paid') for w in nodes))
+        self.assertTrue(any(w.has_css_class('amount-copy-control') for w in nodes))
+        from tests.gtk_form_style_conformance import settle
+        window = Gtk.Window()
+        window.set_child(self.dashboard.widget)
+        window.present()
+        self.addCleanup(window.destroy)
+        settle()
+        area = next(w for w in descendants(self.dashboard.widget) if w.has_css_class('dashboard-cards'))
+        card = next(w for w in descendants(area) if w.has_css_class('dashboard-card'))
+        for width in (402, 712):
+            with self.subTest(width=width):
+                height = area.measure(Gtk.Orientation.VERTICAL, width)[1]
+                area.allocate(width, height, -1, None)
+                for label in labels(card):
+                    if label.get_text() in {'Фіксований тариф', 'Переплата рахунку: 330.36 грн', '47.06 грн', 'Рахунок покрито переплатою'}:
+                        visible, bounds = label.compute_bounds(card)
+                        self.assertTrue(visible)
+                        self.assertGreater(bounds.get_width(), 0)
+                        self.assertGreater(bounds.get_height(), 0)
+                        self.assertGreaterEqual(bounds.get_x(), 0)
+                        self.assertLessEqual(bounds.get_x() + bounds.get_width(), card.get_width() + 1)
+
     def test_copy_feedback_lifecycle_and_outcomes(self):
         controls = [b for b in buttons(self.dashboard.widget)
                     if b.has_css_class("amount-copy-control")]

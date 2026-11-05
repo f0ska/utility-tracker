@@ -354,8 +354,16 @@ class HouseholdPeriodReader:
             return ()
         from adapters.household_migration_history import imported_projection
         charges = {c.service_id: c for c in self.periods.read(self.household_id, month).charges}
-        return tuple(imported_projection(charges[u.service_key]) if json.loads(charges[u.service_key].provenance).get('source_kind') == 'legacy_import'
-            else PeriodUtility(u.service_key, u.title, '', u.account_number, u.account_key, u.calculated, u.billed, u.billing_mode, u.reading_account_number, u.reading_account_key) for u in details.utilities)
+        def project(u):
+            charge = charges[u.service_key]
+            provenance = json.loads(charge.provenance)
+            if provenance.get('source_kind') == 'legacy_import':
+                return imported_projection(charge)
+            components = provenance['plan']['components']
+            description = 'Фіксований тариф' if components and all(c['kind'] == 'fixed' for c in components) else ''
+            return PeriodUtility(u.service_key, u.title, description, u.account_number, u.account_key, u.calculated, u.billed, u.billing_mode, u.reading_account_number, u.reading_account_key)
+
+        return tuple(project(u) for u in details.utilities)
 
     def get_reminders(self, now):
         from core.reminders import Reminder, ReminderKind

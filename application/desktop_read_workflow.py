@@ -87,12 +87,13 @@ class DesktopReadWorkflow:
         household = bool(self.context and self.context.household_id)
         snapshot = self._account_ledger.history_snapshot() if household else None
         classified = {(c.month, c.service_id): c for c in snapshot.charges} if snapshot else {}
+        account_settlements = {account.account_id: account.settlement for account in snapshot.accounts} if snapshot else {}
         screen = DashboardScreen(
             period=period,
             title=f"Поточний стан на {_period_name(period)}",
             reminders=reminders,
             cards=tuple(
-                _household_dashboard_card(utility, classified[(period, utility.key)], snapshot.facts, self.context, next(item for account in snapshot.accounts if account.account_id == classified[(period, utility.key)].account_id for item in account.settlement.periods if item.period == period)) if snapshot is not None else _dashboard_card(
+                _household_dashboard_card(utility, classified[(period, utility.key)], snapshot.facts, self.context, next(item for item in account_settlements[classified[(period, utility.key)].account_id].periods if item.period == period), account_settlements[classified[(period, utility.key)].account_id], now) if snapshot is not None else _dashboard_card(
                     utility,
                     next((
                         item for item in settlements[utility.account_key].periods
@@ -387,7 +388,7 @@ def _period_name(period):
         return period
 
 
-def _household_dashboard_card(utility, charge, facts, context, settlement):
+def _household_dashboard_card(utility, charge, facts, context, settlement, account_settlement, now):
     if charge.skipped:
         actions = [(ActionKey.CANCEL_SKIP, "Скасувати пропуск", ActionTone.WARNING)]
     else:
@@ -410,7 +411,7 @@ def _household_dashboard_card(utility, charge, facts, context, settlement):
         label, tone = {SettlementStatus.SETTLED: ("Рахунок сплачено", StatusTone.PAID), SettlementStatus.COVERED_BY_CREDIT: ("Рахунок покрито переплатою", StatusTone.PAID), SettlementStatus.NO_OBLIGATION: ("Немає нарахування за рахунком", StatusTone.NEUTRAL)}[settlement.status]
     return DashboardCard(
         service_key=utility.key, title=utility.title, description=utility.description,
-        account_number=utility.account_number, account_balance_display=None,
+        account_number=utility.account_number, account_balance_display=_account_balance_display(settlement, account_settlement, now),
         status_label=label, status_tone=tone,
         amounts=(_dashboard_amount("calculated", "Розраховано програмою", utility.calculated, utility.key),
                  _dashboard_amount("billed", "Нараховано компанією", utility.billed, utility.key)),

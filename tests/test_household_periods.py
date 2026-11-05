@@ -117,6 +117,61 @@ class HouseholdPeriodTests(HouseholdFixture):
         self.assertEqual(BillingMode.FIXED, details.billing_mode)
         self.assertEqual(CalculationDetailsStatus.SNAPSHOT, details.calculation_details)
         self.assertEqual(Decimal('47.06'), details.calculated)
+        self.assertEqual('Фіксований тариф', HouseholdPeriodReader(self.periods, household).get_utilities('2026-02')[0].description)
+        replacement = self.store.create_account(household, 'Future')
+        self.store.assign_service(household, service.service_id, '2026-03', replacement.account_id, plan.plan_id, expected_revision=service.revision)
+        self.assertEqual('Фіксований тариф', HouseholdPeriodReader(self.periods, household).get_utilities('2026-02')[0].description)
+
+    def test_explicit_fixed_description_uses_frozen_plan(self):
+        from adapters.household_periods import HouseholdPeriodReader
+        from application.household_storage import UtilityAgreementSetup
+        from core.catalog import ChargeKind, TariffComponentDefinition
+        from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+
+        household = self.store.create_household('Fixed').household_id
+        supplier = self.store.create_supplier('Fixed supplier')
+        external = self.store.create_supplier_account(household, supplier.supplier_id, 'fixed')
+        account = self.store.create_account(household, 'Account', external.supplier_account_id)
+        self.store.create_service_type(ServiceType('fixed-type', 'Fixed', 'none'))
+        self.store.create_provider_offering(ProviderOffering('fixed-offer', supplier.supplier_id, 'fixed-type'))
+        self.store.create_utility_plan(TariffPlan('fixed-plan', 'fixed-offer', 'Fixed',
+            (TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, rates=(TariffRateDefinition('2026-01-01', Decimal('5')),)),), ()))
+        service = self.store.configure_utility(UtilityAgreementSetup(household, 'fixed-type', 'fixed-offer',
+            'fixed-plan', account.account_id, '2026-01', 'Fixed', ()))
+        charge = self.periods.save(self.periods.editor(household, '2026-01'), (UtilityPeriodInput(service.service_id),)).charges[0]
+        self.assertEqual(Decimal('5'), charge.calculated)
+        reader = HouseholdPeriodReader(self.periods, household)
+        self.assertEqual('Фіксований тариф', reader.get_utilities('2026-01')[0].description)
+
+    def test_mixed_fixed_quantity_plan_is_not_fixed_description(self):
+        from adapters.household_periods import HouseholdPeriodReader
+        from application.household_storage import UtilityAgreementSetup
+        from core.catalog import ChargeKind, TariffComponentDefinition
+        from core.period_workflow import NamedValue
+        from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+
+        household = self.store.create_household('Mixed').household_id
+        supplier = self.store.create_supplier('Mixed supplier')
+        external = self.store.create_supplier_account(household, supplier.supplier_id, 'mixed')
+        account = self.store.create_account(household, 'Account', external.supplier_account_id)
+        self.store.create_service_type(ServiceType('mixed-type', 'Mixed', 'none'))
+        self.store.create_provider_offering(ProviderOffering('mixed-offer', supplier.supplier_id, 'mixed-type'))
+        rate = (TariffRateDefinition('2026-01-01', Decimal('5')),)
+        self.store.create_utility_plan(TariffPlan('mixed-plan', 'mixed-offer', 'Mixed', (
+            TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, rates=rate),
+            TariffComponentDefinition('quantity', 'Quantity', ChargeKind.QUANTITY, unit='м³', rates=rate),), ()))
+        service = self.store.configure_utility(UtilityAgreementSetup(household, 'mixed-type', 'mixed-offer',
+            'mixed-plan', account.account_id, '2026-01', 'Mixed', ()))
+        charge = self.periods.save(self.periods.editor(household, '2026-01'),
+            (UtilityPeriodInput(service.service_id, quantities=(NamedValue('quantity', Decimal('2')),)),)).charges[0]
+        self.assertEqual(Decimal('15'), charge.calculated)
+        self.assertEqual('', HouseholdPeriodReader(self.periods, household).get_utilities('2026-01')[0].description)
+
+    def test_mixed_metered_plan_is_not_fixed_description(self):
+        from adapters.household_periods import HouseholdPeriodReader
+        self.install(self.a, 'a')
+        self.save(self.a, '2026-01', '110')
+        self.assertEqual('', HouseholdPeriodReader(self.periods, self.a).get_utilities('2026-01')[0].description)
 
     def test_saved_roles_select_exact_bound_sources_in_preset_order(self):
         from dataclasses import replace

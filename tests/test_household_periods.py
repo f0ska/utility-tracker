@@ -165,13 +165,13 @@ class HouseholdPeriodTests(HouseholdFixture):
         charge = self.periods.save(self.periods.editor(household, '2026-01'),
             (UtilityPeriodInput(service.service_id, quantities=(NamedValue('quantity', Decimal('2')),)),)).charges[0]
         self.assertEqual(Decimal('15'), charge.calculated)
-        self.assertEqual('', HouseholdPeriodReader(self.periods, household).get_utilities('2026-01')[0].description)
+        self.assertEqual('Обсяг: 2 м³', HouseholdPeriodReader(self.periods, household).get_utilities('2026-01')[0].description)
 
     def test_mixed_metered_plan_is_not_fixed_description(self):
         from adapters.household_periods import HouseholdPeriodReader
         self.install(self.a, 'a')
         self.save(self.a, '2026-01', '110')
-        self.assertEqual('', HouseholdPeriodReader(self.periods, self.a).get_utilities('2026-01')[0].description)
+        self.assertEqual('Показник: 110', HouseholdPeriodReader(self.periods, self.a).get_utilities('2026-01')[0].description)
 
     def test_saved_roles_select_exact_bound_sources_in_preset_order(self):
         from dataclasses import replace
@@ -179,6 +179,7 @@ class HouseholdPeriodTests(HouseholdFixture):
         from adapters.household_periods import HouseholdPeriodReader
         household, _, _, _ = self.saved_role_fixture()
         charge = self.periods.read(household, '2026-01').charges[0]
+        self.assertEqual('Показники: Ніч 100 | День 250', HouseholdPeriodReader(self.periods, household).get_utilities('2026-01')[0].description)
         details = HouseholdPeriodReader._details(charge)
         self.assertEqual(('night', 'day'), details.active_channel_keys)
         self.assertEqual((Decimal('100'), Decimal('250')), tuple(r.value for r in details.readings))
@@ -207,6 +208,108 @@ class HouseholdPeriodTests(HouseholdFixture):
         night['episodes'] = []
         self.assertEqual(projected, HouseholdPeriodReader._details(replace(charge, provenance=json.dumps(payload))))
 
+    def test_description_uses_saved_endpoints_and_keeps_missing_role_title(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from adapters.household_periods import HouseholdPeriodReader
+
+        household, _, _, _ = self.saved_role_fixture()
+        snapshot = self.periods.read(household, '2026-01')
+        charge = snapshot.charges[0]
+        payload = json.loads(charge.provenance)
+        night = next(s for s in payload['streams'] if s['stream']['stream_id'] == 'report-z-night')
+        day = next(s for s in payload['streams'] if s['stream']['stream_id'] == 'report-a-day')
+        for endpoint in night['episodes'][0]['readings']:
+            endpoint['values'] = [v for v in endpoint['values'] if v['channel_id'] == 'spare']
+        for endpoint in day['episodes'][0]['readings']:
+            for value in endpoint['values']:
+                if value['channel_id'] == 'main':
+                    value['value'] = '250.125'
+        altered = replace(snapshot, charges=(replace(charge, provenance=json.dumps(payload)),))
+        reader = HouseholdPeriodReader(self.periods, household)
+        with patch.object(self.periods, 'read', return_value=altered):
+            self.assertEqual('Показники: День 250.125', reader.get_utilities('2026-01')[0].description)
+        self.assertEqual(snapshot, self.periods.read(household, '2026-01'))
+
+    def test_multiple_explicit_saved_role_titles_and_units(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from adapters.household_periods import HouseholdPeriodReader
+
+        household, _, _, _ = self.saved_role_fixture()
+        snapshot = self.periods.read(household, '2026-01')
+        charge = snapshot.charges[0]
+        payload = json.loads(charge.provenance)
+        payload['measurement_bindings'] = []
+        payload['measurement_roles'] = [
+            {'role_key': 'night', 'title': 'Night role', 'unit': 'kWh'},
+            {'role_key': 'day', 'title': 'Day role', 'unit': 'kWh'},
+        ]
+        payload['billing_mode'] = 'metered'
+        altered = replace(snapshot, charges=(replace(charge, provenance=json.dumps(payload)),))
+        with patch.object(self.periods, 'read', return_value=altered):
+            reader = HouseholdPeriodReader(self.periods, household)
+            self.assertEqual('Показники: Night role 100 kWh | Day role 250 kWh', reader.get_utilities('2026-01')[0].description)
+
+    def test_explicit_roles_and_quantity_descriptions_use_saved_values(self):
+        from adapters.household_periods import HouseholdPeriodReader
+        from application.household_storage import UtilityAgreementSetup
+        from core.catalog import ChargeKind, TariffComponentDefinition
+        from core.period_workflow import NamedValue
+        from core.utility_configuration import (MeasurementBinding, MeterCapability, ProviderOffering,
+            ServiceType, TariffMeasurementRole, TariffPlan)
+
+        self.install(self.a, 'a', '0')
+        provider = self.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
+            (self.accounts[self.a].supplier_account_id,)).fetchone()[0]
+        self.store.create_service_type(ServiceType('explicit-type', 'Explicit', 'volume'))
+        self.store.create_provider_offering(ProviderOffering('explicit-offer', provider, 'explicit-type'))
+        rate = (TariffRateDefinition('2026-01-01', Decimal('2')),)
+        components = (TariffComponentDefinition('usage', 'Usage', ChargeKind.METERED, 'м³', 'main', rate),
+                      TariffComponentDefinition('extra', 'Extra', ChargeKind.QUANTITY, 'м³', None, rate))
+        self.store.create_utility_plan(TariffPlan('explicit-plan', 'explicit-offer', 'Explicit', components,
+            (TariffMeasurementRole('main', 'Saved role', 'м³'),)))
+        binding = MeasurementBinding('prepared', 'usage', 'main', '2026-01', (MeterCapability('a', 'main', 'м³'),), 'single')
+        service = self.store.configure_utility(UtilityAgreementSetup(self.a, 'explicit-type', 'explicit-offer', 'explicit-plan',
+            self.accounts[self.a].account_id, '2026-01', 'Explicit', (binding,)))
+        editor = self.periods.editor(self.a, '2026-01')
+        inputs = tuple(UtilityPeriodInput(item.service.service_id, quantities=(NamedValue('extra', Decimal('0.125')),))
+                       if item.service.service_id == service.service_id else UtilityPeriodInput(item.service.service_id)
+                       for item in editor.services)
+        readings = tuple(HouseholdStreamInput(stream.stream.stream_id, stream.episodes[0].episode_id,
+                         (ChannelValue('main', Decimal('0')),)) for stream in editor.streams)
+        saved = self.periods.save(editor, inputs, readings)
+        reader = HouseholdPeriodReader(self.periods, self.a)
+        expected = 'Показник: 0 м³ | Extra 0.125 м³'
+        for _ in range(2):
+            self.assertEqual(expected, next(u.description for u in reader.get_utilities('2026-01') if u.key == service.service_id))
+        self.assertEqual(saved, self.periods.read(self.a, '2026-01'))
+
+    def test_explicit_multiple_quantities_preserve_order_and_zero(self):
+        from adapters.household_periods import HouseholdPeriodReader
+        from application.household_storage import UtilityAgreementSetup
+        from core.catalog import ChargeKind, TariffComponentDefinition
+        from core.period_workflow import NamedValue
+        from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+
+        household = self.store.create_household('Quantities').household_id
+        supplier = self.store.create_supplier('Quantity supplier')
+        external = self.store.create_supplier_account(household, supplier.supplier_id, 'quantity')
+        account = self.store.create_account(household, 'Account', external.supplier_account_id)
+        self.store.create_service_type(ServiceType('quantity-type', 'Quantity', 'none'))
+        self.store.create_provider_offering(ProviderOffering('quantity-offer', supplier.supplier_id, 'quantity-type'))
+        rate = (TariffRateDefinition('2026-01-01', Decimal('5')),)
+        components = (TariffComponentDefinition('z', 'First', ChargeKind.QUANTITY, 'м³', rates=rate),
+                      TariffComponentDefinition('a', 'Second', ChargeKind.QUANTITY, 'шт', rates=rate))
+        self.store.create_utility_plan(TariffPlan('quantity-plan', 'quantity-offer', 'Quantity', components, ()))
+        service = self.store.configure_utility(UtilityAgreementSetup(household, 'quantity-type', 'quantity-offer',
+            'quantity-plan', account.account_id, '2026-01', 'Quantity', ()))
+        saved = self.periods.save(self.periods.editor(household, '2026-01'),
+            (UtilityPeriodInput(service.service_id, quantities=(NamedValue('z', Decimal('0')), NamedValue('a', Decimal('1.250')))),))
+        reader = HouseholdPeriodReader(self.periods, household)
+        self.assertEqual('Обсяг: Second 1.250 шт | First 0 м³', reader.get_utilities('2026-01')[0].description)
+        self.assertEqual(saved, self.periods.read(household, '2026-01'))
+
     def test_water_gas_shared_main_filters_extra_channels_and_deduplicates(self):
         from adapters.household_periods import HouseholdPeriodReader
         household = self.store.create_household('Shared main').household_id
@@ -219,7 +322,9 @@ class HouseholdPeriodTests(HouseholdFixture):
         self.meters.commit(self.meters.prepare(household, 'shared-main', 'install'), (ChannelValue('main', Decimal('90')), ChannelValue('gas', Decimal('60')), ChannelValue('spare', Decimal('990'))))
         editor = self.periods.editor(household, '2026-01')
         self.periods.save(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), (HouseholdStreamInput('shared-main', editor.streams[0].episodes[0].episode_id, (ChannelValue('main', Decimal('100')), ChannelValue('gas', Decimal('70')), ChannelValue('spare', Decimal('999')))),))
-        details = HouseholdPeriodReader(self.periods, household).get_period_details('2026-01')
+        reader = HouseholdPeriodReader(self.periods, household)
+        self.assertEqual({'Показник: 70', 'Показник: 100'}, {u.description for u in reader.get_utilities('2026-01')})
+        details = reader.get_period_details('2026-01')
         assert details is not None
         self.assertEqual(2, len(details.utilities))
         for utility in details.utilities:
@@ -239,6 +344,7 @@ class HouseholdPeriodTests(HouseholdFixture):
         self.periods.save(editor, tuple(UtilityPeriodInput(item.service.service_id) for item in editor.services), (HouseholdStreamInput('one-stream', editor.streams[0].episodes[0].episode_id, (ChannelValue('z', Decimal('100')), ChannelValue('a', Decimal('250')), ChannelValue('spare', Decimal('999')))),))
         details = HouseholdPeriodReader(self.periods, household).get_period_details('2026-01')
         assert details is not None
+        self.assertEqual({'Показники: Ніч 100 | День 250'}, {u.description for u in HouseholdPeriodReader(self.periods, household).get_utilities('2026-01')})
         self.assertEqual({'Electricity one', 'Electricity two'}, {item.title for item in details.utilities})
         for item in details.utilities:
             self.assertEqual(('night', 'day'), item.active_channel_keys)
@@ -270,6 +376,8 @@ class HouseholdPeriodTests(HouseholdFixture):
         self.periods.save(fresh, inputs)
         revision, _ = self.store.quantity_defaults(self.a, instances[0].service_id)
         self.store.save_quantity_defaults(self.a, instances[0].service_id, revision, (NamedValue('distribution', Decimal('99')),))
+        from adapters.household_periods import HouseholdPeriodReader
+        self.assertEqual({'Обсяг: 13 м³'}, {u.description for u in HouseholdPeriodReader(self.periods, self.a).get_utilities('2026-02') if u.key in {i.service_id for i in instances}})
         saved = self.periods.editor(self.a, '2026-02')
         self.assertEqual((NamedValue('distribution', Decimal('13')),), next(v.values for v in saved.quantity_values if v.service_id == instances[0].service_id))
 

@@ -411,7 +411,7 @@ def _household_dashboard_card(utility, charge, facts, context, settlement, accou
         label, tone = {SettlementStatus.SETTLED: ("Рахунок сплачено", StatusTone.PAID), SettlementStatus.COVERED_BY_CREDIT: ("Рахунок покрито переплатою", StatusTone.PAID), SettlementStatus.NO_OBLIGATION: ("Немає нарахування за рахунком", StatusTone.NEUTRAL)}[settlement.status]
     return DashboardCard(
         service_key=utility.key, title=utility.title, description=utility.description,
-        account_number=utility.account_number, account_balance_display=_account_balance_display(settlement, account_settlement, now),
+        account_number=utility.account_number, account_balance_display=(f"Переплата рахунку: {settlement.balance_as_of_period:.2f} грн" if settlement.balance_as_of_period > 0 else None),
         status_label=label, status_tone=tone,
         amounts=(_dashboard_amount("calculated", "Розраховано програмою", utility.calculated, utility.key),
                  _dashboard_amount("billed", "Нараховано компанією", utility.billed, utility.key)),

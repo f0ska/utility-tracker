@@ -326,7 +326,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(Decimal('-123'), period.balance_as_of_period)
         card = workflow.dashboard().cards[0]
         self.assertEqual('Рахунок сплачено', card.status_label)
-        self.assertEqual('Борг рахунку: 123.00 грн', card.account_balance_display)
+        self.assertIsNone(card.account_balance_display)
         self.assertEqual({ActionKey.BILLED}, {a.key for a in card.actions})
         history = next(p for p in workflow.history().periods if p.period == '2026-01')
         self.assertEqual(StatusTone.PAID, history.services[0].tone)
@@ -357,6 +357,8 @@ class HouseholdDesktopTests(HouseholdFixture):
                 self.assertEqual(balance, current.account_settlement(account).balance)
                 if balance > 0:
                     self.assertTrue(all(c.account_balance_display == f'Переплата рахунку: {balance:.2f} грн' for c in cards.values()))
+                else:
+                    self.assertTrue(all(c.account_balance_display is None for c in cards.values()))
                 outstanding = balance < 0
                 expected = {ActionKey.BILLED} | ({ActionKey.PAY} if outstanding else set()) | ({ActionKey.SKIP} if outstanding and not paid else set())
                 self.assertEqual({ActionKey.CANCEL_SKIP} if skipped else expected,

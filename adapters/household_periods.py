@@ -360,7 +360,30 @@ class HouseholdPeriodReader:
             if provenance.get('source_kind') == 'legacy_import':
                 return imported_projection(charge)
             components = provenance['plan']['components']
-            description = 'Фіксований тариф' if components and all(c['kind'] == 'fixed' for c in components) else ''
+            explicit = 'measurement_bindings' in provenance
+            roles = provenance.get('measurement_roles', ()) if explicit else sorted(
+                BUILT_IN_PRESETS.get(charge.preset_key).channels, key=lambda role: role.sort_order)
+            role_info = ({role['role_key']: (role['title'], role['unit'], True) for role in roles}
+                         if explicit else {role.key: (role.title, role.unit, role.show_unit) for role in roles})
+            quantities = [c for c in components if c['kind'] == 'quantity']
+            saved = dict(charge.inputs)
+            values = []
+            for reading in u.readings:
+                title, unit, show_unit = role_info[reading.channel_key]
+                label = f'{title} ' if len(roles) > 1 else ''
+                suffix = f' {unit}' if show_unit and unit else ''
+                values.append(f'{label}{reading.value}{suffix}')
+            for component in quantities:
+                if component['key'] not in saved:
+                    continue
+                label = f"{component['title']} " if len(quantities) > 1 or roles else ''
+                unit = f" {component['unit']}" if component['unit'] else ''
+                values.append(f"{label}{saved[component['key']]}{unit}")
+            if values:
+                caption = (('Показники:' if len(roles) > 1 else 'Показник:') if roles else 'Обсяг:') if explicit else BUILT_IN_PRESETS.get(charge.preset_key).reading_caption
+                description = ' '.join(part for part in (caption, ' | '.join(values)) if part)
+            else:
+                description = 'Фіксований тариф' if components and all(c['kind'] == 'fixed' for c in components) else ''
             return PeriodUtility(u.service_key, u.title, description, u.account_number, u.account_key, u.calculated, u.billed, u.billing_mode, u.reading_account_number, u.reading_account_key)
 
         return tuple(project(u) for u in details.utilities)

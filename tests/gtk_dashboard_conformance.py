@@ -170,6 +170,24 @@ class GtkDashboardConformanceTests(unittest.TestCase):
                         self.assertGreaterEqual(bounds.get_x(), 0)
                         self.assertLessEqual(bounds.get_x() + bounds.get_width(), card.get_width() + 1)
 
+    def test_real_household_reading_card_omits_due(self):
+        from tests.test_household_desktop import HouseholdDesktopTests
+
+        fixture = HouseholdDesktopTests('test_household_dashboard_ordinary_saved_charge')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.install(fixture.a, 'a')
+        fixture.save(fixture.a, '2026-01', '110')
+        workflow = fixture.build()
+        workflow.select_household(fixture.a)
+        self.workflow.screen = workflow.dashboard()
+        self.dashboard.refresh()
+        text = {label.get_text() for label in labels(self.dashboard.widget)}
+        self.assertIn('Показник: 110', text)
+        self.assertFalse(any(t.startswith(('До оплати:', 'Борг рахунку:')) for t in text))
+        self.assertTrue(any(w.has_css_class('amount-copy-control') for w in descendants(self.dashboard.widget)))
+        self.assertTrue(any(isinstance(w, Gtk.CheckButton) for w in descendants(self.dashboard.widget)))
+
     def test_copy_feedback_lifecycle_and_outcomes(self):
         controls = [b for b in buttons(self.dashboard.widget)
                     if b.has_css_class("amount-copy-control")]

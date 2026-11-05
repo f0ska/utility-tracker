@@ -99,6 +99,25 @@ class HouseholdFixture(unittest.TestCase):
 
 
 class HouseholdPeriodTests(HouseholdFixture):
+    def test_fixed_garbage_saved_without_readings(self):
+        from adapters.household_periods import HouseholdPeriodReader
+        from core.period_workflow import CalculationDetailsStatus
+        from core.services import BillingMode
+
+        household = self.store.create_household('Waste').household_id
+        account = self.store.create_account(household, 'Waste account')
+        plan = self.store.create_plan('garbage', 'Waste rate', rates={'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
+        service = self.store.create_service(household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
+        editor = self.periods.editor(household, '2026-02')
+        self.assertEqual((), editor.streams)
+        charge = self.periods.save(editor, (UtilityPeriodInput(service.service_id),)).charges[0]
+        self.assertEqual(Decimal('47.06'), charge.calculated)
+        self.assertEqual(Decimal('47.06'), sum(line.amount for line in charge.lines))
+        details = HouseholdPeriodReader(self.periods, household).get_period_details('2026-02').utilities[0]
+        self.assertEqual(BillingMode.FIXED, details.billing_mode)
+        self.assertEqual(CalculationDetailsStatus.SNAPSHOT, details.calculation_details)
+        self.assertEqual(Decimal('47.06'), details.calculated)
+
     def test_saved_roles_select_exact_bound_sources_in_preset_order(self):
         from dataclasses import replace
 

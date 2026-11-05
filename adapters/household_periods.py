@@ -85,7 +85,7 @@ class HouseholdPeriods:
         if resolved.plan.structure_signature.startswith('utility:'):
             return UtilityDefinition(service.service_id, service.title, BillingMode.METERED, account_key=resolved.assignment.account_id, components=resolved.plan.components, household_id=service.household_id)
         preset = BUILT_IN_PRESETS.get(service.preset_key)
-        return UtilityDefinition(service.service_id, service.title, BillingMode.BILLED_ONLY if preset.billing_mode == 'billed_only' else BillingMode(preset.catalog_mode), account_key=resolved.assignment.account_id,
+        return UtilityDefinition(service.service_id, service.title, BillingMode(preset.catalog_mode), account_key=resolved.assignment.account_id,
                                  channels=tuple(MeterChannelDefinition(c.key, c.title, c.unit, c.show_unit) for c in preset.channels),
                                  components=resolved.plan.components, preset_key=preset.key, preset_version=preset.version, household_id=service.household_id)
 
@@ -263,7 +263,7 @@ class HouseholdPeriodReader:
         else:
             preset = BUILT_IN_PRESETS.get(charge.preset_key)
             roles = tuple(MeterChannelDefinition(r.key, r.title, r.unit) for r in sorted(preset.channels, key=lambda r: r.sort_order))
-            mode = BillingMode.BILLED_ONLY if preset.billing_mode == 'billed_only' else BillingMode(preset.catalog_mode)
+            mode = BillingMode(preset.catalog_mode)
         components = {component['key']: component for component in payload['plan']['components']}
         sources = {}
         for saved in payload['streams']:

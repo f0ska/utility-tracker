@@ -228,6 +228,29 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual('Рахунок не сплачено', card.status_label)
         self.assertEqual({ActionKey.BILLED, ActionKey.PAY, ActionKey.SKIP}, {a.key for a in card.actions})
 
+    def test_garbage_calculation_and_billed_zero_settlement(self):
+        from core.catalog import TariffRateDefinition
+        from core.period_workflow import UtilityPeriodInput
+
+        household = self.store.create_household('Waste').household_id
+        account = self.store.create_account(household, 'Waste account')
+        plan = self.store.create_plan('garbage', 'Waste rate', rates={'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
+        service = self.store.create_service(household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
+        self.periods.save(self.periods.editor(household, '2026-02'), (UtilityPeriodInput(service.service_id),))
+        workflow = self.build()
+        workflow.select_household(household)
+        card = workflow.dashboard().cards[0]
+        self.assertEqual(Decimal('47.06'), card.amounts[0].value)
+        self.assertEqual('Рахунок не сплачено', card.status_label)
+        history = next(p for p in workflow.history().periods if p.period == '2026-02')
+        self.assertEqual('Не сплачено', history.services[0].status_text)
+        self.assertEqual(Decimal('47.06'), workflow.account_settlement(account.account_id).periods[0].amount)
+        workflow.submit_billed(workflow.billed_form('2026-02', service.service_id).submission('0'))
+        card = workflow.dashboard().cards[0]
+        self.assertEqual(Decimal('47.06'), card.amounts[0].value)
+        self.assertEqual('Немає нарахування за рахунком', card.status_label)
+        self.assertEqual(Decimal('0'), workflow.account_settlement(account.account_id).periods[0].amount)
+
     def test_dashboard_full_payment_matches_history(self):
         workflow = self.prepared()
         service = self.services[self.a].service_id

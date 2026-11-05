@@ -381,7 +381,7 @@ class UtilityTrackerApp(Gtk.Application):
         mark_logs_seen()
         self.refresh_log_banner()
 
-    def switch_tab(self, tab_name):
+    def switch_tab(self, tab_name, *, preserve_history=False):
         self.active_tab = tab_name
         self.stack.set_visible_child_name(tab_name)
         
@@ -404,7 +404,11 @@ class UtilityTrackerApp(Gtk.Application):
             self.refresh_dashboard()
         elif tab_name == "history":
             self.btn_hist.add_css_class("sidebar-button-active")
-            self.refresh_history()
+            if preserve_history:
+                self.refresh_history()
+            else:
+                from application.desktop_contract import HistoryFilter
+                self.history.refresh(HistoryFilter())
         elif tab_name == "tariffs":
             self.btn_tariffs.add_css_class("sidebar-button-active")
             self.refresh_tariffs()
@@ -1022,7 +1026,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.btn_hist.add_css_class("sidebar-button-active")
 
     def close_details(self):
-        self.switch_tab(self.details_origin)
+        self.switch_tab(self.details_origin, preserve_history=True)
 
     def on_export_clicked(self, btn):
         try:

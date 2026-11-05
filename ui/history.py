@@ -8,7 +8,7 @@ from core.households import HouseholdContext
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Graphene, Gsk, Gtk, Pango
 
-from application.desktop_contract import ActionKey, HistoryScreen
+from application.desktop_contract import ActionKey, HistoryFilter, HistoryScreen
 from ui.form_style import actions as action_area
 from ui.form_style import card_header, content_card, heading_row
 from ui.styles import HISTORY_TONE_COLORS
@@ -155,10 +155,14 @@ class _PeriodBody(Gtk.Box):
 class HistoryReader(Protocol):
     """Narrow type view of the existing DesktopWorkflow seam."""
 
-    def history(self) -> HistoryScreen: ...
+    def history(self, filters: HistoryFilter | None = None) -> HistoryScreen: ...
 
 
 class HistoryCallbacks(Protocol):
+    def apply_retained_history_filter(self, filters: HistoryFilter, context: HouseholdContext | None) -> None: ...
+
+    def open_retained_history_reversal(self, context: HouseholdContext, account_id: str, kind: str, fact_id: str) -> None: ...
+
     def open_retained_history_details(self, period: str, context: HouseholdContext | None) -> None: ...
 
     def open_retained_history_export(self, context: HouseholdContext | None) -> None: ...
@@ -174,6 +178,7 @@ class GtkHistory:
     ):
         self._workflows = workflows
         self._callbacks = callbacks
+        self._page = 0
 
         self._root = Gtk.ScrolledWindow()
         self._root.set_policy(
@@ -191,9 +196,19 @@ class GtkHistory:
     def widget(self):
         return self._root
 
-    def refresh(self):
-        screen = self._workflows.history()
+    def refresh(self, filters=None):
+        context = getattr(self._workflows, 'context', None)
+        if getattr(self, '_context', None) != context:
+            self._filters = HistoryFilter()
+            self._page = 0
+        if filters is not None:
+            self._page = 0
+        self._context = context
+        self._filters = filters if filters is not None else getattr(self, '_filters', HistoryFilter())
+        screen = self._workflows.history(self._filters) if self._filters != HistoryFilter() else self._workflows.history()
         self._validate_screen(screen)
+        page_count = max(1, (len(screen.periods) + 11) // 12)
+        self._page = min(self._page, page_count - 1)
         self._clear_container(self._box)
 
         title = Gtk.Label(label=screen.title)
@@ -222,8 +237,28 @@ class GtkHistory:
             self._box.append(empty)
             return
 
-        for period in screen.periods:
+        start = self._page * 12
+        for period in screen.periods[start:start + 12]:
             self._append_period(period, screen.context)
+
+        if page_count > 1:
+            pager = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            pager.set_halign(Gtk.Align.CENTER)
+            previous = Gtk.Button(label="Попередня")
+            previous.set_sensitive(self._page > 0)
+            previous.connect("clicked", self._change_page, -1)
+            pager.append(previous)
+            pager.append(Gtk.Label(label=f"Сторінка {self._page + 1} з {page_count}"))
+            next_button = Gtk.Button(label="Наступна")
+            next_button.set_sensitive(self._page + 1 < page_count)
+            next_button.connect("clicked", self._change_page, 1)
+            pager.append(next_button)
+            self._box.append(pager)
+
+    def _change_page(self, _button, offset):
+        self._page += offset
+        self.refresh()
+        self._root.get_vadjustment().set_value(0)
 
     def _append_period(self, model, context):
         card = content_card()

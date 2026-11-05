@@ -110,7 +110,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual(16 if bounds(title, app.win) in (first, second) else 6, round(second[0] - first[0] - first[2]))
             headings.append([title.get_text(), [rect for _, rect in measured]])
         if route == 'history':
-            periods = app.workflows.history().periods
+            periods = app.workflows.history().periods[app.history._page * 12:(app.history._page + 1) * 12]
             areas = [n for n in nodes if n.has_css_class('history-summaries-grid')]
             self.assertEqual(len(periods), len(areas))
             for period, area in zip(periods, areas):

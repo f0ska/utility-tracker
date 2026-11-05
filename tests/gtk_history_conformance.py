@@ -12,6 +12,7 @@ from application.desktop_contract import (
     ActionKey,
     ActionTone,
     HistoryAction,
+    HistoryFilter,
     HistoryPeriod,
     HistoryScreen,
     HistoryServiceSummary,
@@ -62,13 +63,19 @@ def buttons(widget, label=None):
     return matches
 
 
+class GtkHistoryWorkflow(StubHistoryWorkflow):
+    def history(self, filters=None):
+        self.filters = filters
+        return self.screen
+
+
 class GtkHistoryConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         Gtk.init()
 
     def setUp(self):
-        self.workflow = StubHistoryWorkflow(maximal_history_screen())
+        self.workflow = GtkHistoryWorkflow(maximal_history_screen())
         self.callbacks = RecordingHistoryCallbacks()
         self.history = GtkHistory(self.workflow, self.callbacks)
         self.history.refresh()
@@ -99,6 +106,78 @@ class GtkHistoryConformanceTests(unittest.TestCase):
             pass
         shell.allocate(shell_width, 700, -1, None)
         return main
+
+    def _many_periods(self, count, context=None):
+        screen = maximal_history_screen()
+        template = screen.periods[0]
+        return replace(screen, context=context, empty_message="Історія порожня" if count == 0 else None, periods=tuple(
+            replace(template, period=f"period-{i:02}", title=f"Month {i:02}") for i in range(count)
+        ))
+
+    def _visible_months(self):
+        return [label.get_text() for label in labels(self.history.widget)
+                if label.get_text().startswith("Month ")]
+
+    def test_page_population_and_boundaries(self):
+        for count in (0, 1, 12, 13, 25):
+            with self.subTest(count=count):
+                self.workflow.screen = self._many_periods(count)
+                self.history.refresh(HistoryFilter())
+                self.assertEqual([f"Month {i:02}" for i in range(min(count, 12))], self._visible_months())
+                if count <= 12:
+                    self.assertFalse(buttons(self.history.widget, "Наступна"))
+                    continue
+                self.assertFalse(buttons(self.history.widget, "Попередня")[0].get_sensitive())
+                observed = self._visible_months()
+                while buttons(self.history.widget, "Наступна")[0].get_sensitive():
+                    buttons(self.history.widget, "Наступна")[0].emit("clicked")
+                    observed.extend(self._visible_months())
+                self.assertEqual([f"Month {i:02}" for i in range(count)], observed)
+                self.assertFalse(buttons(self.history.widget, "Наступна")[0].get_sensitive())
+                buttons(self.history.widget, "Попередня")[0].emit("clicked")
+                self.assertEqual(f"Month {12 if count == 25 else 0:02}", self._visible_months()[0])
+
+    def test_page_state_context_and_retained_actions(self):
+        context = HouseholdContext('household', 'synthetic-history', 3)
+        self.workflow.context = context
+        self.workflow.screen = self._many_periods(25, context)
+        self.history.refresh(HistoryFilter(account_id='account'))
+        buttons(self.history.widget, "Наступна")[0].emit("clicked")
+        self.history.refresh()
+        self.assertEqual("Month 12", self._visible_months()[0])
+        buttons(self.history.widget, "Детально")[0].emit("clicked")
+        self.assertEqual(('period-12', context), self.callbacks.retained)
+        buttons(self.history.widget, "Експорт")[0].emit("clicked")
+        self.assertEqual(context, self.callbacks.retained)
+        self.history.refresh(HistoryFilter(account_id='account'))
+        self.assertEqual("Month 00", self._visible_months()[0])
+        buttons(self.history.widget, "Наступна")[0].emit("clicked")
+        buttons(self.history.widget, "Наступна")[0].emit("clicked")
+        self.workflow.screen = self._many_periods(13, context)
+        self.history.refresh()
+        self.assertEqual(["Month 12"], self._visible_months())
+        self.workflow.screen = self._many_periods(0, context)
+        self.history.refresh()
+        self.assertFalse(self._visible_months())
+        self.workflow.screen = self._many_periods(25, context)
+        self.history.refresh()
+        self.assertEqual("Month 00", self._visible_months()[0])
+        buttons(self.history.widget, "Наступна")[0].emit("clicked")
+        self.workflow.context = replace(context, selection_generation=4)
+        self.workflow.screen = self._many_periods(25, self.workflow.context)
+        self.history.refresh()
+        self.assertEqual("Month 00", self._visible_months()[0])
+        self.assertEqual(HistoryFilter(), self.history._filters)
+
+    def test_invalid_off_page_action_preserves_current_render(self):
+        screen = self._many_periods(13)
+        self.workflow.screen = screen
+        self.history.refresh()
+        invalid = replace(screen.periods[-1], actions=(HistoryAction(ActionKey.PAY, "Сплатити", ActionTone.SUCCESS),))
+        self.workflow.screen = replace(screen, periods=screen.periods[:-1] + (invalid,))
+        with self.assertRaisesRegex(ValueError, "Unsupported history action"):
+            self.history.refresh()
+        self.assertEqual([f"Month {i:02}" for i in range(12)], self._visible_months())
 
     def test_month_title_uses_available_natural_width(self):
         from dataclasses import replace

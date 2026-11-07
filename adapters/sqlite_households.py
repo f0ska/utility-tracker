@@ -6,13 +6,21 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any, cast
 from uuid import uuid4
 
 import db
 import db_utility_configuration as configuration
 from adapters.sqlite_metering import SQLiteMetering
 from application.household_storage import (
+    CatalogServiceCommand,
+    CatalogServicePreparation,
     HouseholdMeterServiceConfiguration,
+    ProviderServiceCommand,
+    ProviderServicePreparation,
+    ServiceChange,
+    ServiceConfigurationPreparation,
+    ServiceSetup,
     UtilityAgreementChange,
     UtilityAgreementSetup,
     UtilityCatalogueCommand,
@@ -42,13 +50,18 @@ from core.metering_records import Household, StreamSnapshot, Supplier, SupplierA
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS, built_in_service_type_key
 from core.utility_configuration import (
+    CatalogService,
     MeasurementBinding,
     MeterCapability,
     ProviderOffering,
+    ProviderService,
+    ServiceTariffPlan,
     ServiceType,
     TariffMeasurementRole,
     TariffPlan,
     assert_measurement_compatible,
+    assert_provider_service_available,
+    assert_service_method_compatible,
 )
 
 
@@ -109,13 +122,261 @@ class SQLiteHouseholds:
             raise HouseholdError('Unknown or inactive provider offering')
         plan = HouseholdPlan(record.plan_id, record.name, 'utility:' + offering[1], record.components, offering[0], record.revision)
         self._insert_plan(conn, plan, {r.role_key: r.unit for r in record.measurement_roles})
-        conn.execute("INSERT INTO utility_plan_metadata VALUES (?,?,?,'explicit',?)", (record.plan_id, offering[1], record.offering_id, record.revision))
+        conn.execute("INSERT INTO utility_plan_metadata(plan_id,provider_id,service_type_id,offering_id,origin,revision) VALUES (?,?,?,?,'explicit',?)", (record.plan_id, offering[0], offering[1], record.offering_id, record.revision))
         conn.executemany('INSERT INTO utility_plan_roles VALUES (?,?,?,?)', [(record.plan_id, r.role_key, r.title, r.unit) for r in record.measurement_roles])
 
-    def configure_utility(self, setup: UtilityAgreementSetup) -> HouseholdService:
-        validate_month(setup.effective_month)
+    def create_service_tariff_plan(self, record: ServiceTariffPlan) -> None:
         with self.transaction(write=True) as conn:
-            return self._configure_utility(conn, setup)
+            self._available(conn, record.provider_id, record.catalog_service_id)
+            plan = HouseholdPlan(record.plan_id, record.name, 'service', record.components, record.provider_id, record.revision)
+            self._insert_plan(conn, plan, {r.role_key: r.unit for r in record.measurement_roles})
+            conn.execute("INSERT INTO utility_plan_metadata(plan_id,provider_id,catalog_service_id,origin,revision) VALUES (?,?,?,'explicit',?)", (record.plan_id, record.provider_id, record.catalog_service_id, record.revision))
+            conn.executemany('INSERT INTO utility_plan_roles VALUES (?,?,?,?)', [(record.plan_id, r.role_key, r.title, r.unit) for r in record.measurement_roles])
+
+    def _service_tariff_plan(self, conn, identity):
+        plan = self._requirement_plan(conn, identity)
+        row = conn.execute('SELECT provider_id,catalog_service_id FROM utility_plan_metadata WHERE plan_id=?', (identity,)).fetchone()
+        if row is None or row[0] is None or row[1] is None or row[0] != plan.supplier_id:
+            raise HouseholdError('Unknown or incompatible provider tariff')
+        roles = tuple(TariffMeasurementRole(*r) for r in conn.execute('SELECT role_key,title,unit FROM utility_plan_roles WHERE plan_id=? ORDER BY role_key', (identity,)))
+        return ServiceTariffPlan(identity, row[0], row[1], plan.name, plan.components, roles, plan.revision)
+
+    def list_service_tariff_plans(self, provider_id: str | None = None, catalog_service_id: str | None = None) -> tuple[ServiceTariffPlan, ...]:
+        with self.transaction() as conn:
+            result = []
+            for (identity,) in conn.execute('SELECT plan_id FROM utility_plan_metadata WHERE provider_id IS NOT NULL AND (? IS NULL OR provider_id=?) AND (? IS NULL OR catalog_service_id=?) ORDER BY plan_id', (provider_id, provider_id, catalog_service_id, catalog_service_id)):
+                try:
+                    result.append(self._service_tariff_plan(conn, identity))
+                except HouseholdError:
+                    continue
+            return tuple(result)
+
+    def list_catalog_services(self):
+        with self.transaction() as conn:
+            return tuple(CatalogService(r[0], r[1], r[2], bool(r[3])) for r in conn.execute('SELECT catalog_service_id,title,revision,archived FROM utility_catalog_services ORDER BY catalog_service_id'))
+
+    def _catalog_service_state(self, conn, command):
+        record = command.record
+        row = conn.execute('SELECT catalog_service_id,title,revision,archived FROM utility_catalog_services WHERE catalog_service_id=?', (record.catalog_service_id,)).fetchone()
+        if (row is None) != (command.expected_revision is None) or (row is not None and row[2] != command.expected_revision):
+            raise HouseholdConflictError('Catalogue service revision changed')
+        return CatalogServicePreparation(command, (('service', tuple(row) if row else None),))
+
+    def prepare_catalog_service(self, command: CatalogServiceCommand):
+        with self.transaction() as conn:
+            return self._catalog_service_state(conn, command)
+
+    def commit_catalog_service(self, expected: CatalogServicePreparation):
+        with self.transaction(write=True) as conn:
+            if self._catalog_service_state(conn, expected.command) != expected:
+                raise HouseholdConflictError('Catalogue service preparation changed')
+            record = expected.command.record
+            if expected.command.expected_revision is None:
+                if record.revision != 0:
+                    raise HouseholdError('New catalogue revision must be zero')
+                conn.execute('INSERT INTO utility_catalog_services VALUES (?,?,?,?)', (record.catalog_service_id, record.title, 0, record.archived))
+                return record
+            current = cast(Any, expected.configuration[0][1])
+            if (record.title, record.archived) == (current[1], bool(current[3])):
+                return CatalogService(current[0], current[1], current[2], bool(current[3]))
+            result = replace(record, revision=current[2] + 1)
+            conn.execute('UPDATE utility_catalog_services SET title=?,revision=?,archived=? WHERE catalog_service_id=?', (result.title, result.revision, result.archived, result.catalog_service_id))
+            return result
+
+    def list_provider_services(self, provider_id=None, catalog_service_id=None):
+        with self.transaction() as conn:
+            return tuple(ProviderService(r[0], r[1], bool(r[2]), r[3]) for r in conn.execute('SELECT provider_id,catalog_service_id,active,revision FROM utility_provider_services WHERE (? IS NULL OR provider_id=?) AND (? IS NULL OR catalog_service_id=?) ORDER BY provider_id,catalog_service_id', (provider_id, provider_id, catalog_service_id, catalog_service_id)))
+
+    def _provider_service_state(self, conn, command):
+        r = command.record
+        provider = conn.execute('SELECT supplier_id,name FROM metering_suppliers WHERE supplier_id=?', (r.provider_id,)).fetchone()
+        service = conn.execute('SELECT * FROM utility_catalog_services WHERE catalog_service_id=?', (r.catalog_service_id,)).fetchone()
+        row = conn.execute('SELECT * FROM utility_provider_services WHERE provider_id=? AND catalog_service_id=?', (r.provider_id, r.catalog_service_id)).fetchone()
+        if provider is None or service is None:
+            raise HouseholdError('Unknown provider or catalogue service')
+        if (row is None) != (command.expected_revision is None) or (row is not None and row[3] != command.expected_revision):
+            raise HouseholdConflictError('Provider service revision changed')
+        return ProviderServicePreparation(command, (('provider', tuple(provider)), ('service', tuple(service)), ('membership', tuple(row) if row else None)))
+
+    def prepare_provider_service(self, command: ProviderServiceCommand):
+        with self.transaction() as conn:
+            return self._provider_service_state(conn, command)
+
+    def commit_provider_service(self, expected: ProviderServicePreparation):
+        with self.transaction(write=True) as conn:
+            if self._provider_service_state(conn, expected.command) != expected:
+                raise HouseholdConflictError('Provider service preparation changed')
+            r = expected.command.record
+            row = cast(Any, expected.configuration[2][1])
+            if row is None:
+                if r.revision != 0:
+                    raise HouseholdError('New membership revision must be zero')
+                conn.execute('INSERT INTO utility_provider_services VALUES (?,?,?,0)', (r.provider_id, r.catalog_service_id, r.active))
+                return r
+            if bool(row[2]) == r.active:
+                return ProviderService(row[0], row[1], bool(row[2]), row[3])
+            result = replace(r, revision=row[3] + 1)
+            conn.execute('UPDATE utility_provider_services SET active=?,revision=? WHERE provider_id=? AND catalog_service_id=?', (result.active, result.revision, result.provider_id, result.catalog_service_id))
+            return result
+
+    @staticmethod
+    def _available(conn, provider_id, catalog_service_id):
+        p = conn.execute('SELECT supplier_id,name FROM metering_suppliers WHERE supplier_id=?', (provider_id,)).fetchone()
+        s = conn.execute('SELECT catalog_service_id,title,revision,archived FROM utility_catalog_services WHERE catalog_service_id=?', (catalog_service_id,)).fetchone()
+        m = conn.execute('SELECT provider_id,catalog_service_id,active,revision FROM utility_provider_services WHERE provider_id=? AND catalog_service_id=?', (provider_id, catalog_service_id)).fetchone()
+        if p is None or s is None or m is None:
+            raise HouseholdError('Provider service configuration required')
+        assert_provider_service_available(CatalogService(s[0], s[1], s[2], bool(s[3])), ProviderService(m[0], m[1], bool(m[2]), m[3]), Supplier(*p))
+        return s
+
+    def _service_state(self, conn, command):
+        from db_household_migration import assert_cutover, is_imported_placeholder
+        household, month = command.household_id, command.effective_month
+        assert_cutover(conn, household, month)
+        if conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (household,)).fetchone() is None:
+            raise HouseholdError('Unknown household')
+        service = None if isinstance(command, ServiceSetup) else self._service(conn, household, command.service_id)
+        catalog_id = command.catalog_service_id if service is None else (service.catalog_service_id or command.catalog_service_id)
+        if catalog_id is None:
+            raise HouseholdError('Catalogue service configuration required')
+        if service is not None and service.catalog_service_id is not None and command.catalog_service_id not in (None, service.catalog_service_id):
+            raise HouseholdError('Subscription catalogue service cannot change')
+        if service is not None and service.catalog_service_id is None:
+            evidence = conn.execute('''SELECT p.catalog_service_id FROM household_assignments a
+                JOIN utility_plan_metadata p ON p.plan_id=a.plan_id
+                WHERE a.household_id=? AND a.service_id=? AND p.catalog_service_id IS NOT NULL
+                UNION SELECT catalog_service_id FROM household_charges
+                WHERE household_id=? AND service_id=? AND catalog_service_id IS NOT NULL''', (household, service.service_id, household, service.service_id))
+            if any(row[0] != catalog_id for row in evidence):
+                raise HouseholdError('Catalogue service conflicts with historical evidence')
+        self._available(conn, command.provider_id, catalog_id)
+        account = conn.execute('SELECT s.supplier_id FROM household_accounts a JOIN metering_supplier_accounts s USING(supplier_account_id) WHERE a.household_id=? AND a.account_id=? AND s.household_id=?', (household, command.account_id, household)).fetchone()
+        if account is None or account[0] != command.provider_id:
+            raise HouseholdError('Provider and household account disagree')
+        if command.submission_supplier_account_id is not None and self._supplier_account(conn, household, command.submission_supplier_account_id) != command.provider_id:
+            raise HouseholdError('Submission account and provider disagree')
+        plan = self._service_tariff_plan(conn, command.plan_id) if command.plan_id else None
+        assert_service_method_compatible(command.billing_method, plan, command.provider_id, catalog_id)
+        if any(b.effective_month != month for b in command.bindings):
+            raise HouseholdError('Measurement boundary differs from command')
+        if service is not None and any(b.agreement_id != service.service_id for b in command.bindings):
+            raise HouseholdError('Foreign measurement agreement')
+        capabilities = tuple(MeterCapability(*r) for r in conn.execute('SELECT c.stream_id,c.channel_id,c.unit FROM metering_channels c JOIN metering_streams s USING(stream_id) WHERE s.household_id=?', (household,)))
+        if plan is not None:
+            assert_measurement_compatible(plan, command.bindings, capabilities)
+        for b in command.bindings:
+            for source in b.sources:
+                assert_household_stream(conn, household, source.stream_id)
+        saved = tuple(r[0] for r in conn.execute('SELECT month FROM household_periods WHERE household_id=? AND month>=?', (household, month)) if not is_imported_placeholder(conn, household, r[0]))
+        if service is None and saved:
+            raise HouseholdError('New service affects saved household months')
+        if service is not None:
+            next_event = conn.execute('SELECT min(effective_month) FROM household_assignments WHERE household_id=? AND service_id=? AND effective_month>?', (household, service.service_id, month)).fetchone()[0]
+            if any(next_event is None or m < next_event for m in saved):
+                current = self._resolve_service(conn, household, service.service_id, month)
+                if self._canonical_semantics(current) != self._command_semantics(command):
+                    raise HouseholdError('Configuration change affects saved month')
+            events = {month, *saved}
+            for table in ('household_assignments', 'household_activity', 'utility_measurement_bindings'):
+                events.update(r[0] for r in conn.execute(f'SELECT effective_month FROM {table} WHERE household_id=? AND service_id=? AND effective_month>?', (household, service.service_id, month)))
+            assignments, _ = self._histories(conn, household, service.service_id)
+            for event in sorted(events):
+                later = next_event is not None and event >= next_event
+                assignment = resolve_effective(assignments, household, service.service_id, event)
+                event_plan_id = assignment.plan_id if later else command.plan_id
+                if event_plan_id is None:
+                    if event in saved and self._measurement_bindings(conn, household, service.service_id, event):
+                        raise HouseholdError('Configuration change affects saved month')
+                    continue
+                event_plan = self._requirement_plan(conn, event_plan_id)
+                bindings = []
+                for component in event_plan.components:
+                    if component.kind is not ChargeKind.METERED:
+                        continue
+                    boundary = conn.execute('SELECT effective_month,role_key,operation FROM utility_measurement_bindings WHERE household_id=? AND service_id=? AND component_key=? AND effective_month>? AND effective_month<=? ORDER BY effective_month DESC LIMIT 1', (household, service.service_id, component.key, month, event)).fetchone()
+                    if boundary is None:
+                        replacement = next((b for b in command.bindings if b.component_key == component.key), None)
+                        if replacement is None:
+                            raise HouseholdError('Incomplete future measurement interval')
+                        bindings.append(replacement)
+                    else:
+                        sources = tuple(MeterCapability(*r) for r in conn.execute('SELECT t.stream_id,t.channel_id,c.unit FROM utility_source_terms t JOIN metering_channels c USING(stream_id,channel_id) WHERE t.service_id=? AND t.component_key=? AND t.effective_month=? ORDER BY t.stream_id,t.channel_id', (service.service_id, component.key, boundary[0])))
+                        bindings.append(MeasurementBinding(service.service_id, component.key, boundary[1], boundary[0], sources, boundary[2]))
+                assert_measurement_compatible(event_plan, tuple(replace(b, effective_month=event) for b in bindings), capabilities)
+                if event in saved and self._binding_semantics(tuple(bindings)) != self._binding_semantics(self._measurement_bindings(conn, household, service.service_id, event)):
+                    raise HouseholdError('Configuration change affects saved month')
+        state: list[tuple[object, ...]] = [('command', command)]
+        for table in ('household_services', 'household_assignments', 'household_activity', 'household_accounts', 'household_periods', 'utility_agreements', 'utility_assignment_metadata', 'utility_measurement_bindings', 'household_component_bindings', 'metering_streams'):
+            state.append(self._rows(conn, table, 'household_id', {household}))
+        state.append(self._rows(conn, 'household_charges', 'household_id', {household}))
+        plans = {r[0] for r in conn.execute('SELECT plan_id FROM household_assignments WHERE household_id=? AND plan_id IS NOT NULL', (household,))} | ({command.plan_id} - {None})
+        providers = {r[0] for r in conn.execute('SELECT provider_id FROM household_assignments WHERE household_id=? AND provider_id IS NOT NULL', (household,))} | {command.provider_id}
+        for table, key, ids in (('metering_suppliers','supplier_id',providers), ('utility_catalog_services','catalog_service_id',{catalog_id}), ('utility_provider_services','catalog_service_id',{catalog_id}), ('metering_supplier_accounts','household_id',{household}), ('household_plans','plan_id',plans), ('household_plan_components','plan_id',plans), ('household_plan_rates','plan_id',plans), ('utility_plan_metadata','plan_id',plans), ('utility_plan_roles','plan_id',plans)):
+            state.append(self._rows(conn, table, key, ids))
+        streams = {r[0] for r in conn.execute('SELECT stream_id FROM metering_streams WHERE household_id=?', (household,))}
+        for table in ('metering_channels', 'utility_meter_metadata', 'utility_meter_capabilities', 'household_stream_collection'):
+            state.append(self._rows(conn, table, 'stream_id', streams))
+        ids = {r[0] for r in conn.execute('SELECT service_id FROM household_services WHERE household_id=?', (household,))}
+        state.append(self._rows(conn, 'utility_source_terms', 'service_id', ids))
+        state.extend(('snapshot', stream, SQLiteMetering._load(conn, stream)) for stream in sorted(streams))
+        return ServiceConfigurationPreparation(command, service.revision if service else None, tuple(state))
+
+    def _canonical_semantics(self, resolved):
+        a = resolved.assignment
+        return (a.account_id, a.provider_id, a.billing_method, a.plan_id, a.submission_supplier_account_id, self._binding_semantics(resolved.measurement_bindings or ()))
+
+    def _command_semantics(self, command):
+        return (command.account_id, command.provider_id, command.billing_method, command.plan_id, command.submission_supplier_account_id, self._binding_semantics(command.bindings))
+
+    def prepare_service(self, command: ServiceSetup | ServiceChange):
+        with self.transaction() as conn:
+            return self._service_state(conn, command)
+
+    def commit_service(self, expected: ServiceConfigurationPreparation):
+        with self.transaction(write=True) as conn:
+            command = expected.command
+            if self._service_state(conn, command) != expected:
+                raise HouseholdConflictError('Service preparation changed')
+            household, month = command.household_id, command.effective_month
+            if isinstance(command, ServiceSetup):
+                identity = uuid4().hex
+                title = _name(command.title or conn.execute('SELECT title FROM utility_catalog_services WHERE catalog_service_id=?', (command.catalog_service_id,)).fetchone()[0])
+                conn.execute('INSERT INTO household_services(service_id,household_id,title,sort_order,catalog_service_id) VALUES (?,?,?,?,?)', (identity, household, title, command.sort_order, command.catalog_service_id))
+                conn.execute("INSERT INTO utility_agreements(service_id,household_id,connection_id,origin,revision) VALUES (?,?,NULL,'explicit',0)", (identity, household))
+                conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,0)', (household, identity, month, 1))
+                conn.execute("INSERT INTO utility_activity_metadata VALUES (?,?,?,1,'explicit')", (household, identity, month))
+                revision, old_streams, assignment_changed = 0, set(), True
+            else:
+                identity = command.service_id
+                current = self._resolve_service(conn, household, identity, month)
+                old_streams = {s.stream_id for b in (current.measurement_bindings or ()) for s in b.sources}
+                repairing = current.service.catalog_service_id is None
+                if not repairing and self._canonical_semantics(current) == self._command_semantics(command):
+                    return current.service
+                assignment_changed = repairing or self._canonical_semantics(current)[:5] != self._command_semantics(command)[:5]
+                assert expected.service_revision is not None
+                revision = expected.service_revision + 1
+                if repairing:
+                    conn.execute('UPDATE household_services SET catalog_service_id=? WHERE household_id=? AND service_id=? AND catalog_service_id IS NULL', (command.catalog_service_id, household, identity))
+            if assignment_changed:
+                conn.execute('''INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,provider_id,billing_method,revision) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,submission_supplier_account_id=excluded.submission_supplier_account_id,plan_id=excluded.plan_id,provider_id=excluded.provider_id,billing_method=excluded.billing_method,revision=excluded.revision''', (household, identity, month, command.account_id, command.submission_supplier_account_id, command.plan_id, command.provider_id, command.billing_method, revision))
+                configuration.write_assignment_boundary(conn, household, identity, month, None, command.account_id, command.plan_id)
+            configuration.write_measurement_boundary(conn, household, identity, month, command.bindings)
+            conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household, identity))
+            conn.execute('UPDATE utility_agreements SET revision=? WHERE household_id=? AND service_id=?', (revision, household, identity))
+            new_streams = {s.stream_id for b in command.bindings for s in b.sources}
+            previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
+            for stream in sorted(old_streams - new_streams):
+                if not stream_collecting(conn, household, stream, month):
+                    snapshot = SQLiteMetering._load(conn, stream)
+                    opened = next((e for e in snapshot.episodes if e.closing is None), None)
+                    reading = next((r for r in opened.readings if r.month == previous), None) if opened else None
+                    if reading is not None and {v.channel_id for v in reading.values} == {c.channel_id for c in snapshot.stream.channels}:
+                        close_dormant_stream(conn, household, stream, previous)
+            return self._service(conn, household, identity)
+
+    def configure_utility(self, setup: UtilityAgreementSetup) -> HouseholdService:
+        return self.commit_utility(self.prepare_utility(setup))
 
     def _configure_utility(self, conn, setup):
         service_id = uuid4().hex
@@ -137,8 +398,8 @@ class SQLiteHouseholds:
         conn.execute('INSERT OR IGNORE INTO utility_connections VALUES (?,?,?)', (connection_id, setup.household_id, setup.service_type_id))
         connection_id = conn.execute('SELECT connection_id FROM utility_connections WHERE household_id=? AND service_type_id=?', (setup.household_id, setup.service_type_id)).fetchone()[0]
         title = _name(setup.title)
-        conn.execute('INSERT INTO household_services VALUES (?,?,?,?,?,0,0)', (service_id, setup.household_id, setup.service_type_id, 1, title))
-        conn.execute('INSERT INTO household_assignments VALUES (?,?,?,?,NULL,?,0)', (setup.household_id, service_id, setup.effective_month, setup.account_id, setup.plan_id))
+        conn.execute('INSERT INTO household_services(service_id,household_id,preset_key,preset_version,title,sort_order,revision) VALUES (?,?,?,?,?,0,0)', (service_id, setup.household_id, setup.service_type_id, 1, title))
+        conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,NULL,?,0)', (setup.household_id, service_id, setup.effective_month, setup.account_id, setup.plan_id))
         conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,0)', (setup.household_id, service_id, setup.effective_month, 1))
         conn.execute("INSERT INTO utility_agreements VALUES (?,?,?,'explicit',0)", (service_id, setup.household_id, connection_id))
         conn.execute("INSERT INTO utility_assignment_metadata VALUES (?,?,?,?,?,?,'explicit')", (setup.household_id, service_id, setup.effective_month, setup.offering_id, setup.account_id, setup.plan_id))
@@ -369,7 +630,49 @@ class SQLiteHouseholds:
         state.extend(('snapshot', stream, SQLiteMetering._load(conn, stream)) for stream in sorted(streams))
         return UtilityConfigurationPreparation(command, revision, tuple(state))
 
+    def _translate_utility(self, conn, command):
+        row = conn.execute('SELECT p.catalog_service_id,p.provider_id,p.service_type_id,p.offering_id FROM utility_plan_metadata p WHERE p.plan_id=?', (command.plan_id,)).fetchone()
+        if row is None or row[0] is None or row[1] is None or row[3] != command.offering_id:
+            raise HouseholdError('Explicit catalogue service mapping required')
+        if isinstance(command, UtilityAgreementSetup) and row[2] != command.service_type_id:
+            raise HouseholdError('Explicit catalogue service mapping required')
+        tariff = self._service_tariff_plan(conn, command.plan_id)
+        kinds = {c.kind for c in tariff.components}
+        method = 'metered' if ChargeKind.METERED in kinds else 'fixed'
+        if isinstance(command, UtilityAgreementSetup):
+            return ServiceSetup(command.household_id, row[1], command.account_id, method, command.effective_month, row[0], command.title, command.plan_id, bindings=command.bindings)
+        service = self._service(conn, command.household_id, command.service_id)
+        if service.catalog_service_id is not None and service.catalog_service_id != row[0]:
+            raise HouseholdError('Explicit catalogue service mapping required')
+        return ServiceChange(command.household_id, command.service_id, row[1], command.account_id, method, command.effective_month, command.plan_id, bindings=command.bindings, catalog_service_id=row[0] if service.catalog_service_id is None else None)
+
     def prepare_utility(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> UtilityConfigurationPreparation:
+        with self.transaction() as conn:
+            kinds = {r[0] for r in conn.execute('SELECT charge_kind FROM household_plan_components WHERE plan_id=?', (command.plan_id,))}
+            if 'quantity' in kinds:
+                raise HouseholdError('Quantity configuration requires replacement')
+            mapping = conn.execute('SELECT catalog_service_id,provider_id FROM utility_plan_metadata WHERE plan_id=?', (command.plan_id,)).fetchone()
+            if mapping is None or mapping[0] is None:
+                if isinstance(command, UtilityAgreementChange) and self._service(conn, command.household_id, command.service_id).catalog_service_id is not None:
+                    raise HouseholdError('Canonical service requires canonical configuration')
+                expected = self._utility_state(conn, command)
+                self._validate_utility_intervals(conn, command)
+                return expected
+            if mapping[1] is None:
+                raise HouseholdError('Explicit provider configuration required')
+            canonical = self._service_state(conn, self._translate_utility(conn, command))
+            return UtilityConfigurationPreparation(command, canonical.service_revision, (('canonical', canonical),))
+
+    def commit_utility(self, expected: UtilityConfigurationPreparation) -> HouseholdService:
+        if not expected.configuration or expected.configuration[0][0] != 'canonical':
+            return self._legacy_commit_utility(expected)
+        with self.transaction() as conn:
+            canonical = self._service_state(conn, self._translate_utility(conn, expected.command))
+            if UtilityConfigurationPreparation(expected.command, canonical.service_revision, (('canonical', canonical),)) != expected:
+                raise HouseholdConflictError('Utility preparation changed')
+        return self.commit_service(canonical)
+
+    def _legacy_prepare_utility(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> UtilityConfigurationPreparation:
         with self.transaction() as conn:
             expected = self._utility_state(conn, command)
             self._validate_utility_intervals(conn, command)
@@ -434,7 +737,7 @@ class SQLiteHouseholds:
             if month in saved and proposed != self._prospective_state(conn, command, month, proposed=False):
                 raise HouseholdError('Configuration change affects saved month')
 
-    def commit_utility(self, expected: UtilityConfigurationPreparation) -> HouseholdService:
+    def _legacy_commit_utility(self, expected: UtilityConfigurationPreparation) -> HouseholdService:
         with self.transaction(write=True) as conn:
             command = expected.command
             if self._utility_state(conn, command) != expected:
@@ -453,7 +756,7 @@ class SQLiteHouseholds:
             assert expected.service_revision is not None
             revision = expected.service_revision + 1
             if assignment_changed:
-                conn.execute('''INSERT INTO household_assignments VALUES (?,?,?,?,NULL,?,?)
+                conn.execute('''INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,NULL,?,?)
                     ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,plan_id=excluded.plan_id,submission_supplier_account_id=NULL,revision=excluded.revision''', (household, identity, month, command.account_id, command.plan_id, revision))
                 configuration.write_assignment_boundary(conn, household, identity, month, command.offering_id, command.account_id, command.plan_id)
             configuration.write_measurement_boundary(conn, household, identity, month, command.bindings)
@@ -601,7 +904,7 @@ class SQLiteHouseholds:
 
     @staticmethod
     def _service(conn: sqlite3.Connection, household_id: str, service_id: str) -> HouseholdService:
-        row = conn.execute('SELECT service_id,household_id,preset_key,preset_version,title,sort_order,revision FROM household_services WHERE household_id=? AND service_id=?', (household_id, service_id)).fetchone()
+        row = conn.execute('SELECT service_id,household_id,preset_key,preset_version,title,sort_order,revision,catalog_service_id FROM household_services WHERE household_id=? AND service_id=?', (household_id, service_id)).fetchone()
         if row is None:
             raise HouseholdError('Unknown or foreign service')
         return HouseholdService(*row)
@@ -622,7 +925,7 @@ class SQLiteHouseholds:
                 if connection is not None and connection[0] != household_id:
                     raise HouseholdError('Foreign connection ownership')
                 type_row = None if connection is None else conn.execute('SELECT * FROM utility_service_types WHERE service_type_id=?', (connection[1],)).fetchone()
-                if agreement[2] == 'explicit' and (connection is None or type_row is None or connection[1] != service.preset_key):
+                if agreement[2] == 'explicit' and service.catalog_service_id is None and (connection is None or type_row is None or connection[1] != service.preset_key):
                     raise HouseholdError('Missing or inconsistent explicit service type')
                 service_type = None if type_row is None else ServiceType(type_row[0], type_row[1], type_row[2], type_row[3], bool(type_row[4]))
                 boundaries = conn.execute("SELECT household_id FROM utility_measurement_bindings WHERE service_id=? AND origin='explicit'", (service.service_id,)).fetchall()
@@ -632,9 +935,11 @@ class SQLiteHouseholds:
             return tuple(result)
 
     @staticmethod
-    def _validate_assignment(conn: sqlite3.Connection, service: HouseholdService, account_id: str, plan_id: str, submission: str | None) -> None:
+    def _validate_assignment(conn: sqlite3.Connection, service: HouseholdService, account_id: str, plan_id: str, submission: str | None, *, writable: bool = False) -> None:
         plan = SQLiteHouseholds._plan(conn, plan_id)
-        assert_plan_compatible(BUILT_IN_PRESETS.get(service.preset_key), plan)
+        if writable and any(c.kind is ChargeKind.QUANTITY for c in plan.components):
+            raise HouseholdError('Quantity configuration requires replacement')
+        assert_plan_compatible(BUILT_IN_PRESETS.get(cast(str, service.preset_key)), plan)
         row = conn.execute('SELECT supplier_account_id FROM household_accounts WHERE household_id=? AND account_id=?', (service.household_id, account_id)).fetchone()
         if row is None:
             raise HouseholdError('Unknown or foreign financial account')
@@ -651,7 +956,8 @@ class SQLiteHouseholds:
 
     @staticmethod
     def _uses_measurement_configuration(conn, household_id, service_id, month):
-        return conn.execute("SELECT 1 FROM utility_agreements WHERE household_id=? AND service_id=? AND origin='explicit' UNION ALL SELECT 1 FROM utility_measurement_bindings WHERE household_id=? AND service_id=? AND origin='explicit' AND effective_month<=?", (household_id, service_id, household_id, service_id, month)).fetchone() is not None
+        raw = conn.execute('SELECT billing_method FROM household_assignments WHERE household_id=? AND service_id=? AND effective_month<=? ORDER BY effective_month DESC LIMIT 1', (household_id, service_id, month)).fetchone()
+        return (raw is not None and raw[0] is not None) or conn.execute("SELECT 1 FROM utility_agreements WHERE household_id=? AND service_id=? AND origin='explicit' UNION ALL SELECT 1 FROM utility_measurement_bindings WHERE household_id=? AND service_id=? AND origin='explicit' AND effective_month<=?", (household_id, service_id, household_id, service_id, month)).fetchone() is not None
 
     @staticmethod
     def _measurement_bindings(conn, household_id, service_id, month):
@@ -660,7 +966,9 @@ class SQLiteHouseholds:
         service = SQLiteHouseholds._service(conn, household_id, service_id)
         assignments, _ = SQLiteHouseholds._histories(conn, household_id, service_id)
         assignment = resolve_effective(assignments, household_id, service_id, month)
-        plan = SQLiteHouseholds._plan(conn, assignment.plan_id)
+        if assignment.plan_id is None:
+            return ()
+        plan = SQLiteHouseholds._plan(conn, cast(str, assignment.plan_id))
         if not SQLiteHouseholds._uses_measurement_configuration(conn, household_id, service_id, month):
             bindings = SQLiteHouseholds._bindings(conn, household_id, service_id)
             SQLiteHouseholds._validate_bindings(conn, service, bindings)
@@ -702,7 +1010,7 @@ class SQLiteHouseholds:
 
     @staticmethod
     def _validate_bindings(conn: sqlite3.Connection, service: HouseholdService, bindings: tuple[HouseholdComponentBinding, ...]) -> None:
-        preset = BUILT_IN_PRESETS.get(service.preset_key)
+        preset = BUILT_IN_PRESETS.get(cast(str, service.preset_key))
         components = {c.key: c for c in preset.components if c.charge_kind == 'metered'}
         channels = {c.key: c for c in preset.channels}
         if len(bindings) != len(components) or {b.component_key for b in bindings} != set(components):
@@ -733,10 +1041,10 @@ class SQLiteHouseholds:
         with self.transaction(write=True) as conn:
             from db_household_migration import assert_cutover
             assert_cutover(conn, household_id, effective_month)
-            self._validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id)
+            self._validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id, writable=True)
             self._validate_bindings(conn, service, records)
-            conn.execute('INSERT INTO household_services VALUES (?,?,?,?,?,?,?)', (service.service_id, household_id, preset_key, preset.version, service.title, sort_order, 0))
-            conn.execute('INSERT INTO household_assignments VALUES (?,?,?,?,?,?,0)', (household_id, service.service_id, effective_month, account_id, submission_supplier_account_id, plan_id))
+            conn.execute('INSERT INTO household_services(service_id,household_id,preset_key,preset_version,title,sort_order,revision) VALUES (?,?,?,?,?,?,?)', (service.service_id, household_id, preset_key, preset.version, service.title, sort_order, 0))
+            conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,?,?,0)', (household_id, service.service_id, effective_month, account_id, submission_supplier_account_id, plan_id))
             conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,0)', (household_id, service.service_id, effective_month, 1))
             for b in records:
                 conn.execute('INSERT INTO household_component_bindings VALUES (?,?,?,?,?)', (household_id, service.service_id, b.component_key, b.stream_id, b.channel_id))
@@ -745,7 +1053,16 @@ class SQLiteHouseholds:
 
     @staticmethod
     def _histories(conn: sqlite3.Connection, household_id: str, service_id: str) -> tuple[tuple[ServiceAssignment, ...], tuple[ServiceActivity, ...]]:
-        assignments = tuple(ServiceAssignment(*r) for r in conn.execute('SELECT household_id,service_id,effective_month,account_id,plan_id,submission_supplier_account_id,revision FROM household_assignments WHERE household_id=? AND service_id=? ORDER BY effective_month', (household_id, service_id)))
+        assignments = tuple(ServiceAssignment(*r) for r in conn.execute('SELECT household_id,service_id,effective_month,account_id,plan_id,submission_supplier_account_id,revision,billing_method,provider_id FROM household_assignments WHERE household_id=? AND service_id=? ORDER BY effective_month', (household_id, service_id)))
+        projected = []
+        for assignment in assignments:
+            if assignment.billing_method is None:
+                kinds = {r[0] for r in conn.execute('SELECT charge_kind FROM household_plan_components WHERE plan_id=?', (assignment.plan_id,))}
+                method = 'legacy_quantity' if 'quantity' in kinds else ('metered' if 'metered' in kinds else 'fixed')
+                account = conn.execute('SELECT s.supplier_id FROM household_accounts a LEFT JOIN metering_supplier_accounts s USING(supplier_account_id) WHERE a.account_id=?', (assignment.account_id,)).fetchone()
+                assignment = replace(assignment, billing_method=method, provider_id=assignment.provider_id or (account[0] if account else None))
+            projected.append(assignment)
+        assignments = tuple(projected)
         activity = tuple(ServiceActivity(r[0], r[1], r[2], bool(r[3]), r[4]) for r in conn.execute('SELECT household_id,service_id,effective_month,active,revision FROM household_activity WHERE household_id=? AND service_id=? ORDER BY effective_month', (household_id, service_id)))
         return assignments, activity
 
@@ -762,7 +1079,20 @@ class SQLiteHouseholds:
         assignments, activity = SQLiteHouseholds._histories(conn, household_id, service_id)
         assignment = resolve_effective(assignments, household_id, service_id, month)
         state = resolve_effective(activity, household_id, service_id, month)
-        plan = SQLiteHouseholds._plan(conn, assignment.plan_id)
+        raw = conn.execute('SELECT billing_method FROM household_assignments WHERE household_id=? AND service_id=? AND effective_month=?', (household_id, service_id, assignment.effective_month)).fetchone()
+        if raw is not None and raw[0] is not None:
+            plan = SQLiteHouseholds._plan(conn, assignment.plan_id) if assignment.plan_id else None
+            if plan is not None:
+                ownership = conn.execute('SELECT provider_id,catalog_service_id FROM utility_plan_metadata WHERE plan_id=?', (assignment.plan_id,)).fetchone()
+                if ownership is None or tuple(ownership) != (assignment.provider_id, service.catalog_service_id) or plan.supplier_id != assignment.provider_id:
+                    raise HouseholdError('Provider, service and tariff ownership disagree')
+            account = conn.execute('SELECT s.supplier_id FROM household_accounts a JOIN metering_supplier_accounts s USING(supplier_account_id) WHERE a.household_id=? AND a.account_id=? AND s.household_id=?', (household_id, assignment.account_id, household_id)).fetchone()
+            if account is None or account[0] != assignment.provider_id:
+                raise HouseholdError('Provider and household account disagree')
+            measurement = SQLiteHouseholds._measurement_bindings(conn, household_id, service_id, month)
+            bindings = tuple(HouseholdComponentBinding(household_id, service_id, b.component_key, source.stream_id, source.channel_id) for b in measurement for source in b.sources)
+            return ResolvedService(service, assignment, state, plan, bindings, measurement)
+        plan = SQLiteHouseholds._plan(conn, cast(str, assignment.plan_id))
         explicit = conn.execute("SELECT 1 FROM utility_agreements WHERE household_id=? AND service_id=? AND origin='explicit'", (household_id, service_id)).fetchone() is not None
         dated = SQLiteHouseholds._uses_measurement_configuration(conn, household_id, service_id, month)
         if explicit:
@@ -789,14 +1119,14 @@ class SQLiteHouseholds:
             if assignment.submission_supplier_account_id is not None:
                 SQLiteHouseholds._supplier_account(conn, household_id, assignment.submission_supplier_account_id)
         else:
-            SQLiteHouseholds._validate_assignment(conn, service, assignment.account_id, assignment.plan_id, assignment.submission_supplier_account_id)
-            preset = BUILT_IN_PRESETS.get(service.preset_key)
+            SQLiteHouseholds._validate_assignment(conn, service, assignment.account_id, cast(str, assignment.plan_id), assignment.submission_supplier_account_id)
+            preset = BUILT_IN_PRESETS.get(cast(str, service.preset_key))
             if service.preset_version != preset.version:
                 raise HouseholdError('Unsupported preset identity')
         measurement = SQLiteHouseholds._measurement_bindings(conn, household_id, service_id, month)
         if not dated:
             bindings = SQLiteHouseholds._bindings(conn, household_id, service_id)
-            return resolve_service(service, month, assignments, activity, plan, bindings, BUILT_IN_PRESETS.get(service.preset_key))
+            return resolve_service(service, month, assignments, activity, plan, bindings, BUILT_IN_PRESETS.get(cast(str, service.preset_key)))
         bindings = tuple(HouseholdComponentBinding(household_id, service_id, b.component_key, source.stream_id, source.channel_id) for b in measurement for source in b.sources)
         return ResolvedService(service, assignment, state, plan, bindings, measurement)
 
@@ -821,7 +1151,9 @@ class SQLiteHouseholds:
             assert_cutover(conn, household_id, effective_month)
             service = self._service(conn, household_id, service_id)
             self._revision(service, expected_revision)
-            self._validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id)
+            if service.catalog_service_id is not None:
+                raise HouseholdError('Canonical service requires canonical configuration')
+            self._validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id, writable=True)
             assignments, _ = self._histories(conn, household_id, service_id)
             current = resolve_effective(assignments, household_id, service_id, effective_month)
             if (current.account_id, current.plan_id, current.submission_supplier_account_id) == (account_id, plan_id, submission_supplier_account_id):
@@ -830,7 +1162,7 @@ class SQLiteHouseholds:
             if self._saved_affected(conn, household_id, service_id, effective_month, following):
                 raise HouseholdError('Assignment would change a saved charge')
             revision = service.revision + 1
-            conn.execute('INSERT INTO household_assignments VALUES (?,?,?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,submission_supplier_account_id=excluded.submission_supplier_account_id,plan_id=excluded.plan_id,revision=excluded.revision', (household_id, service_id, effective_month, account_id, submission_supplier_account_id, plan_id, revision))
+            conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,submission_supplier_account_id=excluded.submission_supplier_account_id,plan_id=excluded.plan_id,revision=excluded.revision', (household_id, service_id, effective_month, account_id, submission_supplier_account_id, plan_id, revision))
             conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household_id, service_id))
             configuration.sync_service(conn, household_id, service_id, mutation='assignment', effective_month=effective_month)
             return self._service(conn, household_id, service_id)
@@ -900,14 +1232,7 @@ class SQLiteHouseholds:
         with self.transaction(write=True) as conn:
             service = self._service(conn, household_id, service_id)
             self._revision(service, expected_revision)
-            keys = {c.key for c in BUILT_IN_PRESETS.get(service.preset_key).components if c.charge_kind == 'quantity'}
-            if len({v.key for v in values}) != len(values) or {v.key for v in values} != keys:
-                raise HouseholdError('Defaults must cover exactly quantity components')
-            if any(not isinstance(v.value, Decimal) or not v.value.is_finite() or v.value < 0 for v in values):
-                raise HouseholdError('Invalid quantity default')
-            conn.execute('DELETE FROM household_quantity_defaults WHERE household_id=? AND service_id=?', (household_id, service_id))
-            conn.executemany('INSERT INTO household_quantity_defaults VALUES (?,?,?,?)', [(household_id, service_id, v.key, str(v.value)) for v in values])
-            conn.execute('UPDATE household_services SET revision=revision+1 WHERE household_id=? AND service_id=?', (household_id, service_id))
+            raise HouseholdError('Quantity configuration requires replacement')
 
 @contextmanager
 def charge_write_scope(conn: sqlite3.Connection, purpose: str,

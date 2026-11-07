@@ -10,14 +10,16 @@ from core.households import HouseholdError
 from core.service_presets import built_in_service_type_key
 
 TABLES = {
-    'utility_configuration_schema_versions': 'version INTEGER PRIMARY KEY CHECK(version=1)',
+    'utility_configuration_schema_versions': 'version INTEGER PRIMARY KEY CHECK(version=2)',
+    'utility_catalog_services': "catalog_service_id TEXT PRIMARY KEY NOT NULL CHECK(trim(catalog_service_id)<>''), title TEXT NOT NULL CHECK(trim(title)<>''), revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0), archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1))",
+    'utility_provider_services': 'provider_id TEXT NOT NULL REFERENCES metering_suppliers(supplier_id), catalog_service_id TEXT NOT NULL REFERENCES utility_catalog_services(catalog_service_id), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0), PRIMARY KEY(provider_id,catalog_service_id)',
     'utility_service_types': "service_type_id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, measurement_kind TEXT NOT NULL CHECK(measurement_kind IN ('energy','volume','count','none')), revision INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1))",
     'utility_provider_offerings': 'offering_id TEXT PRIMARY KEY NOT NULL, provider_id TEXT NOT NULL REFERENCES metering_suppliers(supplier_id), service_type_id TEXT NOT NULL REFERENCES utility_service_types(service_type_id), revision INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), UNIQUE(provider_id,service_type_id)',
-    'utility_plan_metadata': "plan_id TEXT PRIMARY KEY REFERENCES household_plans(plan_id), service_type_id TEXT REFERENCES utility_service_types(service_type_id), offering_id TEXT REFERENCES utility_provider_offerings(offering_id), origin TEXT NOT NULL CHECK(origin IN ('legacy','explicit')), revision INTEGER NOT NULL DEFAULT 0",
+    'utility_plan_metadata': "plan_id TEXT PRIMARY KEY REFERENCES household_plans(plan_id), provider_id TEXT REFERENCES metering_suppliers(supplier_id), catalog_service_id TEXT REFERENCES utility_catalog_services(catalog_service_id), service_type_id TEXT REFERENCES utility_service_types(service_type_id), offering_id TEXT REFERENCES utility_provider_offerings(offering_id), origin TEXT NOT NULL CHECK(origin IN ('legacy','explicit')), revision INTEGER NOT NULL DEFAULT 0",
     'utility_plan_roles': 'plan_id TEXT NOT NULL REFERENCES utility_plan_metadata(plan_id), role_key TEXT NOT NULL, title TEXT NOT NULL, unit TEXT NOT NULL, PRIMARY KEY(plan_id,role_key)',
     'utility_connections': 'connection_id TEXT PRIMARY KEY NOT NULL, household_id TEXT NOT NULL REFERENCES metering_households(household_id), service_type_id TEXT NOT NULL REFERENCES utility_service_types(service_type_id), UNIQUE(household_id,service_type_id)',
     'utility_agreements': "service_id TEXT PRIMARY KEY REFERENCES household_services(service_id), household_id TEXT NOT NULL REFERENCES metering_households(household_id), connection_id TEXT REFERENCES utility_connections(connection_id), origin TEXT NOT NULL CHECK(origin IN ('legacy','explicit')), revision INTEGER NOT NULL DEFAULT 0",
-    'utility_assignment_metadata': "household_id TEXT NOT NULL, service_id TEXT NOT NULL REFERENCES utility_agreements(service_id), effective_month TEXT NOT NULL, offering_id TEXT REFERENCES utility_provider_offerings(offering_id), account_id TEXT NOT NULL REFERENCES household_accounts(account_id), plan_id TEXT NOT NULL REFERENCES household_plans(plan_id), origin TEXT NOT NULL CHECK(origin IN ('legacy','explicit')), PRIMARY KEY(household_id,service_id,effective_month), FOREIGN KEY(household_id,service_id,effective_month) REFERENCES household_assignments(household_id,service_id,effective_month)",
+    'utility_assignment_metadata': "household_id TEXT NOT NULL, service_id TEXT NOT NULL REFERENCES utility_agreements(service_id), effective_month TEXT NOT NULL, offering_id TEXT REFERENCES utility_provider_offerings(offering_id), account_id TEXT NOT NULL REFERENCES household_accounts(account_id), plan_id TEXT REFERENCES household_plans(plan_id), origin TEXT NOT NULL CHECK(origin IN ('legacy','explicit')), PRIMARY KEY(household_id,service_id,effective_month), FOREIGN KEY(household_id,service_id,effective_month) REFERENCES household_assignments(household_id,service_id,effective_month)",
     'utility_activity_metadata': "household_id TEXT NOT NULL, service_id TEXT NOT NULL REFERENCES utility_agreements(service_id), effective_month TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), origin TEXT NOT NULL CHECK(origin IN ('legacy','explicit')), PRIMARY KEY(household_id,service_id,effective_month), FOREIGN KEY(household_id,service_id,effective_month) REFERENCES household_activity(household_id,service_id,effective_month)",
     'utility_account_metadata': "account_id TEXT PRIMARY KEY REFERENCES household_accounts(account_id), household_id TEXT NOT NULL REFERENCES metering_households(household_id), supplier_account_id TEXT REFERENCES metering_supplier_accounts(supplier_account_id), provider_id TEXT REFERENCES metering_suppliers(supplier_id), origin TEXT NOT NULL CHECK(origin IN ('legacy','explicit'))",
     'utility_meter_metadata': "stream_id TEXT PRIMARY KEY REFERENCES metering_streams(stream_id), household_id TEXT NOT NULL REFERENCES metering_households(household_id), service_type_id TEXT REFERENCES utility_service_types(service_type_id), name TEXT NOT NULL, origin TEXT NOT NULL CHECK(origin IN ('legacy','explicit')), revision INTEGER NOT NULL DEFAULT 0",
@@ -38,8 +40,8 @@ def initialized(conn: sqlite3.Connection) -> bool:
     present = names & TABLES.keys()
     if not present:
         return False
-    if present != TABLES.keys() or tuple(r[0] for r in conn.execute('SELECT version FROM utility_configuration_schema_versions')) != (1,):
-        raise HouseholdError('Unsupported or incomplete utility configuration schema')
+    if present != TABLES.keys() or tuple(r[0] for r in conn.execute('SELECT version FROM utility_configuration_schema_versions')) != (2,):
+        raise HouseholdError('Unsupported or incomplete utility configuration schema; regeneration required')
     for name, definition in TABLES.items():
         actual = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()[0]
         if actual != f'CREATE TABLE {name} ({definition})':
@@ -56,10 +58,12 @@ def _transaction(conn):
 
 def initialize(conn: sqlite3.Connection) -> None:
     _transaction(conn)
-    if not initialized(conn):
+    if initialized(conn):
+        return
+    else:
         for name, definition in TABLES.items():
             conn.execute(f'CREATE TABLE {name} ({definition})')
-        conn.execute('INSERT INTO utility_configuration_schema_versions VALUES (1)')
+        conn.execute('INSERT INTO utility_configuration_schema_versions VALUES (2)')
     for identity, title, kind in _BUILT_INS:
         conn.execute('INSERT OR IGNORE INTO utility_service_types(service_type_id,title,measurement_kind) VALUES (?,?,?)', (identity, title, kind))
     backfill(conn)
@@ -114,13 +118,13 @@ def sync_plan(conn, plan_id, *, type_id=None, copy_from=None):
             if existing:
                 type_id = existing[0]
     provider = conn.execute('SELECT supplier_id FROM household_plans WHERE plan_id=?', (plan_id,)).fetchone()[0]
-    source = conn.execute('SELECT service_type_id,offering_id,origin FROM utility_plan_metadata WHERE plan_id=?', (copy_from,)).fetchone() if copy_from else None
+    source = conn.execute('SELECT provider_id,catalog_service_id,service_type_id,offering_id,origin FROM utility_plan_metadata WHERE plan_id=?', (copy_from,)).fetchone() if copy_from else None
     if source:
-        conn.execute('INSERT INTO utility_plan_metadata(plan_id,service_type_id,offering_id,origin) VALUES (?,?,?,?)', (plan_id, *source))
+        conn.execute('INSERT INTO utility_plan_metadata(plan_id,provider_id,catalog_service_id,service_type_id,offering_id,origin) VALUES (?,?,?,?,?,?)', (plan_id, *source))
         conn.execute('INSERT INTO utility_plan_roles SELECT ?,role_key,title,unit FROM utility_plan_roles WHERE plan_id=?', (plan_id, copy_from))
         return
     offering = _offering(conn, provider, type_id)
-    _project(conn, 'utility_plan_metadata', {'plan_id': plan_id}, {'service_type_id': type_id, 'offering_id': offering})
+    _project(conn, 'utility_plan_metadata', {'plan_id': plan_id}, {'provider_id': provider, 'service_type_id': type_id, 'offering_id': offering})
     # A once-unbound legacy plan may gain a type only through explicit use.
     old = conn.execute('SELECT service_type_id,origin FROM utility_plan_metadata WHERE plan_id=?', (plan_id,)).fetchone()
     if old[1] == 'legacy' and old[0] is None and type_id is not None:

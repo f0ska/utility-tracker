@@ -10,6 +10,8 @@ if TYPE_CHECKING:
 from core.catalog import ChargeKind, TariffComponentDefinition
 from core.service_presets import ServicePreset
 
+BillingMethod = Literal['metered', 'fixed', 'monthly_amount', 'legacy_quantity']
+
 
 class HouseholdError(ValueError):
     """Invalid or incomplete household configuration."""
@@ -56,11 +58,13 @@ class HouseholdContext:
 class HouseholdService:
     service_id: str
     household_id: str
-    preset_key: str
-    preset_version: int
+    preset_key: str | None
+    preset_version: int | None
     title: str
     sort_order: int = 0
     revision: int = 0
+    # Null only for unresolved imported/legacy subscriptions.
+    catalog_service_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -88,12 +92,17 @@ class ServiceAssignment:
     service_id: str
     effective_month: str
     account_id: str
-    plan_id: str
+    plan_id: str | None
     submission_supplier_account_id: str | None = None
     revision: int = 0
+    # None denotes an unresolved historical compatibility assignment.
+    billing_method: BillingMethod | None = None
+    provider_id: str | None = None
 
     def __post_init__(self):
         validate_month(self.effective_month)
+        if self.billing_method not in (None, 'metered', 'fixed', 'monthly_amount', 'legacy_quantity'):
+            raise HouseholdError('Unsupported billing method')
 
 
 @dataclass(frozen=True)
@@ -122,7 +131,7 @@ class ResolvedService:
     service: HouseholdService
     assignment: ServiceAssignment
     activity: ServiceActivity
-    plan: HouseholdPlan
+    plan: HouseholdPlan | None
     bindings: tuple[HouseholdComponentBinding, ...]
     measurement_bindings: tuple["MeasurementBinding", ...] | None = None
 

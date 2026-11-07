@@ -56,7 +56,14 @@ from application.desktop_metering_contract import (
     SubmitMeteringPreparation,
 )
 from application.household_storage import (
+    CatalogServiceCommand,
+    CatalogServicePreparation,
     HouseholdMeterConfiguration,
+    ProviderServiceCommand,
+    ProviderServicePreparation,
+    ServiceChange,
+    ServiceConfigurationPreparation,
+    ServiceSetup,
     UtilityAgreementChange,
     UtilityAgreementSetup,
     UtilityCatalogueCommand,
@@ -77,7 +84,14 @@ from core.metering import ChannelValue, MeasurementChannel
 from core.metering_records import Household, StreamSnapshot, Supplier, SupplierAccount
 from core.period_workflow import NamedValue
 from core.settlement import AccountSettlement
-from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+from core.utility_configuration import (
+    CatalogService,
+    ProviderOffering,
+    ProviderService,
+    ServiceTariffPlan,
+    ServiceType,
+    TariffPlan,
+)
 
 
 class DesktopReadWorkflows(Protocol):
@@ -207,6 +221,16 @@ class DesktopHouseholdPlanWorkflows(Protocol):
 
 
 class DesktopHouseholdWorkflows(Protocol):
+    def create_service_tariff_plan(self, record: ServiceTariffPlan) -> None: ...
+    def list_service_tariff_plans(self, provider_id: str | None = None, catalog_service_id: str | None = None) -> tuple[ServiceTariffPlan, ...]: ...
+    def list_catalog_services(self) -> tuple[CatalogService, ...]: ...
+    def prepare_catalog_service(self, command: CatalogServiceCommand) -> CatalogServicePreparation: ...
+    def commit_catalog_service(self, expected: CatalogServicePreparation) -> CatalogService: ...
+    def list_provider_services(self, provider_id: str | None = None, catalog_service_id: str | None = None) -> tuple[ProviderService, ...]: ...
+    def prepare_provider_service(self, command: ProviderServiceCommand) -> ProviderServicePreparation: ...
+    def commit_provider_service(self, expected: ProviderServicePreparation) -> ProviderService: ...
+    def prepare_service(self, command: ServiceSetup | ServiceChange) -> ServiceConfigurationPreparation: ...
+    def commit_service(self, expected: ServiceConfigurationPreparation) -> HouseholdService: ...
     def list_service_types(self) -> tuple[ServiceType, ...]: ...
     def list_provider_offerings(self, provider_id: str | None = None, service_type_id: str | None = None) -> tuple[ProviderOffering, ...]: ...
     def list_utility_plans(self, offering_id: str | None = None) -> tuple[TariffPlan, ...]: ...

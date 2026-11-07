@@ -511,6 +511,7 @@ class HistoryAction:
 
 @dataclass(frozen=True)
 class HistoryFilter:
+    """Legacy selectors retained for callers; history ignores these values."""
     account_id: str | None = None
     provider_id: str | None = None
     service_type_id: str | None = None

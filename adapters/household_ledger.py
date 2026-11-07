@@ -214,7 +214,10 @@ class HouseholdLedger:
                 (self.household_id,),
             ):
                 payload = json.loads(row['payload']) if row['payload'] else {}
-                if row['payload_version'] == 2 and payload.get('source_kind') != 'legacy_import':
+                if row['payload_version'] == 3:
+                    service_type = None
+                    provider = row['provider_id']
+                elif row['payload_version'] == 2 and payload.get('source_kind') != 'legacy_import':
                     configuration = payload.get('configuration', {})
                     service_type = configuration.get('service_type_id')
                     provider = configuration.get('provider_id')
@@ -230,6 +233,7 @@ class HouseholdLedger:
                     row['month'], row['service_id'], row['account_id'], row['title'],
                     row['payment_account_text'], row['plan_id'], service_type, provider,
                     bool(self._skipped(conn, row['month'], row['service_id'])),
+                    row['catalog_service_id'], payload.get('catalog_service_title'),
                 ))
             facts = []
             for kind in ('payment', 'adjustment'):

@@ -17,9 +17,10 @@ _TABLES = {
     'write_scope': f'''household_id TEXT NOT NULL REFERENCES metering_households(household_id), {_month('month')}, service_id TEXT NOT NULL,
         purpose TEXT NOT NULL CHECK(purpose IN ('period_save','correction')),
         PRIMARY KEY(household_id,month,service_id), {_SERVICE}''',
-    'schema_versions': 'version INTEGER PRIMARY KEY CHECK(version=1)',
+    'schema_versions': 'version INTEGER PRIMARY KEY CHECK(version=2)',
     'services': f'''service_id TEXT PRIMARY KEY NOT NULL CHECK(trim(service_id)<>''), {_OWNER},
-        preset_key TEXT NOT NULL, preset_version INTEGER NOT NULL CHECK(preset_version>0),
+        preset_key TEXT, preset_version INTEGER CHECK(preset_version>0),
+        catalog_service_id TEXT REFERENCES utility_catalog_services(catalog_service_id),
         title TEXT NOT NULL CHECK(trim(title)<>''), sort_order INTEGER NOT NULL DEFAULT 0, {_REVISION},
         UNIQUE(household_id,service_id)''',
     'accounts': f'''account_id TEXT PRIMARY KEY NOT NULL CHECK(trim(account_id)<>''), {_OWNER},
@@ -40,7 +41,8 @@ _TABLES = {
         FOREIGN KEY(plan_id,component_key) REFERENCES household_plan_components(plan_id,component_key)''',
     'assignments': f'''{_OWNER}, service_id TEXT NOT NULL, {_month('effective_month')},
         account_id TEXT NOT NULL, submission_supplier_account_id TEXT REFERENCES metering_supplier_accounts(supplier_account_id),
-        plan_id TEXT NOT NULL REFERENCES household_plans(plan_id), {_REVISION},
+        plan_id TEXT REFERENCES household_plans(plan_id), provider_id TEXT REFERENCES metering_suppliers(supplier_id),
+        billing_method TEXT CHECK(billing_method IN ('metered','fixed','monthly_amount','legacy_quantity')), {_REVISION},
         PRIMARY KEY(household_id,service_id,effective_month), {_SERVICE}, {_ACCOUNT}''',
     'activity': f'''{_OWNER}, service_id TEXT NOT NULL, {_month('effective_month')},
         active INTEGER NOT NULL CHECK(active IN (0,1)), {_REVISION},
@@ -53,8 +55,11 @@ _TABLES = {
         value TEXT NOT NULL, PRIMARY KEY(household_id,service_id,component_key), {_SERVICE}''',
     'periods': f'''{_OWNER}, {_month('month')}, {_REVISION}, PRIMARY KEY(household_id,month)''',
     'charges': f'''{_OWNER}, {_month('month')}, service_id TEXT NOT NULL,
-        account_id TEXT NOT NULL, plan_id TEXT NOT NULL REFERENCES household_plans(plan_id),
-        {_month('assignment_month')}, preset_key TEXT NOT NULL, preset_version INTEGER NOT NULL,
+        account_id TEXT NOT NULL, plan_id TEXT REFERENCES household_plans(plan_id),
+        provider_id TEXT REFERENCES metering_suppliers(supplier_id),
+        billing_method TEXT NOT NULL DEFAULT 'legacy_quantity' CHECK(billing_method IN ('metered','fixed','monthly_amount','legacy_quantity')),
+        catalog_service_id TEXT REFERENCES utility_catalog_services(catalog_service_id),
+        {_month('assignment_month')}, preset_key TEXT, preset_version INTEGER,
         title TEXT NOT NULL, payment_account_text TEXT, submission_account_text TEXT,
         payment_supplier_account_id TEXT REFERENCES metering_supplier_accounts(supplier_account_id),
         submission_supplier_account_id TEXT REFERENCES metering_supplier_accounts(supplier_account_id),
@@ -108,7 +113,7 @@ def _trigger(connection: sqlite3.Connection, name: str, table: str, operation: s
 
 
 def initialize(connection: sqlite3.Connection) -> None:
-    """Create version one atomically, or validate an already initialized schema."""
+    """Create version two atomically, or validate an already initialized schema."""
     if connection.in_transaction:
         raise HouseholdError('Initialization requires no pending transaction')
     connection.execute('PRAGMA foreign_keys=ON')
@@ -120,13 +125,19 @@ def initialize(connection: sqlite3.Connection) -> None:
             raise HouseholdError('Initialize normalized and metering schemas first')
         present = tables & required
         if present:
-            if present != required or [row[0] for row in connection.execute('SELECT version FROM household_schema_versions')] != [1]:
-                raise HouseholdError('Unsupported or incomplete household schema')
+            if present != required:
+                raise HouseholdError('Unsupported or incomplete household schema; regeneration required')
+            if [row[0] for row in connection.execute('SELECT version FROM household_schema_versions')] != [2]:
+                raise HouseholdError('Unsupported household schema; regeneration required')
+            for name, definition in _TABLES.items():
+                actual = connection.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", ('household_' + name,)).fetchone()[0]
+                if actual != f'CREATE TABLE household_{name} ({definition})':
+                    raise HouseholdError('Incompatible household schema; regeneration required: ' + name)
         else:
             for name, definition in _TABLES.items():
                 connection.execute(f'CREATE TABLE household_{name} ({definition})')
             _guards(connection)
-            connection.execute('INSERT INTO household_schema_versions VALUES (1)')
+            connection.execute('INSERT INTO household_schema_versions VALUES (2)')
         if connection.execute('SELECT 1 FROM household_write_scope').fetchone() is not None:
             raise HouseholdError('Persisted household write scope is invalid')
         from db_household_migration import initialize as initialize_migration
@@ -181,7 +192,10 @@ def _guards(connection: sqlite3.Connection) -> None:
     for operation in ('INSERT', 'UPDATE'):
         _trigger(connection, f'household_payment_source_{operation.lower()}', 'payments', operation,
                  'NEW.source_month IS NOT NULL AND EXISTS(SELECT 1 FROM household_charges c WHERE c.household_id=NEW.household_id AND c.month=NEW.source_month AND c.service_id=NEW.source_service_id AND c.account_id<>NEW.account_id)', 'Payment account differs from charge')
-    frozen = ('household_id', 'month', 'service_id', 'account_id', 'plan_id', 'assignment_month', 'preset_key', 'preset_version', 'title', 'payment_account_text', 'submission_account_text', 'payment_supplier_account_id', 'submission_supplier_account_id', 'obligation_basis')
+    _trigger(connection, 'household_service_catalog_identity', 'services', 'UPDATE',
+             'OLD.catalog_service_id IS NOT NULL AND OLD.catalog_service_id IS NOT NEW.catalog_service_id',
+             'Subscription catalogue identity is immutable')
+    frozen = ('household_id', 'month', 'service_id', 'account_id', 'plan_id', 'provider_id', 'billing_method', 'catalog_service_id', 'assignment_month', 'preset_key', 'preset_version', 'title', 'payment_account_text', 'submission_account_text', 'payment_supplier_account_id', 'submission_supplier_account_id', 'obligation_basis')
     _trigger(connection, 'household_charge_identity', 'charges', 'UPDATE', ' OR '.join(f'OLD.{field} IS NOT NEW.{field}' for field in frozen), 'Saved charge identity is immutable')
     _trigger(connection, 'household_charge_delete', 'charges', 'DELETE', '1', 'Saved charges cannot be deleted')
     for table, columns in (

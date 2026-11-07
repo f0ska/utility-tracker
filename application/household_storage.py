@@ -6,6 +6,7 @@ from typing import Literal, Protocol
 
 from core.catalog import TariffRateDefinition, UtilityDefinition
 from core.households import (
+    BillingMethod,
     HouseholdAccount,
     HouseholdComponentBinding,
     HouseholdContext,
@@ -24,9 +25,12 @@ from core.period_workflow import (
     UtilityPeriodInput,
 )
 from core.utility_configuration import (
+    CatalogService,
     MeasurementBinding,
     MeterCapability,
     ProviderOffering,
+    ProviderService,
+    ServiceTariffPlan,
     ServiceType,
     TariffPlan,
 )
@@ -41,6 +45,16 @@ class HouseholdMeterServiceConfiguration:
 
 
 class HouseholdStorage(Protocol):
+    def create_service_tariff_plan(self, record: ServiceTariffPlan) -> None: ...
+    def list_service_tariff_plans(self, provider_id: str | None = None, catalog_service_id: str | None = None) -> tuple[ServiceTariffPlan, ...]: ...
+    def list_catalog_services(self) -> tuple[CatalogService, ...]: ...
+    def prepare_catalog_service(self, command: 'CatalogServiceCommand') -> 'CatalogServicePreparation': ...
+    def commit_catalog_service(self, expected: 'CatalogServicePreparation') -> CatalogService: ...
+    def list_provider_services(self, provider_id: str | None = None, catalog_service_id: str | None = None) -> tuple[ProviderService, ...]: ...
+    def prepare_provider_service(self, command: 'ProviderServiceCommand') -> 'ProviderServicePreparation': ...
+    def commit_provider_service(self, expected: 'ProviderServicePreparation') -> ProviderService: ...
+    def prepare_service(self, command: 'ServiceSetup | ServiceChange') -> 'ServiceConfigurationPreparation': ...
+    def commit_service(self, expected: 'ServiceConfigurationPreparation') -> HouseholdService: ...
     def list_metering_service_configurations(self, household_id: str) -> tuple[HouseholdMeterServiceConfiguration, ...]: ...
     def list_utility_plans(self, offering_id: str | None = None) -> tuple[TariffPlan, ...]: ...
     def prepare_utility(self, command: 'UtilityAgreementSetup | UtilityAgreementChange') -> 'UtilityConfigurationPreparation': ...
@@ -106,9 +120,9 @@ class HouseholdChargeSnapshot:
     month: str
     service_id: str
     account_id: str
-    plan_id: str
+    plan_id: str | None
     title: str
-    preset_key: str
+    preset_key: str | None
     payment_account_text: str | None
     submission_account_text: str | None
     calculated: Decimal | None
@@ -118,6 +132,7 @@ class HouseholdChargeSnapshot:
     lines: tuple[ChargeLineSnapshot, ...]
     inputs: tuple[tuple[str, Decimal], ...]
     provenance: str
+    catalog_service_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +176,13 @@ class HouseholdResumePreparation:
 
 
 @dataclass(frozen=True)
+class NamedHouseholdMeterCreation:
+    """Create a physical meter without a legacy service classification."""
+    stream: MeasurementStream
+    name: str
+
+
+@dataclass(frozen=True)
 class HouseholdMeterCreation:
     stream: MeasurementStream
     service_type_id: str
@@ -170,6 +192,12 @@ class HouseholdMeterCreation:
 @dataclass(frozen=True)
 class HouseholdMeterCreationPreparation:
     command: HouseholdMeterCreation
+    configuration: tuple[tuple[object, ...], ...]
+
+
+@dataclass(frozen=True)
+class NamedHouseholdMeterCreationPreparation:
+    command: NamedHouseholdMeterCreation
     configuration: tuple[tuple[object, ...], ...]
 
 
@@ -184,6 +212,8 @@ class HouseholdMeterConfiguration:
 
 
 class HouseholdMeterStorage(Protocol):
+    def prepare_named_creation(self, command: NamedHouseholdMeterCreation) -> 'NamedHouseholdMeterCreationPreparation': ...
+    def commit_named_creation(self, expected: 'NamedHouseholdMeterCreationPreparation') -> HouseholdMeterConfiguration: ...
     def list_meters(self, household_id: str) -> tuple[HouseholdMeterConfiguration, ...]: ...
     def prepare_creation(self, command: HouseholdMeterCreation) -> HouseholdMeterCreationPreparation: ...
     def commit_creation(self, expected: HouseholdMeterCreationPreparation) -> HouseholdMeterConfiguration: ...
@@ -207,9 +237,9 @@ class QuickReportContext:
 @dataclass(frozen=True)
 class HouseholdBillDetails(UtilityBillDetails):
     """Frozen identity and explicit classification for an instance bill."""
-    preset_key: str = ''
+    preset_key: str | None = ''
     household_id: str = ''
-    plan_id: str = ''
+    plan_id: str | None = ''
     submission_account_explicit: bool = True
     quick_report_context: QuickReportContext | None = None
 
@@ -222,6 +252,99 @@ class HouseholdPeriodDetails:
     billed_total: Decimal | None
     household_id: str
     household_name: str
+
+
+def _validate_service_command(method: BillingMethod, plan_id: str | None,
+                              bindings: tuple[MeasurementBinding, ...]) -> None:
+    from core.households import HouseholdError
+
+    if method not in ('metered', 'fixed', 'monthly_amount'):
+        raise HouseholdError('Quantity configuration requires replacement')
+    if method == 'monthly_amount':
+        if plan_id is not None or bindings:
+            raise HouseholdError('Monthly amount cannot have a tariff or bindings')
+    elif not plan_id:
+        raise HouseholdError('Billing method requires a tariff plan')
+    if method == 'fixed' and bindings:
+        raise HouseholdError('Fixed method cannot have measurement bindings')
+
+
+@dataclass(frozen=True)
+class ServiceSetup:
+    household_id: str
+    provider_id: str
+    account_id: str
+    billing_method: BillingMethod
+    effective_month: str
+    catalog_service_id: str
+    title: str | None = None
+    plan_id: str | None = None
+    submission_supplier_account_id: str | None = None
+    bindings: tuple[MeasurementBinding, ...] = ()
+    sort_order: int = 0
+
+    def __post_init__(self):
+        from core.households import HouseholdError, validate_month
+        validate_month(self.effective_month)
+        if not all(value.strip() for value in (self.household_id, self.provider_id, self.account_id, self.catalog_service_id)) or (self.title is not None and not self.title.strip()):
+            raise HouseholdError('Incomplete service configuration')
+        _validate_service_command(self.billing_method, self.plan_id, self.bindings)
+
+
+@dataclass(frozen=True)
+class ServiceChange:
+    household_id: str
+    service_id: str
+    provider_id: str
+    account_id: str
+    billing_method: BillingMethod
+    effective_month: str
+    plan_id: str | None = None
+    submission_supplier_account_id: str | None = None
+    bindings: tuple[MeasurementBinding, ...] = ()
+    # Explicit selection can resolve a null legacy identity; it cannot replace one.
+    catalog_service_id: str | None = None
+
+    def __post_init__(self):
+        from core.households import HouseholdError, validate_month
+        validate_month(self.effective_month)
+        if not all(value.strip() for value in (self.household_id, self.service_id, self.provider_id, self.account_id)):
+            raise HouseholdError('Incomplete service configuration')
+        if self.catalog_service_id is not None and not self.catalog_service_id.strip():
+            raise HouseholdError('Catalogue service identity must be nonempty')
+        _validate_service_command(self.billing_method, self.plan_id, self.bindings)
+
+
+@dataclass(frozen=True)
+class CatalogServiceCommand:
+    record: CatalogService
+    # None means create; otherwise it is the retained revision to update.
+    expected_revision: int | None = None
+
+
+@dataclass(frozen=True)
+class CatalogServicePreparation:
+    command: CatalogServiceCommand
+    configuration: tuple[tuple[object, ...], ...]
+
+
+@dataclass(frozen=True)
+class ProviderServiceCommand:
+    record: ProviderService
+    expected_revision: int | None = None
+
+
+@dataclass(frozen=True)
+class ProviderServicePreparation:
+    command: ProviderServiceCommand
+    configuration: tuple[tuple[object, ...], ...]
+
+
+@dataclass(frozen=True)
+class ServiceConfigurationPreparation:
+    command: ServiceSetup | ServiceChange
+    service_revision: int | None
+    configuration: tuple[tuple[object, ...], ...]
 
 
 @dataclass(frozen=True)

@@ -28,6 +28,50 @@ class HouseholdSchemaTests(unittest.TestCase):
         self.before = tuple(self.conn.iterdump())
         db_households.initialize(self.conn)
 
+    def test_v2_nullable_relationships_and_reopen_preserve_rows(self):
+        c = self.conn
+        self.assertEqual(c.execute('SELECT version FROM household_schema_versions').fetchall(), [(2,)])
+        self.assertEqual(c.execute('SELECT version FROM utility_configuration_schema_versions').fetchall(), [(2,)])
+        c.execute("INSERT INTO metering_households VALUES ('h','Home',NULL)")
+        c.execute("INSERT INTO household_accounts(account_id,household_id,title) VALUES ('a','h','Account')")
+        c.execute("INSERT INTO household_services(service_id,household_id,title) VALUES ('s','h','Service')")
+        c.execute("INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,billing_method) VALUES ('h','s','2026-01','a','monthly_amount')")
+        c.execute("INSERT INTO household_periods(household_id,month) VALUES ('h','2026-01')")
+        c.execute("INSERT INTO household_write_scope VALUES ('h','2026-01','s','period_save')")
+        c.execute("INSERT INTO household_charges(household_id,month,service_id,account_id,assignment_month,title,billing_method,billed,obligation_basis) VALUES ('h','2026-01','s','a','2026-01','Service','monthly_amount','0','billed')")
+        c.execute('DELETE FROM household_write_scope')
+        c.commit()
+        before = tuple(c.iterdump())
+        db_households.initialize(c)
+        self.assertEqual(tuple(c.iterdump()), before)
+        self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    def test_assignment_method_distinguishes_legacy_and_explicit_boundaries(self):
+        c = self.conn
+        c.execute("INSERT INTO metering_households VALUES ('h','Home',NULL)")
+        c.execute("INSERT INTO household_accounts(account_id,household_id,title) VALUES ('a','h','Account')")
+        c.execute("INSERT INTO household_services(service_id,household_id,title) VALUES ('s','h','Service')")
+        c.execute("INSERT INTO household_assignments(household_id,service_id,effective_month,account_id) VALUES ('h','s','2025-01','a')")
+        c.execute("INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,billing_method) VALUES ('h','s','2026-01','a','monthly_amount')")
+        self.assertEqual(c.execute('SELECT billing_method FROM household_assignments ORDER BY effective_month').fetchall(), [(None,), ('monthly_amount',)])
+        with self.assertRaises(sqlite3.IntegrityError):
+            c.execute("INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,billing_method) VALUES ('h','s','2027-01','a','invalid')")
+        c.commit()
+        before = tuple(c.iterdump())
+        db_households.initialize(c)
+        self.assertEqual(tuple(c.iterdump()), before)
+
+    def test_v1_schema_requires_regeneration_without_mutation(self):
+        c = self.conn
+        c.execute('DROP TABLE household_schema_versions')
+        c.execute('CREATE TABLE household_schema_versions (version INTEGER PRIMARY KEY CHECK(version=1))')
+        c.execute('INSERT INTO household_schema_versions VALUES (1)')
+        c.commit()
+        before = tuple(c.iterdump())
+        with self.assertRaisesRegex(HouseholdError, 'regeneration required'):
+            db_households.initialize(c)
+        self.assertEqual(tuple(c.iterdump()), before)
+
     def fixture(self):
         c = self.conn
         c.executemany('INSERT INTO metering_households VALUES (?, ?, NULL)', [('a', 'Same'), ('b', 'Same')])

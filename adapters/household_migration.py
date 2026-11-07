@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import db
 import db_households
@@ -21,7 +21,12 @@ from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from adapters.sqlite_catalog_reader import load_utility_definition
 from adapters.sqlite_households import SQLiteHouseholds, charge_write_scope
 from adapters.sqlite_metering import SQLiteMetering
-from core.catalog import MeterChannelDefinition
+from core.catalog import (
+    ChargeKind,
+    MeterChannelDefinition,
+    TariffComponentDefinition,
+    TariffRateDefinition,
+)
 from core.household_migration import (
     MIGRATION_FAMILIES,
     SOURCE_FAMILIES,
@@ -167,13 +172,25 @@ def _configuration_occupancy(rows):
     bindings = indexed('utility_measurement_bindings', ('service_id', 'component_key', 'effective_month'))
     types = indexed('utility_service_types', ('service_type_id',))
     providers = indexed('metering_suppliers', ('supplier_id',))
+    catalog = indexed('utility_catalog_services', ('catalog_service_id',))
     offerings = indexed('utility_provider_offerings', ('offering_id',))
     plan_metadata = indexed('utility_plan_metadata', ('plan_id',))
+    for row in rows['utility_provider_services']:
+        key = (row['provider_id'], row['catalog_service_id'])
+        owner('utility_provider_services', key, providers, (row['provider_id'],))
+        owner('utility_provider_services', key, catalog, (row['catalog_service_id'],))
+    for row in rows['household_services']:
+        if row['catalog_service_id'] is not None:
+            owner('household_services', row['service_id'], catalog, (row['catalog_service_id'],))
     for row in rows['utility_provider_offerings']:
         owner('utility_provider_offerings', row['offering_id'], providers, (row['provider_id'],))
         owner('utility_provider_offerings', row['offering_id'], types, (row['service_type_id'],))
     for row in rows['utility_plan_metadata']:
         owner('utility_plan_metadata', row['plan_id'], plans, (row['plan_id'],))
+        if row['provider_id'] is not None:
+            owner('utility_plan_metadata', row['plan_id'], providers, (row['provider_id'],))
+        if row['catalog_service_id'] is not None:
+            owner('utility_plan_metadata', row['plan_id'], catalog, (row['catalog_service_id'],))
         if row['service_type_id'] is not None:
             owner('utility_plan_metadata', row['plan_id'], types, (row['service_type_id'],))
         if row['offering_id'] is not None:
@@ -198,7 +215,8 @@ def _configuration_occupancy(rows):
             owner(table, key, agreements, (row['service_id'],), household=row['household_id'])
             if table == 'utility_assignment_metadata':
                 owner(table, key, accounts, (row['account_id'],), household=row['household_id'])
-                owner(table, key, plans, (row['plan_id'],))
+                if row['plan_id'] is not None:
+                    owner(table, key, plans, (row['plan_id'],))
             occupied.add(row['household_id'])
     for row in rows['utility_account_metadata']:
         owner('utility_account_metadata', row['account_id'], accounts, (row['account_id'],), household=row['household_id'])
@@ -248,14 +266,14 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
     expected = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES)
     if set(names) != expected:
         raise MigrationError(f'Unsupported table population: missing={sorted(expected-set(names))}, unknown={sorted(set(names)-expected)}')
-    if _version(conn, 'utility_configuration_schema_versions') != 1:
+    if _version(conn, 'utility_configuration_schema_versions') != 2:
         raise MigrationError('Unsupported utility configuration version')
     digest = canonical_digest(tuple((t.name, t.primary_key, _table_payload(rowsets[t.name])) for t in tables if t.name in SOURCE_FAMILIES))
     services = []
     channels = tuple(SourceChannel(str(r['id']), r['key'], r['unit']) for r in rowsets['meter_channels'])
     for row in rowsets['utility_services']:
         key = row['key']
-        components = tuple(SourceComponent(str(c['id']), c['charge_kind'], c['unit'], None if c['channel_id'] is None else str(c['channel_id'])) for c in rowsets['tariff_components'] if c['service_key'] == key and c['active'])
+        components = tuple(SourceComponent(str(c['id']), c['charge_kind'], c['unit'], None if c['channel_id'] is None else str(c['channel_id']), tuple(sorted((rate['effective_from'], rate['value']) for rate in rowsets['tariff_rates'] if rate['component_id'] == c['id'])), c['title']) for c in rowsets['tariff_components'] if c['service_key'] == key and c['active'])
         ids = tuple(str(c['id']) for c in rowsets['meter_channels'] if c['service_key'] == key)
         months = {c['period'] for c in rowsets['charges'] if c['service_key'] == key}
         months.update(c['period'] for c in rowsets['meter_readings'] if str(c['channel_id']) in ids)
@@ -263,14 +281,29 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
     snapshots = []
     for row in rowsets['metering_streams']:
         snap = SQLiteMetering._load(conn, row['stream_id'])
-        saved = {e.opening.month for e in snap.episodes}
-        saved.update(r.month for e in snap.episodes for r in e.readings)
+        saved = {r.month for e in snap.episodes for r in e.readings}
         saved.update(e.closing.month for e in snap.episodes if e.closing)
         present = any(e.closing is None for e in snap.episodes)
-        snapshots.append(MigrationStreamSnapshot(snap.stream.stream_id, snap.stream.household_id, tuple(SourceChannel(c.channel_id, c.role, c.unit) for c in snap.stream.channels), tuple(sorted(saved)), True, present))
+        snapshots.append(MigrationStreamSnapshot(snap.stream.stream_id, snap.stream.household_id, tuple(SourceChannel(c.channel_id, c.role, c.unit) for c in snap.stream.channels), tuple(sorted(saved)), True, present, tuple(sorted(e.opening.month for e in snap.episodes))))
     identities = [TargetIdentity('household', r['household_id'], r['household_id'], (r['name'], r['address'])) for r in rowsets['metering_households']]
-    for table, kind, identity in (('household_accounts', 'account', 'account_id'), ('household_services', 'service', 'service_id'), ('household_plans', 'plan', 'plan_id'), ('metering_supplier_accounts', 'supplier_account', 'supplier_account_id')):
+    for table, kind, identity in (('household_accounts', 'account', 'account_id'), ('household_services', 'service', 'service_id')):
         identities.extend(TargetIdentity(kind, r[identity], r.get('household_id', '')) for r in rowsets[table])
+    for plan in rowsets['household_plans']:
+        meta = next((row for row in rowsets['utility_plan_metadata'] if row['plan_id'] == plan['plan_id']), None)
+        components = []
+        for component in rowsets['household_plan_components']:
+            if component['plan_id'] == plan['plan_id']:
+                rates = sorted((row['effective_from'], row['value']) for row in rowsets['household_plan_rates'] if row['plan_id'] == plan['plan_id'] and row['component_key'] == component['component_key'])
+                components.append((component['component_key'], component['title'], component['charge_kind'], component['unit'], component['channel_role'], component['measurement_unit'], rates))
+        roles = sorted((row['role_key'], row['title'], row['unit']) for row in rowsets['utility_plan_roles'] if row['plan_id'] == plan['plan_id'])
+        payload = _json((plan['name'], plan['supplier_id'], None if meta is None else meta['provider_id'], None if meta is None else meta['catalog_service_id'], sorted(components), roles))
+        identities.append(TargetIdentity('plan', plan['plan_id'], '', (payload,)))
+    identities.extend(TargetIdentity('provider', r['supplier_id'], '', (r['name'],)) for r in rowsets['metering_suppliers'])
+    identities.extend(TargetIdentity('supplier_account', r['supplier_account_id'], r['household_id'], (r['supplier_id'], r['account_number'])) for r in rowsets['metering_supplier_accounts'])
+    identities.extend(TargetIdentity('catalog_service', r['catalog_service_id'], '', (r['title'], str(r['archived']))) for r in rowsets['utility_catalog_services'])
+    identities.extend(TargetIdentity('provider_service', r['provider_id'], '', (r['catalog_service_id'], str(r['active']))) for r in rowsets['utility_provider_services'])
+    identities.extend(TargetIdentity('meter_metadata', r['stream_id'], r['household_id'], (r['name'], r['origin'])) for r in rowsets['utility_meter_metadata'])
+    identities.extend(TargetIdentity('meter_capability', r['stream_id'], '', (r['channel_id'], r['unit'])) for r in rowsets['utility_meter_capabilities'])
     account_keys = {r['account_key'] for r in rowsets['account_payments'] + rowsets['account_balance_adjustments']}
     endpoints = tuple(SavedEndpoint(str(r['channel_id']), r['period'], r['value'], (r['period'], str(r['channel_id']))) for r in rowsets['meter_readings'])
     components = {(r['service_key'], r['key']): r for r in rowsets['tariff_components']}
@@ -328,7 +361,16 @@ def preview(conn: sqlite3.Connection, manifest: MigrationManifest) -> MigrationP
     diagnostics = validate_manifest(manifest, source)
     counts = {} if diagnostics else _proposed_target_counts(conn, manifest)
     accounting = tuple(FamilyAccounting(t.name, t.count, t.digest, family_disposition(t.name), target_count=counts.get(t.name, 0), retained_count=t.count) for t in source.tables if t.name in SOURCE_FAMILIES)
-    return MigrationPreview(source.source_digest, mapping_digest(manifest), accounting, diagnostics, '' if diagnostics else _oracle(conn, source, manifest))
+    existing = {(item.kind, item.identity) for item in source.target_identities}
+    planned = []
+    if manifest.version == 3:
+        for kind, rows, attr in (('provider', manifest.providers, 'provider_id'), ('supplier_account', manifest.supplier_accounts, 'supplier_account_id'), ('catalog_service', manifest.catalog_services, 'catalog_service_id'), ('plan', manifest.tariffs, 'plan_id'), ('service', manifest.services, 'service_id')):
+            planned.extend((kind, getattr(row, attr), 'reuse' if (kind, getattr(row, attr)) in existing else 'create') for row in rows)
+        for row in manifest.provider_services:
+            found = any(item.kind == 'provider_service' and item.identity == row.provider_id and item.text[0] == row.catalog_service_id for item in source.target_identities)
+            planned.append(('provider_service', _json((row.provider_id, row.catalog_service_id)), 'reuse' if found else 'create'))
+        planned.extend(('meter', row.stream_id, row.mode) for row in manifest.streams)
+    return MigrationPreview(source.source_digest, mapping_digest(manifest), accounting, diagnostics, '' if diagnostics else _oracle(conn, source, manifest), tuple(planned))
 
 
 def stable_id(migration_id, table, primary_key):
@@ -365,17 +407,37 @@ def _archive(conn, manifest):
 
 def _configuration(conn, manifest, source):
     source_services = {r['key']: dict(r) for r in conn.execute('SELECT * FROM utility_services')}
+    if manifest.version == 3:
+        for provider in manifest.providers:
+            conn.execute('INSERT INTO metering_suppliers(supplier_id,name) VALUES (?,?) ON CONFLICT(supplier_id) DO NOTHING', (provider.provider_id, provider.name))
+        for service in manifest.catalog_services:
+            conn.execute('INSERT INTO utility_catalog_services(catalog_service_id,title) VALUES (?,?) ON CONFLICT(catalog_service_id) DO NOTHING', (service.catalog_service_id, service.title))
+        for membership in manifest.provider_services:
+            conn.execute('INSERT INTO utility_provider_services(provider_id,catalog_service_id) VALUES (?,?) ON CONFLICT(provider_id,catalog_service_id) DO NOTHING', (membership.provider_id, membership.catalog_service_id))
     for household in manifest.households:
         if not conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (household.household_id,)).fetchone():
             conn.execute('INSERT INTO metering_households VALUES (?,?,?)', (household.household_id, household.name, household.address))
         conn.execute('INSERT INTO household_migration_households VALUES (?,?,?)', (manifest.migration_id, household.household_id, manifest.cutover_month))
+    if manifest.version == 3:
+        for account in manifest.supplier_accounts:
+            conn.execute('INSERT INTO metering_supplier_accounts(supplier_account_id,household_id,supplier_id,account_number) VALUES (?,?,?,?) ON CONFLICT(supplier_account_id) DO NOTHING', (account.supplier_account_id, account.household_id, account.provider_id, account.account_number))
     accounts = {a.source_account_key: a for a in manifest.accounts}
     for account in manifest.accounts:
         conn.execute('INSERT INTO household_accounts(account_id,household_id,title,supplier_account_id) VALUES (?,?,?,?)', (account.account_id, account.household_id, account.title, account.supplier_account_id))
+    if manifest.version == 3:
+        for tariff in manifest.tariffs:
+            if not tariff.fixed_rates:
+                continue
+            if conn.execute('SELECT 1 FROM household_plans WHERE plan_id=?', (tariff.plan_id,)).fetchone():
+                continue
+            component = TariffComponentDefinition('recurring', tariff.name, ChargeKind.FIXED, rates=tuple(TariffRateDefinition(day, Decimal(amount)) for day, amount in tariff.fixed_rates))
+            plan = HouseholdPlan(tariff.plan_id, tariff.name, 'service', (component,), tariff.provider_id)
+            SQLiteHouseholds._insert_plan(conn, plan, {})
+            conn.execute("INSERT INTO utility_plan_metadata(plan_id,provider_id,catalog_service_id,origin) VALUES (?,?,?,'explicit')", (tariff.plan_id, tariff.provider_id, tariff.catalog_service_id))
     for service in manifest.services:
         original = source_services[service.source_service_key]
         preset = BUILT_IN_PRESETS.get(service.preset_key)
-        conn.execute('INSERT INTO household_services(service_id,household_id,preset_key,preset_version,title,sort_order) VALUES (?,?,?,?,?,?)', (service.service_id, service.household_id, preset.key, preset.version, service.title, original['sort_order']))
+        conn.execute('INSERT INTO household_services(service_id,household_id,preset_key,preset_version,catalog_service_id,title,sort_order) VALUES (?,?,?,?,?,?,?)', (service.service_id, service.household_id, preset.key, preset.version, service.catalog_service_id, service.title, original['sort_order']))
         definition = load_utility_definition(conn, service.source_service_key)
         if definition is None:
             raise MigrationError('Source service definition missing')
@@ -388,15 +450,23 @@ def _configuration(conn, manifest, source):
         for component in definition.components:
             target = key_map[component.key]
             target_components.append(replace(component, key=target, channel_key=preset_components[target].channel_key))
-        plan = HouseholdPlan(service.plan_id, service.title, preset_structure_signature(preset), tuple(target_components))
-        SQLiteHouseholds._insert_plan(conn, plan, {c.key: c.unit for c in preset.channels})
+        tariff = next((t for t in manifest.tariffs if t.plan_id == service.plan_id), None)
+        plan = HouseholdPlan(service.plan_id, tariff.name if tariff else service.title, preset_structure_signature(preset), tuple(target_components), service.provider_id)
+        if not conn.execute('SELECT 1 FROM household_plans WHERE plan_id=?', (service.plan_id,)).fetchone():
+            SQLiteHouseholds._insert_plan(conn, plan, {c.key: c.unit for c in preset.channels})
+            if tariff is not None:
+                conn.execute("INSERT INTO utility_plan_metadata(plan_id,provider_id,catalog_service_id,origin) VALUES (?,?,?,'explicit')", (tariff.plan_id, tariff.provider_id, tariff.catalog_service_id))
+                conn.executemany('INSERT INTO utility_plan_roles(plan_id,role_key,title,unit) VALUES (?,?,?,?)', [(tariff.plan_id, c.key, c.title, c.unit) for c in preset.channels])
         # Historical FK ownership is technical; activity begins only at cutover.
         months = [r[0] for r in conn.execute('SELECT period FROM charges WHERE service_key=?', (service.source_service_key,))]
         assignment = min(months + [manifest.cutover_month])
         account = accounts[original['account_key']]
-        conn.execute('INSERT INTO household_assignments VALUES (?,?,?,?,?,?,0)', (service.household_id, service.service_id, assignment, account.account_id, service.submission_supplier_account_id, service.plan_id))
-        if assignment != manifest.cutover_month:
-            conn.execute('INSERT INTO household_assignments VALUES (?,?,?,?,?,?,0)', (service.household_id, service.service_id, manifest.cutover_month, account.account_id, service.submission_supplier_account_id, service.plan_id))
+        if assignment != manifest.cutover_month or manifest.version < 3:
+            conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id) VALUES (?,?,?,?,?,?)', (service.household_id, service.service_id, assignment, account.account_id, service.submission_supplier_account_id, service.plan_id))
+        if manifest.version == 3:
+            conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,provider_id,billing_method) VALUES (?,?,?,?,?,?,?,?)', (service.household_id, service.service_id, manifest.cutover_month, account.account_id, service.submission_supplier_account_id, service.cutover_plan_id, service.provider_id, service.cutover_method))
+        elif assignment != manifest.cutover_month:
+            conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id) VALUES (?,?,?,?,?,?)', (service.household_id, service.service_id, manifest.cutover_month, account.account_id, service.submission_supplier_account_id, service.plan_id))
         conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,0)', (service.household_id, service.service_id, manifest.cutover_month, int(service.cutover_active)))
         _record_key(conn, manifest, 'utility_services', original, 'household_services', service.service_id)
         for row in conn.execute('SELECT * FROM tariff_components WHERE service_key=? AND active=1 ORDER BY id', (service.source_service_key,)):
@@ -416,6 +486,20 @@ def _configuration(conn, manifest, source):
             if row['charge_kind'] == 'metered':
                 stream, channel = stream_channels[str(row['channel_id'])]
                 conn.execute('INSERT INTO household_component_bindings VALUES (?,?,?,?,?)', (service.household_id, service.service_id, target_component, stream, channel))
+    if manifest.version == 3:
+        db_utility_configuration.backfill(conn)
+        for service in manifest.services:
+            if service.cutover_method != 'metered':
+                continue
+            preset = BUILT_IN_PRESETS.get(service.preset_key)
+            roles = {component.key: component.channel_key for component in preset.components}
+            for source_component, target_component in service.component_map:
+                row = conn.execute('SELECT charge_kind,channel_id FROM tariff_components WHERE id=?', (source_component,)).fetchone()
+                if row['charge_kind'] == 'metered':
+                    stream, channel = stream_channels[str(row['channel_id'])]
+                    conn.execute('DELETE FROM utility_source_terms WHERE service_id=? AND component_key=? AND effective_month=?', (service.service_id, target_component, manifest.cutover_month))
+                    conn.execute("INSERT INTO utility_measurement_bindings(household_id,service_id,component_key,effective_month,role_key,operation,origin) VALUES (?,?,?,?,?,'single','explicit') ON CONFLICT(service_id,component_key,effective_month) DO UPDATE SET role_key=excluded.role_key,operation='single',origin='explicit'", (service.household_id, service.service_id, target_component, manifest.cutover_month, roles[target_component]))
+                    conn.execute('INSERT INTO utility_source_terms(service_id,component_key,effective_month,stream_id,channel_id) VALUES (?,?,?,?,?)', (service.service_id, target_component, manifest.cutover_month, stream, channel))
     return source_services
 
 
@@ -447,6 +531,12 @@ def _streams(conn, manifest, source):
                     conn.execute('INSERT INTO metering_reading_months VALUES (?,?)', (episode_id, reading.month))
                     SQLiteMetering._write_values(conn, episode, 'monthly', reading.month, reading.values)
         conn.execute('INSERT INTO household_migration_streams VALUES (?,?,?,?)', (manifest.migration_id, stream.stream_id, stream.household_id, manifest.cutover_month))
+        if manifest.version == 3:
+            conn.execute("INSERT INTO utility_meter_metadata(stream_id,household_id,service_type_id,name,origin) VALUES (?,?,NULL,?,'explicit') ON CONFLICT(stream_id) DO NOTHING", (stream.stream_id, stream.household_id, stream.display_name))
+            conn.execute("UPDATE utility_meter_metadata SET name=?,service_type_id=NULL,origin='explicit' WHERE stream_id=? AND origin='legacy' AND name=''", (stream.display_name, stream.stream_id))
+            for _, target in stream.channels:
+                unit = conn.execute('SELECT unit FROM metering_channels WHERE stream_id=? AND channel_id=?', (stream.stream_id, target)).fetchone()[0]
+                conn.execute('INSERT INTO utility_meter_capabilities(stream_id,channel_id,unit) VALUES (?,?,?) ON CONFLICT(stream_id,channel_id) DO NOTHING', (stream.stream_id, target, unit))
 
 
 def _period_population(conn, manifest):
@@ -502,6 +592,11 @@ def _charges(conn, manifest, originals, details, inject):
         source_definition = load_utility_definition(conn, row['service_key'])
         if source_definition is None:
             raise MigrationError('Source service definition missing')
+        kinds = {component.kind.value for component in source_definition.components}
+        billing_method = ('monthly_amount' if original['billing_mode'] == 'billed_only' else
+                          'legacy_quantity' if 'quantity' in kinds else
+                          'metered' if 'metered' in kinds else
+                          'fixed' if kinds else 'monthly_amount')
         roles = {c.key: c for c in preset.channels}
         source_channels = {str(r['id']): r['key'] for r in conn.execute('SELECT id,key FROM meter_channels WHERE service_key=?', (row['service_key'],))}
         channel_map = {}
@@ -525,8 +620,8 @@ def _charges(conn, manifest, originals, details, inject):
         raw_source = {'charge': dict(row), 'service': original, 'provenance': None if raw_provenance is None else dict(raw_provenance), 'manifest': serialize_manifest(manifest), 'projection': asdict(projected), 'source_order': [k for k in details if k[0] == row['period']].index((row['period'], row['service_key']))}
         payload = encode_imported_history(detail, definition, UtilityPeriodInput(service.service_id, readings=current, quantities=quantities), previous_readings=previous, metered_quantities=metered, raw_source=raw_source, calculated_eligible=eligible)
         with charge_write_scope(conn, 'period_save', (identity,)):
-            conn.execute('''INSERT INTO household_charges(household_id,month,service_id,account_id,plan_id,assignment_month,preset_key,preset_version,title,payment_account_text,submission_account_text,payment_supplier_account_id,submission_supplier_account_id,calculated,billed,obligation_basis)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (*identity, account.account_id, service.plan_id, assignment, preset.key, preset.version, detail.title, detail.account_number, detail.reading_account_number, account.supplier_account_id, service.submission_supplier_account_id, row['calculated'], row['billed'], original['obligation_basis']))
+            conn.execute('''INSERT INTO household_charges(household_id,month,service_id,account_id,plan_id,provider_id,catalog_service_id,billing_method,assignment_month,preset_key,preset_version,title,payment_account_text,submission_account_text,payment_supplier_account_id,submission_supplier_account_id,calculated,billed,obligation_basis)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (*identity, account.account_id, service.plan_id, service.provider_id, service.catalog_service_id, billing_method, assignment, preset.key, preset.version, detail.title, detail.account_number, detail.reading_account_number, account.supplier_account_id, service.submission_supplier_account_id, row['calculated'], row['billed'], original['obligation_basis']))
             for line in conn.execute('SELECT * FROM charge_lines WHERE period=? AND service_key=? ORDER BY line_index', (row['period'],row['service_key'])).fetchall():
                 target_key = key_map.get(line['component_key'], line['component_key'])
                 conn.execute('INSERT INTO household_charge_lines VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', (*identity, line['line_index'], target_key, line['title'], line['charge_kind'], line['unit'], line['quantity'], line['rate'], line['amount'], line['interval_start'], line['interval_end']))
@@ -580,7 +675,35 @@ def _ledger(conn, manifest, inject):
             _record_key(conn,manifest,table,row,target,identity)
 
 
+def _validate_tariff_edges(conn, manifest):
+    """Verify every source-to-target edge and its mapped tariff content."""
+    for service in manifest.services:
+        preset = BUILT_IN_PRESETS.get(service.preset_key)
+        roles = {item.key: item.channel_key for item in preset.components}
+        units = {item.key: item.unit for item in preset.channels}
+        for source_id, target in service.component_map:
+            source = conn.execute('SELECT * FROM tariff_components WHERE id=? AND service_key=? AND active=1', (source_id, service.source_service_key)).fetchone()
+            component = conn.execute('SELECT charge_kind,unit,channel_role,measurement_unit FROM household_plan_components WHERE plan_id=? AND component_key=?', (service.plan_id, target)).fetchone()
+            if source is None or component is None or tuple(component) != (source['charge_kind'], source['unit'], roles[target], units.get(cast(str, roles[target]))):
+                raise MigrationError('Mapped tariff component differs: ' + source_id)
+            expected = (service.plan_id, target)
+            columns, _ = _rows(conn, 'tariff_components')
+            edge = conn.execute('SELECT target_id FROM household_migration_keys WHERE migration_id=? AND source_table=? AND source_pk=? AND target_table=?', (manifest.migration_id, 'tariff_components', _pk(source, columns), 'household_plan_components')).fetchall()
+            if len(edge) != 1 or json.loads(edge[0][0]) != list(expected):
+                raise MigrationError('Mapped tariff component edge differs: ' + source_id)
+            source_rates = conn.execute('SELECT * FROM tariff_rates WHERE component_id=? ORDER BY effective_from', (source_id,)).fetchall()
+            target_rates = conn.execute('SELECT effective_from,value FROM household_plan_rates WHERE plan_id=? AND component_key=? ORDER BY effective_from', expected).fetchall()
+            if [(r['effective_from'], None if r['value'] is None else Decimal(r['value'])) for r in source_rates] != [(r[0], None if r[1] is None else Decimal(r[1])) for r in target_rates]:
+                raise MigrationError('Mapped tariff rate schedule differs: ' + source_id)
+            columns, _ = _rows(conn, 'tariff_rates')
+            for rate in source_rates:
+                edge = conn.execute('SELECT target_id FROM household_migration_keys WHERE migration_id=? AND source_table=? AND source_pk=? AND target_table=?', (manifest.migration_id, 'tariff_rates', _pk(rate, columns), 'household_plan_rates')).fetchall()
+                if len(edge) != 1 or json.loads(edge[0][0]) != [service.plan_id, target, rate['effective_from']]:
+                    raise MigrationError('Mapped tariff rate edge differs: ' + source_id)
+
+
 def _reconcile(conn, manifest, source, details, ledger, proposed):
+    _validate_tariff_edges(conn, manifest)
     view = _ConnectionView(conn)
     for account in manifest.accounts:
         if HouseholdLedger(view, account.household_id)._read(conn, account.account_id) != ledger[account.source_account_key]:

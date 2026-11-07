@@ -24,7 +24,7 @@ def protected_database_paths() -> tuple[Path, ...]:
 
 
 @contextmanager
-def prepare_copy(source: Path, destination: Path) -> Iterator[sqlite3.Connection]:
+def prepare_copy(source: Path, destination: Path, *, rebuild_household_target: bool = False) -> Iterator[sqlite3.Connection]:
     """Own the isolated copy's writer lock and connection for the entire operation."""
     source, destination = validate_preview_database_paths(
         source, destination, protected_database_paths()
@@ -36,8 +36,7 @@ def prepare_copy(source: Path, destination: Path) -> Iterator[sqlite3.Connection
         try:
             connection.row_factory = sqlite3.Row
             connection.execute('PRAGMA foreign_keys=ON')
-            for table, version in (('schema_migrations', 21), ('metering_schema_versions', 2),
-                                   ('household_schema_versions', 1)):
+            for table, version in (('schema_migrations', 21), ('metering_schema_versions', 2)):
                 versions = tuple(row[0] for row in connection.execute(f'SELECT version FROM {table}'))
                 if not versions or max(versions) != version:
                     raise MigrationError(f'Unsupported source version: {table}')
@@ -46,16 +45,20 @@ def prepare_copy(source: Path, destination: Path) -> Iterator[sqlite3.Connection
             ).fetchone()
             if authority is None or authority[0] != '1':
                 raise MigrationError('Source normalized state is not authoritative')
-            db_households.initialize(connection)
+            if rebuild_household_target:
+                from adapters.household_target_rebuild import rebuild
+                rebuild(connection)
+            else:
+                db_households.initialize(connection)
             yield connection
         finally:
             connection.close()
 
 
 def run(command: str, source: Path, destination: Path, manifest_path: Path | None = None,
-        expected_path: Path | None = None) -> dict:
+        expected_path: Path | None = None, *, rebuild_household_target: bool = False) -> dict:
     """Inventory, preview or apply on a newly created destination only."""
-    with prepare_copy(source, destination) as connection:
+    with prepare_copy(source, destination, rebuild_household_target=rebuild_household_target) as connection:
         if command == 'inventory':
             return asdict(inventory(connection))
         if manifest_path is None:
@@ -84,9 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--destination', required=True, type=Path)
     parser.add_argument('--manifest', type=Path)
     parser.add_argument('--expected-preview', type=Path)
+    parser.add_argument('--rebuild-household-target', action='store_true')
     args = parser.parse_args(argv)
     try:
-        result = run(args.command, args.source, args.destination, args.manifest, args.expected_preview)
+        result = run(args.command, args.source, args.destination, args.manifest, args.expected_preview,
+                     rebuild_household_target=args.rebuild_household_target)
     except (ValueError, sqlite3.Error, OSError, MigrationError, DatabaseWriterLockError) as error:
         parser.exit(1, f'{error}\n')
     print(json.dumps(result, ensure_ascii=False, indent=2))

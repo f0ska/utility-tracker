@@ -227,10 +227,10 @@ class MigrationHistoryTests(HouseholdFixture):
 
     def test_runs_accept_only_supported_versions_and_period_mapping_fans_out(self):
         import sqlite3
-        for version in (1, 2):
+        for version in (1, 2, 3):
             with self.store.transaction(write=True) as conn:
                 conn.execute('INSERT INTO household_migration_runs VALUES (?,?,?,?,?,?,0)', (f'v{version}', 's', 'm', '2026-02', version, '{}'))
-        for version in (0, 3):
+        for version in (0, 4):
             with self.assertRaises(HouseholdError):
                 with self.store.transaction(write=True) as conn:
                     conn.execute('INSERT INTO household_migration_runs VALUES (?,?,?,?,?,?,0)', (f'v{version}', 's', 'm', '2026-02', version, '{}'))

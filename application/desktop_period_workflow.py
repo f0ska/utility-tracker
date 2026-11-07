@@ -190,6 +190,8 @@ class DesktopHouseholdPeriodWorkflow:
         consumers = {stream_id: [] for stream_id in snapshots}
         ordered = {}
         def components(service):
+            if service.plan is None:
+                return ()
             if service.plan.structure_signature.startswith('utility:'):
                 return service.plan.components
             preset = BUILT_IN_PRESETS.get(service.service.preset_key)
@@ -252,7 +254,7 @@ class DesktopHouseholdPeriodWorkflow:
                     if (month, channel.channel_id) in missing:
                         caption = f'{label} ({month})' if month == previous else label
                         fields.append(DecimalField(f'stream.{snapshot.stream.stream_id}.{month}.{channel.channel_id}', caption, channel.unit, None, True, editor.period_revision is None))
-            fields.extend(DecimalField(f'{service_id}.quantity.{c.key}', c.title, c.unit, quantities[service_id].get(c.key), True, editor.period_revision is None) for c in service.plan.components if c.kind.value == 'quantity')
+            fields.extend(DecimalField(f'{service_id}.quantity.{c.key}', c.title, c.unit, quantities[service_id].get(c.key), True, editor.period_revision is None) for c in components(service) if c.kind.value == 'quantity')
             others = list(dict.fromkeys(other for stream_id in ordered[service_id]
                                         for other in consumers[stream_id] if other != service_id))
             hint = 'Спільне джерело: ' + ', '.join(titles[other] for other in others) if others else None
@@ -294,6 +296,6 @@ class DesktopHouseholdPeriodWorkflow:
                 if episode is None:
                     raise HouseholdError('Missing meter episode')
                 endpoints.append(HouseholdStreamInput(stream, episode.episode_id, tuple(ChannelValue(c.channel_id, values[f'stream.{stream}.{month}.{c.channel_id}']) for c in snapshot.stream.channels), month))
-        inputs = tuple(UtilityPeriodInput(s.service.service_id, quantities=tuple(NamedValue(c.key, values[f'{s.service.service_id}.quantity.{c.key}']) for c in s.plan.components if c.kind.value == 'quantity')) for s in retained.editor.services)
+        inputs = tuple(UtilityPeriodInput(s.service.service_id, quantities=tuple(NamedValue(c.key, values[f'{s.service.service_id}.quantity.{c.key}']) for c in (s.plan.components if s.plan else ()) if c.kind.value == 'quantity')) for s in retained.editor.services)
         self.selection.submit_month(retained, inputs, tuple(endpoints))
         return MutationResult('Місяць збережено', frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY, RefreshTarget.DETAILS}))

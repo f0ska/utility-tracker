@@ -95,8 +95,9 @@ def _recover(source, destination, target_lock):
         for table in source_inventory.tables:
             if not _schema_equal(table.schema, supported[table.name]):
                 raise MigrationError('Unsupported schema: ' + table.name)
-        if (source_inventory.normalized_version, source_inventory.metering_version,
-                source_inventory.household_version) != (21, 2, 1) or not source_inventory.normalized_authoritative:
+        if ((source_inventory.normalized_version, source_inventory.metering_version) != (21, 2)
+                or source_inventory.household_version not in (1, 2)
+                or not source_inventory.normalized_authoritative):
             raise MigrationError('Unsupported source versions or authority')
         runs = original.execute('SELECT * FROM household_migration_runs').fetchall()
         if len(runs) != 1 or runs[0]['completed'] != 1:
@@ -163,7 +164,7 @@ def _recover(source, destination, target_lock):
                     if entry['source_count'] != len(rows) or entry['retained_count'] != len(rows) or entry['source_digest'] != canonical_digest(migration._table_payload(loaded)):
                         raise MigrationError('Archive family digest mismatch: ' + name)
                 if (migration._version(recovered, 'metering_schema_versions') != 2
-                        or migration._version(recovered, 'household_schema_versions') != 1
+                        or migration._version(recovered, 'household_schema_versions') != source_inventory.household_version
                         or max((r[0] for r in recovered.execute('SELECT version FROM schema_migrations')), default=0) != 21
                         or dict(recovered.execute('SELECT key,value FROM normalized_state')).get('authoritative') != '1'):
                     raise MigrationError('Unsupported archived versions or authority')

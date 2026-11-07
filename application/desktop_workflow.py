@@ -348,6 +348,36 @@ class DesktopWorkflow:
         self._check_command(command.form)
         return self._meters().submit_metering_preparation(command)
 
+    def create_service_tariff_plan(self, *args, **kwargs):
+        return self._households().create_service_tariff_plan(*args, **kwargs)
+
+    def list_service_tariff_plans(self, *args, **kwargs):
+        return self._households().list_service_tariff_plans(*args, **kwargs)
+
+    def list_catalog_services(self, *args, **kwargs):
+        return self._households().list_catalog_services(*args, **kwargs)
+
+    def prepare_catalog_service(self, *args, **kwargs):
+        return self._households().prepare_catalog_service(*args, **kwargs)
+
+    def commit_catalog_service(self, *args, **kwargs):
+        return self._households().commit_catalog_service(*args, **kwargs)
+
+    def list_provider_services(self, *args, **kwargs):
+        return self._households().list_provider_services(*args, **kwargs)
+
+    def prepare_provider_service(self, *args, **kwargs):
+        return self._households().prepare_provider_service(*args, **kwargs)
+
+    def commit_provider_service(self, *args, **kwargs):
+        return self._households().commit_provider_service(*args, **kwargs)
+
+    def prepare_service(self, *args, **kwargs):
+        return self._households().prepare_service(*args, **kwargs)
+
+    def commit_service(self, *args, **kwargs):
+        return self._households().commit_service(*args, **kwargs)
+
     def list_service_types(self):
         return self._households().list_service_types()
 

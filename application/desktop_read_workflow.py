@@ -22,7 +22,6 @@ from application.desktop_contract import (
     HistoryAction,
     HistoryFactRow,
     HistoryFilter,
-    HistoryFilterChoice,
     HistoryPeriod,
     HistoryScreen,
     HistoryServiceSummary,
@@ -36,7 +35,6 @@ from application.desktop_contract import (
 )
 from application.desktop_support import payment_due_date
 from constants import UKR_MONTHS
-from core.households import HouseholdError, validate_month
 from core.period_workflow import CalculationDetailsStatus
 from core.reminders import Reminder, ReminderKind
 from core.settlement import AccountPeriodSettlementView, SettlementStatus
@@ -132,14 +130,10 @@ class DesktopReadWorkflow:
         return screen
 
     def history(self, filters=None):
-        filters = filters or HistoryFilter()
-        _validate_history_dates(filters)
+        filters = HistoryFilter()
         if self.context and self.context.household_id:
             return self._household_history(filters)
-        if any((filters.account_id, filters.provider_id, filters.service_type_id, filters.unknown_provider, filters.unknown_type)):
-            raise ValidationError('Фільтри оселі недоступні в попередньому режимі', (FieldProblem('history.account_id', 'Оберіть оселю'),))
-
-        periods = tuple(d for d in self._period_reader.list_period_details() if _history_month_matches(d.period, filters))
+        periods = tuple(self._period_reader.list_period_details())
         account_keys = {
             utility.account_key or utility.service_key
             for details in periods for utility in details.utilities
@@ -154,41 +148,20 @@ class DesktopReadWorkflow:
             empty_message=None if periods else "Історія порожня.",
             export_label="Експорт повного діапазону",
             context=self.context, filters=filters,
-            filter_explanation="У попередньому режимі доступний лише фільтр облікового місяця",
+            filter_explanation="",
         )
 
     def _household_history(self, filters):
         snapshot = self._account_ledger.history_snapshot()
         accounts = {a.account_id: a for a in snapshot.accounts}
-        providers, types = dict(snapshot.providers), dict(snapshot.service_types)
-        available_providers = {c.provider_id for c in snapshot.charges} | {a.provider_id for a in snapshot.accounts}
-        available_types = {c.service_type_id for c in snapshot.charges}
-        for field, value, available in (
-            ('account_id', filters.account_id, accounts),
-            ('provider_id', filters.provider_id, available_providers),
-            ('service_type_id', filters.service_type_id, available_types),
-        ):
-            if value is not None and value not in available:
-                raise ValidationError('Недоступний фільтр історії', (FieldProblem('history.' + field, 'Оберіть доступне значення'),))
-        def matches(account, provider, type_ids):
-            return ((filters.account_id is None or account == filters.account_id)
-                    and (filters.provider_id is None or provider == filters.provider_id)
-                    and (not filters.unknown_provider or provider is None)
-                    and (filters.service_type_id is None or filters.service_type_id in type_ids)
-                    and (not filters.unknown_type or None in type_ids))
-        charges = tuple(c for c in snapshot.charges if _history_month_matches(c.month, filters)
-                        and matches(c.account_id, c.provider_id, {c.service_type_id}))
+        types = dict(snapshot.service_types)
+        charges = snapshot.charges
         source_charges = {(c.month, c.service_id): c for c in snapshot.charges}
         facts = []
         for fact in snapshot.facts:
-            if not _history_month_matches(fact.effective_month, filters):
-                continue
             source = source_charges.get((fact.source_month, fact.service_id))
             membership = {c.service_type_id for c in snapshot.charges if c.account_id == fact.account_id and c.month == fact.effective_month} or {None}
-            provider = source.provider_id if source else accounts[fact.account_id].provider_id
             type_ids = {source.service_type_id} if source else membership
-            if not matches(fact.account_id, provider, type_ids):
-                continue
             explanation = ('Оплата конкретного збереженого нарахування' if source else
                            'Факт усього рахунку; без розподілу за послугами: ' + ', '.join(sorted(types.get(t, 'Невідомий / непризначений тип') for t in type_ids)))
             title = _history_account_title(accounts[fact.account_id])
@@ -198,10 +171,7 @@ class DesktopReadWorkflow:
                 facts.append(HistoryFactRow(fact, title, 'Сторнування', _money_text(-fact.amount), explanation,
                                            fact.reversal.reason, False, True))
         saved = {d.period: d for d in self._period_reader.list_period_details()}
-        unfiltered_identity = (filters.account_id is None and filters.provider_id is None
-                               and filters.service_type_id is None and not filters.unknown_provider
-                               and not filters.unknown_type)
-        saved_months = {month for month in saved if _history_month_matches(month, filters)} if unfiltered_identity else set()
+        saved_months = set(saved)
         months = sorted({c.month for c in charges} | {f.fact.effective_month for f in facts} | saved_months, reverse=True)
         periods = []
         for month in months:
@@ -220,14 +190,9 @@ class DesktopReadWorkflow:
             periods.append(HistoryPeriod(month, _period_name(month), _money_text(paid), services,
                                          base.actions if base else (), self.context, month_charges, month_facts,
                                          'Деталі містять повний збережений період' if base else 'Немає збереженого періоду; доступні лише фінансові факти'))
-        all_choice = HistoryFilterChoice(None, 'Усі', 'all')
-        unknown = HistoryFilterChoice(None, 'Невідомий / непризначений', 'unknown')
         return HistoryScreen('Історія платежів та показників', tuple(periods), None if periods else 'Історія порожня.',
-                             'Експорт повного діапазону', self.context, filters,
-                             (all_choice,) + tuple(HistoryFilterChoice(a.account_id, _history_account_title(a)) for a in snapshot.accounts),
-                             (all_choice, unknown) + tuple(HistoryFilterChoice(key, providers.get(key, key)) for key in sorted(available_providers - {None})),
-                             (all_choice, unknown) + tuple(HistoryFilterChoice(key, types.get(key, key)) for key in sorted(available_types - {None})),
-                             _account_summaries(snapshot), 'Обліковий місяць; підсумок оплат усього рахунку без розподілу за типами')
+                             'Експорт повного діапазону', self.context, HistoryFilter(),
+                             accounts=_account_summaries(snapshot))
 
     def details(self, period):
         details = self._period_reader.get_period_details(period)
@@ -677,22 +642,3 @@ def _account_summaries(snapshot):
     return tuple(DashboardAccountSummary(a.account_id, _history_account_title(a),
                                         _balance_text(a.settlement.balance),
                                         'Баланс усього рахунку') for a in snapshot.accounts)
-
-
-def _history_month_matches(month, filters):
-    return (filters.start_month is None or month >= filters.start_month) and (filters.end_month is None or month <= filters.end_month)
-
-
-def _validate_history_dates(filters):
-    for field in ('start_month', 'end_month'):
-        value = getattr(filters, field)
-        if value is not None:
-            try:
-                validate_month(value)
-            except (HouseholdError, TypeError, ValueError) as error:
-                raise ValidationError('Некоректний обліковий місяць', (FieldProblem('history.' + field, 'Введіть YYYY-MM'),)) from error
-    if filters.start_month and filters.end_month and filters.start_month > filters.end_month:
-        raise ValidationError('Початок пізніше кінця', (FieldProblem('history.start_month', 'Виправте діапазон'),))
-    for field, unknown in (('provider_id', filters.unknown_provider), ('service_type_id', filters.unknown_type)):
-        if unknown and getattr(filters, field) is not None:
-            raise ValidationError('Суперечливий фільтр', (FieldProblem('history.' + field, 'Оберіть одне значення'),))

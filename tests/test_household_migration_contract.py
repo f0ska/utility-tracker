@@ -51,8 +51,8 @@ def inventory():
     signature = SchemaSignature((('id', 'TEXT', 1, None, 1),))
     names = SOURCE_FAMILIES + TARGET_FAMILIES + UTILITY_CONFIGURATION_FAMILIES
     return SourceInventory('a' * 64,
-                           tuple(TableInventory(n, ('id',), 1 if n == 'utility_configuration_schema_versions' else 0, canonical_digest(((1,),)) if n == 'utility_configuration_schema_versions' else 'b' * 64, signature) for n in names),
-                           tuple((n, signature) for n in names), 21, True, 2, 1,
+                           tuple(TableInventory(n, ('id',), 1 if n == 'utility_configuration_schema_versions' else 0, canonical_digest(((2,),)) if n == 'utility_configuration_schema_versions' else 'b' * 64, signature) for n in names),
+                           tuple((n, signature) for n in names), 21, True, 2, 2,
                            services=(SourceService('gas', 'gas', 'calculated', 'metered',
                                                    (SourceComponent('1', 'metered', '', '10'),), ('10',), ('2026-01',)),),
                            channels=(SourceChannel('10', 'main', 'м³'),), financial_account_keys=('gas',))
@@ -70,6 +70,40 @@ class MigrationContractTests(unittest.TestCase):
             setattr(manifest, 'version', 2)
         self.assertEqual('0.00', manifest.streams[0].opening_values[0][1])
         self.assertEqual(mapping_digest(manifest), mapping_digest(parse_manifest(serialize_manifest(manifest))))
+
+    def test_incomplete_v3_never_previews_as_executable(self):
+        data = raw_manifest()
+        data.update(version=3, providers=[dict(provider_id='provider', name='Provider')],
+                    supplier_accounts=[], catalog_services=[dict(catalog_service_id='catalog', title='Gas')],
+                    provider_services=[dict(provider_id='provider', catalog_service_id='catalog')],
+                    tariffs=[dict(plan_id='p', provider_id='provider', catalog_service_id='catalog',
+                                  name='Gas', source_service_keys=['gas'], fixed_rates={})])
+        data['services'][0].update(catalog_service_id='catalog', provider_id='provider',
+                                   cutover_method='metered', cutover_plan_id='p')
+        data['streams'][0]['display_name'] = 'Meter'
+        manifest = parse_manifest(data)
+        self.assertEqual(manifest, parse_manifest(serialize_manifest(manifest)))
+        self.assertIn('supplier-account-reference', {item.code for item in validate_manifest(manifest, inventory())})
+
+    def test_v3_shared_tariff_rejects_different_rate_schedules(self):
+        data = raw_manifest()
+        second = dict(data['services'][0], source_service_key='gas2', service_id='s2',
+                      component_map={'2': 'usage'})
+        data['services'].append(second)
+        for service in data['services']:
+            service.update(catalog_service_id='catalog', provider_id='provider',
+                           cutover_method='metered', cutover_plan_id='p')
+        data['streams'][0]['display_name'] = 'Meter'
+        data.update(version=3, providers=[dict(provider_id='provider', name='Provider')],
+                    supplier_accounts=[], catalog_services=[dict(catalog_service_id='catalog', title='Gas')],
+                    provider_services=[dict(provider_id='provider', catalog_service_id='catalog')],
+                    tariffs=[dict(plan_id='p', provider_id='provider', catalog_service_id='catalog',
+                                  name='Gas', source_service_keys=['gas', 'gas2'], fixed_rates={})])
+        source = inventory()
+        first = replace(source.services[0], components=(SourceComponent('1', 'metered', '', '10', (('2025-01-01', '1'),)),))
+        second_source = replace(first, service_key='gas2', components=(SourceComponent('2', 'metered', '', '10', (('2025-01-01', '2'),)),))
+        source = replace(source, services=(first, second_source))
+        self.assertIn('shared-tariff-mismatch', self.codes(data, source))
 
     def test_exact_manifest_json_and_types(self):
         for mutate in (lambda d: d.update(extra=1), lambda d: d.pop('accounts'),
@@ -116,7 +150,7 @@ class MigrationContractTests(unittest.TestCase):
     def test_versions_authority_staleness_and_unknown_family(self):
         for kwargs, code in ((dict(normalized_version=20), 'unsupported-version'),
                              (dict(metering_version=1), 'unsupported-version'),
-                             (dict(household_version=2), 'unsupported-version'),
+                             (dict(household_version=1), 'unsupported-version'),
                              (dict(normalized_authoritative=False), 'non-authoritative'),
                              (dict(source_digest='c' * 64), 'stale-source')):
             self.assertIn(code, self.codes(source=replace(inventory(), **kwargs)))

@@ -12,14 +12,16 @@ FROZEN_SOURCE_TABLES = tuple(table for table in SOURCE_FAMILIES if not table.sta
 
 TABLES = {
     'runs': '''migration_id TEXT PRIMARY KEY NOT NULL, source_digest TEXT NOT NULL,
-        mapping_digest TEXT NOT NULL, cutover_month TEXT NOT NULL, manifest_version INTEGER NOT NULL CHECK(manifest_version IN (1,2)),
+        mapping_digest TEXT NOT NULL, cutover_month TEXT NOT NULL, manifest_version INTEGER NOT NULL CHECK(manifest_version IN (1,2,3)),
         reconciliation TEXT NOT NULL, completed INTEGER NOT NULL CHECK(completed IN (0,1))''',
     'source_rows': '''migration_id TEXT NOT NULL REFERENCES household_migration_runs(migration_id),
         source_table TEXT NOT NULL, source_pk TEXT NOT NULL, payload TEXT NOT NULL,
         PRIMARY KEY(migration_id,source_table,source_pk)''',
     'keys': '''migration_id TEXT NOT NULL REFERENCES household_migration_runs(migration_id),
         source_table TEXT NOT NULL, source_pk TEXT NOT NULL, target_table TEXT NOT NULL, target_id TEXT NOT NULL,
-        PRIMARY KEY(migration_id,source_table,source_pk,target_table,target_id), UNIQUE(target_table,target_id)''',
+        PRIMARY KEY(migration_id,source_table,source_pk,target_table,target_id),
+        CHECK(target_table<>'household_plan_components' OR source_table='tariff_components'),
+        CHECK(target_table<>'household_plan_rates' OR source_table='tariff_rates')''',
     'households': '''migration_id TEXT NOT NULL REFERENCES household_migration_runs(migration_id),
         household_id TEXT PRIMARY KEY NOT NULL REFERENCES metering_households(household_id), cutover_month TEXT NOT NULL''',
     'streams': '''migration_id TEXT NOT NULL REFERENCES household_migration_runs(migration_id),
@@ -30,6 +32,8 @@ TABLES = {
         PRIMARY KEY(household_id,month,service_id),
         FOREIGN KEY(household_id,month,service_id) REFERENCES household_charges(household_id,month,service_id)''',
 }
+
+KEYS_INDEX_SQL = "CREATE UNIQUE INDEX household_migration_keys_target_unique ON household_migration_keys(target_table,target_id) WHERE target_table NOT IN ('household_plan_components','household_plan_rates')"
 
 
 def initialize(connection: sqlite3.Connection) -> None:
@@ -45,11 +49,22 @@ def initialize(connection: sqlite3.Connection) -> None:
             for name, definition in TABLES.items():
                 table = 'household_migration_' + name
                 reference.execute(f'CREATE TABLE {table} ({definition})')
+                if name == 'keys':
+                    reference.execute(KEYS_INDEX_SQL)
                 for pragma in ('table_info', 'foreign_key_list', 'index_list'):
                     actual = [tuple(r) for r in connection.execute(f'PRAGMA {pragma}({table})')]
                     wanted = [tuple(r) for r in reference.execute(f'PRAGMA {pragma}({table})')]
                     if actual != wanted:
                         raise HouseholdError('Unsupported migration schema: ' + table)
+                if name == 'keys':
+                    table_sql = connection.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                    reference_sql = reference.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                    index_name = 'household_migration_keys_target_unique'
+                    index = connection.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (index_name,)).fetchone()
+                    actual_info = [tuple(r) for r in connection.execute(f'PRAGMA index_xinfo({index_name})')]
+                    wanted_info = [tuple(r) for r in reference.execute(f'PRAGMA index_xinfo({index_name})')]
+                    if table_sql is None or reference_sql is None or table_sql[0] != reference_sql[0] or index is None or index[0] != KEYS_INDEX_SQL or actual_info != wanted_info:
+                        raise HouseholdError('Unsupported migration schema index or constraints: ' + table)
                 guards = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,))}
                 required = {table + '_update', table + '_delete'}
                 if name != 'runs':
@@ -65,6 +80,8 @@ def initialize(connection: sqlite3.Connection) -> None:
     for name, definition in TABLES.items():
         table = 'household_migration_' + name
         connection.execute(f'CREATE TABLE {table} ({definition})')
+        if name == 'keys':
+            connection.execute(KEYS_INDEX_SQL)
         for operation in ('UPDATE', 'DELETE'):
             predicate = '1' if name != 'runs' else ('OLD.completed=1' if operation == 'UPDATE' else '1')
             connection.execute(f"CREATE TRIGGER {table}_{operation.lower()} BEFORE {operation} ON {table} WHEN {predicate} BEGIN SELECT RAISE(ABORT,'Migration archive is immutable'); END")

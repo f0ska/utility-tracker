@@ -61,10 +61,12 @@ class HouseholdHistoryCharge:
     account_id: str
     title: str
     payment_account_text: str | None
-    plan_id: str
+    plan_id: str | None
     service_type_id: str | None
     provider_id: str | None
     skipped: bool = False
+    catalog_service_id: str | None = None
+    catalog_service_title: str | None = None
 
 
 @dataclass(frozen=True)

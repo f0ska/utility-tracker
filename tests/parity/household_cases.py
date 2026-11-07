@@ -239,63 +239,15 @@ class HouseholdCases(HouseholdFixture):
         self.assertEqual('87.00 грн', self.workflow.details('2026-01').summary.rows[-1].values[3])
         self.assertEqual(['107'], [i.text for c in self.workflow.quick_report('2026-01').cards for i in c.items])
 
-    def test_midmonth_native_editor_split_saved_and_unsaved_calculation(self):
-        from core.period_workflow import NamedValue, UtilityPeriodInput
+    def test_quantity_plan_cannot_create_new_household_service(self):
+        from core.households import HouseholdError
 
-        plan = self.workflow.create_plan(self.workflow.context, 'gas_dist', 'Midmonth', rates={'distribution': (TariffRateDefinition('2026-01-01', Decimal('1')),)})
-        households = [self.workflow.create_household(self.workflow.context, name).household_id for name in ('Mid A', 'Mid B', 'Mid C')]
-        services = {}
-        for household in households:
-            self.workflow.select_household(household)
-            account = self.workflow.create_account(self.workflow.context, 'Mid account')
-            service = self.workflow.create_service(self.workflow.context, 'gas_dist', 'Quantity', '2026-01', account.account_id, plan.plan_id)
-            services[household] = service
-            if household != households[-1]:
-                self.periods.save(self.periods.editor(household, '2026-01'), (UtilityPeriodInput(service.service_id, quantities=(NamedValue('distribution', Decimal('31')),)),))
-        self.workflow.select_household(households[0])
-        tariffs = self.make_page('tariffs')
-        before = {h: self.periods.read(h, '2026-01') for h in households[:2]}
-        facts = {t: tuple(self.conn.execute('SELECT * FROM household_' + t)) for t in ('charge_inputs', 'payments', 'adjustments')}
-        for correction, rate in ((False, '3'), (True, '2')):
-            editor = self.open(tariffs, plan.plan_id)
-            self.fill(editor.entries['effective_date'], '2026-01-17')
-            self.fill(editor.entries['distribution'], rate)
-            self.click(self.find_button(editor.box, 'Попередній перегляд'))
-            for household in households[:2]:
-                self.assertIn(household, self.rendered(editor.box))
-                self.assertIn(services[household].service_id, self.rendered(editor.box))
-                self.assertIn(' · '.join((household, '2026-01', services[household].service_id)), self.rendered(editor.box))
-            self.click(self.find_button(editor.box, 'Скоригувати всі показані нарахування' if correction else 'Лише зберегти ставки'))
-            if not correction:
-                self.assertEqual(before, {h: self.periods.read(h, '2026-01') for h in households[:2]})
-        for household in households[:2]:
-            charge = self.periods.read(household, '2026-01').charges[0]
-            self.assertEqual(Decimal('46.00'), charge.calculated)
-            self.assertEqual(before[household].charges[0].account_id, charge.account_id)
-            self.assertEqual([('2026-01-01', '2026-01-16'), ('2026-01-17', '2026-01-31')], [(line.interval_start, line.interval_end) for line in charge.lines])
-        self.assertEqual(facts, {t: tuple(self.conn.execute('SELECT * FROM household_' + t)) for t in facts})
-        household = households[-1]
-        saved = self.periods.save(self.periods.editor(household, '2026-01'), (UtilityPeriodInput(services[household].service_id, quantities=(NamedValue('distribution', Decimal('31')),)),))
-        self.assertEqual(Decimal('46.00'), saved.charges[0].calculated)
-
-    def test_native_month_duplicate_defaults_override_and_saved_values(self):
-        from core.period_workflow import NamedValue
-
-        plan = self.workflow.create_plan(self.workflow.context, 'gas_dist', 'Defaults', rates={'distribution': (TariffRateDefinition('2026-02-01', Decimal('1')),)})
-        services = [self.workflow.create_service(self.workflow.context, 'gas_dist', title, '2026-02', self.accounts[self.a].account_id, plan.plan_id) for title in ('First', 'Second', 'Missing')]
-        for service, value in zip(services[:2], ('7', '9'), strict=True):
-            self.workflow.submit_defaults(self.workflow.defaults_form(service.service_id), (NamedValue('distribution', Decimal(value)),))
-        form = self.workflow.period_form('2026-02')
-        dialog = self.make_period_dialog(form)
-        keys = [service.service_id + '.quantity.distribution' for service in services]
-        self.assertEqual(['7', '9', ''], [self.entry_text(dialog._entries[k]) for k in keys])
-        for key, entry in dialog._entries.items():
-            self.fill(entry, '120' if key.startswith('stream.') else '13')
-        self.click(dialog._save)
-        self.workflow.submit_defaults(self.workflow.defaults_form(services[0].service_id), (NamedValue('distribution', Decimal('99')),))
-        saved = self.make_period_dialog(self.workflow.period_form('2026-02'))
-        self.assertEqual(['13', '13', '13'], [self.entry_text(saved._entries[k]) for k in keys])
-        self.assertFalse(self.control_enabled(saved._save))
+        plan = self.workflow.create_plan(self.workflow.context, 'gas_dist', 'Legacy quantity')
+        with self.assertRaisesRegex(HouseholdError, 'Quantity configuration requires replacement'):
+            self.workflow.create_service(
+                self.workflow.context, 'gas_dist', 'Quantity', '2026-02',
+                self.accounts[self.a].account_id, plan.plan_id,
+            )
 
     def assert_empty_month_facts(self, household, saved):
         self.assertEqual(int(saved), self.conn.execute('SELECT count(*) FROM household_periods WHERE household_id=?', (household,)).fetchone()[0])
@@ -587,7 +539,7 @@ class HouseholdCases(HouseholdFixture):
         self.assertEqual('2026-02', closing.month)
         self.assertIsNone(streams['a'].episodes[-1].closing)
 
-    def test_plan_copy_preview_save_only_correct_all_and_defaults(self):
+    def test_plan_copy_preview_save_only_and_correct_all(self):
         tariffs = self.make_page('tariffs')
         copied = self.open(tariffs, self.plan.plan_id)
         self.fill(copied.entries['name'], 'Private copy')
@@ -611,15 +563,6 @@ class HouseholdCases(HouseholdFixture):
         self.click(self.find_button(editor.box, 'Скоригувати всі показані нарахування'))
         self.assertEqual(Decimal('143'), self.periods.read(self.a, '2026-01').charges[0].calculated)
         self.assertEqual(Decimal('101'), self.periods.read(self.b, '2026-01').charges[0].calculated)
-        plan = self.workflow.create_plan(self.workflow.context, 'gas_dist', 'Distribution')
-        first = self.workflow.create_service(self.workflow.context, 'gas_dist', 'Distribution 1', '2026-02', self.accounts[self.a].account_id, plan.plan_id)
-        second = self.workflow.create_service(self.workflow.context, 'gas_dist', 'Distribution 2', '2026-02', self.accounts[self.a].account_id, plan.plan_id)
-        services = self.make_page('services')
-        defaults = self.open(services, (first.service_id, 'defaults'))
-        self.submit(defaults, distribution='7')
-        self.assertEqual(Decimal('7'), self.workflow.defaults_form(first.service_id).values[0].value)
-        self.assertEqual((), self.workflow.defaults_form(second.service_id).values)
-
     def test_retained_configuration_and_meter_forms_reject_selection_change(self):
         services = self.make_page('services')
         service_id = self.services[self.a].service_id

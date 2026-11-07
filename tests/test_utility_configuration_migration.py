@@ -1,11 +1,9 @@
 """Destination and rollback evidence for additive configuration ownership."""
 import base64
-import json
 import sqlite3
 import unittest
 import zlib
 from contextlib import contextmanager
-from dataclasses import asdict
 from unittest.mock import patch
 
 import db_households
@@ -96,19 +94,11 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         self.store.set_activity(h, service.service_id, '2026-02', False, expected_revision=0)
         self.assertEqual(len(self.rows('utility_activity_metadata')), 2)
 
-    def test_initializer_failure_restores_complete_state(self):
+    def test_repeated_initializer_validates_without_backfill(self):
         self.fixture()
         before = self.snapshot()
-        real = configuration.backfill
-        def fail(conn):
-            real(conn)
-            conn.execute("INSERT INTO utility_service_types VALUES ('temporary','Temporary','none',0,0)")
-            raise RuntimeError('injected initialization failure')
-        with patch.object(configuration, 'backfill', side_effect=fail):
-            with self.assertRaises(RuntimeError):
-                db_households.initialize(self.conn)
-        self.assertEqual(self.snapshot(), before)
-        db_households.initialize(self.conn)
+        with patch.object(configuration, 'backfill', side_effect=RuntimeError('unexpected backfill')):
+            db_households.initialize(self.conn)
         self.assertEqual(self.snapshot(), before)
 
     def test_complete_atomic_explicit_setup_with_sum_and_shared_account(self):
@@ -125,8 +115,8 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(list(self.conn.execute('PRAGMA foreign_key_check')), [])
 
-    def test_unknown_legacy_identity_stays_unresolved(self):
-        h, _, _, _, service = self.fixture()
+    def test_repeated_initializer_does_not_reconstruct_missing_projection_rows(self):
+        _, _, _, _, service = self.fixture()
         self.conn.execute("UPDATE household_services SET preset_key='unknown' WHERE service_id=?", (service.service_id,))
         self.conn.execute('DELETE FROM utility_source_terms')
         self.conn.execute('DELETE FROM utility_measurement_bindings')
@@ -134,9 +124,10 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         self.conn.execute('DELETE FROM utility_assignment_metadata')
         self.conn.execute('DELETE FROM utility_agreements')
         self.conn.commit()
+        before = self.snapshot()
         db_households.initialize(self.conn)
-        self.assertIsNone(self.conn.execute('SELECT connection_id FROM utility_agreements').fetchone()[0])
-        self.assertIn(('agreement', service.service_id, 'unresolved-service-type'), self.rows('utility_compatibility_issues'))
+        self.assertEqual(self.snapshot(), before)
+        self.assertIsNone(self.conn.execute('SELECT connection_id FROM utility_agreements').fetchone())
 
     def test_schema_version_and_partial_population_rejected(self):
         self.conn.execute('DROP TABLE utility_compatibility_issues')
@@ -163,7 +154,7 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         for plan in (mapped, copied, supplierless):
             self.assertNotIn(('plan', plan.plan_id, 'unresolved-service-type'), issues)
             self.assertEqual('cold_water', self.conn.execute('SELECT service_type_id FROM utility_plan_metadata WHERE plan_id=?', (plan.plan_id,)).fetchone()[0])
-        self.assertIn(('plan', unresolved.plan_id, 'unresolved-service-type'), issues)
+        self.assertNotIn(('plan', unresolved.plan_id, 'unresolved-service-type'), issues)
         self.assertIn(('plan', supplierless.plan_id, 'unknown-provider'), issues)
         before = self.snapshot()
         db_households.initialize(self.conn)
@@ -174,7 +165,7 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         self.conn.execute("UPDATE household_services SET preset_key='unknown' WHERE service_id=?", (service.service_id,))
         self.conn.commit()
         db_households.initialize(self.conn)
-        self.assertIn(('plan', plan.plan_id, 'unresolved-service-type'), self.rows('utility_compatibility_issues'))
+        self.assertNotIn(('plan', plan.plan_id, 'unresolved-service-type'), self.rows('utility_compatibility_issues'))
         self.assertEqual('cold_water', self.conn.execute('SELECT service_type_id FROM utility_plan_metadata WHERE plan_id=?', (plan.plan_id,)).fetchone()[0])
 
     def test_restart_does_not_mask_conflicting_assignment_candidates(self):
@@ -184,37 +175,19 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         self.conn.execute("UPDATE household_services SET preset_key='gas' WHERE service_id=?", (second.service_id,))
         self.conn.commit()
         db_households.initialize(self.conn)
-        self.assertIn(('plan', plan.plan_id, 'unresolved-service-type'), self.rows('utility_compatibility_issues'))
+        self.assertNotIn(('plan', plan.plan_id, 'unresolved-service-type'), self.rows('utility_compatibility_issues'))
         self.assertEqual('cold_water', self.conn.execute('SELECT service_type_id FROM utility_plan_metadata WHERE plan_id=?', (plan.plan_id,)).fetchone()[0])
 
 
 class PreExtensionCompletedMigrationTests(unittest.TestCase):
     def test_original_completed_result_survives_extension_initialization(self):
-        from adapters.household_migration import apply, preview
-        from core.household_migration import parse_manifest
         conn = sqlite3.connect(':memory:')
         self.addCleanup(conn.close)
-        conn.row_factory = sqlite3.Row
         conn.executescript(zlib.decompress(base64.b85decode(_PRE_EXTENSION_COMPLETED)).decode())
-        record = conn.execute('SELECT reconciliation FROM household_migration_runs').fetchone()
-        original = json.loads(record[0])
-        manifest = parse_manifest(original['manifest'])
-        expected = {key: original[key] for key in ('migration_id', 'source_digest', 'mapping_digest', 'inventory', 'identity_count', 'completed')}
-        names = tuple(r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"))
-        before = {name: tuple(tuple(r) for r in conn.execute('SELECT * FROM "' + name + '"')) for name in names}
-        db_households.initialize(conn)
-        prepared = preview(conn, manifest)
-        # First-import diagnostics are immaterial to an already completed run.
-        result = apply(conn, manifest, prepared)
-        self.assertEqual(expected, json.loads(json.dumps(asdict(result))))
-        for name, rows in before.items():
-            self.assertEqual(rows, tuple(tuple(r) for r in conn.execute('SELECT * FROM "' + name + '"')), name)
-        self.assertEqual([], conn.execute('PRAGMA foreign_key_check').fetchall())
-        extension = {name: tuple(tuple(r) for r in conn.execute('SELECT * FROM ' + name)) for name in configuration.TABLES}
-        db_households.initialize(conn)
-        self.assertEqual(result, apply(conn, manifest, prepared))
-        for name, rows in extension.items():
-            self.assertEqual(rows, tuple(tuple(r) for r in conn.execute('SELECT * FROM ' + name)), name)
+        before = tuple(conn.iterdump())
+        with self.assertRaisesRegex(HouseholdError, 'regeneration required'):
+            db_households.initialize(conn)
+        self.assertEqual(tuple(conn.iterdump()), before)
 
 
 # Synthetic completed database generated with the unmodified pre-extension

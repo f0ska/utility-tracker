@@ -9,7 +9,6 @@ from application.desktop_household_contract import SharedRateEdit
 from application.desktop_household_workflow import DesktopHouseholdWorkflow
 from application.desktop_settings_workflow import DesktopHouseholdSettingsWorkflow
 from core.households import HouseholdConflictError, HouseholdError
-from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
 from tests.test_household_periods import HouseholdFixture
 
@@ -119,41 +118,22 @@ class HouseholdTariffTests(HouseholdFixture):
         # Quantity defaults use a built-in quantity preset, separate from meters.
         preset = next(p for p in BUILT_IN_PRESETS.all() if any(c.charge_kind == 'quantity' for c in p.components))
         plan = self.store.create_plan(preset.key, 'Quantity plan')
-        service = self.store.create_service(self.a, preset.key, 'Quantity', '2026-01', self.accounts[self.a].account_id, plan.plan_id)
-        form = self.workflow.defaults_form(service.service_id)
-        values = tuple(NamedValue(c.key, Decimal(4)) for c in preset.components if c.charge_kind == 'quantity')
-        self.workflow.submit_defaults(form, values)
-        self.assertEqual(self.workflow.defaults_form(service.service_id).values, values)
-        with self.assertRaises(HouseholdConflictError):
-            self.workflow.submit_defaults(form, values)
+        with self.assertRaises(HouseholdError):
+            self.store.create_service(self.a, preset.key, 'Quantity', '2026-01', self.accounts[self.a].account_id, plan.plan_id)
         with self.assertRaises(HouseholdError):
             self.workflow.defaults_form(self.services[self.b].service_id)
         self.assertEqual(self.snapshot('payments'), ())
 
     def test_saved_ordinary_quantity_and_split_tariff_ignore_later_defaults(self):
         from core.catalog import TariffRateDefinition
-        from core.period_workflow import UtilityPeriodInput
 
         household = self.store.create_household('Quantity household').household_id
         account = self.store.create_account(household, 'Internal')
         preset = next(p for p in BUILT_IN_PRESETS.all() if any(c.charge_kind == 'quantity' for c in p.components))
         plan = self.store.create_plan(preset.key, 'Quantity', rates={c.key: (TariffRateDefinition('2025-01-01', Decimal(10)),) for c in preset.components})
-        service = self.store.create_service(household, preset.key, 'Saved quantity', '2025-12', account.account_id, plan.plan_id)
-        values = tuple(NamedValue(c.key, Decimal(2)) for c in preset.components if c.charge_kind == 'quantity')
-        for month in ('2025-12', '2026-01', '2026-02', '2026-03'):
-            self.periods.save(self.periods.editor(household, month), (UtilityPeriodInput(service.service_id, quantities=values),))
-        preserved = {month: self.periods.read(household, month) for month in ('2025-12', '2026-02', '2026-03')}
-        self.store.save_quantity_defaults(household, service.service_id, 0, tuple(NamedValue(v.key, Decimal(999)) for v in values))
-        key = values[0].key
-        preview = self.tariffs.preview(self.selection.context, plan.plan_id, 0, (SharedRateEdit(key, '2026-01-17', Decimal(20)),))
-        self.assertEqual(preview.eligible, ((household, '2026-01', service.service_id),))
-        self.tariffs.confirm(self.selection.context, preview.token, True)
-        charge = self.periods.read(household, '2026-01').charges[0]
-        # 16 days at 10, 15 at 20; each split line truncates cents.
-        component_lines = tuple(line for line in charge.lines if line.component_key == key)
-        self.assertEqual(tuple(line.amount for line in component_lines), (Decimal('10.32'), Decimal('19.35')))
-        self.assertEqual(charge.inputs, tuple((v.key, v.value) for v in values))
-        self.assertEqual({month: self.periods.read(household, month) for month in preserved}, preserved)
+        with self.assertRaises(HouseholdError):
+            self.store.create_service(household, preset.key, 'Saved quantity', '2025-12', account.account_id, plan.plan_id)
+        self.assertEqual(0, self.conn.execute('SELECT count(*) FROM household_periods WHERE household_id=?', (household,)).fetchone()[0])
 
     def test_rollover_during_write_rolls_back_and_invalid_edit_does_not_write(self):
         preview = self.preview()

@@ -41,6 +41,16 @@ class UtilityPeriodInput:
     billed: AmountUpdate | None = None
 
 
+def validate_monthly_amount(period_input: UtilityPeriodInput) -> Decimal:
+    """Require this month's provider amount, including an explicit zero."""
+    amount = period_input.billed.value if period_input.billed is not None else None
+    if not isinstance(amount, Decimal) or not amount.is_finite() or amount < 0:
+        raise PeriodCalculationError('Monthly amount must be a finite nonnegative Decimal')
+    if period_input.readings or period_input.quantities:
+        raise PeriodCalculationError('Monthly amount cannot have consumption inputs')
+    return amount
+
+
 @dataclass(frozen=True)
 class ChargeLineSnapshot:
     component_key: str

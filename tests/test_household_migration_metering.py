@@ -229,9 +229,9 @@ class MigrationMeteringTests(MigrationFixture):
         for snap in editor.streams:
             values=tuple(ChannelValue(c.channel_id,Decimal(160 if c.role=='night' else 310 if c.role=='day' else 7 if snap.stream.stream_id=='stream-water' else 20)) for c in snap.stream.channels)
             endpoints.append(HouseholdStreamInput(snap.stream.stream_id,snap.episodes[-1].episode_id,values))
-        saved=periods.save(editor,tuple(UtilityPeriodInput(s.service.service_id,quantities=next(q.values for q in editor.quantity_values if q.service_id==s.service.service_id)) for s in editor.services),tuple(endpoints))
-        self.assertEqual('2026-09',saved.month)
-        self.assertEqual(Decimal('11.5'),meter.calculate_monthly_consumption('stream-water','2026-09').channels[0].quantity)
+        with self.assertRaisesRegex(HouseholdError, 'quantity plan'):
+            periods.save(editor,tuple(UtilityPeriodInput(s.service.service_id,quantities=next(q.values for q in editor.quantity_values if q.service_id==s.service.service_id)) for s in editor.services),tuple(endpoints))
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM household_periods WHERE household_id=? AND month='2026-09'", (self.household,)).fetchone())
         with self.store.transaction(write=True) as conn:
             # A future legacy ledger period is outside household save authority.
             self.assertIsNotNone(conn.execute("SELECT 1 FROM periods WHERE period='2026-12'").fetchone())

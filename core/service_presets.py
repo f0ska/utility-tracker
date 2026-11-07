@@ -76,7 +76,9 @@ class PresetRegistry:
     def all(self) -> tuple[ServicePreset, ...]:
         return self._presets
 
-    def get(self, key: str) -> ServicePreset:
+    def get(self, key: str | None) -> ServicePreset:
+        if key is None:
+            raise ValueError(f"Unknown service preset: {key}")
         try:
             return self._by_key[key]
         except KeyError as error:

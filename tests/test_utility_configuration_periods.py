@@ -18,15 +18,22 @@ from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.household_tariffs import HouseholdTariffs
 from adapters.sqlite_households import SQLiteHouseholds, stream_collecting
 from application.desktop_household_contract import SharedRateEdit
-from application.household_storage import HouseholdStreamInput, UtilityAgreementSetup
+from application.household_storage import (
+    CatalogServiceCommand,
+    HouseholdStreamInput,
+    ProviderServiceCommand,
+    UtilityAgreementSetup,
+)
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import HouseholdConflictError, HouseholdContext, HouseholdError
 from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 from core.period_workflow import UtilityPeriodInput
 from core.utility_configuration import (
+    CatalogService,
     MeasurementBinding,
     MeterCapability,
     ProviderOffering,
+    ProviderService,
     ServiceType,
     TariffMeasurementRole,
     TariffPlan,
@@ -57,6 +64,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.account = self.store.create_account(self.h, 'Water account', external.supplier_account_id)
         self.store.create_service_type(ServiceType('water-type', 'Water', 'volume'))
         self.store.create_provider_offering(ProviderOffering('offer', self.provider, 'water-type'))
+        self.catalog('water-catalog')
         for stream in ('cold', 'hot', 'unused'):
             self.meters.create_stream(MeasurementStream(stream, self.h, (MeasurementChannel('main', 'main', 'м³'),)))
         self.plan('water-plan', [('supply', '2', ('cold',)), ('drainage', '3', ('cold', 'hot')), ('fixed', '4', ())])
@@ -70,6 +78,17 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
             if sources:
                 roles.append(TariffMeasurementRole(key, key, 'м³'))
         self.store.create_utility_plan(TariffPlan(identity, 'offer', identity, tuple(definitions), tuple(roles)))
+        self.map_plan(identity, 'water-catalog')
+
+    def catalog(self, identity):
+        command = CatalogServiceCommand(CatalogService(identity, identity))
+        self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
+        membership = ProviderServiceCommand(ProviderService(self.provider, identity))
+        self.store.commit_provider_service(self.store.prepare_provider_service(membership))
+
+    def map_plan(self, plan, catalog):
+        self.conn.execute('UPDATE utility_plan_metadata SET catalog_service_id=? WHERE plan_id=?', (catalog, plan))
+        self.conn.commit()
 
     def agreement(self, plan, components, month='2026-01'):
         bindings = tuple(MeasurementBinding('prepared', key, key, month, tuple(MeterCapability(s, 'main', 'м³') for s in streams), 'single' if len(streams) == 1 else 'SUM') for key, streams in components)
@@ -104,8 +123,8 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         ledger = HouseholdLedger(self.store, self.h)
         self.assertEqual(ledger.get(self.account.account_id).periods[0].amount, Decimal('43'))
         payload = json.loads(charges['water-plan'].provenance)
-        self.assertEqual(payload['configuration'], {'offering_id': 'offer', 'provider_id': self.provider, 'service_type_id': 'water-type', 'origin': 'explicit'})
-        self.assertEqual(self.conn.execute('SELECT DISTINCT payload_version FROM household_charge_provenance').fetchone()[0], 2)
+        self.assertEqual((payload['provider_id'], payload['billing_method'], payload['catalog_service_id']), (self.provider, 'metered', 'water-catalog'))
+        self.assertEqual(self.conn.execute('SELECT DISTINCT payload_version FROM household_charge_provenance').fetchone()[0], 3)
         reader = HouseholdPeriodReader(self.periods, self.h)
         details = reader.get_period_details('2026-01')
         assert details is not None
@@ -296,6 +315,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.install()
         self.store.create_service_type(ServiceType('electric', 'Electricity', 'energy'))
         self.store.create_provider_offering(ProviderOffering('electric-offer', self.provider, 'electric'))
+        self.catalog('electric-catalog')
         for index in range(1, 4):
             self.meters.create_stream(MeasurementStream(f'zone-{index}', self.h, (MeasurementChannel('register', 'physical', 'kWh'),)))
         identities = {}
@@ -303,6 +323,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
             roles = tuple(TariffMeasurementRole(f'role-{i}', f'Zone {i}', 'kWh') for i in range(1, count + 1))
             components = tuple(TariffComponentDefinition(r.role_key, r.title, ChargeKind.METERED, 'kWh', r.role_key, (TariffRateDefinition('2026-01-01', Decimal(i)),)) for i, r in enumerate(roles, 1))
             self.store.create_utility_plan(TariffPlan(f'electric-{count}', 'electric-offer', 'Electricity', components, roles))
+            self.map_plan(f'electric-{count}', 'electric-catalog')
             bindings = tuple(MeasurementBinding('prepared', r.role_key, r.role_key, '2026-01', (MeterCapability(f'zone-{i}', 'register', 'kWh'),)) for i, r in enumerate(roles, 1))
             agreement = self.store.configure_utility(UtilityAgreementSetup(self.h, 'electric', 'electric-offer', f'electric-{count}', self.account.account_id, '2026-01', f'{count} zones', bindings))
             identities[count] = agreement.service_id
@@ -316,11 +337,13 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.assertEqual([amounts[identities[i]] for i in (1, 2, 3)], [Decimal('2'), Decimal('10'), Decimal('28')])
         self.store.create_service_type(ServiceType('gas-type', 'Gas', 'volume'))
         self.store.create_provider_offering(ProviderOffering('gas-offer', self.provider, 'gas-type'))
+        self.catalog('gas-catalog')
         supplier_account = self.store.create_supplier_account(self.h, self.provider, 'gas separate')
         second = self.store.create_account(self.h, 'Distribution', supplier_account.supplier_account_id)
         for key, account, price in (('consumption', self.account, '7'), ('distribution', second, '3')):
             component = TariffComponentDefinition(key, key, ChargeKind.FIXED, rates=(TariffRateDefinition('2026-01-01', Decimal(price)),))
             self.store.create_utility_plan(TariffPlan(key, 'gas-offer', key, (component,)))
+            self.map_plan(key, 'gas-catalog')
             self.store.configure_utility(UtilityAgreementSetup(self.h, 'gas-type', 'gas-offer', key, account.account_id, '2026-02', key, ()))
         editor = self.periods.editor(self.h, '2026-02')
         readings = tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, (ChannelValue('register', Decimal(110)),)) for s in editor.streams if s.stream.stream_id.startswith('zone-'))
@@ -372,6 +395,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         resolved = self.store.resolve_service(self.h, self.service.service_id, '2026-01')
         self.assertEqual(workflow.resolve_service(self.service.service_id, '2026-01'), resolved)
         self.assertEqual(self.periods.editor(self.h, '2026-01').services, (resolved,))
+        assert resolved.plan is not None
         self.assertEqual((resolved.service.service_id, resolved.assignment.account_id, resolved.plan.plan_id, resolved.activity.active), (self.service.service_id, self.account.account_id, 'water-plan', True))
         self.assertEqual([(b.component_key, b.stream_id, b.channel_id) for b in resolved.bindings], [('drainage', 'cold', 'main'), ('drainage', 'hot', 'main'), ('supply', 'cold', 'main')])
         assert resolved.measurement_bindings is not None
@@ -395,18 +419,11 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         foreign = self.store.create_household('Foreign').household_id
         with self.assertRaises(HouseholdError):
             self.store.resolve_service(foreign, self.service.service_id, '2026-01')
-        # Availability affects new selection, while existing assignments remain valid.
-        with self.assertRaises(HouseholdError):
-            self.agreement('water-plan', [('supply', ('cold',)), ('drainage', ('cold', 'hot'))])
+        # Legacy labels do not control canonical availability.
+        self.agreement('water-plan', [('supply', ('cold',)), ('drainage', ('cold', 'hot'))])
 
     def test_public_and_period_reject_corrupt_ownership_without_repair(self):
         mutations = (
-            "UPDATE utility_connections SET household_id='{foreign}' WHERE household_id='{home}'",
-            "UPDATE utility_connections SET service_type_id='gas' WHERE household_id='{home}'",
-            "UPDATE utility_plan_metadata SET service_type_id='gas' WHERE plan_id='water-plan'",
-            "UPDATE utility_assignment_metadata SET plan_id='{other_plan}' WHERE service_id='{service}'",
-            "UPDATE utility_assignment_metadata SET account_id='{foreign_account}' WHERE service_id='{service}'",
-            "UPDATE utility_assignment_metadata SET offering_id='{other_offer}' WHERE service_id='{service}'",
             "UPDATE household_plans SET supplier_id='{other_provider}' WHERE plan_id='water-plan'",
             "UPDATE utility_source_terms SET stream_id='foreign-stream' WHERE stream_id='cold'",
             "DELETE FROM utility_source_terms WHERE component_key='supply'",
@@ -446,6 +463,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.conn.commit()
         later = self.store.resolve_service(self.h, legacy.service_id, '2026-02')
         self.assertEqual(later.service.preset_key, 'water')
+        assert later.plan is not None
         self.assertIsNone(later.plan.supplier_id)
         self.assertEqual(later.assignment.account_id, legacy_account.account_id)
         self.assertEqual([(b.component_key, b.stream_id) for b in later.bindings], [('drainage', 'cold'), ('drainage', 'hot'), ('supply', 'cold'), ('supply', 'hot')])
@@ -470,18 +488,18 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
     def test_fixed_quantity_resolution_has_empty_dated_sources_and_assignment_boundary(self):
         component = TariffComponentDefinition('annual', 'Annual quantity', ChargeKind.QUANTITY, 'м³', rates=(TariffRateDefinition('2026-01-01', Decimal('2')),))
         self.store.create_utility_plan(TariffPlan('quantity-only', 'offer', 'Quantity', (component,)))
-        service = self.agreement('quantity-only', [])
-        result = self.store.resolve_service(self.h, service.service_id, '2026-01')
-        self.assertEqual(result.measurement_bindings, ())
-        self.assertEqual(result.bindings, ())
+        self.map_plan('quantity-only', 'water-catalog')
+        with self.assertRaises(HouseholdError):
+            self.agreement('quantity-only', [])
         self.plan('fixed-only', [('fixed', '4', ())])
         self.install()
         # A complete synthetic future assignment removes all old metered components.
-        self.conn.execute('INSERT INTO household_assignments VALUES (?,?,?,?,NULL,?,1)', (self.h, self.service.service_id, '2026-03', self.account.account_id, 'fixed-only'))
+        self.conn.execute("INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,plan_id,provider_id,billing_method,revision) VALUES (?,?,?,?,?,?,'fixed',1)", (self.h, self.service.service_id, '2026-03', self.account.account_id, 'fixed-only', self.provider))
         self.conn.execute("INSERT INTO utility_assignment_metadata VALUES (?,?,?,?,?,?,'explicit')", (self.h, self.service.service_id, '2026-03', 'offer', self.account.account_id, 'fixed-only'))
         self.conn.commit()
         before = self.snapshot()
         result = self.store.resolve_service(self.h, self.service.service_id, '2026-03')
+        assert result.plan is not None
         self.assertEqual((result.plan.plan_id, result.measurement_bindings, result.bindings), ('fixed-only', (), ()))
         self.assertEqual(self.periods.editor(self.h, '2026-03').streams, ())
         self.assertEqual(before, self.snapshot())

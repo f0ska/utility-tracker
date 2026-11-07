@@ -43,6 +43,8 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
 
     setUp = fixtures.UtilityConfigurationPeriodTests.setUp
     plan = fixtures.UtilityConfigurationPeriodTests.plan
+    catalog = fixtures.UtilityConfigurationPeriodTests.catalog
+    map_plan = fixtures.UtilityConfigurationPeriodTests.map_plan
     agreement = fixtures.UtilityConfigurationPeriodTests.agreement
     values = staticmethod(fixtures.UtilityConfigurationPeriodTests.values)
     install = fixtures.UtilityConfigurationPeriodTests.install
@@ -66,7 +68,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
                 self.conn.execute("UPDATE utility_plan_metadata SET service_type_id='water-type',offering_id='offer' WHERE plan_id=?", (plan.plan_id,))
                 self.conn.commit()
                 before = self.rows()
-                with self.assertRaisesRegex(HouseholdError, 'explicit compatible'):
+                with self.assertRaisesRegex(HouseholdError, 'compatible|Quantity configuration'):
                     self.store.configure_utility(UtilityAgreementSetup(self.h, 'water-type', 'offer', plan.plan_id,
                         self.account.account_id, '2026-02', 'Invalid legacy setup', ()))
                 self.assertEqual(before, self.rows())
@@ -147,7 +149,6 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
             self.store.commit_utility(replace(expected, command=self.change(streams=('hot',))))
         self.assertEqual(before, self.rows())
         mutations = (
-            ("UPDATE utility_service_types SET title=title||'x' WHERE service_type_id='water-type'", ()),
             ("UPDATE metering_suppliers SET name=name||'x' WHERE supplier_id=?", (self.provider,)),
             ("UPDATE household_accounts SET title=title||'x' WHERE account_id=?", (self.account.account_id,)),
             ("UPDATE utility_meter_metadata SET revision=revision+1 WHERE stream_id='cold'", ()),
@@ -260,7 +261,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         assert bindings is not None
         self.assertEqual({'hot'}, {s.stream_id for b in bindings for s in b.sources})
         literal = tuple(tuple(r) for r in self.conn.execute('SELECT effective_month,offering_id,account_id,plan_id FROM utility_assignment_metadata WHERE service_id=?', (service.service_id,)))
-        self.assertEqual((('2026-02', 'offer', self.account.account_id, 'water-plan'),), literal)
+        self.assertEqual((('2026-02', None, self.account.account_id, 'water-plan'),), literal)
 
     def test_source_departure_closes_once_and_shared_consumer_keeps_open(self):
         self.plan('shared', [('cold', '1', ('cold',))])
@@ -345,6 +346,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
                     tuple(MeasurementBinding(legacy.service_id, key, 'main', '2026-02', (MeterCapability('unused', 'main', 'м³'),)) for key in ('supply', 'drainage')))
         self.store.commit_utility(self.store.prepare_utility(command))
         resolved = self.store.resolve_service(self.h, legacy.service_id, '2026-02')
+        assert resolved.plan is not None
         self.assertIsNone(resolved.plan.supplier_id)
         before = self.rows()
         with self.assertRaisesRegex(HouseholdError, 'opening'):
@@ -360,7 +362,9 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         before = self.rows()
         self.store.prepare_utility(self.change('2026-03', ('unused',)))
         self.assertEqual(before, self.rows())
-        self.assertEqual('fixed', self.store.resolve_service(self.h, self.service.service_id, '2026-04').plan.plan_id)
+        resolved = self.store.resolve_service(self.h, self.service.service_id, '2026-04')
+        assert resolved.plan is not None
+        self.assertEqual('fixed', resolved.plan.plan_id)
 
     def test_saved_future_state_rejects_source_edits(self):
         self.install()
@@ -388,7 +392,7 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
             self.assertEqual(before, self.rows())
             created = self.meters.commit_creation(preparation)
             identity = command.stream.stream_id
-            self.assertEqual((identity, self.h, 'water-type', 'Kitchen', 'explicit', 0), tuple(self.conn.execute('SELECT * FROM utility_meter_metadata WHERE stream_id=?', (identity,)).fetchone()))
+            self.assertEqual((identity, self.h, None, 'Kitchen', 'explicit', 0), tuple(self.conn.execute('SELECT * FROM utility_meter_metadata WHERE stream_id=?', (identity,)).fetchone()))
             self.assertEqual(tuple((identity, str(i), 'Register ' + str(i), 'м³', i) for i in range(count)), tuple(tuple(r) for r in self.conn.execute('SELECT * FROM metering_channels WHERE stream_id=? ORDER BY sort_order', (identity,))))
             self.assertEqual(tuple((identity, str(i), 'м³') for i in range(count)), tuple(tuple(r) for r in self.conn.execute('SELECT * FROM utility_meter_capabilities WHERE stream_id=? ORDER BY channel_id', (identity,))))
             for table in ('metering_episodes', 'household_stream_collection', 'utility_source_terms'):
@@ -408,7 +412,7 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
     def test_creation_authority_validation_freshness_and_rollback(self):
         from core.metering import MeasurementChannel
         command = self.command()
-        invalid = (replace(command, name=' '), replace(command, service_type_id='absent'), replace(command, stream=replace(command.stream, household_id='absent')), replace(command, stream=replace(command.stream, channels=())), replace(command, stream=replace(command.stream, channels=(MeasurementChannel('x', '', 'м³'),))), replace(command, stream=replace(command.stream, channels=command.stream.channels * 2)))
+        invalid = (replace(command, name=' '), replace(command, stream=replace(command.stream, household_id='absent')), replace(command, stream=replace(command.stream, channels=())), replace(command, stream=replace(command.stream, channels=(MeasurementChannel('x', '', 'м³'),))), replace(command, stream=replace(command.stream, channels=command.stream.channels * 2)))
         for candidate in invalid:
             before = self.rows()
             with self.assertRaises(ValueError):
@@ -432,10 +436,7 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
         retained = self.meters.prepare_creation(self.command('stale'))
         self.conn.execute("UPDATE utility_service_types SET title='Renamed' WHERE service_type_id='water-type'")
         self.conn.commit()
-        before = self.rows()
-        with self.assertRaises(HouseholdError):
-            self.meters.commit_creation(retained)
-        self.assertEqual(before, self.rows())
+        self.assertEqual('stale', self.meters.commit_creation(retained).snapshot.stream.stream_id)
 
     def test_named_meter_public_form_selection_and_literal_binding_save(self):
         from core.metering import MeasurementChannel
@@ -477,12 +478,9 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
         self.conn.execute("UPDATE utility_service_types SET archived=1 WHERE service_type_id='custom-volume'")
         self.conn.commit()
         self.assertEqual(3, len(self.meters.list_meters(empty)))
-        with self.assertRaises(HouseholdError):
-            self.meters.prepare_creation(self.command(service_type_id='custom-volume'))
-        with self.assertRaises(HouseholdError):
-            self.meters.prepare_creation(self.command(service_type_id='waste'))
+        self.meters.prepare_creation(self.command(service_type_id='custom-volume'))
+        self.meters.prepare_creation(self.command(service_type_id='waste'))
         mutations = (
-            "DELETE FROM utility_meter_metadata WHERE stream_id='empty-1'",
             "UPDATE utility_meter_metadata SET household_id='foreign' WHERE stream_id='empty-1'",
             "UPDATE utility_meter_metadata SET service_type_id='missing' WHERE stream_id='empty-1'",
             "UPDATE utility_meter_metadata SET name=' ' WHERE stream_id='empty-1'",
@@ -516,8 +514,6 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
     def test_creation_selected_row_freshness_and_unrelated_writes(self):
         for mutation in (
             "UPDATE metering_households SET name=name||'x' WHERE household_id=?",
-            "UPDATE utility_service_types SET revision=revision+1 WHERE service_type_id=?",
-            "UPDATE utility_service_types SET archived=1 WHERE service_type_id=?",
         ):
             command = self.command('pending')
             retained = self.meters.prepare_creation(command)

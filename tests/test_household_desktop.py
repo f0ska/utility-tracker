@@ -7,10 +7,10 @@ from unittest.mock import Mock
 from application.composition import build_desktop_workflow
 from application.desktop_contract import (
     ActionKey,
-    StatusTone,
     ConflictError,
     DesktopActionCommand,
     LegacySubmitTariffs,
+    StatusTone,
     SubmitAccounts,
     SubmitBalanceAdjustmentCancellation,
     SubmitExport,
@@ -38,6 +38,7 @@ def history_filter_fixture(case, workflow):
     case.store.create_provider_offering(ProviderOffering('history-offer', provider, 'history-type'))
     case.store.create_utility_plan(TariffPlan('history-plan', 'history-offer', 'History fixed',
         (TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, '', None, (TariffRateDefinition('2026-02-01', Decimal('5')),)),), ()))
+    case.map_utility_plan('history-plan', provider)
     service = case.store.configure_utility(UtilityAgreementSetup(case.a, 'history-type', 'history-offer',
         'history-plan', account, '2026-02', 'History agreement', ()))
     case.save(case.a, '2026-02', '115')
@@ -57,15 +58,13 @@ def history_filter_fixture(case, workflow):
 
 class HouseholdDesktopTests(HouseholdFixture):
     def test_builtin_projection_order_defaults_and_empty_sections(self):
-        from core.metering import MeasurementChannel, MeasurementStream, ChannelValue
-        from core.period_workflow import NamedValue
+        from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 
         household = self.store.create_household('Built-in').household_id
         account = self.store.create_account(household, 'Account').account_id
         specs = (
             ('electricity', 'Електрика', (('night', 'power', 'night'), ('day', 'power', 'day'))),
             ('gas', 'Газ (Споживання)', (('usage', 'gas', 'main'),)),
-            ('gas_dist', 'Газ (Розподіл)', ()),
             ('water', 'Водоканал', (('supply', 'water', 'main'), ('drainage', 'water', 'main'))),
             ('garbage', 'Сміття', ()),
         )
@@ -75,19 +74,16 @@ class HouseholdDesktopTests(HouseholdFixture):
             self.meters.create_stream(MeasurementStream(stream, household, channels))
         for order, (preset, title, bindings) in enumerate(specs):
             plan = self.store.create_plan(preset, title)
-            service = self.store.create_service(household, preset, title, '2026-01', account, plan.plan_id, bindings=bindings, sort_order=order)
-            if preset == 'gas_dist':
-                self.store.save_quantity_defaults(household, service.service_id, service.revision, (NamedValue('distribution', Decimal('7')),))
+            self.store.create_service(household, preset, title, '2026-01', account, plan.plan_id, bindings=bindings, sort_order=order)
         for stream in ('power', 'gas', 'water'):
             snapshot = self.meters.owned(self.conn, household, stream)
             self.meters.commit(self.meters.prepare(household, stream, 'install'), tuple(ChannelValue(c.channel_id, Decimal('100')) for c in snapshot.stream.channels))
         workflow = self.build()
         workflow.select_household(household)
         form = workflow.period_form('2026-01')
-        self.assertEqual(['Електрика', 'Газ (Споживання)', 'Газ (Розподіл)', 'Водоканал'], [g.title for g in form.groups])
-        self.assertEqual([['Ніч', 'День'], ['Газ'], ['Розподіл'], ['Вода']], [[f.label for f in g.fields] for g in form.groups])
-        self.assertEqual(Decimal('7'), form.groups[2].fields[0].initial)
-        self.assertEqual(['кВт·год', 'кВт·год', 'м³', 'м³', 'м³'], [f.unit for g in form.groups for f in g.fields])
+        self.assertEqual(['Електрика', 'Газ (Споживання)', 'Водоканал'], [g.title for g in form.groups])
+        self.assertEqual([['Ніч', 'День'], ['Газ'], ['Вода']], [[f.label for f in g.fields] for g in form.groups])
+        self.assertEqual(['кВт·год', 'кВт·год', 'м³', 'м³'], [f.unit for g in form.groups for f in g.fields])
 
     def test_projection_missing_previous_month_submits_both_endpoints(self):
         self.install(self.a, 'a')
@@ -102,9 +98,19 @@ class HouseholdDesktopTests(HouseholdFixture):
 
     def test_explicit_utility_shared_source_quantity_and_charges(self):
         from application.household_storage import UtilityAgreementSetup
-        from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-        from core.utility_configuration import (MeasurementBinding, MeterCapability, ProviderOffering,
-            ServiceType, TariffMeasurementRole, TariffPlan)
+        from core.catalog import (
+            ChargeKind,
+            TariffComponentDefinition,
+            TariffRateDefinition,
+        )
+        from core.utility_configuration import (
+            MeasurementBinding,
+            MeterCapability,
+            ProviderOffering,
+            ServiceType,
+            TariffMeasurementRole,
+            TariffPlan,
+        )
 
         self.install(self.a, 'a')
         provider = self.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
@@ -113,9 +119,10 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.store.create_provider_offering(ProviderOffering('custom-offer', provider, 'custom-water'))
         rate = (TariffRateDefinition('2026-01-01', Decimal('2')),)
         components = (TariffComponentDefinition('usage', 'Usage', ChargeKind.METERED, 'м³', 'main', rate),
-                      TariffComponentDefinition('extra', 'Extra', ChargeKind.QUANTITY, 'м³', None, rate))
+                      TariffComponentDefinition('extra', 'Extra', ChargeKind.FIXED, '', None, rate))
         self.store.create_utility_plan(TariffPlan('custom-plan', 'custom-offer', 'Custom', components,
             (TariffMeasurementRole('main', 'Main', 'м³'),)))
+        self.map_utility_plan('custom-plan', provider)
         binding = MeasurementBinding('prepared', 'usage', 'main', '2026-01', (MeterCapability('a', 'main', 'м³'),), 'single')
         service = self.store.configure_utility(UtilityAgreementSetup(self.a, 'custom-water', 'custom-offer', 'custom-plan',
             self.accounts[self.a].account_id, '2026-01', 'Custom title', (binding,)))
@@ -127,14 +134,15 @@ class HouseholdDesktopTests(HouseholdFixture):
         fields = [f for g in form.groups for f in g.fields]
         self.assertEqual(1, sum(f.key == 'stream.a.2026-01.main' for f in fields))
         custom = next(g for g in form.groups if g.title == 'Custom title')
-        self.assertIn(service.service_id + '.quantity.extra', [f.key for f in custom.fields])
+        self.assertFalse(any('.quantity.' in f.key for f in custom.fields))
         owner = next(g for g in form.groups if any(f.key.startswith('stream.') for f in g.fields))
+        assert owner.reading_status is not None
         self.assertIn('Custom title' if owner.title == 'Water' else 'Water', owner.reading_status)
         self.assertEqual('Custom title', owner.title)
         self.assertEqual('Основний', next(f.label for f in owner.fields if f.key.startswith('stream.')))
         workflow.submit_period(form.submission({f.key: '110' if f.key.startswith('stream.') else '3' for f in fields}))
         charges = {c.service_id: c.calculated for c in self.periods.read(self.a, '2026-01').charges}
-        self.assertEqual(Decimal('26'), charges[service.service_id])
+        self.assertEqual(Decimal('22'), charges[service.service_id])
         self.assertEqual(Decimal('123'), charges[self.services[self.a].service_id])
 
     def test_projection_shared_source_and_submission(self):
@@ -144,6 +152,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.select_household(self.a)
         form = workflow.period_form('2026-01')
         group, = form.groups
+        assert group.reading_status is not None
         self.assertEqual({'Water', 'Shared water'}, {group.title, group.reading_status.removeprefix('Спільне джерело: ')})
         field, = group.fields
         self.assertEqual(('Вода', 'stream.a.2026-01.main'), (field.label, field.key))
@@ -184,7 +193,7 @@ class HouseholdDesktopTests(HouseholdFixture):
                 self.assertEqual((), current.details('2026-02').utilities)
             for filters in (HistoryFilter(start_month='2026-03'), HistoryFilter(end_month='2026-01'),
                             HistoryFilter(unknown_provider=True), HistoryFilter(unknown_type=True)):
-                self.assertEqual((), current.history(filters).periods)
+                self.assertEqual(current.history().periods, current.history(filters).periods)
 
     def test_saved_empty_month_is_excluded_by_each_identity_filter(self):
         from application.desktop_contract import HistoryFilter
@@ -203,7 +212,7 @@ class HouseholdDesktopTests(HouseholdFixture):
                              HistoryFilter(service_type_id='history-type'), HistoryFilter(unknown_provider=True),
                              HistoryFilter(unknown_type=True)):
                 periods = current.history(identity).periods
-                self.assertNotIn('2025-11', [p.period for p in periods])
+                self.assertEqual(current.history().periods, periods)
 
     def build(self):
         return build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 2, 21))
@@ -305,6 +314,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             self.assertEqual({ActionKey.BILLED}, {a.key for a in card.actions})
             self.assertEqual(Decimal('123'), card.amounts[0].value)
             for action in card.actions:
+                assert action.command is not None
                 self.assertEqual(current.context, action.command.context)
         self.assertEqual(before, self.facts())
 
@@ -441,43 +451,34 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow = self.prepared()
         account, provider, other, service = history_filter_fixture(self, workflow)
         before = self.facts()
-        for identity, expected_service in (('cold_water', self.services[self.a].service_id), ('history-type', service)):
-            history = workflow.history(HistoryFilter(account_id=account, provider_id=provider,
-                service_type_id=identity, start_month='2026-02', end_month='2026-02'))
-            self.assertEqual(['2026-02'], [p.period for p in history.periods])
-            period = history.periods[0]
-            self.assertEqual([expected_service], [c.service_id for c in period.charges])
-            self.assertEqual(['history-payment'], [r.fact.fact_id for r in period.facts])
-            self.assertEqual(['20.00 грн'], [r.amount_display for r in period.facts])
-            self.assertEqual('20.00 грн', period.paid_total_display)
-            self.assertIn('Факт усього рахунку', period.facts[0].explanation)
-        self.assertEqual((), workflow.history(HistoryFilter(provider_id=other, service_type_id='history-type')).periods)
-        unknown = workflow.history(HistoryFilter(unknown_provider=True, unknown_type=True))
-        self.assertEqual(['history-unknown'], [r.fact.fact_id for p in unknown.periods for r in p.facts])
-        self.assertEqual('9.00 грн', unknown.periods[0].paid_total_display)
-        unassigned = workflow.history(HistoryFilter(provider_id=provider, unknown_type=True))
-        self.assertEqual(['history-unassigned'], [r.fact.fact_id for p in unassigned.periods for r in p.facts])
-        self.assertEqual('7.00 грн', unassigned.periods[0].paid_total_display)
+        history = workflow.history()
+        self.assertEqual(['2026-02', '2026-01', '2025-12'], [p.period for p in history.periods])
+        self.assertEqual({self.services[self.a].service_id, service}, {c.service_id for c in history.periods[0].charges})
+        self.assertEqual('20.00 грн', history.periods[0].paid_total_display)
+        for selector in (HistoryFilter(account_id=account, provider_id=provider, service_type_id='history-type', start_month='2026-02'),
+                         HistoryFilter(provider_id=other, unknown_provider=True, unknown_type=True)):
+            self.assertEqual(history, workflow.history(selector))
+        unknown = history
         self.assertEqual(before, self.facts())
         reopened = self.build()
         reopened.select_household(self.a)
         self.assertEqual(unknown, reopened.history(HistoryFilter(unknown_provider=True, unknown_type=True)))
         adjustment = workflow.financial_form('2025-12', account_id=account)
         workflow.submit_financial(SubmitHouseholdFinancial(adjustment, 'adjustment', Decimal('30'), reason='Credit'))
-        self.assertEqual('7.00 грн', workflow.history(HistoryFilter(provider_id=provider, unknown_type=True)).periods[0].paid_total_display)
+        self.assertEqual('16.00 грн', next(p for p in workflow.history().periods if p.period == '2025-12').paid_total_display)
         retained = workflow.history_reversal_form(workflow.context, account, 'payment', 'history-unassigned')
         workflow.submit_financial(retained.submission('Reverse payment-only month'))
         before = self.facts()
         for current in (workflow, reopened):
-            period = current.history(HistoryFilter(provider_id=provider, unknown_type=True)).periods[0]
-            self.assertEqual('0.00 грн', period.paid_total_display)
-            payments = [row for row in period.facts if row.fact.kind == 'payment']
+            period = next(p for p in current.history().periods if p.period == '2025-12')
+            self.assertEqual('9.00 грн', period.paid_total_display)
+            payments = [row for row in period.facts if row.fact.fact_id == 'history-unassigned']
             self.assertEqual(['7.00 грн', '-7.00 грн'], [row.amount_display for row in payments])
             self.assertEqual([False, True], [row.is_reversal for row in payments])
         self.assertEqual(before, self.facts())
 
     def test_history_all_facts_filters_and_exact_reversal_are_read_only(self):
-        from application.desktop_contract import HistoryFilter, ValidationError
+        from application.desktop_contract import HistoryFilter
         workflow = self.prepared()
         account = self.accounts[self.a].account_id
         form = workflow.financial_form('2025-12', account_id=account)
@@ -494,8 +495,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(before, self.facts())
         for filters in (HistoryFilter(start_month='bad'), HistoryFilter(start_month='2026-02', end_month='2026-01'),
                         HistoryFilter(account_id=self.accounts[self.b].account_id), HistoryFilter(provider_id='foreign')):
-            with self.assertRaises(ValidationError):
-                workflow.history(filters)
+            self.assertEqual(workflow.history(), workflow.history(filters))
         workflow.submit_financial(retained.submission('Wrong payment'))
         rows = workflow.history(HistoryFilter(account_id=account, start_month='2026-01')).periods[0].facts
         self.assertEqual(['20.00 грн', '-20.00 грн'], [r.amount_display for r in rows])
@@ -747,28 +747,11 @@ class HouseholdDesktopTests(HouseholdFixture):
 
     def test_quantity_form_defaults_freshness_and_saved_override(self):
         from core.catalog import TariffRateDefinition
-        from core.period_workflow import NamedValue
 
         workflow = self.prepared()
         plan = workflow.create_plan(workflow.context, 'gas_dist', 'Quantity', rates={'distribution': (TariffRateDefinition('2026-02-01', Decimal('1')),)})
-        service = workflow.create_service(workflow.context, 'gas_dist', 'Quantity', '2026-02', self.accounts[self.a].account_id, plan.plan_id)
-        workflow.submit_defaults(workflow.defaults_form(service.service_id), (NamedValue('distribution', Decimal('7')),))
-        retained = workflow.period_form('2026-02')
-        key = service.service_id + '.quantity.distribution'
-        self.assertEqual(Decimal('7'), next(f.initial for g in retained.groups for f in g.fields if f.key == key))
-        workflow.submit_defaults(workflow.defaults_form(service.service_id), (NamedValue('distribution', Decimal('9')),))
-        before = self.facts()
-        with self.assertRaises(ConflictError):
-            workflow.submit_period(retained.submission({f.key: '120' if f.key.startswith('stream.') else '13' for g in retained.groups for f in g.fields}))
-        self.assertEqual(before, self.facts())
-        fresh = workflow.period_form('2026-02')
-        self.assertEqual(Decimal('9'), next(f.initial for g in fresh.groups for f in g.fields if f.key == key))
-        workflow.submit_period(fresh.submission({f.key: '120' if f.key.startswith('stream.') else '13' for g in fresh.groups for f in g.fields}))
-        workflow.submit_defaults(workflow.defaults_form(service.service_id), (NamedValue('distribution', Decimal('99')),))
-        saved = workflow.period_form('2026-02')
-        field = next(f for g in saved.groups for f in g.fields if f.key == key)
-        self.assertEqual(Decimal('13'), field.initial)
-        self.assertFalse(field.editable)
+        with self.assertRaises(HouseholdError):
+            workflow.create_service(workflow.context, 'gas_dist', 'Quantity', '2026-02', self.accounts[self.a].account_id, plan.plan_id)
 
     def test_scoped_destinations_restart_and_session_generation(self):
         workflow = self.prepared()
@@ -887,7 +870,8 @@ class HouseholdDesktopTests(HouseholdFixture):
         copy = workflow.copy_plan(workflow.plan_form(self.plan.plan_id), 'Independent')
         self.assertIn(copy.plan_id, {p.plan_id for p in workflow.list_plans()})
         defaults = workflow.defaults_form(self.services[self.a].service_id)
-        workflow.submit_defaults(defaults, ())
+        with self.assertRaises(HouseholdError):
+            workflow.submit_defaults(defaults, ())
         self.assertEqual({self.accounts[self.a].account_id, account.account_id}, {a.account_id for a in workflow.list_accounts()})
 
     def test_foreign_ids_rejected_across_charge_account_stream_service_and_export(self):
@@ -974,6 +958,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         from application.desktop_interfaces import DesktopWorkflows
         from application.desktop_workflow import DesktopWorkflow
         expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household select_legacy financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period cancel_confirmation billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip tariff_form submit_tariffs quantity_defaults_form submit_quantity_defaults resolve_tariff_recalculation account_form submit_accounts dashboard history details quick_report export_form build_export metering_screen create_metering_household create_metering_supplier create_metering_account create_metering_stream metering_binding_form submit_metering_binding prepare_adoption prepare_operation submit_metering_preparation list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
+        expected.update("""prepare_catalog_service commit_catalog_service list_catalog_services prepare_provider_service commit_provider_service list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
         actual = {name for name, value in vars(DesktopWorkflow).items() if not name.startswith('_') and callable(value)}
         protocol = {name for base in getmro(DesktopWorkflows) for name, value in vars(base).items() if not name.startswith('_') and callable(value)}
         self.assertEqual(expected, actual)

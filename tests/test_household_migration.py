@@ -3,7 +3,6 @@ import json
 import sqlite3
 import unittest
 from dataclasses import replace
-from datetime import date
 from decimal import Decimal
 from typing import Any
 from unittest.mock import patch
@@ -15,18 +14,16 @@ from adapters.excel_export import build_periods_workbook
 from adapters.household_ledger import HouseholdLedger
 from adapters.household_migration import apply, inventory, preview
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
-from adapters.household_tariffs import HouseholdTariffs
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_metering import SQLiteMetering
-from application.desktop_household_contract import SharedRateEdit
 from core.household_migration import (
     SOURCE_FAMILIES,
     MigrationError,
     parse_manifest,
 )
-from core.households import HouseholdConflictError, HouseholdContext, HouseholdError
+from core.households import HouseholdError
 from core.metering import (
     ChannelValue,
     MeasurementChannel,
@@ -165,24 +162,12 @@ class MigrationTests(MigrationFixture):
                     periods.save(editor, inputs)
             self.assertEqual(0, periods.read(self.household, month).revision)
             self.assertEqual(editor, periods.editor(self.household, month))
-            saved = periods.save(editor, inputs)
-            self.assertEqual(1, saved.revision)
-            self.assertEqual(saved, HouseholdPeriods(self.store).read(self.household, month))
-            self.assertIsNotNone(HouseholdPeriodReader(periods, self.household).get_period_details(month))
-            self.assertEqual(gas_settlement, HouseholdLedger(self.store, self.household).get('account-gas'))
-            with self.assertRaises(HouseholdConflictError):
+            with self.assertRaisesRegex(HouseholdError, 'quantity plan'):
                 periods.save(editor, inputs)
-            with self.assertRaises(HouseholdError):
-                periods.save(periods.editor(self.household, month), inputs)
+            self.assertEqual(0, periods.read(self.household, month).revision)
             self.assertEqual(before, preserved())
             self.assertEqual(historical, periods.read(self.household, '2026-06'))
-        tariffs = HouseholdTariffs(self.store, lambda: date(2027, 1, 15))
-        plan = self.store.get_plan('plan-gas_dist')
-        context = HouseholdContext('household', self.household, 0)
-        proposal = tariffs.preview(context, plan.plan_id, plan.revision, (SharedRateEdit(plan.components[0].key, '2026-12-01', Decimal(9)),))
-        tariffs.confirm(context, proposal.token, True)
-        self.assertEqual(1, next(c for c in periods.read(self.household, '2026-12').charges if c.service_id == 'service-gas_dist').revision)
-        self.assertEqual(before, preserved())
+            self.assertEqual(gas_settlement, HouseholdLedger(self.store, self.household).get('account-gas'))
         # Empty future fallback belongs to the explicitly designated household.
         empty = periods.editor('empty', '2026-10')
         self.assertIsNone(empty.period_revision)

@@ -1,4 +1,6 @@
 """Shared selection and retained configuration-form policy."""
+from typing import cast
+
 from application.desktop_household_contract import (
     HouseholdActivityForm,
     HouseholdAssignmentForm,
@@ -60,6 +62,40 @@ class DesktopHouseholdWorkflow:
             raise HouseholdError('Select a household')
         return context.household_id
 
+    def create_service_tariff_plan(self, *args, **kwargs):
+        return self.storage.create_service_tariff_plan(*args, **kwargs)
+
+    def list_service_tariff_plans(self, *args, **kwargs):
+        return self.storage.list_service_tariff_plans(*args, **kwargs)
+
+    def list_catalog_services(self, *args, **kwargs):
+        return self.storage.list_catalog_services(*args, **kwargs)
+
+    def prepare_catalog_service(self, *args, **kwargs):
+        return self.storage.prepare_catalog_service(*args, **kwargs)
+
+    def commit_catalog_service(self, *args, **kwargs):
+        return self.storage.commit_catalog_service(*args, **kwargs)
+
+    def list_provider_services(self, *args, **kwargs):
+        return self.storage.list_provider_services(*args, **kwargs)
+
+    def prepare_provider_service(self, *args, **kwargs):
+        return self.storage.prepare_provider_service(*args, **kwargs)
+
+    def commit_provider_service(self, *args, **kwargs):
+        return self.storage.commit_provider_service(*args, **kwargs)
+
+    def prepare_service(self, command):
+        if command.household_id != self.require_context(self.context):
+            raise HouseholdError('Foreign service command')
+        return self.storage.prepare_service(command)
+
+    def commit_service(self, expected):
+        if expected.command.household_id != self.require_context(self.context):
+            raise HouseholdError('Foreign service preparation')
+        return self.storage.commit_service(expected)
+
     def list_service_types(self):
         return self.storage.list_service_types()
 
@@ -94,7 +130,7 @@ class DesktopHouseholdWorkflow:
         household_id = self.require_context(self.context)
         resolved = self.storage.resolve_service(household_id, service_id, month)
         assignment = resolved.assignment
-        return HouseholdAssignmentForm(self.context, service_id, month, resolved.service.revision, assignment.account_id, assignment.plan_id, assignment.submission_supplier_account_id)
+        return HouseholdAssignmentForm(self.context, service_id, month, resolved.service.revision, assignment.account_id, cast(str, assignment.plan_id), assignment.submission_supplier_account_id)
 
     def submit_assignment(self, form: HouseholdAssignmentForm) -> HouseholdService:
         household_id = self.require_context(form.context)

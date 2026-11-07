@@ -86,7 +86,7 @@ class HouseholdTariffs:
     def _eligible(self, conn, proposed, month):
         previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
         result = []
-        for row in conn.execute('SELECT * FROM household_charges WHERE plan_id=? AND month=? AND calculated IS NOT NULL ORDER BY household_id,service_id', (proposed.plan_id, previous)):
+        for row in conn.execute("SELECT * FROM household_charges WHERE plan_id=? AND month=? AND calculated IS NOT NULL AND billing_method NOT IN ('monthly_amount','legacy_quantity') ORDER BY household_id,service_id", (proposed.plan_id, previous)):
             calculation, _ = self._calculation(conn, row, proposed)
             old = tuple((r['component_key'], None if r['quantity'] is None else Decimal(r['quantity']), Decimal(r['rate']), Decimal(r['amount']), r['interval_start'], r['interval_end']) for r in conn.execute('SELECT * FROM household_charge_lines WHERE household_id=? AND month=? AND service_id=? ORDER BY line_index', (row['household_id'], row['month'], row['service_id'])))
             new = tuple((line.name, line.consumption, line.rate, line.amount, line.interval_start, line.interval_end) for line in calculation.lines)

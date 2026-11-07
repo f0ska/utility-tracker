@@ -16,12 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 RUNTIME_DIRECTORIES = ('core', 'adapters', 'application', 'presentation', 'ui', 'qt_ui')
-RUNTIME_ROOT_FILES = ('app_gtk.py', 'app_qt.py', 'db.py', 'db_migrations.py', 'db_metering.py', 'db_households.py', 'db_household_migration.py', 'household_migration.py')
 DISPOSITIONS = {'integrated', 'retained-legacy', 'generic-non-target'}
 
 
 def runtime_paths(root=ROOT):
-    return sorted({path.relative_to(root).as_posix() for directory in RUNTIME_DIRECTORIES for path in (root / directory).rglob('*.py')} | set(RUNTIME_ROOT_FILES))
+    return sorted({path.relative_to(root).as_posix() for directory in RUNTIME_DIRECTORIES for path in (root / directory).rglob('*.py')} | {path.relative_to(root).as_posix() for path in root.glob('*.py')})
 
 
 def residual_candidates(path, source):
@@ -107,6 +106,36 @@ class PrimaryAccountingTests(unittest.TestCase):
             with self.subTest(population=population):
                 self.assertEqual({p for p in paths if population(p)}, {r[0] for r in rows if population(r[0])})
 
+    def test_runtime_discovery_includes_root_and_all_runtime_directories(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            expected = {'db_future_schema.py'}
+            for path in ['db_future_schema.py', *(name + '/nested/owner.py' for name in RUNTIME_DIRECTORIES),
+                         'tests/ignored.py', 'qt_delivery/ignored.py', '.tmp.codex/ignored.py', 'docs/ignored.py']:
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('')
+                if path.split('/')[0] in RUNTIME_DIRECTORIES:
+                    expected.add(path)
+            self.assertEqual(expected, set(runtime_paths(root)))
+
+    def test_first_party_root_import_destinations_are_documented(self):
+        rows = accounting_rows((ROOT / 'docs/household-integration-spec.md').read_text(), 'RUNTIME ACCOUNTING')
+        documented = {row[0] for row in rows}
+        root_modules = {p.stem: p.name for p in ROOT.glob('*.py')}
+        edges = set()
+        for path in runtime_paths():
+            for node in ast.walk(ast.parse((ROOT / path).read_text())):
+                modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                           else [node.module] if isinstance(node, ast.ImportFrom) and not node.level else [])
+                for module in modules:
+                    if module and module.split('.')[0] in root_modules:
+                        target = root_modules[module.split('.')[0]]
+                        edges.add((path, target))
+                        self.assertIn(target, documented)
+        self.assertIn(('db_households.py', 'db_utility_configuration.py'), edges)
+
     def test_every_scanned_residual_has_one_explicit_disposition(self):
         spec = (ROOT / 'docs/household-integration-spec.md').read_text()
         candidates = [row for path in runtime_paths() for row in residual_candidates(path, (ROOT / path).read_text())]
@@ -190,8 +219,8 @@ class PrimaryAccountingTests(unittest.TestCase):
         for toolkit, native in (('GTK', 'gtk'), ('Qt', 'qt')):
             rows = {parts[2].strip(): line for line in table.splitlines() if line.startswith('| ' + toolkit + ' |') for parts in [line.split('|')]}
             required = {
-                'Tariffs': ('test_midmonth_native_editor_split_saved_and_unsaved_calculation',),
-                'Period': ('test_native_month_duplicate_defaults_override_and_saved_values', 'test_empty_month_shell_save_and_stale_dialog'),
+                'Tariffs': ('test_tariff_list_exposes_all_dated_rates_without_opening_editor',),
+                'Period': ('test_empty_month_shell_save_and_stale_dialog',),
                 'Metering': ('test_shell_legacy_roundtrip_fresh_and_stale_creation' if native == 'gtk' else 'test_shell_legacy_roundtrip_fresh_creation_and_stack_indices',),
             }
             local = ast.parse((ROOT / ('tests/' + native + '_household_conformance.py')).read_text())

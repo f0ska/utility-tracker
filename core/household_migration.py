@@ -5,7 +5,7 @@ import re
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
-from typing import Literal
+from typing import Literal, cast
 
 from core.households import validate_month
 from core.service_presets import BUILT_IN_PRESETS
@@ -39,7 +39,7 @@ MIGRATION_FAMILIES = tuple('household_migration_' + name for name in (
     'runs', 'source_rows', 'keys', 'households', 'streams', 'charge_facts'))
 
 UTILITY_CONFIGURATION_FAMILIES = (
-    'utility_configuration_schema_versions', 'utility_service_types',
+    'utility_configuration_schema_versions', 'utility_catalog_services', 'utility_provider_services', 'utility_service_types',
     'utility_provider_offerings', 'utility_plan_metadata', 'utility_plan_roles',
     'utility_connections', 'utility_agreements', 'utility_assignment_metadata',
     'utility_activity_metadata', 'utility_account_metadata', 'utility_meter_metadata',
@@ -126,6 +126,10 @@ class ServiceMapping:
     cutover_active: bool
     submission_supplier_account_id: str | None
     component_map: tuple[tuple[str, str], ...]
+    catalog_service_id: str | None = None
+    provider_id: str | None = None
+    cutover_method: str | None = None
+    cutover_plan_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -146,6 +150,43 @@ class StreamMapping:
     opening_values: tuple[tuple[str, str], ...]
     baseline_confirmed: bool
     historical_episode: HistoricalEpisode | None = None
+    display_name: str | None = None
+
+
+@dataclass(frozen=True)
+class ProviderDeclaration:
+    provider_id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class SupplierAccountDeclaration:
+    supplier_account_id: str
+    household_id: str
+    provider_id: str
+    account_number: str
+
+
+@dataclass(frozen=True)
+class CatalogServiceDeclaration:
+    catalog_service_id: str
+    title: str
+
+
+@dataclass(frozen=True)
+class ProviderServiceDeclaration:
+    provider_id: str
+    catalog_service_id: str
+
+
+@dataclass(frozen=True)
+class TariffDeclaration:
+    plan_id: str
+    provider_id: str
+    catalog_service_id: str
+    name: str
+    source_service_keys: tuple[str, ...]
+    fixed_rates: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -160,6 +201,11 @@ class MigrationManifest:
     streams: tuple[StreamMapping, ...]
     empty_period_household_id: str
     selected_household_id: str
+    providers: tuple[ProviderDeclaration, ...] = ()
+    supplier_accounts: tuple[SupplierAccountDeclaration, ...] = ()
+    catalog_services: tuple[CatalogServiceDeclaration, ...] = ()
+    provider_services: tuple[ProviderServiceDeclaration, ...] = ()
+    tariffs: tuple[TariffDeclaration, ...] = ()
 
 
 def _text(value: object, field: str, nullable: bool = False, empty: bool = False) -> str | None:
@@ -204,8 +250,11 @@ def parse_manifest(raw: str | dict) -> MigrationManifest:
         except (ValueError, TypeError) as error:
             raise MigrationError(str(error)) from error
     fields = set(MigrationManifest.__dataclass_fields__)
+    extra_fields = {'providers', 'supplier_accounts', 'catalog_services', 'provider_services', 'tariffs'}
+    if isinstance(raw, dict) and raw.get('version') in (1, 2):
+        fields -= extra_fields
     data = _object(raw, fields, 'manifest')
-    if type(data['version']) is not int or data['version'] not in (1, 2):
+    if type(data['version']) is not int or data['version'] not in (1, 2, 3):
         raise MigrationError('Unsupported manifest version')
     for key in ('migration_id', 'source_digest', 'cutover_month', 'empty_period_household_id', 'selected_household_id'):
         _text(data[key], key)
@@ -220,9 +269,13 @@ def parse_manifest(raw: str | dict) -> MigrationManifest:
         items = []
         for value in data[field]:
             keys = set(cls.__dataclass_fields__)
+            if cls is ServiceMapping and data['version'] < 3:
+                keys -= {'catalog_service_id', 'provider_id', 'cutover_method', 'cutover_plan_id'}
             if cls is StreamMapping:
                 keys.remove('historical_episode')
-                if data['version'] == 2 and isinstance(value, dict) and 'historical_episode' in value:
+                if data['version'] < 3:
+                    keys.remove('display_name')
+                if data['version'] >= 2 and isinstance(value, dict) and 'historical_episode' in value:
                     keys.add('historical_episode')
             row = dict(_object(value, keys, field))
             for key, item in row.items():
@@ -246,7 +299,7 @@ def parse_manifest(raw: str | dict) -> MigrationManifest:
                 elif key in ('channels', 'component_map', 'opening_values'):
                     row[key] = _pairs(item, key)
                 else:
-                    _text(item, key, nullable=key in ('address', 'supplier_account_id', 'submission_supplier_account_id'),
+                    _text(item, key, nullable=key in ('address', 'supplier_account_id', 'submission_supplier_account_id', 'cutover_plan_id'),
                           empty=key == 'address' or (key == 'title' and cls is AccountMapping))
             if cls is StreamMapping:
                 if row['mode'] not in ('existing', 'new'):
@@ -260,16 +313,56 @@ def parse_manifest(raw: str | dict) -> MigrationManifest:
                         raise MigrationError('Opening values must be finite and nonnegative')
             items.append(cls(**row))
         records[field] = tuple(items)
+    if data['version'] == 3:
+        for field, cls in (('providers', ProviderDeclaration), ('supplier_accounts', SupplierAccountDeclaration),
+                           ('catalog_services', CatalogServiceDeclaration), ('provider_services', ProviderServiceDeclaration),
+                           ('tariffs', TariffDeclaration)):
+            if not isinstance(data[field], list):
+                raise MigrationError(f'{field}: expected array')
+            items = []
+            for value in data[field]:
+                row = dict(_object(value, set(cls.__dataclass_fields__), field))
+                for key, item in row.items():
+                    if key == 'source_service_keys':
+                        if not isinstance(item, list):
+                            raise MigrationError('source_service_keys: expected unique array')
+                        for source_key in item:
+                            _text(source_key, key)
+                        if len(item) != len(set(item)):
+                            raise MigrationError('source_service_keys: expected unique array')
+                        row[key] = tuple(item)
+                    elif key == 'fixed_rates':
+                        row[key] = _pairs(item, key)
+                        for effective, amount in row[key]:
+                            try:
+                                if date.fromisoformat(effective).isoformat() != effective or not Decimal(amount).is_finite() or Decimal(amount) < 0:
+                                    raise ValueError
+                            except (ValueError, InvalidOperation) as error:
+                                raise MigrationError('fixed_rates: expected dates and nonnegative finite amounts') from error
+                    else:
+                        _text(item, key, empty=key == 'account_number')
+                items.append(cls(**row))
+            records[field] = tuple(items)
     return MigrationManifest(**{**data, **records})
 
 
 def serialize_manifest(manifest: MigrationManifest) -> str:
     data = asdict(manifest)
+    if manifest.version < 3:
+        for field in ('providers', 'supplier_accounts', 'catalog_services', 'provider_services', 'tariffs'):
+            data.pop(field)
     for row in data['services']:
         row['component_map'] = dict(row['component_map'])
+        if manifest.version < 3:
+            for field in ('catalog_service_id', 'provider_id', 'cutover_method', 'cutover_plan_id'):
+                row.pop(field)
+    for row in data.get('tariffs', []):
+        row['fixed_rates'] = dict(row['fixed_rates'])
     for row in data['streams']:
         for field in ('channels', 'opening_values'):
             row[field] = dict(row[field])
+        if manifest.version < 3:
+            row.pop('display_name')
         if manifest.version == 1:
             row.pop('historical_episode')
         elif row['historical_episode'] is not None:
@@ -306,6 +399,8 @@ class SourceComponent:
     kind: str
     unit: str
     channel_id: str | None = None
+    rates: tuple[tuple[str, str | None], ...] = ()
+    title: str = ''
 
 
 @dataclass(frozen=True)
@@ -334,6 +429,7 @@ class MigrationStreamSnapshot:
     saved_months: tuple[str, ...] = ()
     complete_continuation: bool = False
     meter_present: bool = True
+    opening_months: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -391,6 +487,7 @@ class MigrationPreview:
     inventory: tuple[FamilyAccounting, ...]
     diagnostics: tuple[Diagnostic, ...]
     semantic_oracle: str
+    planned_identities: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -421,8 +518,8 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
 
     if source.source_digest != manifest.source_digest:
         reject('stale-source', 'source_digest', 'Source content differs from manifest')
-    if (source.normalized_version, source.metering_version, source.household_version) != (21, 2, 1):
-        reject('unsupported-version', 'versions', 'Requires normalized21/metering2/household1')
+    if (source.normalized_version, source.metering_version, source.household_version) != (21, 2, 2):
+        reject('unsupported-version', 'versions', 'Requires normalized21/metering2/household2')
     if source.normalized_authoritative is not True:
         reject('non-authoritative', 'normalized_state', 'Normalized authority is required')
     schemas = dict(source.supported_schema)
@@ -446,8 +543,8 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
         if table.name in ('metering_write_scope', 'household_write_scope') and table.count:
             reject('active-write-scope', table.name, 'Write scopes must be empty')
     extension_version = tables.get('utility_configuration_schema_versions')
-    if extension_version is not None and (extension_version.count != 1 or extension_version.digest != canonical_digest(((1,),))):
-        reject('unsupported-version', 'utility_configuration_schema_versions', 'Requires exactly utility configuration version 1')
+    if extension_version is not None and (extension_version.count != 1 or extension_version.digest != canonical_digest(((2,),))):
+        reject('unsupported-version', 'utility_configuration_schema_versions', 'Requires exactly utility configuration version 2')
     if len(tables) != len(source.tables) or len(schemas) != len(source.supported_schema):
         reject('duplicate-evidence', 'tables', 'Duplicate table/schema evidence')
 
@@ -461,9 +558,77 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
                               (manifest.accounts, 'account_id', 'accounts'),
                               (manifest.services, 'source_service_key', 'services'),
                               (manifest.services, 'service_id', 'services'),
-                              (manifest.services, 'plan_id', 'services'),
                               (manifest.streams, 'stream_id', 'streams')):
         unique(rows, attr, label)
+    if manifest.version < 3:
+        unique(manifest.services, 'plan_id', 'services')
+    else:
+        for rows, attr, label in ((manifest.providers, 'provider_id', 'providers'),
+                                  (manifest.supplier_accounts, 'supplier_account_id', 'supplier_accounts'),
+                                  (manifest.catalog_services, 'catalog_service_id', 'catalog_services'),
+                                  (manifest.tariffs, 'plan_id', 'tariffs')):
+            unique(rows, attr, label)
+        memberships = [(row.provider_id, row.catalog_service_id) for row in manifest.provider_services]
+        if len(memberships) != len(set(memberships)):
+            reject('duplicate-mapping', 'provider_services', 'Duplicate provider/service pair')
+        providers = {row.provider_id for row in manifest.providers}
+        catalog = {row.catalog_service_id for row in manifest.catalog_services}
+        supplier_accounts = {row.supplier_account_id: row for row in manifest.supplier_accounts}
+        tariffs = {row.plan_id: row for row in manifest.tariffs}
+        mapped_households = {row.household_id for row in manifest.households}
+        for account in manifest.supplier_accounts:
+            if account.provider_id not in providers or account.household_id not in mapped_households:
+                reject('supplier-account-reference', account.supplier_account_id, 'Unknown provider or household')
+        for account in manifest.accounts:
+            declared = supplier_accounts.get(account.supplier_account_id) if account.supplier_account_id is not None else None
+            if declared is None or declared.household_id != account.household_id:
+                reject('supplier-account-reference', account.account_id, 'Financial account requires a declared same-household personal account')
+        for provider, service in memberships:
+            if provider not in providers or service not in catalog:
+                reject('provider-service-reference', service, 'Unknown provider or catalogue service')
+        for tariff in manifest.tariffs:
+            if (tariff.provider_id, tariff.catalog_service_id) not in memberships:
+                reject('tariff-reference', tariff.plan_id, 'Missing provider/service membership')
+            if bool(tariff.source_service_keys) == bool(tariff.fixed_rates):
+                reject('tariff-source', tariff.plan_id, 'Declare source mappings or an explicit fixed schedule')
+        for service in manifest.services:
+            if (service.provider_id, service.catalog_service_id) not in memberships:
+                reject('service-reference', service.service_id, 'Missing provider/service membership')
+            historical = tariffs.get(service.plan_id)
+            if historical is None or (historical.provider_id, historical.catalog_service_id) != (service.provider_id, service.catalog_service_id) or service.source_service_key not in historical.source_service_keys:
+                reject('tariff-reference', service.service_id, 'Historical tariff declaration does not match service')
+            cutover = tariffs.get(service.cutover_plan_id) if service.cutover_plan_id is not None else None
+            if service.cutover_method not in ('metered', 'fixed', 'monthly_amount'):
+                reject('cutover-method', service.service_id, 'Expected metered, fixed, or monthly_amount')
+            elif service.cutover_method == 'monthly_amount':
+                if service.cutover_plan_id is not None:
+                    reject('cutover-plan', service.service_id, 'Monthly amount must not select a tariff')
+            elif cutover is None or (cutover.provider_id, cutover.catalog_service_id) != (service.provider_id, service.catalog_service_id):
+                reject('cutover-plan', service.service_id, 'Cutover tariff must match provider and catalogue service')
+            elif service.cutover_method == 'fixed':
+                source_service = next((row for row in source.services if row.service_key == service.source_service_key), None)
+                if source_service and any(c.kind == 'quantity' for c in source_service.components) and not cutover.fixed_rates:
+                    reject('cutover-plan', service.service_id, 'Quantity replacement requires an explicit fixed schedule')
+                if cutover.fixed_rates and cutover.fixed_rates[0][0] > manifest.cutover_month + '-01':
+                    reject('cutover-plan', service.service_id, 'Fixed schedule must start by cutover')
+            if cutover is not None and service.cutover_method in ('fixed', 'metered'):
+                if cutover.fixed_rates:
+                    kinds = {'fixed'}
+                else:
+                    mapped_source = next((row for row in source.services if row.service_key in cutover.source_service_keys), None)
+                    kinds = {component.kind for component in mapped_source.components} if mapped_source else set()
+                valid = kinds == {'fixed'} if service.cutover_method == 'fixed' else 'metered' in kinds and kinds <= {'metered', 'fixed'}
+                if not valid:
+                    reject('cutover-plan', service.service_id, 'Cutover tariff components do not match billing method')
+            account = next((row for row in manifest.accounts if row.source_account_key == next((s.account_key for s in source.services if s.service_key == service.source_service_key), None)), None)
+            if account is not None:
+                declared = supplier_accounts.get(account.supplier_account_id) if account.supplier_account_id is not None else None
+                if declared is None or (declared.household_id, declared.provider_id) != (service.household_id, service.provider_id):
+                    reject('supplier-account-reference', service.service_id, 'Payment account must match household and provider')
+            if service.submission_supplier_account_id is not None:
+                declared = supplier_accounts.get(service.submission_supplier_account_id)
+                if declared is None or (declared.household_id, declared.provider_id) != (service.household_id, service.provider_id):
+                    reject('supplier-account-reference', service.service_id, 'Submission account must match household and provider')
     households = {h.household_id: h for h in manifest.households}
     for key in (manifest.selected_household_id, manifest.empty_period_household_id):
         if key not in households:
@@ -486,17 +651,77 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
         for rows, kind, attr in ((manifest.accounts, 'account', 'account_id'),
                                  (manifest.services, 'service', 'service_id'),
                                  (manifest.services, 'plan', 'plan_id')):
+            if manifest.version == 3 and kind == 'plan':
+                continue
             if identity.kind == kind and any(getattr(r, attr) == identity.identity for r in rows):
                 reject('target-collision', identity.identity, 'Destination identity already exists')
+        if manifest.version == 3:
+            if identity.kind == 'provider':
+                declaration = next((r for r in manifest.providers if r.provider_id == identity.identity), None)
+                if declaration is not None and identity.text != (declaration.name,):
+                    reject('identity-mismatch', identity.identity, 'Existing provider differs from declaration')
+            elif identity.kind == 'supplier_account':
+                declaration = next((r for r in manifest.supplier_accounts if r.supplier_account_id == identity.identity), None)
+                if declaration is not None and (identity.household_id != declaration.household_id or identity.text != (declaration.provider_id, declaration.account_number)):
+                    reject('identity-mismatch', identity.identity, 'Existing personal account differs from declaration')
+            elif identity.kind == 'catalog_service':
+                declaration = next((r for r in manifest.catalog_services if r.catalog_service_id == identity.identity), None)
+                if declaration is not None and identity.text != (declaration.title, '0'):
+                    reject('identity-mismatch', identity.identity, 'Existing catalogue service differs or is archived')
+            elif identity.kind == 'provider_service':
+                if (identity.identity, identity.text[0]) in {(r.provider_id, r.catalog_service_id) for r in manifest.provider_services} and identity.text[1] != '1':
+                    reject('identity-mismatch', identity.identity, 'Existing provider/service membership is inactive')
+            elif identity.kind == 'meter_metadata':
+                declaration = next((r for r in manifest.streams if r.stream_id == identity.identity), None)
+                placeholder = identity.text == ('', 'legacy')
+                if declaration is not None and (identity.household_id != declaration.household_id or (identity.text[0] != declaration.display_name and not placeholder)):
+                    reject('identity-mismatch', identity.identity, 'Existing meter metadata differs from declaration')
+            elif identity.kind == 'meter_capability':
+                declaration = next((r for r in manifest.streams if r.stream_id == identity.identity), None)
+                if declaration is not None:
+                    source_channels = {c.channel_id: c for c in source.channels}
+                    expected = {target: source_channels[legacy].unit for legacy, target in declaration.channels if legacy in source_channels}
+                    if expected.get(cast(str, identity.text[0])) != identity.text[1]:
+                        reject('identity-mismatch', identity.identity, 'Existing meter capability differs from declaration')
+            elif identity.kind == 'plan':
+                declaration = next((r for r in manifest.tariffs if r.plan_id == identity.identity), None)
+                if declaration is not None:
+                    try:
+                        actual = json.loads(identity.text[0] or '')
+                        if declaration.fixed_rates:
+                            components = [('recurring', declaration.name, 'fixed', '', None, None, declaration.fixed_rates)]
+                            roles = []
+                        else:
+                            mapping = next(r for r in manifest.services if r.source_service_key == declaration.source_service_keys[0])
+                            original = next(r for r in source.services if r.service_key == mapping.source_service_key)
+                            preset = BUILT_IN_PRESETS.get(mapping.preset_key)
+                            keys = dict(mapping.component_map)
+                            role_by_key = {c.key: c.channel_key for c in preset.components}
+                            unit_by_role = {c.key: c.unit for c in preset.channels}
+                            components = [(keys[c.component_id], c.title, c.kind, c.unit, role_by_key[keys[c.component_id]], unit_by_role.get(cast(str, role_by_key[keys[c.component_id]])), c.rates) for c in original.components]
+                            roles = sorted((c.key, c.title, c.unit) for c in preset.channels)
+                        def component_signature(rows):
+                            return sorted((row[0], row[1], row[2], row[3], row[4], row[5], tuple((day, None if amount is None else Decimal(amount)) for day, amount in row[6])) for row in rows)
+                        expected_head = [declaration.name, declaration.provider_id, declaration.provider_id, declaration.catalog_service_id]
+                        if actual[:4] != expected_head or component_signature(actual[4]) != component_signature(components) or [tuple(r) for r in actual[5]] != roles:
+                            raise ValueError('different tariff')
+                    except (ValueError, KeyError, IndexError, StopIteration, TypeError, InvalidOperation):
+                        reject('identity-mismatch', identity.identity, 'Existing tariff differs from declaration and mapped structure')
     for household in source.nonempty_destination_households:
         if household in households:
             reject('nonempty-destination', household, 'Destination has service/financial history')
     for row in (*manifest.accounts, *manifest.services):
         supplier_id = (row.supplier_account_id if isinstance(row, AccountMapping)
                        else row.submission_supplier_account_id)
-        if supplier_id is not None and not any(i.kind == 'supplier_account' and i.identity == supplier_id
-                                              and i.household_id == row.household_id for i in source.target_identities):
-            reject('supplier-account', supplier_id, 'Expected existing same-household supplier account')
+        if supplier_id is not None:
+            if manifest.version == 3:
+                matches = any(a.supplier_account_id == supplier_id and a.household_id == row.household_id
+                              for a in manifest.supplier_accounts)
+            else:
+                matches = any(i.kind == 'supplier_account' and i.identity == supplier_id
+                              and i.household_id == row.household_id for i in source.target_identities)
+            if not matches:
+                reject('supplier-account', supplier_id, 'Expected explicit same-household supplier account')
     channels = {c.channel_id: c for c in source.channels}
     required_channels: dict[str, str] = {}
     for mapped in manifest.services:
@@ -538,6 +763,35 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
             validate_month(month)
             if month >= manifest.cutover_month:
                 reject('cutover-boundary', mapped.source_service_key, f'Saved month {month} is not before cutover')
+    if manifest.version == 3:
+        mapped_services = {row.source_service_key: row for row in manifest.services}
+        for tariff in manifest.tariffs:
+            users = {row.source_service_key for row in manifest.services if row.plan_id == tariff.plan_id}
+            if set(tariff.source_service_keys) != users:
+                reject('tariff-coverage', tariff.plan_id, 'Tariff source keys must exactly match its historical users')
+            signatures = []
+            for key in tariff.source_service_keys:
+                source_service, mapped = services.get(key), mapped_services.get(key)
+                if source_service is None or mapped is None:
+                    continue
+                try:
+                    preset = BUILT_IN_PRESETS.get(mapped.preset_key)
+                    roles = {component.key: component.channel_key for component in preset.components}
+                    component_keys = dict(mapped.component_map)
+                    role_units = {channel.key: channel.unit for channel in preset.channels}
+                    if any(value is not None and (not Decimal(value).is_finite() or Decimal(value) < 0)
+                           for component in source_service.components for _, value in component.rates):
+                        raise ValueError('Invalid source rate')
+                    signature = tuple(sorted((component_keys[c.component_id], c.kind, c.unit,
+                                              roles.get(component_keys[c.component_id]),
+                                              role_units.get(cast(str, roles.get(component_keys[c.component_id]))),
+                                              tuple((date, None if value is None else Decimal(value)) for date, value in c.rates))
+                                             for c in source_service.components))
+                    signatures.append(signature)
+                except (ValueError, KeyError, InvalidOperation):
+                    reject('tariff-structure', tariff.plan_id, 'Invalid component mapping or rate schedule')
+            if signatures and any(signature != signatures[0] for signature in signatures[1:]):
+                reject('shared-tariff-mismatch', tariff.plan_id, 'Mapped components or full rate schedules differ')
     bindings: dict[str, tuple[str, str]] = {}
     snapshots = {s.stream_id: s for s in source.streams}
     candidates = dict(source.prior_month_candidates)
@@ -578,6 +832,10 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
                     validate_month(month)
                     if month >= manifest.cutover_month:
                         reject('cutover-boundary', stream.stream_id, f'Saved month {month} is not before cutover')
+                for month in snapshot.opening_months:
+                    validate_month(month)
+                    if month > manifest.cutover_month:
+                        reject('cutover-boundary', stream.stream_id, f'Opening month {month} is after cutover')
             if stream.opening_values:
                 reject('existing-openings', stream.stream_id, 'Existing stream must reuse persisted openings')
         else:
@@ -648,8 +906,8 @@ def _historical_import(manifest: MigrationManifest, stream: StreamMapping, sourc
     option = stream.historical_episode
     if option is None:
         raise MigrationError('Explicit historical episode required')
-    if manifest.version != 2 or stream.mode != 'new' or not stream.meter_present or stream.baseline_confirmed or stream.opening_values:
-        raise MigrationError('Historical episode requires v2/new/present and no cutover openings or baseline confirmation')
+    if manifest.version not in (2, 3) or stream.mode != 'new' or not stream.meter_present or stream.baseline_confirmed or stream.opening_values:
+        raise MigrationError('Historical episode requires v2 or v3/new/present and no cutover openings or baseline confirmation')
     targets = dict(stream.channels)
     if not targets or set(targets) & set(source.real_episode_channels):
         raise MigrationError('Historical channels missing or have real episode authority')

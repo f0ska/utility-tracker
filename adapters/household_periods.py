@@ -30,6 +30,7 @@ from core.period_workflow import (
     NamedValue,
     UtilityPeriodInput,
     calculate_utility_period,
+    validate_monthly_amount,
 )
 from core.service_presets import BUILT_IN_PRESETS
 from core.services import BillingMode
@@ -67,7 +68,7 @@ class HouseholdPeriods:
         quantities = []
         for service in services:
             service_id = service.service.service_id
-            keys = {c.key for c in service.plan.components if c.kind == ChargeKind.QUANTITY}
+            keys = {c.key for c in service.plan.components if c.kind == ChargeKind.QUANTITY} if service.plan else set()
             if unsaved:
                 _, values = self.households._quantity_defaults(conn, household_id, service_id)
             else:
@@ -82,7 +83,11 @@ class HouseholdPeriods:
     @staticmethod
     def definition(resolved: ResolvedService) -> UtilityDefinition:
         service = resolved.service
-        if resolved.plan.structure_signature.startswith('utility:'):
+        if resolved.assignment.billing_method == 'monthly_amount':
+            return UtilityDefinition(service.service_id, service.title, BillingMode.BILLED_ONLY, account_key=resolved.assignment.account_id, household_id=service.household_id)
+        if resolved.plan is None:
+            raise HouseholdError('Service configuration requires a tariff plan')
+        if service.preset_key is None or resolved.plan.structure_signature.startswith('utility:'):
             return UtilityDefinition(service.service_id, service.title, BillingMode.METERED, account_key=resolved.assignment.account_id, components=resolved.plan.components, household_id=service.household_id)
         preset = BUILT_IN_PRESETS.get(service.preset_key)
         return UtilityDefinition(service.service_id, service.title, BillingMode(preset.catalog_mode), account_key=resolved.assignment.account_id,
@@ -161,6 +166,11 @@ class HouseholdPeriods:
     def _save_charge(self, conn, resolved, month, period_input, snapshots, consumptions):
         service = resolved.service
         household, identity = service.household_id, service.service_id
+        method = resolved.assignment.billing_method
+        if method == 'legacy_quantity' or (resolved.plan and any(c.kind == ChargeKind.QUANTITY for c in resolved.plan.components)):
+            raise HouseholdError('Service configuration requires replacement of the quantity plan')
+        if method == 'monthly_amount':
+            validate_monthly_amount(period_input)
         if period_input.readings:
             raise HouseholdError('Use explicit stream endpoints')
         if len({q.key for q in period_input.quantities}) != len(period_input.quantities):
@@ -184,10 +194,10 @@ class HouseholdPeriods:
         billed = None if period_input.billed is None else period_input.billed.value
         BilledUpdate(identity, billed).validate()
         account = conn.execute('SELECT supplier_account_id FROM household_accounts WHERE household_id=? AND account_id=?', (household, resolved.assignment.account_id)).fetchone()[0]
-        obligation_basis = 'calculated' if resolved.plan.structure_signature.startswith('utility:') else BUILT_IN_PRESETS.get(service.preset_key).obligation_basis
-        conn.execute('''INSERT INTO household_charges(household_id,month,service_id,account_id,plan_id,assignment_month,preset_key,preset_version,title,payment_account_text,submission_account_text,payment_supplier_account_id,submission_supplier_account_id,calculated,billed,obligation_basis)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (household, month, identity, resolved.assignment.account_id, resolved.plan.plan_id, resolved.assignment.effective_month, service.preset_key, service.preset_version, service.title, self._account_text(conn, account), self._account_text(conn, resolved.assignment.submission_supplier_account_id), account, resolved.assignment.submission_supplier_account_id, None if calculation is None else str(calculation.total), None if billed is None else str(billed), obligation_basis))
-        components = {c.key: c for c in resolved.plan.components}
+        obligation_basis = 'billed' if method == 'monthly_amount' else ('calculated' if service.preset_key is None or resolved.plan.structure_signature.startswith('utility:') else BUILT_IN_PRESETS.get(service.preset_key).obligation_basis)
+        conn.execute('''INSERT INTO household_charges(household_id,month,service_id,account_id,plan_id,provider_id,billing_method,catalog_service_id,assignment_month,preset_key,preset_version,title,payment_account_text,submission_account_text,payment_supplier_account_id,submission_supplier_account_id,calculated,billed,obligation_basis)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (household, month, identity, resolved.assignment.account_id, resolved.assignment.plan_id, resolved.assignment.provider_id, method or 'legacy_quantity', service.catalog_service_id, resolved.assignment.effective_month, service.preset_key, service.preset_version, service.title, self._account_text(conn, account), self._account_text(conn, resolved.assignment.submission_supplier_account_id), account, resolved.assignment.submission_supplier_account_id, None if calculation is None else str(calculation.total), None if billed is None else str(billed), obligation_basis))
+        components = {c.key: c for c in resolved.plan.components} if resolved.plan else {}
         if calculation is not None:
             for index, line in enumerate(calculation.lines):
                 component = components[line.name]
@@ -198,18 +208,24 @@ class HouseholdPeriods:
             conn.execute('INSERT INTO household_charge_inputs VALUES (?,?,?,?,?)', (household, month, identity, quantity.key, str(quantity.value)))
         # Versioned self-contained provenance is also the future correction input.
         metadata = {}
-        if resolved.measurement_bindings is not None:
-            metadata = {'measurement_bindings': [asdict(b) for b in resolved.measurement_bindings],
+        if resolved.measurement_bindings is not None or service.preset_key is None:
+            metadata = {'measurement_bindings': [asdict(b) for b in resolved.measurement_bindings or ()],
                         'billing_mode': self.definition(resolved).billing_mode.value,
-                        'configuration': dict(conn.execute('SELECT a.offering_id,c.service_type_id,o.provider_id,g.origin FROM utility_agreements g LEFT JOIN utility_assignment_metadata a ON a.service_id=g.service_id AND a.household_id=g.household_id AND a.effective_month=? LEFT JOIN utility_connections c USING(connection_id) LEFT JOIN utility_provider_offerings o ON o.offering_id=a.offering_id WHERE g.household_id=? AND g.service_id=?', (resolved.assignment.effective_month, household, identity)).fetchone()),
-                        'measurement_roles': [dict(r) for r in conn.execute('SELECT role_key,title,unit FROM utility_plan_roles WHERE plan_id=? ORDER BY role_key', (resolved.plan.plan_id,))]}
+                        'measurement_roles': [dict(r) for r in conn.execute('SELECT role_key,title,unit FROM utility_plan_roles WHERE plan_id=? ORDER BY role_key', (resolved.assignment.plan_id,))]}
+            compatibility = conn.execute('SELECT a.offering_id,c.service_type_id,o.provider_id,g.origin FROM utility_agreements g LEFT JOIN utility_assignment_metadata a ON a.service_id=g.service_id AND a.household_id=g.household_id AND a.effective_month=? LEFT JOIN utility_connections c USING(connection_id) LEFT JOIN utility_provider_offerings o ON o.offering_id=a.offering_id WHERE g.household_id=? AND g.service_id=?', (resolved.assignment.effective_month, household, identity)).fetchone()
+            if compatibility is not None:
+                metadata['configuration'] = dict(compatibility)
+        catalog = conn.execute('SELECT title FROM utility_catalog_services WHERE catalog_service_id=?', (service.catalog_service_id,)).fetchone() if service.catalog_service_id else None
         payload = json.dumps({**metadata, 'household_id': household, 'month': month, 'service_id': identity,
-                              'assignment': asdict(resolved.assignment), 'plan': asdict(resolved.plan),
+                              'catalog_service_id': service.catalog_service_id, 'catalog_service_title': catalog[0] if catalog else None,
+                              'subscription_title': service.title,
+                              'billing_method': method, 'provider_id': resolved.assignment.provider_id,
+                              'assignment': asdict(resolved.assignment), 'plan': asdict(resolved.plan) if resolved.plan else None,
                               'bindings': [asdict(b) for b in resolved.bindings],
                               'streams': [asdict(snapshots[key]) for key in sorted({b.stream_id for b in resolved.bindings})],
                               'metered_quantities': [asdict(q) for q in metered], 'corrections': []},
                              default=lambda value: value.value if isinstance(value, ChargeKind) else str(value), sort_keys=True, separators=(',', ':'))
-        conn.execute('INSERT INTO household_charge_provenance VALUES (?,?,?,?,?)', (household, month, identity, 2 if resolved.measurement_bindings is not None else 1, payload))
+        conn.execute('INSERT INTO household_charge_provenance VALUES (?,?,?,?,?)', (household, month, identity, 3, payload))
 
     @staticmethod
     def _read(conn: sqlite3.Connection, household_id: str, month: str) -> HouseholdPeriodSnapshot:
@@ -225,7 +241,7 @@ class HouseholdPeriods:
             provenance = conn.execute('SELECT payload FROM household_charge_provenance WHERE household_id=? AND month=? AND service_id=?', identity).fetchone()
             if provenance is None:
                 raise HouseholdError('Missing saved provenance')
-            charges.append(HouseholdChargeSnapshot(household_id, month, row['service_id'], row['account_id'], row['plan_id'], row['title'], row['preset_key'], row['payment_account_text'], row['submission_account_text'], None if row['calculated'] is None else Decimal(row['calculated']), None if row['billed'] is None else Decimal(row['billed']), row['obligation_basis'], row['revision'], lines, inputs, str(provenance[0])))
+            charges.append(HouseholdChargeSnapshot(household_id, month, row['service_id'], row['account_id'], row['plan_id'], row['title'], row['preset_key'], row['payment_account_text'], row['submission_account_text'], None if row['calculated'] is None else Decimal(row['calculated']), None if row['billed'] is None else Decimal(row['billed']), row['obligation_basis'], row['revision'], lines, inputs, str(provenance[0]), row['catalog_service_id']))
         return HouseholdPeriodSnapshot(household_id, month, period[0], tuple(charges))
 
     def read(self, household_id: str, month: str) -> HouseholdPeriodSnapshot:
@@ -264,7 +280,7 @@ class HouseholdPeriodReader:
             preset = BUILT_IN_PRESETS.get(charge.preset_key)
             roles = tuple(MeterChannelDefinition(r.key, r.title, r.unit) for r in sorted(preset.channels, key=lambda r: r.sort_order))
             mode = BillingMode(preset.catalog_mode)
-        components = {component['key']: component for component in payload['plan']['components']}
+        components = {component['key']: component for component in (payload['plan'] or {}).get('components', ())}
         sources = {}
         for saved in payload['streams']:
             for channel in saved['stream']['channels']:
@@ -359,12 +375,14 @@ class HouseholdPeriodReader:
             provenance = json.loads(charge.provenance)
             if provenance.get('source_kind') == 'legacy_import':
                 return imported_projection(charge)
-            components = provenance['plan']['components']
+            components = (provenance['plan'] or {}).get('components', ())
             explicit = 'measurement_bindings' in provenance
-            roles = provenance.get('measurement_roles', ()) if explicit else sorted(
-                BUILT_IN_PRESETS.get(charge.preset_key).channels, key=lambda role: role.sort_order)
-            role_info = ({role['role_key']: (role['title'], role['unit'], True) for role in roles}
-                         if explicit else {role.key: (role.title, role.unit, role.show_unit) for role in roles})
+            if explicit:
+                roles = provenance.get('measurement_roles', ())
+                role_info = {role['role_key']: (role['title'], role['unit'], True) for role in roles}
+            else:
+                roles = sorted(BUILT_IN_PRESETS.get(charge.preset_key).channels, key=lambda role: role.sort_order)
+                role_info = {role.key: (role.title, role.unit, role.show_unit) for role in roles}
             quantities = [c for c in components if c['kind'] == 'quantity']
             saved = dict(charge.inputs)
             values = []

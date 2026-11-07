@@ -20,6 +20,8 @@ from application.household_storage import (
     HouseholdMeterCreationPreparation,
     HouseholdMeterPreparation,
     HouseholdResumePreparation,
+    NamedHouseholdMeterCreation,
+    NamedHouseholdMeterCreationPreparation,
 )
 from core.households import (
     HouseholdConflictError,
@@ -66,7 +68,10 @@ class HouseholdMetering:
     def _meter(conn: sqlite3.Connection, snapshot: StreamSnapshot) -> HouseholdMeterConfiguration:
         stream = snapshot.stream
         row = conn.execute('SELECT * FROM utility_meter_metadata WHERE stream_id=?', (stream.stream_id,)).fetchone()
-        if row is None or row['household_id'] != stream.household_id or row['origin'] not in ('legacy', 'explicit') or not isinstance(row['revision'], int) or row['revision'] < 0:
+        if row is None:
+            capabilities = tuple(MeterCapability(stream.stream_id, c.channel_id, c.unit) for c in stream.channels)
+            return HouseholdMeterConfiguration(snapshot, stream.stream_id, None, 'legacy', 0, capabilities)
+        if row['household_id'] != stream.household_id or row['origin'] not in ('legacy', 'explicit') or not isinstance(row['revision'], int) or row['revision'] < 0:
             raise HouseholdError('Invalid meter metadata')
         service_type = None
         if row['service_type_id'] is not None:
@@ -74,7 +79,7 @@ class HouseholdMetering:
             if record is None:
                 raise HouseholdError('Missing meter service type')
             service_type = ServiceType(record['service_type_id'], record['title'], record['measurement_kind'], record['revision'], bool(record['archived']))
-        if row['origin'] == 'explicit' and (not row['name'].strip() or service_type is None):
+        if row['origin'] == 'explicit' and not row['name'].strip():
             raise HouseholdError('Invalid explicit meter identity')
         capabilities = tuple(MeterCapability(*r) for r in conn.execute('SELECT stream_id,channel_id,unit FROM utility_meter_capabilities WHERE stream_id=? ORDER BY channel_id', (stream.stream_id,)))
         if {(c.channel_id, c.unit) for c in capabilities} != {(c.channel_id, c.unit) for c in stream.channels}:
@@ -86,14 +91,13 @@ class HouseholdMetering:
             return tuple(self._meter(conn, snapshot) for snapshot in self._streams(conn, household_id))
 
     @staticmethod
-    def _creation(conn: sqlite3.Connection, command: HouseholdMeterCreation) -> HouseholdMeterCreationPreparation:
+    def _named_creation(conn: sqlite3.Connection, command: NamedHouseholdMeterCreation) -> NamedHouseholdMeterCreationPreparation:
         stream = command.stream
         if not configuration.initialized(conn):
             raise HouseholdError('Configuration is not initialized')
         household = conn.execute('SELECT * FROM metering_households WHERE household_id=?', (stream.household_id,)).fetchone()
-        service_type = conn.execute('SELECT * FROM utility_service_types WHERE service_type_id=?', (command.service_type_id,)).fetchone()
-        if household is None or service_type is None or service_type['archived'] or service_type['measurement_kind'] == 'none':
-            raise HouseholdError('An existing household and measurable active service type are required')
+        if household is None:
+            raise HouseholdError('An existing household is required')
         if not command.name.strip() or command.name != command.name.strip():
             raise HouseholdError('A trimmed meter name is required')
         if not isinstance(stream.channels, tuple) or not stream.channels or any(not c.channel_id.strip() or not c.role.strip() or not c.unit.strip() for c in stream.channels):
@@ -102,7 +106,27 @@ class HouseholdMetering:
         for table in ('metering_streams', 'metering_channels', 'utility_meter_metadata', 'utility_meter_capabilities'):
             if conn.execute(f'SELECT 1 FROM {table} WHERE stream_id=?', (stream.stream_id,)).fetchone():
                 raise HouseholdConflictError('Meter identity is occupied')
-        return HouseholdMeterCreationPreparation(command, (('command', command), ('household', *tuple(household)), ('type', *tuple(service_type))))
+        return NamedHouseholdMeterCreationPreparation(command, (('command', command), ('household', *tuple(household))))
+
+    def prepare_named_creation(self, command: NamedHouseholdMeterCreation) -> NamedHouseholdMeterCreationPreparation:
+        with self.households.transaction() as conn:
+            return self._named_creation(conn, command)
+
+    def commit_named_creation(self, expected: NamedHouseholdMeterCreationPreparation) -> HouseholdMeterConfiguration:
+        with self.households.transaction(write=True) as conn:
+            if self._named_creation(conn, expected.command) != expected:
+                raise HouseholdConflictError('Meter creation preparation changed')
+            command = expected.command
+            snapshot = self.meters._create_stream(conn, command.stream, sync_legacy=False)
+            conn.execute("INSERT INTO utility_meter_metadata VALUES (?,?,NULL,?, 'explicit',0)", (command.stream.stream_id, command.stream.household_id, command.name))
+            conn.executemany('INSERT INTO utility_meter_capabilities VALUES (?,?,?)', [(command.stream.stream_id, c.channel_id, c.unit) for c in command.stream.channels])
+            return self._meter(conn, snapshot)
+
+    @staticmethod
+    def _creation(conn: sqlite3.Connection, command: HouseholdMeterCreation) -> HouseholdMeterCreationPreparation:
+        named = NamedHouseholdMeterCreation(command.stream, command.name)
+        prepared = HouseholdMetering._named_creation(conn, named)
+        return HouseholdMeterCreationPreparation(command, prepared.configuration)
 
     def prepare_creation(self, command: HouseholdMeterCreation) -> HouseholdMeterCreationPreparation:
         with self.households.transaction() as conn:
@@ -114,7 +138,7 @@ class HouseholdMetering:
                 raise HouseholdConflictError('Meter creation preparation changed')
             command = expected.command
             snapshot = self.meters._create_stream(conn, command.stream, sync_legacy=False)
-            conn.execute("INSERT INTO utility_meter_metadata VALUES (?,?,?,?, 'explicit',0)", (command.stream.stream_id, command.stream.household_id, command.service_type_id, command.name))
+            conn.execute("INSERT INTO utility_meter_metadata VALUES (?,?,NULL,?, 'explicit',0)", (command.stream.stream_id, command.stream.household_id, command.name))
             conn.executemany('INSERT INTO utility_meter_capabilities VALUES (?,?,?)', [(command.stream.stream_id, c.channel_id, c.unit) for c in command.stream.channels])
             return self._meter(conn, snapshot)
 

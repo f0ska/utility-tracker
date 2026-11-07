@@ -50,3 +50,14 @@ def tariff_schedule(plan: HouseholdPlan) -> str:
         ) or f'не задано ({currency})'
         lines.append(f'{component.title}: {schedule}')
     return '\n'.join(lines)
+
+
+def distinct_labels(items: list[tuple[str, str]]) -> dict[str, str]:
+    """Keep equal visible names distinguishable without displaying identifiers."""
+    totals = Counter(value for _, value in items)
+    seen: Counter[str] = Counter()
+    result = {}
+    for key, value in items:
+        seen[value] += 1
+        result[key] = value + (f' №{seen[value]}' if totals[value] > 1 else '')
+    return result

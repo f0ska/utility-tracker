@@ -41,7 +41,7 @@ from ui.details import GtkDetails
 from ui.dialogs import ModalWindow
 from ui.form_style import actions
 from ui.history import GtkHistory
-from ui.households import GtkHouseholdServices, GtkHouseholdShell
+from ui.households import GtkHouseholdServices, GtkHouseholdShell, GtkProviders
 from ui.ledger_forms import (
     GtkBalanceAdjustmentCancellationForm,
     GtkBalanceAdjustmentForm,
@@ -235,6 +235,9 @@ class UtilityTrackerApp(Gtk.Application):
         self.btn_services = create_sidebar_btn("services", "Послуги")
         self.btn_services.connect("clicked", lambda _button: self.switch_tab("services"))
         sidebar_box.append(self.btn_services)
+        self.btn_providers = create_sidebar_btn("accounts", "Постачальники")
+        self.btn_providers.connect("clicked", lambda _button: self.switch_tab("providers"))
+        sidebar_box.append(self.btn_providers)
         self.household_shell = GtkHouseholdShell(self.workflows, self._workspace_changed)
         self.household_shell.refresh()
         sidebar_box.append(self.household_shell.widget)
@@ -289,6 +292,8 @@ class UtilityTrackerApp(Gtk.Application):
         self.build_details_view()
         self.services = GtkHouseholdServices(self.workflows, self._household_changed)
         self.stack.add_named(self.services.widget, "services")
+        self.providers = GtkProviders(self.workflows, self._household_changed)
+        self.stack.add_named(self.providers.widget, "providers")
         
         # Initial refresh
         self.refresh_dashboard()
@@ -393,7 +398,11 @@ class UtilityTrackerApp(Gtk.Application):
         self.btn_meters.remove_css_class("sidebar-button-active")
         
         self.btn_services.remove_css_class("sidebar-button-active")
-        if tab_name == "services":
+        self.btn_providers.remove_css_class("sidebar-button-active")
+        if tab_name == "providers":
+            self.btn_providers.add_css_class("sidebar-button-active")
+            self.providers.refresh()
+        elif tab_name == "services":
             self.btn_services.add_css_class("sidebar-button-active")
             self.services.refresh()
         elif tab_name == "meters":
@@ -1021,7 +1030,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.active_tab = "details"
         self.stack.set_visible_child_name("details")
         for button in (self.btn_dash, self.btn_hist, self.btn_tariffs,
-                       self.btn_accs, self.btn_meters, self.btn_services):
+                       self.btn_accs, self.btn_meters, self.btn_services, self.btn_providers):
             button.remove_css_class("sidebar-button-active")
         self.btn_hist.add_css_class("sidebar-button-active")
 

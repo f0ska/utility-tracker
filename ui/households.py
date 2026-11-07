@@ -3,19 +3,29 @@
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from uuid import uuid4
 
 from gi.repository import Gtk
 
 from application.desktop_contract import SubmitHouseholdFinancial
 from application.desktop_household_contract import SharedRateEdit
 from application.desktop_interfaces import DesktopWorkflows
+from application.household_storage import UtilityCatalogueCommand
+from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import HouseholdComponentBinding
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
+from core.utility_configuration import (
+    ProviderOffering,
+    TariffMeasurementRole,
+    TariffPlan,
+)
+from presentation.catalogue_feedback import catalogue_error_message
 from presentation.household_display import (
     channel_labels,
+    distinct_labels,
     episode_history,
     stream_label,
     tariff_schedule,
@@ -28,6 +38,7 @@ from ui.form_style import (
     choice_row,
     entry_row,
     feedback,
+    field_row,
     heading_row,
     padded,
     section,
@@ -449,6 +460,148 @@ class GtkHouseholdTariffs(HouseholdPage):
         editor.action('Попередній перегляд', preview, close=False)
         return editor
 
+    def new_utility(self):
+        editor = self.editor('Новий тариф постачальника')
+        providers = {p.supplier_id: p.name for p in self.workflows.list_suppliers()}
+        types = {t.service_type_id: t for t in self.workflows.list_service_types()}
+        offerings = [o for o in self.workflows.list_provider_offerings() if o.active and not types[o.service_type_id].archived]
+        offering = editor.choice('offering', 'Постачальник і тип послуги', [(o.offering_id, f'{providers[o.provider_id]} · {types[o.service_type_id].title}') for o in offerings])
+        name = editor.entry('name', 'Назва тарифу')
+        effective = editor.entry('date', 'Ставки діють з РРРР-ММ-ДД', date.today().isoformat())
+        count = Gtk.SpinButton.new_with_range(1, 5, 1)
+        scroll_guard = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+        scroll_guard.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        scroll_guard.connect('scroll', lambda *_args: True)
+        count.add_controller(scroll_guard)
+        count.set_numeric(True)
+        count.set_value(1)
+        field_row(editor.box, 'Кількість окремо оцінених складових', count)
+        body = section()
+        editor.box.append(body)
+        preview = label('')
+        preview.set_visible(False)
+        editor.box.append(preview)
+        editor.component_count = count
+        components = []
+        rows = []
+        editor.components = components
+        identity = uuid4().hex
+        prepared = None
+        confirm_button = None
+
+        def invalidate(*_args):
+            nonlocal prepared
+            prepared = None
+            if confirm_button is not None:
+                confirm_button.set_sensitive(False)
+            preview.set_visible(False)
+
+        def reconcile(*_args):
+            while len(components) > count.get_value_as_int():
+                components.pop()
+                row = rows.pop()
+                body.remove(row)
+            while len(components) < count.get_value_as_int():
+                i = len(components)
+                row = section()
+                body.append(row)
+                title = entry_row(row, f'Складова {i + 1}: назва')
+                kind = KeyDropDown()
+                kind.replace_choices([('fixed', 'Фіксована сума'), ('quantity', 'Вказаний обсяг'), ('metered', 'За лічильником')])
+                choice_row(row, 'Спосіб розрахунку', kind)
+                unit_row = section()
+                row.append(unit_row)
+                unit = entry_row(unit_row, 'Одиниця обсягу')
+                role_row = section()
+                row.append(role_row)
+                role = entry_row(role_row, 'Назва потрібного регістра')
+                rate_row = section()
+                row.append(rate_row)
+                rate = entry_row(rate_row, 'Ставка, грн/місяць (порожньо — не задана)')
+                rate_caption = rate.get_parent().get_first_child()
+                components.append((str(i + 1), title, kind, unit, role, rate))
+                rows.append(row)
+                def sync(*_args, kind=kind, unit_row=unit_row, role_row=role_row, rate_caption=rate_caption):
+                    selected = kind.get_selected_key()
+                    unit_row.set_visible(selected != 'fixed')
+                    role_row.set_visible(selected == 'metered')
+                    rate_caption.set_text('Ставка, ' + ('грн/місяць' if selected == 'fixed' else 'грн за одиницю') + ' (порожньо — не задана)')
+                    invalidate()
+                kind.connect('notify::selected', sync)
+                for control in (title, unit, role, rate):
+                    control.connect('changed', invalidate)
+                sync()
+            invalidate()
+
+        def command():
+            selected_offering = editor.key('offering')
+            if not selected_offering:
+                raise ValueError('Оберіть послугу постачальника')
+            if not editor.text('name').strip():
+                raise ValueError('Вкажіть назву тарифу')
+            raw_date = editor.text('date')
+            try:
+                if len(raw_date) != 10 or date.fromisoformat(raw_date).isoformat() != raw_date:
+                    raise ValueError()
+            except ValueError:
+                raise ValueError('Вкажіть дату у форматі РРРР-ММ-ДД') from None
+            definitions, roles = [], []
+            for key, title, kind, unit, role, rate in components:
+                selected = ChargeKind(kind.get_selected_key())
+                component_title, raw_unit, raw_role, raw_rate = title.get_text(), unit.get_text(), role.get_text(), rate.get_text()
+                if not component_title.strip():
+                    raise ValueError(f'Складова {key}: вкажіть назву')
+                if selected is not ChargeKind.FIXED and not raw_unit.strip():
+                    raise ValueError(f'Складова {key}: вкажіть одиницю обсягу')
+                if selected is ChargeKind.METERED and not raw_role.strip():
+                    raise ValueError(f'Складова {key}: вкажіть назву потрібного регістра')
+                try:
+                    value = Decimal(raw_rate) if raw_rate else None
+                    if value is not None and (not value.is_finite() or value < 0):
+                        raise ValueError()
+                except (InvalidOperation, ValueError):
+                    raise ValueError(f'Складова {key}: вкажіть невід’ємну числову ставку') from None
+                role_key = key if selected is ChargeKind.METERED else None
+                actual_unit = '' if selected is ChargeKind.FIXED else raw_unit
+                definitions.append(TariffComponentDefinition(key, component_title, selected, actual_unit, role_key, (TariffRateDefinition(raw_date, value),)))
+                if role_key:
+                    roles.append(TariffMeasurementRole(role_key, raw_role, actual_unit))
+            return UtilityCatalogueCommand('create_plan', TariffPlan(identity, selected_offering, editor.text('name'), tuple(definitions), tuple(roles)))
+
+        def prepare():
+            nonlocal prepared
+            invalidate()
+            try:
+                proposed = command()
+                form = self.workflows.catalogue_form(proposed)
+            except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
+                raise ValueError(catalogue_error_message(error)) from error
+            prepared = (proposed, form)
+            assert isinstance(proposed.record, TariffPlan)
+            preview.set_text(proposed.record.name + '\n' + '\n'.join(f'{c.title}: {c.rates[0].value if c.rates[0].value is not None else "не задано"} грн/{c.unit or "місяць"}' for c in proposed.record.components))
+            preview.set_visible(True)
+            confirm_button.set_sensitive(True)
+
+        def confirm():
+            nonlocal prepared
+            try:
+                if prepared is None or command() != prepared[0]:
+                    raise ValueError('Дані змінилися; повторіть перевірку')
+                self.workflows.submit_catalogue(prepared[1])
+            except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
+                invalidate()
+                raise ValueError(catalogue_error_message(error)) from error
+
+        reconcile()
+        count.connect('value-changed', reconcile)
+        offering.connect('notify::selected', invalidate)
+        name.connect('changed', invalidate)
+        effective.connect('changed', invalidate)
+        editor.action('Перевірити тариф', prepare, close=False)
+        confirm_button = editor.action('Підтвердити тариф', confirm)
+        confirm_button.set_sensitive(False)
+        return editor
+
 
 class GtkHouseholdMeters(HouseholdPage):
     def refresh(self):
@@ -536,4 +689,58 @@ class GtkHouseholdMeters(HouseholdPage):
         for channel in form.preparation.snapshot.stream.channels:
             editor.entry(channel.channel_id, channel_labels(form.preparation.snapshot.stream)[channel.channel_id])
         editor.action('Зберегти', lambda: self.workflows.submit_meter(form, tuple(ChannelValue(c.channel_id, Decimal(editor.text(c.channel_id))) for c in form.preparation.snapshot.stream.channels)), style='btn-danger' if action == 'remove' else 'btn-primary')
+        return editor
+
+
+class GtkProviders(GtkHouseholdTariffs):
+    def refresh(self):
+        self.start('Постачальники')
+        self.add('new', 'Додати постачальника', self.new)
+        self.add('offering', 'Додати тип послуги постачальника', self.offering)
+        self.add('tariff', 'Новий тариф постачальника', self.new_utility)
+        type_records = self.workflows.list_service_types()
+        types = distinct_labels([(t.service_type_id, t.title + (' (архів)' if t.archived else '')) for t in type_records])
+        offerings = self.workflows.list_provider_offerings()
+        providers = self.workflows.list_suppliers()
+        provider_labels = distinct_labels([(p.supplier_id, p.name) for p in providers])
+        plans = self.workflows.list_utility_plans()
+        explicit_ids = {p.plan_id for p in plans}
+        legacy_plans = self.workflows.list_plans()
+        if not providers:
+            self.content.append(label('Додайте постачальника, потім вкажіть типи послуг, які він надає.'))
+        for provider in providers:
+            self.content = section(provider_labels[provider.supplier_id], card=True)
+            self.box.append(self.content)
+            related = [o for o in offerings if o.provider_id == provider.supplier_id]
+            self.content.append(label(', '.join(types[o.service_type_id] + (' (неактивна)' if not o.active else '') for o in related) or 'Типи послуг ще не вказані'))
+            for offering in related:
+                matching = [p for p in plans if p.offering_id == offering.offering_id]
+                names = list(distinct_labels([(p.plan_id, p.name) for p in matching]).values())
+                self.content.append(label(f'{types[offering.service_type_id]}: ' + (', '.join(names) or 'Тарифів ще немає')))
+            legacy = list(distinct_labels([(p.plan_id, p.name) for p in legacy_plans if p.supplier_id == provider.supplier_id and p.plan_id not in explicit_ids]).values())
+            if legacy:
+                self.content.append(label('Тарифи попереднього обліку: ' + ', '.join(legacy)))
+
+    def new(self):
+        editor = self.editor('Новий постачальник')
+        editor.entry('name', 'Назва')
+        editor.action('Створити постачальника', lambda: self.workflows.create_provider(editor.text('name')))
+        return editor
+
+    def offering(self):
+        editor = self.editor('Послуга постачальника')
+        editor.choice('provider', 'Постачальник', [(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
+        editor.choice('type', 'Тип послуги', [(t.service_type_id, t.title) for t in self.workflows.list_service_types() if not t.archived])
+        offering_id = uuid4().hex
+
+        def confirm():
+            try:
+                selected = (editor.key('provider'), editor.key('type'))
+                command = UtilityCatalogueCommand('create_offering', ProviderOffering(offering_id, *selected))
+                form = self.workflows.catalogue_form(command)
+                self.workflows.submit_catalogue(form)
+            except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
+                raise ValueError(catalogue_error_message(error)) from error
+
+        editor.action('Підтвердити послугу постачальника', confirm)
         return editor

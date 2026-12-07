@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import warnings
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import db
@@ -154,5 +155,25 @@ class SQLiteHouseholdInitialConfiguration(SQLiteInitialConfiguration):
             if self._after_configuration is not None:
                 self._after_configuration(conn)
             conn.commit()
+            if conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                raise OnboardingPersistenceError('Перевірка цілісності бази не пройшла')
+
+
+class SQLiteCatalogueInitialConfiguration(SQLiteInitialConfiguration):
+    """Publish an empty catalogue database using the common no-clobber publisher."""
+
+    def __init__(self, target, *, now: datetime | None = None, link=os.link):
+        super().__init__(target, init_database=partial(db.init_db, catalogue_only=True), now=now, link=link)
+
+    def complete(self, selected_keys=(), accounts=None, registry=None):
+        return super().complete(selected_keys, accounts, registry)
+
+    def _configure_staging(self, staging, selected_keys, accounts, registry):
+        import db_households
+        import db_metering
+
+        with db.get_connection(staging) as conn:
+            db_metering.initialize(conn)
+            db_households.initialize(conn)
             if conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise OnboardingPersistenceError('Перевірка цілісності бази не пройшла')

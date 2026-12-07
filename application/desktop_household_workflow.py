@@ -76,6 +76,9 @@ class DesktopHouseholdWorkflow:
     def commit_catalog_service(self, *args, **kwargs):
         return self.storage.commit_catalog_service(*args, **kwargs)
 
+    def save_catalog_service_with_providers(self, command, existing_provider_ids, new_provider_names):
+        return self.storage.save_catalog_service_with_providers(command, existing_provider_ids, new_provider_names)
+
     def list_provider_services(self, *args, **kwargs):
         return self.storage.list_provider_services(*args, **kwargs)
 

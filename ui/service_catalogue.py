@@ -1,0 +1,454 @@
+"""GTK editor for the shared service, provider and tariff catalogue."""
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from uuid import uuid4
+
+from gi.repository import Gtk
+
+from application.desktop_household_contract import SharedRateEdit
+from application.desktop_interfaces import DesktopWorkflows
+from application.household_storage import CatalogServiceCommand
+from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
+from core.households import HouseholdConflictError
+from core.utility_configuration import (
+    CatalogService,
+    ServiceTariffPlan,
+    TariffMeasurementRole,
+)
+from presentation.catalogue_feedback import catalogue_error_message
+from presentation.household_display import distinct_labels
+from ui.form_style import (
+    FormPage,
+    action,
+    actions,
+    choice_row,
+    entry_row,
+    field_row,
+    section,
+)
+from ui.households import HouseholdEditor
+from ui.metering import KeyDropDown, label
+
+
+def _effective_date(text: str) -> date:
+    try:
+        result = date.fromisoformat(text)
+        if result.isoformat() == text:
+            return result
+    except ValueError:
+        pass
+    raise ValueError('Вкажіть дату у форматі РРРР-ММ-ДД.')
+
+
+def _price(text: str) -> Decimal:
+    try:
+        value = Decimal(text.strip().replace(',', '.'))
+        if value.is_finite() and value >= 0:
+            return value
+    except InvalidOperation:
+        pass
+    raise ValueError('Вкажіть невід’ємну числову ціну.')
+
+
+def _rate_at(component: TariffComponentDefinition, day: date) -> TariffRateDefinition | None:
+    applicable = [rate for rate in component.rates if rate.effective_from <= day.isoformat()]
+    return max(applicable, key=lambda rate: rate.effective_from, default=None)
+
+
+def _price_text(value: Decimal | None) -> str:
+    return '' if value is None else format(value, 'f')
+
+
+def _rate_text(component: TariffComponentDefinition, rate: TariffRateDefinition | None) -> str:
+    if rate is None or rate.value is None:
+        return 'не задано'
+    return f'{_price_text(rate.value)} грн/{component.unit or "місяць"}'
+
+
+class GtkCatalogue:
+    def __init__(self, workflows: DesktopWorkflows, *, today: Callable[[], date]):
+        self.workflows = workflows
+        self.today = today
+        self.widget = Gtk.Notebook(scrollable=True)
+        self.pages = {}
+        for key, title in (('services', 'Послуги'), ('providers', 'Постачальники'), ('tariffs', 'Тарифи')):
+            host = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self.widget.append_page(host, Gtk.Label(label=title))
+            self.pages[key] = host
+        self._service_id: str | None = None
+        self._tariff_id: str | None = None
+        self._provider_filter = ''
+        self._service_filter = ''
+
+    def _page(self, key: str, title: str) -> FormPage:
+        host = self.pages[key]
+        if child := host.get_first_child():
+            host.remove(child)
+        page = FormPage(title)
+        host.append(page.widget)
+        return page
+
+    @staticmethod
+    def _choice(group, title, items, selected=None, empty='Немає доступних варіантів'):
+        control = KeyDropDown()
+        control.replace_choices(items, selected)
+        choice_row(group, title, control, empty)
+        return control
+
+    def _editor(self, title, changed):
+        parent = self.widget.get_root()
+        return HouseholdEditor(title, changed, parent if isinstance(parent, Gtk.Window) else None)
+
+    @staticmethod
+    def _save(editor, title, callback):
+        def submit():
+            try:
+                callback()
+            except HouseholdConflictError:
+                raise ValueError('Дані змінилися. Відкрийте форму знову.') from None
+            except ValueError as error:
+                raise ValueError(catalogue_error_message(error)) from error
+
+        return editor.action(title, submit)
+
+    def refresh(self):
+        services = self.workflows.list_catalog_services()
+        providers = self.workflows.list_suppliers()
+        memberships = self.workflows.list_provider_services()
+        tariffs = self.workflows.list_service_tariff_plans()
+        provider_names = distinct_labels([(provider.supplier_id, provider.name) for provider in providers])
+        service_names = distinct_labels([(service.catalog_service_id, service.title) for service in services])
+        linked = {(item.provider_id, item.catalog_service_id) for item in memberships if item.active}
+        self._render_services(services, provider_names, linked)
+        self._render_providers(provider_names, service_names, linked, tariffs)
+        available_service_ids = {service.catalog_service_id for service in services if not service.archived}
+        can_create_tariff = any(service_id in available_service_ids for _provider_id, service_id in linked)
+        self._render_tariffs(tariffs, provider_names, service_names, can_create_tariff)
+
+    def _open_service(self, identity: str | None):
+        self._service_id = identity
+        self.refresh()
+
+    def _render_services(self, services, provider_names, linked):
+        selected = next((service for service in services if service.catalog_service_id == self._service_id), None)
+        page = self._page('services', selected.title if selected else 'Послуги')
+        if selected:
+            toolbar = page.add_actions()
+            action(toolbar, 'Назад до послуг', lambda: self._open_service(None))
+            if not selected.archived:
+                action(toolbar, 'Редагувати послугу', lambda: self._edit_service(selected))
+                new_tariff = action(toolbar, 'Новий тариф', lambda: self._new_tariff(selected.catalog_service_id), 'btn-primary')
+                new_tariff.set_sensitive(any(service_id == selected.catalog_service_id
+                                             for _provider_id, service_id in linked))
+            records = (selected,)
+        else:
+            action(page.add_actions(), 'Додати послугу', self._edit_service, 'btn-primary')
+            records = tuple(sorted(services, key=lambda service: service.title.casefold()))
+            if not records:
+                page.body.append(label('Послуг ще немає.'))
+        for service in records:
+            group = page.add_section('Постачальники' if selected else service.title)
+            names = sorted(provider_names[provider_id] for provider_id in provider_names
+                           if (provider_id, service.catalog_service_id) in linked)
+            group.append(label(', '.join(names) or 'Постачальників не додано.'))
+            if service.archived:
+                group.append(label('Архівовано'))
+            if not selected:
+                action(group, 'Відкрити послугу', lambda identity=service.catalog_service_id: self._open_service(identity))
+
+    def _render_providers(self, provider_names, service_names, linked, tariffs):
+        page = self._page('providers', 'Постачальники')
+        if not provider_names:
+            page.body.append(label('Додайте постачальника під час створення послуги.'))
+        for provider_id in sorted(provider_names, key=lambda key: provider_names[key].casefold()):
+            group = page.add_section(provider_names[provider_id])
+            related = sorted(service_names[service_id] for service_id in service_names if (provider_id, service_id) in linked)
+            group.append(label(', '.join(related) or 'Послуг не додано.'))
+            for tariff in tariffs:
+                if tariff.provider_id == provider_id:
+                    action(group, tariff.name, lambda plan_id=tariff.plan_id: self._open_tariff(plan_id))
+
+    def _open_tariff(self, identity: str | None):
+        self._tariff_id = identity
+        self.widget.set_current_page(2)
+        self.refresh()
+
+    def _render_tariffs(self, tariffs, provider_names, service_names, can_create_tariff):
+        day = self.today()
+        selected = next((plan for plan in tariffs if plan.plan_id == self._tariff_id), None)
+        page = self._page('tariffs', selected.name if selected else 'Тарифи')
+        if selected:
+            self._render_tariff_detail(page, selected, day, provider_names, service_names)
+            return
+
+        new_tariff = action(page.add_actions(), 'Новий тариф', self._new_tariff, 'btn-primary')
+        new_tariff.set_sensitive(can_create_tariff)
+        if not tariffs:
+            page.body.append(label('Тарифів ще немає.'))
+            return
+        filters = page.add_section('Фільтри')
+        provider = self._choice(filters, 'Постачальник', [('', 'Усі постачальники'), *provider_names.items()], self._provider_filter)
+        service = self._choice(filters, 'Послуга', [('', 'Усі послуги'), *service_names.items()], self._service_filter)
+        results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        page.body.append(results)
+
+        def render(*_args):
+            self._provider_filter = provider.get_selected_key() or ''
+            self._service_filter = service.get_selected_key() or ''
+            while child := results.get_first_child():
+                results.remove(child)
+            for tariff in sorted(tariffs, key=lambda plan: plan.name.casefold()):
+                if self._provider_filter and self._provider_filter != tariff.provider_id:
+                    continue
+                if self._service_filter and self._service_filter != tariff.catalog_service_id:
+                    continue
+                group = section(tariff.name, card=True)
+                group.set_margin_top(24)
+                results.append(group)
+                group.append(label(f'{provider_names[tariff.provider_id]} · {service_names[tariff.catalog_service_id]}'))
+                for component in tariff.components:
+                    group.append(label(f'{component.title}: {_rate_text(component, _rate_at(component, day))}'))
+                future = [rate.effective_from for component in tariff.components
+                          for rate in component.rates if rate.effective_from > day.isoformat()]
+                if future:
+                    next_day = min(future)
+                    group.append(label(f'Заплановано з {next_day}'))
+                    for component in tariff.components:
+                        for rate in component.rates:
+                            if rate.effective_from == next_day:
+                                group.append(label(f'{component.title}: {_rate_text(component, rate)}'))
+                action(group, 'Відкрити тариф', lambda plan_id=tariff.plan_id: self._open_tariff(plan_id))
+            if results.get_first_child() is None:
+                empty = label('Тарифів за цими фільтрами немає.')
+                empty.set_margin_top(24)
+                results.append(empty)
+
+        provider.connect('notify::selected', render)
+        service.connect('notify::selected', render)
+        render()
+
+    def _render_tariff_detail(self, page, tariff, day, provider_names, service_names):
+        page.header.append(label(f'{provider_names[tariff.provider_id]} · {service_names[tariff.catalog_service_id]}'))
+        toolbar = page.add_actions()
+        action(toolbar, 'Назад до тарифів', lambda: self._open_tariff(None))
+        action(toolbar, 'Змінити тариф', lambda: self._edit_prices(tariff.plan_id), 'btn-primary')
+        for component in tariff.components:
+            group = page.add_section(component.title)
+            current = _rate_at(component, day)
+            group.append(label(f'Чинна ціна: {_rate_text(component, current)}'))
+            for rate in sorted(component.rates, key=lambda item: item.effective_from, reverse=True):
+                group.append(label(f'{rate.effective_from} · {_rate_text(component, rate)}'))
+
+    def _edit_service(self, service: CatalogService | None = None):
+        identity = service.catalog_service_id if service else uuid4().hex
+        editor = self._editor('Редагувати послугу' if service else 'Нова послуга',
+                              lambda: self._open_service(identity))
+        title = editor.entry('title', 'Назва послуги', service.title if service else '')
+        membership = {record.provider_id: record.active for record in
+                      self.workflows.list_provider_services(catalog_service_id=identity)} if service else {}
+        names = distinct_labels([(provider.supplier_id, provider.name) for provider in self.workflows.list_suppliers()])
+        providers = editor.page.add_section('Постачальники')
+        editor.page.body.reorder_child_after(editor.actions, providers)
+        existing, pending = {}, []
+        controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        providers.append(controls)
+        provider_name = entry_row(providers, 'Назва нового постачальника')
+        footer = actions()
+        providers.append(footer)
+
+        def update_save(*_args):
+            selected = any(check.get_active() for check in existing.values()) or any(
+                check.get_active() for _name, check in pending
+            )
+            save.set_sensitive(bool(title.get_text().strip()) and (service is not None or selected))
+
+        for provider_id, name in sorted(names.items(), key=lambda item: item[1].casefold()):
+            if provider_id in membership:
+                state = 'підключено' if membership[provider_id] else 'вимкнено'
+                controls.append(label(f'{name} · {state}'))
+            else:
+                check = Gtk.CheckButton(label=name)
+                check.connect('toggled', update_save)
+                controls.append(check)
+                existing[provider_id] = check
+
+        def add_draft(*_args):
+            name = provider_name.get_text().strip()
+            if not name:
+                return
+            check = Gtk.CheckButton(label=f'{name} · новий', active=True)
+            check.connect('toggled', update_save)
+            pending.append((name, check))
+            controls.append(check)
+            provider_name.set_text('')
+            update_save()
+
+        add = action(footer, 'Додати', add_draft)
+        add.set_sensitive(False)
+        provider_name.connect('changed', lambda entry: add.set_sensitive(bool(entry.get_text().strip())))
+        provider_name.connect('activate', add_draft)
+
+        def submit():
+            name = title.get_text().strip()
+            record = replace(service, title=name) if service else CatalogService(identity, name)
+            command = CatalogServiceCommand(record, service.revision if service else None)
+            self.workflows.save_catalog_service_with_providers(
+                command,
+                tuple(key for key, check in existing.items() if check.get_active()),
+                tuple(name for name, check in pending if check.get_active()),
+            )
+
+        save = self._save(editor, 'Зберегти зміни' if service else 'Створити послугу', submit)
+        title.connect('changed', update_save)
+        update_save()
+        editor.window.present()
+
+    def _new_tariff(self, service_id: str | None = None):
+        identity = uuid4().hex
+        editor = self._editor('Новий тариф', lambda: self._open_tariff(identity))
+        services = [item for item in self.workflows.list_catalog_services() if not item.archived]
+        provider_names = distinct_labels([(item.supplier_id, item.name) for item in self.workflows.list_suppliers()])
+        memberships = self.workflows.list_provider_services()
+        service_names = distinct_labels([(item.catalog_service_id, item.title) for item in services])
+        service = self._choice(editor.box, 'Послуга',
+                               [('', 'Оберіть послугу'), *service_names.items()], service_id)
+        provider = self._choice(editor.box, 'Постачальник', [], empty='До послуги ще не додано постачальників.')
+        name = editor.entry('name', 'Назва тарифу')
+        effective = editor.entry('date', 'Дата застосування (РРРР-ММ-ДД)', self.today().isoformat())
+        count = Gtk.SpinButton.new_with_range(1, 5, 1)
+        guard = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+        guard.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        guard.connect('scroll', lambda *_args: True)
+        count.add_controller(guard)
+        count.set_numeric(True)
+        count.set_value(1)
+        field_row(editor.box, 'Кількість складових', count)
+        component_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        editor.box.append(component_box)
+        components = []
+
+        def update_providers(*_args):
+            selected = service.get_selected_key()
+            choices = [(item.provider_id, provider_names[item.provider_id]) for item in memberships
+                       if item.active and item.catalog_service_id == selected and item.provider_id in provider_names]
+            rows = choices if len(choices) == 1 else [('', 'Оберіть постачальника'), *choices] if choices else []
+            provider.replace_choices(rows, choices[0][0] if len(choices) == 1 else '')
+            save.set_sensitive(bool(provider.get_selected_key()))
+
+        def reconcile(*_args):
+            while len(components) > count.get_value_as_int():
+                row, *_controls = components.pop()
+                component_box.remove(row)
+            while len(components) < count.get_value_as_int():
+                row = section(f'Складова {len(components) + 1}')
+                component_box.append(row)
+                title = entry_row(row, 'Назва складової')
+                kind = self._choice(row, 'Спосіб розрахунку', [
+                    ('fixed', 'Фіксована сума'), ('metered', 'За лічильником')])
+                measured = section()
+                row.append(measured)
+                unit = entry_row(measured, 'Одиниця вимірювання')
+                role = entry_row(measured, 'Назва регістра')
+                price = entry_row(row, 'Ціна')
+                caption = price.get_parent().get_first_child()
+
+                def update_kind(*_args, kind=kind, measured=measured, caption=caption):
+                    metered = kind.get_selected_key() == 'metered'
+                    measured.set_visible(metered)
+                    caption.set_text('Ціна, грн за одиницю' if metered else 'Ціна, грн/місяць')
+
+                kind.connect('notify::selected', update_kind)
+                update_kind()
+                components.append((row, title, kind, unit, role, price))
+
+        def submit():
+            provider_id = provider.get_selected_key()
+            catalog_service_id = service.get_selected_key()
+            if not provider_id or not catalog_service_id:
+                raise ValueError('Оберіть послугу та постачальника.')
+            tariff_name = name.get_text().strip()
+            if not tariff_name:
+                raise ValueError('Вкажіть назву тарифу.')
+            effective_from = _effective_date(effective.get_text()).isoformat()
+            definitions, roles = [], []
+            for number, (_row, title, kind, unit, role, price) in enumerate(components, 1):
+                title_text, unit_text, role_text = (field.get_text().strip() for field in (title, unit, role))
+                if not title_text:
+                    raise ValueError(f'Складова {number}: вкажіть назву.')
+                charge_kind = ChargeKind(kind.get_selected_key())
+                key = str(number)
+                role_key = None
+                if charge_kind is ChargeKind.METERED:
+                    if not unit_text or not role_text:
+                        raise ValueError(f'Складова {number}: вкажіть одиницю вимірювання та назву регістра.')
+                    role_key = key
+                    roles.append(TariffMeasurementRole(key, role_text, unit_text))
+                definitions.append(TariffComponentDefinition(key, title_text, charge_kind,
+                                   unit_text if role_key else '', role_key,
+                                   (TariffRateDefinition(effective_from, _price(price.get_text())),)))
+            plan = ServiceTariffPlan(identity, provider_id, catalog_service_id,
+                                     tariff_name, tuple(definitions), tuple(roles))
+            self.workflows.create_service_tariff_plan(plan)
+
+        save = self._save(editor, 'Створити тариф', submit)
+        provider.connect('notify::selected', lambda choice, _param: save.set_sensitive(bool(choice.get_selected_key())))
+        service.connect('notify::selected', update_providers)
+        update_providers()
+        count.connect('value-changed', reconcile)
+        reconcile()
+        editor.window.present()
+
+    def _edit_prices(self, plan_id: str):
+        retained = self.workflows.plan_form(plan_id)
+        editor = self._editor('Змінити тариф', self.refresh)
+        effective = editor.entry('date', 'Дата застосування (РРРР-ММ-ДД)', self.today().isoformat())
+        fields = {}
+        edited = set()
+        updating = False
+
+        def value_at(component, day):
+            rate = _rate_at(component, day)
+            return rate.value if rate else None
+
+        def mark_edited(_entry, key):
+            if not updating:
+                edited.add(key)
+
+        def sync(*_args):
+            nonlocal updating
+            try:
+                day = _effective_date(effective.get_text())
+            except ValueError:
+                return
+            updating = True
+            try:
+                for component in retained.plan.components:
+                    if component.key not in edited:
+                        fields[component.key].set_text(_price_text(value_at(component, day)))
+            finally:
+                updating = False
+
+        for component in retained.plan.components:
+            entry = editor.entry(component.key, f'{component.title}, грн/{component.unit or "місяць"}')
+            fields[component.key] = entry
+            entry.connect('changed', mark_edited, component.key)
+        effective.connect('changed', sync)
+        sync()
+
+        def submit():
+            day = _effective_date(effective.get_text())
+            changes = []
+            for component in retained.plan.components:
+                if component.key in edited:
+                    entered = fields[component.key].get_text().strip()
+                    amount = _price(entered) if entered else None
+                    if amount != value_at(component, day):
+                        changes.append(SharedRateEdit(component.key, day.isoformat(), amount))
+            if changes:
+                preview = self.workflows.preview_plan(retained, tuple(changes))
+                self.workflows.confirm_plan(preview, False)
+
+        self._save(editor, 'Зберегти зміни', submit)
+        editor.window.present()

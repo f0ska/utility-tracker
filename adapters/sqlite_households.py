@@ -176,18 +176,59 @@ class SQLiteHouseholds:
         with self.transaction(write=True) as conn:
             if self._catalog_service_state(conn, expected.command) != expected:
                 raise HouseholdConflictError('Catalogue service preparation changed')
-            record = expected.command.record
-            if expected.command.expected_revision is None:
-                if record.revision != 0:
-                    raise HouseholdError('New catalogue revision must be zero')
-                conn.execute('INSERT INTO utility_catalog_services VALUES (?,?,?,?)', (record.catalog_service_id, record.title, 0, record.archived))
-                return record
-            current = cast(Any, expected.configuration[0][1])
-            if (record.title, record.archived) == (current[1], bool(current[3])):
-                return CatalogService(current[0], current[1], current[2], bool(current[3]))
-            result = replace(record, revision=current[2] + 1)
-            conn.execute('UPDATE utility_catalog_services SET title=?,revision=?,archived=? WHERE catalog_service_id=?', (result.title, result.revision, result.archived, result.catalog_service_id))
-            return result
+            return self._write_catalog_service(conn, expected)
+
+    @staticmethod
+    def _write_catalog_service(conn, expected: CatalogServicePreparation) -> CatalogService:
+        record = expected.command.record
+        if expected.command.expected_revision is None:
+            if record.revision != 0:
+                raise HouseholdError('New catalogue revision must be zero')
+            conn.execute('INSERT INTO utility_catalog_services VALUES (?,?,?,?)', (record.catalog_service_id, record.title, 0, record.archived))
+            return record
+        current = cast(Any, expected.configuration[0][1])
+        if (record.title, record.archived) == (current[1], bool(current[3])):
+            return CatalogService(current[0], current[1], current[2], bool(current[3]))
+        result = replace(record, revision=current[2] + 1)
+        conn.execute('UPDATE utility_catalog_services SET title=?,revision=?,archived=? WHERE catalog_service_id=?', (result.title, result.revision, result.archived, result.catalog_service_id))
+        return result
+
+    def save_catalog_service_with_providers(
+        self, command: CatalogServiceCommand, existing_provider_ids: tuple[str, ...],
+        new_provider_names: tuple[str, ...],
+    ) -> CatalogService:
+        if command.expected_revision is None and not (existing_provider_ids or new_provider_names):
+            raise HouseholdError('Виберіть хоча б одного постачальника')
+        new_providers = tuple(Supplier(uuid4().hex, _name(name)) for name in new_provider_names)
+        service_id = command.record.catalog_service_id
+        with self.transaction(write=True) as conn:
+            expected = self._catalog_service_state(conn, command)
+            current = cast(tuple[Any, ...] | None, expected.configuration[0][1])
+            if command.record.archived or (current is not None and current[3]):
+                raise HouseholdError('Послугу архівовано')
+
+            additional_ids = []
+            for provider_id in dict.fromkeys(existing_provider_ids):
+                row = conn.execute("""
+                    SELECT membership.active FROM metering_suppliers AS provider
+                    LEFT JOIN utility_provider_services AS membership
+                      ON membership.provider_id = provider.supplier_id AND membership.catalog_service_id = ?
+                    WHERE provider.supplier_id = ?
+                    """, (service_id, provider_id)).fetchone()
+                if row is None:
+                    raise HouseholdError('Постачальника не знайдено')
+                if row[0] == 0:
+                    raise HouseholdError('Постачальник більше не надає цю послугу')
+                if row[0] is None:
+                    additional_ids.append(provider_id)
+
+            service = self._write_catalog_service(conn, expected)
+            conn.executemany('INSERT INTO metering_suppliers VALUES (?,?)',
+                             [(provider.supplier_id, provider.name) for provider in new_providers])
+            additional_ids.extend(provider.supplier_id for provider in new_providers)
+            conn.executemany('INSERT INTO utility_provider_services VALUES (?,?,1,0)',
+                             [(provider_id, service_id) for provider_id in additional_ids])
+            return service
 
     def list_provider_services(self, provider_id=None, catalog_service_id=None):
         with self.transaction() as conn:

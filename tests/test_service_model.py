@@ -22,7 +22,7 @@ from application.household_storage import (
     ServiceSetup,
 )
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.households import HouseholdError
+from core.households import HouseholdConflictError, HouseholdError
 from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 from core.period_workflow import UtilityPeriodInput
 from core.utility_configuration import (
@@ -67,6 +67,52 @@ class SharedServices(unittest.TestCase):
             ext = self.store.create_supplier_account(h, self.provider, name)
             account = self.store.create_account(h, name, ext.supplier_account_id)
             self.homes.append((h, account.account_id))
+
+    def test_catalogue_form_creates_and_edits_service_with_additive_provider_links(self):
+        command = CatalogServiceCommand(CatalogService('internet', 'Internet'))
+        with self.assertRaises(HouseholdError):
+            self.store.save_catalog_service_with_providers(command, (), ())
+
+        service = self.store.save_catalog_service_with_providers(
+            command, (self.provider, self.provider), ('Electricity',),
+        )
+        links = self.store.list_provider_services(catalog_service_id=service.catalog_service_id)
+        self.assertEqual(2, len(links))
+        provider_ids = {link.provider_id for link in links}
+        self.assertIn(self.provider, provider_ids)
+        self.assertEqual({'Electricity'}, {
+            provider.name for provider in self.store.list_suppliers() if provider.supplier_id in provider_ids
+        })
+
+        rename = CatalogServiceCommand(CatalogService('internet', 'Broadband'), service.revision)
+        result = self.store.save_catalog_service_with_providers(rename, (self.other,), ())
+        self.assertEqual(('internet', 'Broadband', 1), (result.catalog_service_id, result.title, result.revision))
+        self.assertEqual(provider_ids | {self.other}, {
+            link.provider_id for link in self.store.list_provider_services(catalog_service_id='internet')
+        })
+        with self.assertRaises(HouseholdConflictError):
+            self.store.save_catalog_service_with_providers(rename, (), ('Stale draft',))
+        self.assertNotIn('Stale draft', {provider.name for provider in self.store.list_suppliers()})
+
+    def test_catalogue_form_rolls_back_service_providers_and_links_on_failed_insert(self):
+        command = CatalogServiceCommand(CatalogService('internet', 'Internet'))
+        before = (
+            self.store.list_catalog_services(), self.store.list_suppliers(), self.store.list_provider_services(),
+        )
+        with self.assertRaises(HouseholdError):
+            self.store.save_catalog_service_with_providers(command, ('missing',), ('New provider',))
+
+        # Reject the new provider's membership only, after the service and existing link were inserted.
+        self.conn.execute("""
+            CREATE TRIGGER reject_new_membership BEFORE INSERT ON utility_provider_services
+            WHEN (SELECT name FROM metering_suppliers WHERE supplier_id = NEW.provider_id) = 'New provider'
+            BEGIN SELECT RAISE(ABORT, 'Membership rejected'); END
+            """)
+        with self.assertRaisesRegex(HouseholdError, 'Membership rejected'):
+            self.store.save_catalog_service_with_providers(command, (self.provider,), ('New provider',))
+        self.assertEqual(before, (
+            self.store.list_catalog_services(), self.store.list_suppliers(), self.store.list_provider_services(),
+        ))
 
     def test_shared_plan_and_independent_switch(self):
         services = []

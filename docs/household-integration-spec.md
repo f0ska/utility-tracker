@@ -230,7 +230,7 @@
 - Existing initialized database without explicit household workspace selection continues using exactly existing global workflow and settlement identity authority.
 - Creating/selecting a household workspace is an explicit desktop action with empty new business storage; explain that legacy records have not been migrated.
 - Existing metering household identity may be selected explicitly; this does not adopt its global legacy financial/service records.
-- New application onboarding publishes a configured household workspace through the existing staged-file/lock boundary; existing legacy onboarding service remains available for compatibility tests/legacy callers.
+- Clean GTK startup publishes an empty catalogue through the existing staged-file and writer-lock boundary. The global catalogue is available before the first household is created. The configured household onboarding flow remains available to Qt and existing compatibility callers.
 - New mode startup must not call legacy seed/import paths to populate new household business facts; schema prerequisites may exist empty or as existing compatibility structures.
 - Avoid automatic conversion based on table existence, first listed household, matching labels/numbers or startup detection.
 - Schema upgrades and restart round-trips are tested only on synthetic databases; production mapping/execution and deleting/rebuilding legacy storage remain later tasks.
@@ -375,6 +375,7 @@
 | `utility_form` | Global catalogue or retained context/revision-bound agreement operation | application/desktop_household_workflow.py; adapters/sqlite_households.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; GTK and Qt Services/Providers/Tariffs entry points; tests/qt_household_conformance.py |
 | `prepare_catalog_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop_workflow.py; adapters/sqlite_households.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
 | `commit_catalog_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop_workflow.py; adapters/sqlite_households.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
+| `save_catalog_service_with_providers` | Canonical catalogue service and provider relationships | application/desktop_workflow.py, adapters/sqlite_households.py | GTK catalogue saves the service, selected new providers, and additive memberships atomically | tests/test_service_model.py |
 | `list_catalog_services` | Canonical catalogue, membership, tariff or subscription operation | application/desktop_workflow.py; adapters/sqlite_households.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
 | `prepare_provider_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop_workflow.py; adapters/sqlite_households.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
 | `commit_provider_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop_workflow.py; adapters/sqlite_households.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
@@ -547,6 +548,7 @@
 | `ui/period_form.py` | integrated | GTK destinations consume shared scoped DTOs/forms and household controls | ui/period_form.py:1; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |
 | `ui/refresh.py` | integrated | GTK destinations consume shared scoped DTOs/forms and household controls | ui/refresh.py:1; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |
 | `ui/reporting_forms.py` | integrated | GTK retained navigation, clipboard and period controls validate captured authority | ui/reporting_forms.py:1; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
+| `ui/service_catalogue.py` | integrated | GTK global catalogue uses explicit service and provider identities, with dated tariff edits independent of household selection | ui/service_catalogue.py:1; tests/gtk_service_catalogue_conformance.py |
 | `ui/shell_effects.py` | generic-non-target | Delivers an already built artifact; ownership was checked before delivery | ui/shell_effects.py:1 |
 | `ui/styles.py` | generic-non-target | Native styling, widget construction or formatting; no financial/data dispatch | ui/styles.py:1 |
 | `ui/tariffs.py` | integrated | GTK destinations consume shared scoped DTOs/forms and household controls | ui/tariffs.py:1; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |

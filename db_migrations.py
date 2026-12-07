@@ -66,7 +66,10 @@ def default_entry_period(now: datetime | None = None):
     return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
 
 
-def migrate_normalized_schema(conn, now: datetime | None = None):
+CATALOGUE_DATABASE_ORIGIN = "household_catalogue"
+
+
+def migrate_normalized_schema(conn, now: datetime | None = None, *, catalogue_only=False):
     migration_now = now if now is not None else datetime.now()
     if conn.in_transaction:
         raise RuntimeError("Normalized migration requires a connection without pending changes")
@@ -87,17 +90,23 @@ def migrate_normalized_schema(conn, now: datetime | None = None):
     try:
         _create_schema(conn)
         _upgrade_schema(conn)
-        _seed_catalog(conn)
-        if not authoritative:
-            _import_legacy_storage_once(conn, migration_now)
-            _repair_initial_tariff_period(conn, migration_now)
+        if catalogue_only:
+            conn.execute(
+                "INSERT INTO normalized_state(key,value) VALUES ('database_origin',?) ON CONFLICT(key) DO NOTHING",
+                (CATALOGUE_DATABASE_ORIGIN,),
+            )
+        else:
+            _seed_catalog(conn)
+            if not authoritative:
+                _import_legacy_storage_once(conn, migration_now)
+                _repair_initial_tariff_period(conn, migration_now)
+                _canonicalize_tariff_dates(conn)
+                _verify_backfill(conn, migration_now)
+            else:
+                _backfill_missing_garbage_charges(conn)
+                _correct_current_garbage_tariff(conn)
             _canonicalize_tariff_dates(conn)
-            _verify_backfill(conn, migration_now)
-        if authoritative:
-            _backfill_missing_garbage_charges(conn)
-            _correct_current_garbage_tariff(conn)
-        _canonicalize_tariff_dates(conn)
-        _backfill_payment_ledger(conn)
+            _backfill_payment_ledger(conn)
         conn.execute("""
             INSERT INTO normalized_state(key, value) VALUES ('authoritative', '1')
             ON CONFLICT(key) DO UPDATE SET value = excluded.value

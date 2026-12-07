@@ -64,9 +64,12 @@ def initialize(conn: sqlite3.Connection) -> None:
         for name, definition in TABLES.items():
             conn.execute(f'CREATE TABLE {name} ({definition})')
         conn.execute('INSERT INTO utility_configuration_schema_versions VALUES (2)')
-    for identity, title, kind in _BUILT_INS:
-        conn.execute('INSERT OR IGNORE INTO utility_service_types(service_type_id,title,measurement_kind) VALUES (?,?,?)', (identity, title, kind))
-    backfill(conn)
+    if conn.execute(
+        "SELECT 1 FROM normalized_state WHERE key='database_origin' AND value='household_catalogue'",
+    ).fetchone() is None:
+        for identity, title, kind in _BUILT_INS:
+            conn.execute('INSERT OR IGNORE INTO utility_service_types(service_type_id,title,measurement_kind) VALUES (?,?,?)', (identity, title, kind))
+        backfill(conn)
 
 
 def _issue(conn, kind, identity, code):

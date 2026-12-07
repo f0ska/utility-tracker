@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 
-from db_migrations import migrate_normalized_schema
+from db_migrations import CATALOGUE_DATABASE_ORIGIN, migrate_normalized_schema
 
 # Deliberately lazy: importing framework-neutral composition must not select a
 # GTK storage location. GTK resolves this on its first actual database use.
@@ -63,9 +63,15 @@ def connection_factory(database):
     return connections
 
 
-def init_db(database=None, now: datetime | None = None):
-    """Initializes the database schema and seeds initial tariffs if empty."""
+def init_db(database=None, now: datetime | None = None, *, catalogue_only=False):
+    """Initialize data structures, seeding defaults for previous-accounting databases."""
     with get_connection(database) as conn:
+        origin = _database_origin(conn)
+        if catalogue_only and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
+        ).fetchone():
+            raise ValueError("Catalogue initialization requires a new database")
+        catalogue_only = catalogue_only or origin == CATALOGUE_DATABASE_ORIGIN
         cursor = conn.cursor()
         # Create readings table
         cursor.execute("""
@@ -134,7 +140,7 @@ def init_db(database=None, now: datetime | None = None):
         )
         """)
 
-        legacy_writes_allowed = not _normalized_authoritative(conn)
+        legacy_writes_allowed = not catalogue_only and not _normalized_authoritative(conn)
 
         # Seed compatibility tariffs only before normalized cutover.
         cursor.execute("SELECT COUNT(*) as cnt FROM tariffs")
@@ -169,7 +175,7 @@ def init_db(database=None, now: datetime | None = None):
 
         # Seed default accounts if empty
         cursor.execute("SELECT COUNT(*) as cnt FROM accounts")
-        if cursor.fetchone()['cnt'] == 0:
+        if not catalogue_only and cursor.fetchone()['cnt'] == 0:
             default_services = [
                 ('electricity', ''),
                 ('gas', ''),
@@ -190,7 +196,7 @@ def init_db(database=None, now: datetime | None = None):
         conn.commit()
 
         # Import legacy storage once, then mark normalized storage authoritative.
-        migrate_normalized_schema(conn, now=now)
+        migrate_normalized_schema(conn, now=now, catalogue_only=catalogue_only)
 
 
 def database_origin(database=None):
@@ -200,13 +206,17 @@ def database_origin(database=None):
     must treat those as existing data rather than silently applying a preset.
     """
     with get_connection(database) as conn:
-        table = conn.execute("""SELECT 1 FROM sqlite_master
-            WHERE type = 'table' AND name = 'normalized_state'""").fetchone()
-        if not table:
-            return "pre_onboarding_or_unknown"
-        marker = conn.execute("""SELECT value FROM normalized_state
-            WHERE key = 'database_origin'""").fetchone()
-        return marker[0] if marker else "pre_onboarding_or_unknown"
+        return _database_origin(conn)
+
+
+def _database_origin(conn):
+    table = conn.execute("""SELECT 1 FROM sqlite_master
+        WHERE type = 'table' AND name = 'normalized_state'""").fetchone()
+    if not table:
+        return "pre_onboarding_or_unknown"
+    marker = conn.execute("""SELECT value FROM normalized_state
+        WHERE key = 'database_origin'""").fetchone()
+    return marker[0] if marker else "pre_onboarding_or_unknown"
 
 
 def _normalized_authoritative(conn):

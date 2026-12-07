@@ -107,6 +107,9 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.addCleanup(fixture.tearDown)
+        context = fixture.workflows.context
+        assert context is not None
+        fixture.workflows.create_household(context, 'Synthetic household')
         with patch.object(UtilityTrackerApp, 'install_system_icon'):
             app = UtilityTrackerApp(DesktopApplication(fixture.workflows))
         app.win = Gtk.Window(title='Synthetic metering layout')
@@ -124,6 +127,8 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
             elif variant == 'removed':
                 fixture.prepare(fixture.page.remove, {'main': '105'})
             app.btn_meters.emit('clicked')
+            if variant == 'populated':
+                app.meters.households.set_selected_key(fixture.page.household_id)
             for width in (450, 760):
                 allocate_stack(self, app, width)
                 page = app.meters
@@ -188,6 +193,9 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.addCleanup(fixture.tearDown)
+        context = fixture.workflows.context
+        assert context is not None
+        fixture.workflows.create_household(context, 'Synthetic household')
         with patch.object(UtilityTrackerApp, 'install_system_icon'):
             app = UtilityTrackerApp(DesktopApplication(fixture.workflows))
         app.win = Gtk.Window(title='Synthetic focus roles', default_width=1200, default_height=900)

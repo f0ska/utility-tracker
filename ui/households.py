@@ -211,10 +211,12 @@ class GtkHouseholdShell(HouseholdPage):
         self, workflows: DesktopWorkflows, on_success: Callable[[], None],
         *, open_management: Callable[[], None] | None = None,
         open_create: Callable[[], None] | None = None,
+        allow_legacy: bool = True,
     ):
         super().__init__(workflows, on_success, scrollable=False)
         self.open_management = open_management
         self.open_create = open_create
+        self.allow_legacy = allow_legacy
         self.box.add_css_class('household-shell')
         self.box.set_vexpand(False)
         self.box.set_valign(Gtk.Align.START)
@@ -231,20 +233,24 @@ class GtkHouseholdShell(HouseholdPage):
         if not self.workflows.list_household_management():
             self.selector = None
             if self.open_create is not None:
-                self.controls['new'] = button(self.box, 'Додати оселю', self.open_create, 'btn-primary')
+                add = button(self.box, 'Додати оселю', self.open_create, 'btn-primary')
+                add.set_halign(Gtk.Align.FILL)
+                self.controls['new'] = add
             return
 
         self.selector = KeyDropDown()
         self.selector.add_css_class('workspace-selector')
         context = self.workflows.context
-        items: list[tuple[object, str]] = [('', 'Попередній облік')]
+        items: list[tuple[object, str]] = [('', 'Попередній облік')] if self.allow_legacy else []
         items.extend((h.household_id, h.name) for h in self.workflows.list_households())
-        items.extend(((self._SEPARATOR, ''), (self.MANAGEMENT, 'Керування оселями')))
+        if items:
+            items.append((self._SEPARATOR, ''))
+        items.append((self.MANAGEMENT, 'Керування оселями'))
         selected = context.household_id or '' if context else ''
         if managing:
             selected = self.MANAGEMENT
         self.selector.replace_choices(items, selected)
-        if managing and not on_management_page:
+        if (managing and not on_management_page) or (not self.allow_legacy and selected == ''):
             self.selector.set_selected(Gtk.INVALID_LIST_POSITION)
         self._selected = self.selector.get_selected_key()
         factory = Gtk.SignalListItemFactory()
@@ -346,13 +352,21 @@ class GtkHouseholdManagement(HouseholdPage):
 
 
 class GtkHouseholdServices(HouseholdPage):
+    def __init__(self, workflows, on_success, *, allow_presets=True):
+        super().__init__(workflows, on_success)
+        self.allow_presets = allow_presets
+
     def refresh(self):
         self.start('Послуги оселі')
         if not household_mode(self.workflows):
             self.content.append(label('Оберіть оселю'))
             return
-        self.add('new', 'Додати послугу', self.new)
-        for service in self.workflows.list_services():
+        services = self.workflows.list_services()
+        if self.allow_presets:
+            self.add('new', 'Додати послугу', self.new)
+        elif not services:
+            self.content.append(label('Підключень немає. Спільні послуги налаштовуються в розділі «Послуги й тарифи».'))
+        for service in services:
             self.content = section(service.title, card=True)
             self.box.append(self.content)
             for action, caption, callback in (
@@ -362,9 +376,13 @@ class GtkHouseholdServices(HouseholdPage):
                 ('defaults', 'Типові обсяги', self.defaults),
                 ('history', 'Історія призначень', self.history),
             ):
+                if action in ('assignment', 'defaults') and not self.allow_presets:
+                    continue
                 self.add((service.service_id, action), caption, lambda s=service, c=callback: c(s.service_id))
 
     def new(self):
+        if not self.allow_presets:
+            raise ValueError('Налаштування підключень оселі ще недоступне')
         context = self.workflows.context
         assert context is not None
         editor = self.editor('Нова послуга')
@@ -400,6 +418,8 @@ class GtkHouseholdServices(HouseholdPage):
         return editor
 
     def assignment(self, service_id):
+        if not self.allow_presets:
+            raise ValueError('Налаштування підключень оселі ще недоступне')
         editor = self.editor('Призначення з місяця')
         editor.entry('month', 'Місяць РРРР-ММ', date.today().strftime('%Y-%m'))
         context = self.workflows.context
@@ -444,6 +464,8 @@ class GtkHouseholdServices(HouseholdPage):
         return editor
 
     def defaults(self, service_id):
+        if not self.allow_presets:
+            raise ValueError('Типові обсяги доступні для попереднього обліку')
         form = self.workflows.defaults_form(service_id)
         editor = self.editor('Типові обсяги послуги')
         service = next(s for s in self.workflows.list_services() if s.service_id == service_id)
@@ -713,6 +735,10 @@ class GtkHouseholdTariffs(HouseholdPage):
 
 
 class GtkHouseholdMeters(HouseholdPage):
+    def __init__(self, workflows, on_success, *, allow_presets=True):
+        super().__init__(workflows, on_success)
+        self.allow_presets = allow_presets
+
     def refresh(self):
         self.start('Лічильники оселі')
         screen = self.workflows.metering_screen()
@@ -724,13 +750,14 @@ class GtkHouseholdMeters(HouseholdPage):
         self.stream_labels = {s.stream.stream_id: stream_label(s.stream, i) for i, s in enumerate(screen.streams, 1)}
         self.channel_labels = {s.stream.stream_id: channel_labels(s.stream) for s in screen.streams}
         self.content.append(label(f'Оселя: {household.name}'))
-        self.content = section('Послуга та зв’язки', card=True)
-        self.box.append(self.content)
-        self.services = KeyDropDown()
-        self.services.replace_choices([(s.service.service_id, s.service.title) for s in screen.services])
-        choice_row(self.content, 'Послуга', self.services, 'Спочатку додайте послугу')
-        self.add('create', 'Створити окремий потік для вибраної послуги', self.create)
-        self.add('binding', 'Прив’язати складові до потоку', self.binding)
+        if self.allow_presets:
+            self.content = section('Послуга та зв’язки', card=True)
+            self.box.append(self.content)
+            self.services = KeyDropDown()
+            self.services.replace_choices([(s.service.service_id, s.service.title) for s in screen.services])
+            choice_row(self.content, 'Послуга', self.services, 'Спочатку додайте послугу')
+            self.add('create', 'Створити окремий потік для вибраної послуги', self.create)
+            self.add('binding', 'Прив’язати складові до потоку', self.binding)
         self.content = section('Потік, стан та історія', card=True)
         self.box.append(self.content)
         self.streams = KeyDropDown()
@@ -761,6 +788,8 @@ class GtkHouseholdMeters(HouseholdPage):
         self.history.set_text(episode_history(snapshot))
 
     def create(self):
+        if not self.allow_presets:
+            raise ValueError('Налаштування підключень оселі ще недоступне')
         context = self.screen.context
         selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
         if selected is None:
@@ -772,6 +801,8 @@ class GtkHouseholdMeters(HouseholdPage):
         self.state.set_text('Лічильника немає. Потік збережено без епізоду; рахунок постачальника та оплата доступні у нарахуваннях.')
 
     def binding(self):
+        if not self.allow_presets:
+            raise ValueError('Налаштування підключень оселі ще недоступне')
         selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
         if selected is None:
             raise ValueError('Спочатку додайте послугу')

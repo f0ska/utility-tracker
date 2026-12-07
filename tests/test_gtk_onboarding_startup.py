@@ -4,16 +4,57 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import ANY, Mock
+from unittest.mock import ANY, Mock, patch
 from zoneinfo import ZoneInfo
 
 import db
+from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from application.composition import build_desktop_application
 from application.gtk_startup import GtkStartupCoordinator
-from application.onboarding import CompleteInitialConfiguration
+from application.onboarding import CompleteInitialConfiguration, OnboardingError
 
 
 class GtkOnboardingStartupTests(unittest.TestCase):
+    def test_catalogue_startup_publishes_before_build_and_preserves_a_competing_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "utility.sqlite"
+            events = []
+            coordinator = GtkStartupCoordinator(
+                target,
+                lambda **kwargs: events.append("build") or build_desktop_application(**kwargs),
+                before_build=lambda: events.append("promote"),
+            )
+            def collide(_source, destination):
+                destination.write_bytes(b"competing data")
+                raise FileExistsError
+            def provisioning(path, *, now):
+                return SQLiteCatalogueInitialConfiguration(path, now=now, link=collide)
+            with patch("application.gtk_startup.SQLiteCatalogueInitialConfiguration", side_effect=provisioning):
+                with self.assertRaisesRegex(OnboardingError, "База даних вже існує"):
+                    coordinator.initialize_catalogue()
+            self.assertEqual(b"competing data", target.read_bytes())
+            self.assertEqual([], events)
+            self.assertEqual((target,), tuple(Path(directory).iterdir()))
+
+            untouched = Path(directory) / "clean.sqlite"
+            coordinator = GtkStartupCoordinator(
+                untouched,
+                lambda **kwargs: events.append("build") or build_desktop_application(**kwargs),
+                before_build=lambda: events.append("promote"),
+            )
+            desktop = coordinator.initialize_catalogue()
+            self.assertEqual(["promote", "build"], events)
+            self.assertEqual((), desktop.workflows.list_households())
+            self.assertEqual("household_catalogue", db.database_origin(untouched))
+            build_desktop_application(database=untouched)
+            with db.get_connection(untouched) as connection:
+                for table in (
+                    "tariffs", "tariff_rates", "accounts", "utility_services", "meter_channels",
+                    "tariff_components", "quantity_defaults", "utility_service_types",
+                ):
+                    with self.subTest(table=table):
+                        self.assertEqual(0, connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+
     def test_production_desktop_wrapper_accepts_and_forwards_coordinator_clock(self):
         source = (Path(__file__).resolve().parents[1] / "app_gtk.py").read_text(encoding="utf-8")
         module = ast.parse(source)

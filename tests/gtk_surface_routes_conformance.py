@@ -240,11 +240,19 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 return 'page-heading-or-absence'
             if text == 'Додайте постачальника, потім вкажіть типи послуг, які він надає.':
                 return 'empty-provider-catalogue'
+            if app.active_tab == 'catalogue' and text == 'Послуг ще немає.':
+                return 'empty-service-catalogue'
             if text.startswith('Оселя: '):
                 return 'household-identity'
         if (app.stack.get_visible_child_name() == 'accounts' and
                 isinstance(node, Gtk.Button) and node.get_label() == 'Зберегти рахунки'):
             return 'standalone-save-action'
+        if app.active_tab == 'catalogue' and isinstance(node, Gtk.Button) and node.get_label() == 'Додати послугу':
+            return 'catalogue-create-service'
+        if app.active_tab == 'catalogue' and isinstance(node, Gtk.Button) and node.get_css_name() == 'arrow':
+            parent = node.get_parent()
+            if parent is not None and parent.get_css_name() == 'tabs':
+                return 'catalogue-tab-scroll'
         # Native Gtk.Button label nodes inherit the exact open command role.
         if isinstance(node, Gtk.Label) and isinstance(node.get_parent(), Gtk.Button):
             return self.open_role(app, node.get_parent(), root, details)
@@ -334,7 +342,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         names = {model.get_item(i).get_name() for i in range(model.get_n_items())}
         self.assertEqual({
             'dashboard', 'history', 'tariffs', 'accounts', 'meters', 'services',
-            'providers', 'details', 'household-management',
+            'providers', 'catalogue', 'details', 'household-management',
         }, names)
         sidebar = [n for n in descendants(app.win) if isinstance(n, Gtk.Button) and n.has_css_class('sidebar-button')]
         reached = set()
@@ -384,6 +392,9 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.addCleanup(fixture.tearDown)
+        context = fixture.workflows.context
+        assert context is not None
+        fixture.workflows.create_household(context, 'Synthetic household')
         app = self.shell(fixture.workflows)
         screen = maximal_dashboard_screen()
         for count in (2, 3):
@@ -471,11 +482,37 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.records.extend(presentation_observations(self, app.win))
             app.win.destroy()
 
+    def test_existing_legacy_history_stays_accessible_without_households(self):
+        legacy = gtk_metering_conformance.GtkMeteringConformanceTests('runTest')
+        legacy.setUp()
+        self.addCleanup(legacy.doCleanups)
+        self.addCleanup(legacy.tearDown)
+        app = self.shell(legacy.workflows)
+        self.assertIsNone(app.household_shell.selector)
+        self.assertTrue(app.dashboard_warning.get_visible())
+        self.assertTrue(app.dashboard.widget.get_visible())
+        self.assertTrue(app.btn_hist.get_sensitive())
+        self.assertFalse(app.btn_services.get_sensitive())
+        self.assertTrue(app.btn_readings.get_sensitive())
+        app.switch_tab('tariffs')
+        self.assertEqual('tariffs', app.stack.get_visible_child_name())
+        app.switch_tab('providers')
+        self.assertEqual('providers', app.stack.get_visible_child_name())
+        self.assertIn('offering', app.providers.controls)
+        self.assertIn('tariff', app.providers.controls)
+        SQLiteNormalizedPeriodWorkflow(legacy.factory, lambda: legacy.now).save(
+            '2026-07', (UtilityPeriodInput('water', (NamedValue('main', Decimal('800')),)),))
+        app.switch_tab('history')
+        self.assertEqual('history', app.stack.get_visible_child_name())
+
     def test_shell_destinations_visible_leaves_and_card_edges(self):
         legacy = gtk_metering_conformance.GtkMeteringConformanceTests('runTest')
         legacy.setUp()
         self.addCleanup(legacy.doCleanups)
         self.addCleanup(legacy.tearDown)
+        context = legacy.workflows.context
+        assert context is not None
+        legacy.workflows.create_household(context, 'Synthetic household')
         app = self.shell(legacy.workflows)
         self.destinations(app, 'legacy-empty')
         SQLiteNormalizedPeriodWorkflow(legacy.factory, lambda: legacy.now).save(

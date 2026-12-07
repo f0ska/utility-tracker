@@ -31,6 +31,7 @@ from application import (
 from application.composition import kyiv_clock
 from application.desktop_contract import ActionKey, ConflictError
 from application.gtk_startup import GtkStartupCoordinator, run_gtk_application
+from application.onboarding import OnboardingError
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
 from ui.accounts import GtkAccounts
@@ -48,6 +49,7 @@ from ui.households import (
     GtkProviders,
     HouseholdEditor,
     add_household_editor,
+    household_mode,
 )
 from ui.ledger_forms import (
     GtkBalanceAdjustmentCancellationForm,
@@ -58,6 +60,7 @@ from ui.metering import GtkMetering
 from ui.period_form import GtkPeriodForm
 from ui.refresh import apply_refreshes
 from ui.reporting_forms import GtkExportForm, GtkQuickReport
+from ui.service_catalogue import GtkCatalogue
 from ui.shell_effects import GtkShellEffects
 from ui.sidebar_icons import sidebar_image
 from ui.styles import install_application_styles
@@ -78,6 +81,7 @@ class UtilityTrackerApp(Gtk.Application):
         )
         self._defer_onboarding = self._startup is not None and self._startup.needs_onboarding
         desktop = None if self._defer_onboarding else (desktop or self._startup.desktop())
+        self._catalogue_only = not self._defer_onboarding and GtkStartupCoordinator.catalogue_origin(database)
         if desktop is not None and not isinstance(desktop, DesktopApplication):
             raise TypeError("desktop must be a DesktopApplication")
         self.workflows = desktop.workflows if desktop is not None else None
@@ -87,6 +91,7 @@ class UtilityTrackerApp(Gtk.Application):
         )
         self.install_system_icon()
         self._managing_households = False
+        self._has_active_households = False
         self.active_tab = "dashboard"
         self.details_period = None
         self.details_origin = "dashboard"
@@ -132,32 +137,23 @@ class UtilityTrackerApp(Gtk.Application):
         install_application_styles(Gdk.Display.get_default())
 
         if self._defer_onboarding:
-            self.build_onboarding()
+            self._open_catalogue_database()
         else:
             self.build_ui()
         self.win.present()
 
-    def build_onboarding(self):
-        page = FormPage("Оселі")
-        self.first_household_button = action(
-            page.add_actions(), "Додати оселю", self._open_first_household, "btn-primary",
-        )
-        self.win.set_child(page.widget)
-
-    def _open_first_household(self):
-        self.first_household_editor = add_household_editor(
-            HouseholdEditor("Нова оселя", self._finish_onboarding, self.win),
-            self._startup.complete_first_household,
-        )
-        self.first_household_editor.window.present()
-
-    def _finish_onboarding(self):
-        # Construct ordinary workflows only after the database is published.
-        desktop = self._startup.completed_desktop
-        if desktop is None:
-            raise RuntimeError("Initial configuration did not produce a desktop application")
+    def _open_catalogue_database(self):
+        try:
+            desktop = self._startup.initialize_catalogue()
+        except (OnboardingError, DatabaseWriterLockError) as error:
+            page = FormPage("Початкове налаштування")
+            page.body.append(Gtk.Label(label=str(error), wrap=True, xalign=0))
+            action(page.add_actions(), "Спробувати ще раз", self._open_catalogue_database, "btn-primary")
+            self.win.set_child(page.widget)
+            return
         self.workflows = desktop.workflows
         self._defer_onboarding = False
+        self._catalogue_only = True
         self.build_ui()
 
     def _build_desktop(self, *, database, clock=kyiv_clock):
@@ -196,7 +192,7 @@ class UtilityTrackerApp(Gtk.Application):
         # Sidebar
         sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         sidebar_box.add_css_class("sidebar")
-        sidebar_box.set_size_request(200, -1)
+        sidebar_box.set_size_request(224, -1)
         main_box.append(sidebar_box)
         
         # Brand Title inside the sidebar
@@ -237,6 +233,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.btn_tariffs = create_sidebar_btn("tariffs", "Тарифи")
         self.btn_tariffs.connect("clicked", lambda x: self.switch_tab("tariffs"))
         sidebar_box.append(self.btn_tariffs)
+        self.btn_tariffs.set_visible(not self._catalogue_only)
         
         self.btn_accs = create_sidebar_btn("accounts", "Рахунки")
         self.btn_accs.connect("clicked", lambda x: self.switch_tab("accounts"))
@@ -245,18 +242,22 @@ class UtilityTrackerApp(Gtk.Application):
         sidebar_box.append(self.btn_accs)
         sidebar_box.append(self.btn_meters)
         
-        self.btn_services = create_sidebar_btn("services", "Послуги")
+        self.btn_services = create_sidebar_btn("services", "Послуги оселі")
         self.btn_services.connect("clicked", lambda _button: self.switch_tab("services"))
         sidebar_box.append(self.btn_services)
         self.btn_providers = create_sidebar_btn("accounts", "Постачальники")
         self.btn_providers.connect("clicked", lambda _button: self.switch_tab("providers"))
         sidebar_box.append(self.btn_providers)
+        self.btn_providers.set_visible(not self._catalogue_only)
+        self.btn_catalogue = create_sidebar_btn("tariffs", "Послуги й тарифи")
+        self.btn_catalogue.connect("clicked", lambda _button: self.switch_tab("catalogue"))
+        sidebar_box.append(self.btn_catalogue)
         self.household_shell = GtkHouseholdShell(
             self.workflows, self._workspace_changed,
             open_management=lambda: self.switch_tab("household-management"),
             open_create=self._open_household_creation,
+            allow_legacy=not self._catalogue_only,
         )
-        self._refresh_household_selector()
         sidebar_box.append(self.household_shell.widget)
 
         # Spacer to push action button to the bottom (like LocalSend)
@@ -304,17 +305,22 @@ class UtilityTrackerApp(Gtk.Application):
         self.build_history_view()
         self.build_tariffs_view()
         self.build_accounts_view()
-        self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh))
+        self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh),
+                                  allow_presets=not self._catalogue_only)
         self.stack.add_named(self.meters.widget, "meters")
         self.build_details_view()
-        self.services = GtkHouseholdServices(self.workflows, self._household_changed)
+        self.services = GtkHouseholdServices(self.workflows, self._household_changed,
+                                             allow_presets=not self._catalogue_only)
         self.stack.add_named(self.services.widget, "services")
         self.providers = GtkProviders(self.workflows, self._household_changed)
         self.stack.add_named(self.providers.widget, "providers")
+        self.catalogue = GtkCatalogue(self.workflows, today=lambda: kyiv_clock().date())
+        self.stack.add_named(self.catalogue.widget, "catalogue")
         self.household_management = GtkHouseholdManagement(self.workflows, self._refresh_household_selector)
         self.stack.add_named(self.household_management.widget, "household-management")
         
         # Initial refresh
+        self._refresh_household_selector()
         self.refresh_dashboard()
         self.refresh_log_banner()
         GLib.timeout_add_seconds(3, self.refresh_log_banner)
@@ -326,6 +332,8 @@ class UtilityTrackerApp(Gtk.Application):
         self.refresh_history()
 
     def _refresh_household_selector(self):
+        self._has_active_households = bool(self.workflows.list_households())
+        self._update_workspace_actions()
         self.household_shell.refresh(
             managing=self._managing_households,
             on_management_page=self.active_tab == "household-management",
@@ -351,20 +359,27 @@ class UtilityTrackerApp(Gtk.Application):
         self.household_management.dialogs.append(editor)
         editor.window.present()
 
-    def _set_workspace_actions_sensitive(self, enabled):
-        for control in (self.btn_dash, self.btn_hist, self.btn_tariffs, self.btn_accs,
-                        self.btn_meters, self.btn_services, self.btn_readings):
+    def _workspace_actions_allowed(self):
+        return not self._managing_households and (
+            not self._catalogue_only or (self._has_active_households and household_mode(self.workflows))
+        )
+
+    def _update_workspace_actions(self):
+        self.btn_dash.set_sensitive(not self._managing_households or not self._has_active_households)
+        enabled = self._workspace_actions_allowed()
+        for control in (self.btn_hist, self.btn_tariffs, self.btn_accs, self.btn_meters, self.btn_readings):
             control.set_sensitive(enabled)
+        self.btn_services.set_sensitive(enabled and self._has_active_households)
 
     def _workspace_changed(self):
         self._managing_households = False
-        self._set_workspace_actions_sensitive(True)
         self.details_period = None
         self.refresh_history()
         self.refresh_accounts()
         self.refresh_tariffs()
         self.stack.remove(self.meters.widget)
-        self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh))
+        self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh),
+                                  allow_presets=not self._catalogue_only)
         self.stack.add_named(self.meters.widget, "meters")
         self.refresh_meters()
         self.services.refresh()
@@ -438,13 +453,19 @@ class UtilityTrackerApp(Gtk.Application):
         self.refresh_log_banner()
 
     def switch_tab(self, tab_name, *, preserve_history=False):
-        if self._managing_households and tab_name not in ("household-management", "providers"):
+        if self._catalogue_only and tab_name in ("tariffs", "providers"):
+            return
+        if tab_name == "dashboard" and not self.btn_dash.get_sensitive():
+            return
+        if tab_name not in ("household-management", "providers", "dashboard", "catalogue") and not self._workspace_actions_allowed():
+            return
+        if tab_name == "services" and not self.btn_services.get_sensitive():
             return
         if tab_name == "household-management" and not self._managing_households:
             self.workflows.enter_household_management()
             self._managing_households = True
             self.details_period = None
-            self._set_workspace_actions_sensitive(False)
+            self._update_workspace_actions()
         self.active_tab = tab_name
         self.stack.set_visible_child_name(tab_name)
         
@@ -457,9 +478,15 @@ class UtilityTrackerApp(Gtk.Application):
         
         self.btn_services.remove_css_class("sidebar-button-active")
         self.btn_providers.remove_css_class("sidebar-button-active")
+        self.btn_catalogue.remove_css_class("sidebar-button-active")
         if tab_name == "providers":
             self.btn_providers.add_css_class("sidebar-button-active")
             self.providers.refresh()
+            if self._managing_households:
+                self._refresh_household_selector()
+        elif tab_name == "catalogue":
+            self.btn_catalogue.add_css_class("sidebar-button-active")
+            self.catalogue.refresh()
             if self._managing_households:
                 self._refresh_household_selector()
         elif tab_name == "household-management":
@@ -474,6 +501,8 @@ class UtilityTrackerApp(Gtk.Application):
         elif tab_name == "dashboard":
             self.btn_dash.add_css_class("sidebar-button-active")
             self.refresh_dashboard()
+            if self._managing_households:
+                self._refresh_household_selector()
         elif tab_name == "history":
             self.btn_hist.add_css_class("sidebar-button-active")
             if preserve_history:
@@ -493,10 +522,31 @@ class UtilityTrackerApp(Gtk.Application):
     # ==========================================
     def build_dashboard_view(self):
         self.dashboard = GtkDashboard(self.workflows, self)
-        self.stack.add_named(self.dashboard.widget, "dashboard")
+        dashboard_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.dashboard_warning = Gtk.Label(
+            label="Осель не знайдено. Додайте оселю, щоб почати.",
+            wrap=True,
+            xalign=0,
+        )
+        self.dashboard_warning.add_css_class("reminder-banner")
+        self.dashboard_warning.set_margin_top(24)
+        self.dashboard_warning.set_margin_start(24)
+        self.dashboard_warning.set_margin_end(24)
+        dashboard_page.append(self.dashboard_warning)
+        dashboard_page.append(self.dashboard.widget)
+        self.dashboard.widget.set_vexpand(True)
+        self.stack.add_named(dashboard_page, "dashboard")
 
     def refresh_dashboard(self):
-        self.dashboard.refresh()
+        show_accounting = self._workspace_actions_allowed()
+        self.dashboard_warning.set_label(
+            "Оберіть оселю, щоб продовжити." if self._has_active_households
+            else "Осель не знайдено. Додайте оселю, щоб почати."
+        )
+        self.dashboard_warning.set_visible(not self._has_active_households or not show_accounting)
+        self.dashboard.widget.set_visible(show_accounting)
+        if show_accounting:
+            self.dashboard.refresh()
 
     def copy_amount(self, amount):
         self.effects.copy(f"{amount:.2f}")
@@ -506,7 +556,7 @@ class UtilityTrackerApp(Gtk.Application):
 
     def _validate_retained_context(self, context):
         try:
-            if self._managing_households:
+            if not self._workspace_actions_allowed():
                 raise ConflictError("Оберіть оселю, щоб продовжити")
             self.workflows.validate_context(context)
         except DesktopWorkflowError as error:
@@ -545,7 +595,7 @@ class UtilityTrackerApp(Gtk.Application):
 
     def perform_retained_dashboard_action(self, command):
         try:
-            if self._managing_households:
+            if not self._workspace_actions_allowed():
                 raise ConflictError("Оберіть оселю, щоб продовжити")
             if command.context != self.workflows.context:
                 raise ConflictError("Робочий простір змінився; відкрийте форму знову")
@@ -559,7 +609,7 @@ class UtilityTrackerApp(Gtk.Application):
         apply_dashboard_action(self, command.action, command.period, command.service_key)
 
     def perform_dashboard_action(self, key, period, service_key):
-        if not self._managing_households:
+        if self._workspace_actions_allowed():
             apply_dashboard_action(self, key, period, service_key)
 
     # ==========================================
@@ -716,7 +766,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.show_readings_entry_dialog(period)
 
     def show_readings_entry_dialog(self, period=None):
-        if self._managing_households:
+        if not self._workspace_actions_allowed():
             return
         title = "Редагування показників" if period else "Зареєструвати показники"
         try:
@@ -880,7 +930,7 @@ class UtilityTrackerApp(Gtk.Application):
         dialog.present()
 
     def show_report_modal(self, period):
-        if self._managing_households:
+        if not self._workspace_actions_allowed():
             return
         try:
             screen = self.workflows.quick_report(period)
@@ -1089,7 +1139,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.stack.add_named(self.details.widget, "details")
 
     def show_details_view(self, period, origin="dashboard"):
-        if self._managing_households:
+        if not self._workspace_actions_allowed():
             return
         try:
             screen = self.workflows.details(period)
@@ -1104,7 +1154,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.active_tab = "details"
         self.stack.set_visible_child_name("details")
         for button in (self.btn_dash, self.btn_hist, self.btn_tariffs,
-                       self.btn_accs, self.btn_meters, self.btn_services, self.btn_providers):
+                       self.btn_accs, self.btn_meters, self.btn_services, self.btn_providers, self.btn_catalogue):
             button.remove_css_class("sidebar-button-active")
         self.btn_hist.add_css_class("sidebar-button-active")
 
@@ -1112,7 +1162,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.switch_tab(self.details_origin, preserve_history=True)
 
     def on_export_clicked(self, btn):
-        if self._managing_households:
+        if not self._workspace_actions_allowed():
             return
         try:
             form = self.workflows.export_form()

@@ -3,8 +3,10 @@ import argparse
 import os
 from pathlib import Path
 
+import db
 from adapters.onboarding_sqlite import (
     OnboardingPersistenceError,
+    SQLiteCatalogueInitialConfiguration,
     SQLiteHouseholdInitialConfiguration,
     SQLiteInitialConfiguration,
 )
@@ -73,6 +75,20 @@ class GtkStartupCoordinator:
         if self.needs_onboarding:
             return None
         return self._build_application(database=self._database, clock=self._clock)
+
+    @staticmethod
+    def catalogue_origin(database):
+        return database is not None and db.database_origin(database) == db.CATALOGUE_DATABASE_ORIGIN
+
+    def initialize_catalogue(self):
+        """Provision the default GTK shell before any household has been created."""
+        if not self.needs_onboarding:
+            raise OnboardingError("Початкове налаштування вже завершено")
+        try:
+            SQLiteCatalogueInitialConfiguration(self._database, now=self._clock()).complete()
+        except OnboardingPersistenceError as error:
+            raise OnboardingError(str(error)) from error
+        return self._activate_published_database()
 
     def onboarding(self):
         if not self.needs_onboarding:

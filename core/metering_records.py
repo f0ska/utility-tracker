@@ -27,6 +27,11 @@ class Household:
 
 
 @dataclass(frozen=True)
+class HouseholdManagementRow(Household):
+    archived: bool = False
+
+
+@dataclass(frozen=True)
 class Supplier:
     supplier_id: str
     name: str

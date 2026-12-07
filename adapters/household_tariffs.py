@@ -57,8 +57,18 @@ class HouseholdTariffs:
         # All historical/future assignments and saved charges are token authority,
         # not merely currently selected household or currently active consumers.
         queries = (
-            ('assignments', 'SELECT a.*,s.revision AS service_revision,s.title,h.name FROM household_assignments a JOIN household_services s USING(household_id,service_id) JOIN metering_households h USING(household_id) WHERE a.plan_id=? ORDER BY a.household_id,a.service_id,a.effective_month'),
-            ('charges', 'SELECT * FROM household_charges WHERE plan_id=? ORDER BY household_id,month,service_id'),
+            ('assignments', '''
+                SELECT a.*, s.revision AS service_revision, s.title, h.name,
+                       EXISTS(SELECT 1 FROM household_archive_status ar WHERE ar.household_id=a.household_id) AS archived
+                FROM household_assignments a
+                JOIN household_services s USING(household_id,service_id)
+                JOIN metering_households h USING(household_id)
+                WHERE a.plan_id=? ORDER BY a.household_id,a.service_id,a.effective_month
+            '''),
+            ('charges', '''
+                SELECT c.*, EXISTS(SELECT 1 FROM household_archive_status ar WHERE ar.household_id=c.household_id) AS archived
+                FROM household_charges c WHERE plan_id=? ORDER BY household_id,month,service_id
+            '''),
             ('provenance', 'SELECT p.* FROM household_charge_provenance p JOIN household_charges c USING(household_id,month,service_id) WHERE c.plan_id=? ORDER BY p.household_id,p.month,p.service_id'),
             ('inputs', 'SELECT i.* FROM household_charge_inputs i JOIN household_charges c USING(household_id,month,service_id) WHERE c.plan_id=? ORDER BY i.household_id,i.month,i.service_id,i.component_key'),
             ('lines', 'SELECT l.* FROM household_charge_lines l JOIN household_charges c USING(household_id,month,service_id) WHERE c.plan_id=? ORDER BY l.household_id,l.month,l.service_id,l.line_index'),
@@ -86,7 +96,14 @@ class HouseholdTariffs:
     def _eligible(self, conn, proposed, month):
         previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
         result = []
-        for row in conn.execute("SELECT * FROM household_charges WHERE plan_id=? AND month=? AND calculated IS NOT NULL AND billing_method NOT IN ('monthly_amount','legacy_quantity') ORDER BY household_id,service_id", (proposed.plan_id, previous)):
+        candidates = conn.execute('''
+            SELECT * FROM household_charges c
+            WHERE plan_id=? AND month=? AND calculated IS NOT NULL
+              AND billing_method NOT IN ('monthly_amount','legacy_quantity')
+              AND NOT EXISTS (SELECT 1 FROM household_archive_status a WHERE a.household_id=c.household_id)
+            ORDER BY household_id,service_id
+        ''', (proposed.plan_id, previous))
+        for row in candidates:
             calculation, _ = self._calculation(conn, row, proposed)
             old = tuple((r['component_key'], None if r['quantity'] is None else Decimal(r['quantity']), Decimal(r['rate']), Decimal(r['amount']), r['interval_start'], r['interval_end']) for r in conn.execute('SELECT * FROM household_charge_lines WHERE household_id=? AND month=? AND service_id=? ORDER BY line_index', (row['household_id'], row['month'], row['service_id'])))
             new = tuple((line.name, line.consumption, line.rate, line.amount, line.interval_start, line.interval_end) for line in calculation.lines)

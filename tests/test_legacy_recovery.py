@@ -47,6 +47,7 @@ class LegacyRecoveryTests(MigrationFixture):
         transitions = HouseholdMetering(self.store, lambda: date(2026, 9, 15))
         removal = transitions.prepare(self.household, 'real-gas', 'remove')
         transitions.commit(removal, (ChannelValue('main', Decimal('8')),))
+        self.store.archive_household(self.household)
         original_dump = tuple(self.conn.iterdump())
         workflow = SQLiteNormalizedPeriodWorkflow(self.factory)
         with self.assertRaisesRegex(sqlite3.IntegrityError, 'Legacy source migrated'):
@@ -58,6 +59,7 @@ class LegacyRecoveryTests(MigrationFixture):
         with patch("database_safety.user_state_dir", return_value=destination.parent / "state"):
             recover_legacy_database(Path(self.path), destination)
         with sqlite3.connect(destination) as snapshot:
+            self.assertEqual((), tuple(snapshot.execute('SELECT household_id FROM household_archive_status')))
             recovered_families = source_state(snapshot)[1]
             self.assertEqual(baseline_families, recovered_families)
             self.assertEqual(baseline_digests, {name: (len(rows), digest(rows)) for name, (_, rows) in recovered_families.items()})

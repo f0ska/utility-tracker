@@ -13,7 +13,7 @@ from application.desktop_household_contract import SharedRateEdit
 from application.desktop_interfaces import DesktopWorkflows
 from application.household_storage import UtilityCatalogueCommand
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.households import HouseholdComponentBinding
+from core.households import HouseholdComponentBinding, HouseholdError
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
@@ -59,8 +59,8 @@ def clear(box):
 
 class HouseholdEditor:
     """Retained forms own their commands even if the shell selection changes."""
-    def __init__(self, title: str, on_success: Callable[[], None]):
-        self.window = ModalWindow(title=title)
+    def __init__(self, title: str, on_success: Callable[[], None], parent=None):
+        self.window = ModalWindow(title=title, transient_for=parent)
         getattr(self.window, 'set_default_size')(620, 500)
         self.page = FormPage(title, modal=True)
         self.window.set_child(self.page.widget)
@@ -204,13 +204,22 @@ class HouseholdPage:
 
 
 class GtkHouseholdShell(HouseholdPage):
-    def __init__(self, workflows: DesktopWorkflows, on_success: Callable[[], None]):
+    MANAGEMENT = object()
+    _SEPARATOR = object()
+
+    def __init__(
+        self, workflows: DesktopWorkflows, on_success: Callable[[], None],
+        *, open_management: Callable[[], None] | None = None,
+        open_create: Callable[[], None] | None = None,
+    ):
         super().__init__(workflows, on_success, scrollable=False)
+        self.open_management = open_management
+        self.open_create = open_create
         self.box.add_css_class('household-shell')
         self.box.set_vexpand(False)
         self.box.set_valign(Gtk.Align.START)
 
-    def refresh(self):
+    def refresh(self, *, managing=False, on_management_page=False):
         clear(self.box)
         self.controls = {}
         separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
@@ -219,21 +228,121 @@ class GtkHouseholdShell(HouseholdPage):
         self.box.append(separator)
         self.error = feedback()
         self.box.append(self.error)
+        if not self.workflows.list_household_management():
+            self.selector = None
+            if self.open_create is not None:
+                self.controls['new'] = button(self.box, 'Додати оселю', self.open_create, 'btn-primary')
+            return
+
         self.selector = KeyDropDown()
         self.selector.add_css_class('workspace-selector')
         context = self.workflows.context
-        self.selector.replace_choices([('', 'Попередній облік')] + [(h.household_id, h.name) for h in self.workflows.list_households()], context.household_id if context else '')
+        items: list[tuple[object, str]] = [('', 'Попередній облік')]
+        items.extend((h.household_id, h.name) for h in self.workflows.list_households())
+        items.extend(((self._SEPARATOR, ''), (self.MANAGEMENT, 'Керування оселями')))
+        selected = context.household_id or '' if context else ''
+        if managing:
+            selected = self.MANAGEMENT
+        self.selector.replace_choices(items, selected)
+        if managing and not on_management_page:
+            self.selector.set_selected(Gtk.INVALID_LIST_POSITION)
+        self._selected = self.selector.get_selected_key()
+        factory = Gtk.SignalListItemFactory()
+        factory.connect('bind', self._bind_list_item)
+        self.selector.set_list_factory(factory)
         self.box.append(choice(self.selector, 'Немає осель'))
         self.selector.connect('notify::selected', self.select)
 
-    def select(self, *_args):
-        selected = self.selector.get_selected_key()
-        if selected:
-            self.workflows.select_household(selected)
-        else:
-            self.workflows.select_legacy()
+    @staticmethod
+    def _bind_list_item(_factory, item):
+        caption = item.get_item().get_string()
+        item.set_selectable(bool(caption))
+        item.set_activatable(bool(caption))
+        item.set_child(label(caption) if caption else Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+    def select(self, selector, _property):
+        if selector is not self.selector:
+            return
+        selected = selector.get_selected_key()
+        if selected == self._selected:
+            return
+        if selected is self._SEPARATOR or selected is None:
+            if self._selected is None:
+                selector.set_selected(Gtk.INVALID_LIST_POSITION)
+            else:
+                selector.set_selected_key(self._selected)
+            return
+        try:
+            if selected is self.MANAGEMENT:
+                if self.open_management is not None:
+                    self.open_management()
+                return
+            if selected:
+                self.workflows.select_household(selected)
+            else:
+                self.workflows.select_legacy()
+        except HouseholdError as error:
+            selector.set_selected_key(self._selected)
+            show_error(self.error, str(error))
+            return
         self.on_success()
 
+
+def add_household_editor(editor, submit):
+    editor.entry('name', 'Назва оселі')
+    editor.entry('address', 'Адреса (необов’язково)')
+    editor.action('Додати оселю', lambda: submit(editor.text('name'), editor.text('address')))
+    return editor
+
+
+class GtkHouseholdManagement(HouseholdPage):
+    def __init__(self, workflows: DesktopWorkflows, on_success: Callable[[], None]):
+        super().__init__(workflows, on_success, scrollable=False)
+        page = FormPage('')
+        self.box = page.body
+        self.box.set_spacing(24)
+        self.widget = page.widget
+
+    def refresh(self):
+        self.start('Керування оселями')
+        context = self.workflows.context
+        self.add('new', 'Додати оселю', lambda: self.new(context), style='btn-primary')
+        records = self.workflows.list_household_management()
+        if not records:
+            self.content.append(label('Осель ще немає.'))
+        for household in records:
+            self.content = section(household.name, card=True)
+            self.box.append(self.content)
+            self.content.append(label('Архівна оселя' if household.archived else 'Активна оселя'))
+            if household.address:
+                self.content.append(label(household.address))
+            if household.archived:
+                self.add((household.household_id, 'restore'), 'Відновити', lambda row=household: self.restore(context, row))
+            else:
+                self.add((household.household_id, 'archive'), 'Архівувати', lambda row=household: self.archive(context, row))
+            self.add((household.household_id, 'delete'), 'Видалити', lambda row=household: self.delete(context, row), style='btn-danger')
+
+    def new(self, context):
+        return add_household_editor(
+            self.editor('Нова оселя'),
+            lambda name, address: self.workflows.create_household(context, name, address.strip() or None),
+        )
+
+    def archive(self, context, household):
+        editor = self.editor('Архівувати оселю')
+        editor.box.append(label(f'«{household.name}» зникне з перемикача осель. Її записи збережуться.'))
+        editor.action('Архівувати', lambda: self.workflows.archive_household(context, household.household_id), style='btn-warning')
+        return editor
+
+    def restore(self, context, household):
+        self.workflows.restore_household(context, household.household_id)
+        self.changed()
+
+    def delete(self, context, household):
+        editor = self.editor('Видалити оселю')
+        editor.box.append(label(f'Назавжди видалити «{household.name}»? Видалити можна лише оселю без пов’язаних записів.'))
+        editor.action('Видалити', lambda: self.workflows.delete_household(context, household.household_id, confirmed=True), style='btn-danger')
+        return editor
 
 
 class GtkHouseholdServices(HouseholdPage):

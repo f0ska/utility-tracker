@@ -13,6 +13,7 @@ import db_households
 import db_metering
 import db_utility_configuration
 from core.household_migration import (
+    HOUSEHOLD_ARCHIVE_TABLE,
     MIGRATION_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
@@ -235,7 +236,9 @@ class MigrationContractTests(unittest.TestCase):
                 db_households.initialize(connection)
                 tables = {row[0] for row in connection.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-            self.assertEqual(set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES), tables)
+            expected = (set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES)
+                        | set(UTILITY_CONFIGURATION_FAMILIES) | {HOUSEHOLD_ARCHIVE_TABLE})
+            self.assertEqual(expected, tables)
 
     def test_extension_evidence_is_required_typed_and_unique(self):
         source = inventory()

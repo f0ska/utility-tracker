@@ -46,7 +46,13 @@ from core.households import (
     resolve_service,
     validate_month,
 )
-from core.metering_records import Household, StreamSnapshot, Supplier, SupplierAccount
+from core.metering_records import (
+    Household,
+    HouseholdManagementRow,
+    StreamSnapshot,
+    Supplier,
+    SupplierAccount,
+)
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS, built_in_service_type_key
 from core.utility_configuration import (
@@ -783,20 +789,75 @@ class SQLiteHouseholds:
 
     def workspace_context(self) -> HouseholdContext:
         with self.transaction() as conn:
-            row = conn.execute('SELECT workspace_kind,household_id FROM household_workspace_state WHERE singleton=1').fetchone()
+            row = conn.execute(
+                'SELECT s.workspace_kind,s.household_id FROM household_workspace_state s '
+                'LEFT JOIN household_archive_status a USING(household_id) '
+                'WHERE s.singleton=1 AND a.household_id IS NULL'
+            ).fetchone()
             return HouseholdContext('legacy', None, 0) if row is None else HouseholdContext(row[0], row[1], 0)
 
     def save_workspace(self, context: HouseholdContext) -> None:
         if context.workspace_kind not in ('legacy', 'household') or ((context.workspace_kind == 'household') != (context.household_id is not None)):
             raise HouseholdError('Invalid workspace')
         with self.transaction(write=True) as conn:
-            if context.household_id is not None and not conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (context.household_id,)).fetchone():
-                raise HouseholdError('Unknown household')
+            if context.household_id is not None:
+                self._require_household_status(conn, context.household_id, archived=False)
             conn.execute('INSERT INTO household_workspace_state(singleton,workspace_kind,household_id) VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET workspace_kind=excluded.workspace_kind,household_id=excluded.household_id', (context.workspace_kind, context.household_id))
 
     def list_households(self) -> tuple[Household, ...]:
         with self.transaction() as conn:
             return tuple(Household(*r) for r in conn.execute('SELECT household_id,name,address FROM metering_households ORDER BY name,household_id'))
+
+    def list_household_management(self) -> tuple[HouseholdManagementRow, ...]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                'SELECT h.household_id,h.name,h.address,a.household_id IS NOT NULL '
+                'FROM metering_households h LEFT JOIN household_archive_status a USING(household_id) '
+                'ORDER BY h.name,h.household_id'
+            )
+            return tuple(HouseholdManagementRow(row[0], row[1], row[2], bool(row[3])) for row in rows)
+
+    @staticmethod
+    def _require_household_status(conn: sqlite3.Connection, household_id: str, *, archived: bool | None = None) -> None:
+        row = conn.execute(
+            'SELECT a.household_id IS NOT NULL FROM metering_households h '
+            'LEFT JOIN household_archive_status a USING(household_id) WHERE h.household_id=?',
+            (household_id,),
+        ).fetchone()
+        if row is None:
+            raise HouseholdError('Оселю не знайдено')
+        if archived is not None and bool(row[0]) != archived:
+            raise HouseholdConflictError('Стан оселі змінився. Відкрийте форму знову')
+
+    @staticmethod
+    def _clear_household_workspace(conn: sqlite3.Connection, household_id: str) -> None:
+        conn.execute(
+            "UPDATE household_workspace_state SET workspace_kind='legacy',household_id=NULL WHERE household_id=?",
+            (household_id,),
+        )
+
+    def archive_household(self, household_id: str) -> None:
+        with self.transaction(write=True) as conn:
+            self._require_household_status(conn, household_id, archived=False)
+            conn.execute('INSERT INTO household_archive_status VALUES (?)', (household_id,))
+            self._clear_household_workspace(conn, household_id)
+
+    def restore_household(self, household_id: str) -> None:
+        with self.transaction(write=True) as conn:
+            self._require_household_status(conn, household_id, archived=True)
+            conn.execute('DELETE FROM household_archive_status WHERE household_id=?', (household_id,))
+
+    def delete_household(self, household_id: str) -> None:
+        with self.transaction(write=True) as conn:
+            self._require_household_status(conn, household_id)
+            self._clear_household_workspace(conn, household_id)
+            conn.execute('DELETE FROM household_archive_status WHERE household_id=?', (household_id,))
+            try:
+                conn.execute('DELETE FROM metering_households WHERE household_id=?', (household_id,))
+            except sqlite3.IntegrityError as error:
+                if error.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+                    raise
+                raise HouseholdError('Оселю з пов’язаними даними можна архівувати') from error
 
     def create_household(self, name: str, address: str | None = None) -> Household:
         record = Household(uuid4().hex, _name(name), address)

@@ -15,6 +15,9 @@ class MigrationError(ValueError):
     """Malformed manifest or unsupported source evidence."""
 
 
+HOUSEHOLD_ARCHIVE_TABLE = 'household_archive_status'
+
+
 SOURCE_FAMILIES = (
     'readings', 'tariffs', 'accounts', 'schema_migrations', 'normalized_state',
     'utility_services', 'meter_channels', 'tariff_components', 'tariff_rates',
@@ -460,6 +463,7 @@ class SourceInventory:
     endpoints: tuple['SavedEndpoint', ...] = ()
     saved_lines: tuple['SavedMeteredLine', ...] = ()
     real_episode_channels: tuple[str, ...] = ()
+    archived_households: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -525,7 +529,7 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
     schemas = dict(source.supported_schema)
     tables = {table.name: table for table in source.tables}
     required = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES)
-    recognized = required | set(MIGRATION_FAMILIES)
+    recognized = required | set(MIGRATION_FAMILIES) | {HOUSEHOLD_ARCHIVE_TABLE}
     for name in sorted(required - set(schemas)):
         reject('missing-supported-schema', name, 'Supported fixture signature missing')
     for name in sorted(required - set(tables)):
@@ -533,6 +537,8 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
     for table in source.tables:
         if table.name not in recognized:
             reject('unknown-family', table.name, 'Unclassified user table')
+        elif table.name == HOUSEHOLD_ARCHIVE_TABLE and table.name not in schemas:
+            reject('missing-supported-schema', table.name, 'Supported fixture signature missing')
         elif table.name in schemas and not _schema_equal(table.schema, schemas[table.name]):
             reject('schema-mismatch', table.name, 'Columns, FKs, indexes or guards differ')
         if table.count < 0 or not re.fullmatch('[0-9a-fA-F]{64}', table.digest):
@@ -707,6 +713,9 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
                             raise ValueError('different tariff')
                     except (ValueError, KeyError, IndexError, StopIteration, TypeError, InvalidOperation):
                         reject('identity-mismatch', identity.identity, 'Existing tariff differs from declaration and mapped structure')
+    for household in source.archived_households:
+        if household in households:
+            reject('archived-destination', household, 'Destination household is archived')
     for household in source.nonempty_destination_households:
         if household in households:
             reject('nonempty-destination', household, 'Destination has service/financial history')

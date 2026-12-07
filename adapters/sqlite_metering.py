@@ -105,12 +105,26 @@ class SQLiteMetering:
         with self._transaction(write=True) as conn:
             conn.execute('INSERT INTO metering_suppliers VALUES (?, ?)', (record.supplier_id, record.name))
 
+    @staticmethod
+    def archived_households(conn: sqlite3.Connection) -> frozenset[str]:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='household_archive_status'",
+        ).fetchone():
+            return frozenset()
+        return frozenset(row[0] for row in conn.execute('SELECT household_id FROM household_archive_status'))
+
+    @classmethod
+    def _require_active_owner(cls, conn: sqlite3.Connection, household_id: str) -> None:
+        if household_id in cls.archived_households(conn):
+            raise MeteringStorageError('Оселя архівована')
+
     def create_supplier_account(self, record: SupplierAccount) -> None:
         for value in (record.supplier_account_id, record.household_id, record.supplier_id):
             _text(value)
         if not isinstance(record.account_number, str):
             raise MeteringStorageError('Account number must be text')
         with self._transaction(write=True) as conn:
+            self._require_active_owner(conn, record.household_id)
             conn.execute('INSERT INTO metering_supplier_accounts VALUES (?, ?, ?, ?)', (record.supplier_account_id, record.household_id, record.supplier_id, record.account_number))
 
     @staticmethod
@@ -138,8 +152,9 @@ class SQLiteMetering:
 
     def list_households(self) -> tuple[Household, ...]:
         with self._transaction() as conn:
+            archived = self.archived_households(conn)
             return tuple(Household(row['household_id'], row['name'], row['address']) for row in conn.execute(
-                'SELECT * FROM metering_households ORDER BY rowid'))
+                'SELECT * FROM metering_households ORDER BY rowid') if row['household_id'] not in archived)
 
     def list_suppliers(self) -> tuple[Supplier, ...]:
         with self._transaction() as conn:
@@ -209,6 +224,7 @@ class SQLiteMetering:
         if len({item.component_id for item in record.components}) != len(record.components):
             raise MeteringStorageError('Duplicate component binding')
         with self._transaction(write=True) as conn:
+            self._require_active_owner(conn, record.household_id)
             actual = self._binding(conn, record.household_id, record.service_key)
             if actual != expected:
                 raise MeteringConflictError('Service binding changed')
@@ -310,6 +326,7 @@ class SQLiteMetering:
         """Run data-only policy once with fresh facts under the write lock."""
         with self._transaction(write=True) as conn:
             try:
+                self._require_active_owner(conn, household_id)
                 facts = self._preparation_facts(conn, household_id, stream_id, clock)
             except (MeteringStorageError, MeteringError) as error:
                 raise MeteringConflictError('Стан змінився; відкрийте форму знову') from error
@@ -430,6 +447,7 @@ class SQLiteMetering:
         if not conn.in_transaction:
             raise MeteringStorageError('Stream insertion requires a transaction')
         calculate_monthly_consumption(stream, (), '2000-01')
+        SQLiteMetering._require_active_owner(conn, stream.household_id)
         conn.execute('INSERT INTO metering_streams(stream_id, household_id) VALUES (?, ?)', (stream.stream_id, stream.household_id))
         conn.executemany('INSERT INTO metering_channels VALUES (?, ?, ?, ?, ?)', [(stream.stream_id, channel.channel_id, channel.role, channel.unit, index) for index, channel in enumerate(stream.channels)])
         if sync_legacy and configuration.initialized(conn):
@@ -496,6 +514,7 @@ class SQLiteMetering:
     def _expected(conn: sqlite3.Connection, stream_id: str, expected_revision: int) -> StreamSnapshot:
         _revision(expected_revision)
         snapshot = SQLiteMetering._load(conn, stream_id)
+        SQLiteMetering._require_active_owner(conn, snapshot.stream.household_id)
         if snapshot.revision != expected_revision:
             raise MeteringConflictError('Stream revision changed')
         return snapshot
@@ -656,6 +675,12 @@ class SQLiteMetering:
         return tuple(conn.execute('''SELECT s.service_key, a.* FROM metering_active_services s
             JOIN metering_activations a ON a.stream_id=s.stream_id WHERE a.first_month <= ? ORDER BY s.service_key''', (period,)))
 
+    @classmethod
+    def archived_period_services(cls, conn: sqlite3.Connection, period: str) -> frozenset[str]:
+        archived = cls.archived_households(conn)
+        return frozenset(row['service_key'] for row in cls.applicable(conn, period)
+                         if row['household_id'] in archived)
+
     @staticmethod
     def month_end(snapshot: StreamSnapshot, period: str) -> MeterEpisode | None:
         return next((e for e in snapshot.episodes if e.opening.month <= period and (e.closing is None or e.closing.month > period)), None)
@@ -671,9 +696,11 @@ class SQLiteMetering:
                         if (row['key'] if table == 'utility_services' else row['service_key']) in services)
         rates = tuple(tuple(row) for row in conn.execute('SELECT r.* FROM tariff_rates r JOIN tariff_components t ON t.id=r.component_id ORDER BY r.component_id,r.effective_from') if conn.execute('SELECT service_key FROM tariff_components WHERE id=?', (row['component_id'],)).fetchone()[0] in services)
         defaults = tuple(tuple(row) for row in conn.execute('SELECT q.* FROM quantity_defaults q JOIN tariff_components t ON t.id=q.component_id ORDER BY q.component_id') if conn.execute('SELECT service_key FROM tariff_components WHERE id=?', (row['component_id'],)).fetchone()[0] in services)
-        return (period, clock().strftime('%Y-%m'), tuple(tuple(row) for row in rows),
+        context = (period, clock().strftime('%Y-%m'), tuple(tuple(row) for row in rows),
                 tuple((self._load(conn, identity), self._activation_facts(conn, identity)) for identity in identities), catalog, rates, defaults,
                 tuple(self._binding(conn, row['household_id'], row['service_key']) for row in rows))
+        archived = self.archived_households(conn) & {row['household_id'] for row in rows}
+        return (*context, archived) if archived else context
 
 
 @contextmanager

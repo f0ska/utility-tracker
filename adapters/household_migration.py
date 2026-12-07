@@ -28,6 +28,7 @@ from core.catalog import (
     TariffRateDefinition,
 )
 from core.household_migration import (
+    HOUSEHOLD_ARCHIVE_TABLE,
     MIGRATION_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
@@ -95,7 +96,7 @@ def _supported_schema():
         with sqlite3.connect(path) as reference:
             db_metering.initialize(reference)
             db_households.initialize(reference)
-            return tuple((name, _schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES)
+            return tuple((name, _schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + (HOUSEHOLD_ARCHIVE_TABLE,))
 
 
 @lru_cache(maxsize=1)
@@ -264,8 +265,13 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
         rowsets[name] = rows
         tables.append(TableInventory(name, pk, len(rows), canonical_digest(_table_payload(rows)), _schema(conn, name)))
     expected = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES)
-    if set(names) != expected:
-        raise MigrationError(f'Unsupported table population: missing={sorted(expected-set(names))}, unknown={sorted(set(names)-expected)}')
+    unknown = set(names) - expected - {HOUSEHOLD_ARCHIVE_TABLE}
+    if expected - set(names) or unknown:
+        raise MigrationError(f'Unsupported table population: missing={sorted(expected-set(names))}, unknown={sorted(unknown)}')
+    if HOUSEHOLD_ARCHIVE_TABLE in rowsets:
+        archive = next(t for t in tables if t.name == HOUSEHOLD_ARCHIVE_TABLE)
+        if archive.schema != dict(_supported_schema())[HOUSEHOLD_ARCHIVE_TABLE]:
+            raise MigrationError('Unsupported household archive schema')
     if _version(conn, 'utility_configuration_schema_versions') != 2:
         raise MigrationError('Unsupported utility configuration version')
     digest = canonical_digest(tuple((t.name, t.primary_key, _table_payload(rowsets[t.name])) for t in tables if t.name in SOURCE_FAMILIES))
@@ -323,7 +329,8 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
     versions = [r[0] for r in conn.execute('SELECT version FROM schema_migrations')]
     nonempty = {r['household_id'] for name in TARGET_FAMILIES if name not in ('household_workspace_state', 'household_plans', 'household_plan_components', 'household_plan_rates') for r in rowsets[name] if 'household_id' in r}
     nonempty.update(_configuration_occupancy(rowsets))
-    return SourceInventory(digest, tuple(tables), _select_supported_schema(tables), max(versions, default=0), normalized.get('authoritative') == '1', _version(conn, 'metering_schema_versions'), _version(conn, 'household_schema_versions'), tuple(services), channels, tuple(sorted(account_keys)), tuple(snapshots), tuple(identities), (), tuple(sorted(nonempty)), tuple(provenance_errors), endpoints, tuple(lines), real)
+    return SourceInventory(digest, tuple(tables), _select_supported_schema(tables), max(versions, default=0), normalized.get('authoritative') == '1', _version(conn, 'metering_schema_versions'), _version(conn, 'household_schema_versions'), tuple(services), channels, tuple(sorted(account_keys)), tuple(snapshots), tuple(identities), (), tuple(sorted(nonempty)), tuple(provenance_errors), endpoints, tuple(lines), real,
+                           tuple(r['household_id'] for r in rowsets.get(HOUSEHOLD_ARCHIVE_TABLE, ())))
 
 
 def _version(conn, table):

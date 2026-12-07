@@ -57,6 +57,39 @@ def history_filter_fixture(case, workflow):
 
 
 class HouseholdDesktopTests(HouseholdFixture):
+    def test_management_keeps_history_and_deletes_only_empty_households(self):
+        workflow = self.build()
+        self.install(self.a, 'a')
+        self.save(self.a, '2026-01', '110')
+        prior_period = self.periods.read(self.a, '2026-01')
+        selected = workflow.select_household(self.a)
+        empty = workflow.create_household(selected, 'Empty')
+        management = workflow.enter_household_management()
+        self.assertNotEqual(management, selected)
+        self.assertEqual(self.store.workspace_context().household_id, self.a)
+        with self.assertRaises(HouseholdConflictError):
+            workflow.archive_household(selected, self.a)
+        with self.assertRaises(HouseholdError):
+            workflow.delete_household(management, empty.household_id, confirmed=False)
+        self.assertEqual(len(workflow.list_households()), 3)
+        workflow.archive_household(management, self.a)
+        self.assertEqual(workflow.context, replace(management, workspace_kind='legacy',
+                                                 household_id=None, selection_generation=management.selection_generation + 1))
+        self.assertNotIn(self.a, {row.household_id for row in workflow.list_households()})
+        self.assertEqual({row.household_id for row in workflow.list_household_management() if row.archived}, {self.a})
+        self.assertEqual(self.build().context, self.store.workspace_context())
+        self.assertIsNone(self.store.workspace_context().household_id)
+        with self.assertRaises(HouseholdConflictError):
+            workflow.select_household(self.a)
+        with self.assertRaises(HouseholdError):
+            workflow.delete_household(workflow.context, self.a, confirmed=True)
+        self.assertIn(self.a, {row.household_id for row in workflow.list_household_management() if row.archived})
+        self.assertEqual(self.periods.read(self.a, '2026-01'), prior_period)
+        workflow.restore_household(workflow.context, self.a)
+        workflow.select_household(self.a)
+        self.assertEqual(self.periods.read(self.a, '2026-01'), prior_period)
+        workflow.delete_household(workflow.context, empty.household_id, confirmed=True)
+        self.assertEqual({row.household_id for row in workflow.list_households()}, {self.a, self.b})
     def test_builtin_projection_order_defaults_and_empty_sections(self):
         from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 
@@ -959,6 +992,8 @@ class HouseholdDesktopTests(HouseholdFixture):
         from application.desktop_workflow import DesktopWorkflow
         expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household select_legacy financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period cancel_confirmation billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip tariff_form submit_tariffs quantity_defaults_form submit_quantity_defaults resolve_tariff_recalculation account_form submit_accounts dashboard history details quick_report export_form build_export metering_screen create_metering_household create_metering_supplier create_metering_account create_metering_stream metering_binding_form submit_metering_binding prepare_adoption prepare_operation submit_metering_preparation list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
         expected.update("""prepare_catalog_service commit_catalog_service list_catalog_services prepare_provider_service commit_provider_service list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
+        expected.update(('enter_household_management', 'list_household_management',
+                         'archive_household', 'restore_household', 'delete_household'))
         actual = {name for name, value in vars(DesktopWorkflow).items() if not name.startswith('_') and callable(value)}
         protocol = {name for base in getmro(DesktopWorkflows) for name, value in vars(base).items() if not name.startswith('_') and callable(value)}
         self.assertEqual(expected, actual)

@@ -2,6 +2,8 @@
 # pyright: reportMissingImports=false
 # ruff: noqa: E402
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -10,8 +12,9 @@ import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import GLib, Gtk
 
+from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
 from app_gtk import UtilityTrackerApp
-from application.composition import DesktopApplication
+from application.composition import DesktopApplication, build_desktop_application
 from application.desktop_interfaces import DesktopWorkflows
 from tests.parity import household_cases
 from ui.households import (
@@ -48,6 +51,143 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         page.refresh()
         self.pages.append(page)
         return page
+
+    @staticmethod
+    def workspace(workflows):
+        context = workflows.context
+        assert context is not None
+        return context
+
+    @staticmethod
+    def shell_selector(app):
+        selector = app.household_shell.selector
+        assert selector is not None
+        return selector
+
+    def test_manage_households_from_zero_through_archived_only_to_zero(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / 'initialized.sqlite'
+            desktop = build_desktop_application(database=database)
+            with patch.object(UtilityTrackerApp, 'install_system_icon'):
+                app = UtilityTrackerApp(desktop=desktop)
+            app.win = Gtk.Window()
+            self.addCleanup(app.win.destroy)
+            app.build_ui()
+            page = app.household_management
+
+            self.assertIsNone(app.household_shell.selector)
+            self.click(app.household_shell.controls['new'])
+            first = page.dialogs[-1]
+            first.entries['name'].set_text('Однакова назва')
+            first.entries['address'].set_text('Вулиця 1')
+            self.click(first.save)
+            first_id = self.workspace(desktop.workflows).household_id
+            self.assertIsNotNone(first_id)
+            self.assertEqual(first_id, self.shell_selector(app).get_selected_key())
+            selector = self.shell_selector(app)
+            self.assertEqual(('', 'Керування оселями'), tuple(
+                selector.get_model().get_string(index)
+                for index in range(selector.get_model().get_n_items() - 2, selector.get_model().get_n_items())
+            ))
+            selector.set_selected(selector.get_model().get_n_items() - 2)
+            self.assertEqual(first_id, selector.get_selected_key())
+            old_context = desktop.workflows.context
+            prior_form = desktop.workflows.period_form()
+
+            self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
+            self.pages.append(page)
+            self.assertEqual('household-management', app.stack.get_visible_child_name())
+            self.assertNotEqual(old_context, desktop.workflows.context)
+            self.assertEqual(first_id, self.workspace(desktop.workflows).household_id)
+            for button in (app.btn_dash, app.btn_hist, app.btn_tariffs, app.btn_accs,
+                           app.btn_meters, app.btn_services, app.btn_readings):
+                self.assertFalse(button.get_sensitive())
+            self.assertTrue(app.btn_providers.get_sensitive())
+            for route in ('dashboard', 'history', 'tariffs', 'accounts', 'meters', 'services', 'details'):
+                app.switch_tab(route)
+                self.assertEqual('household-management', app.stack.get_visible_child_name())
+            with patch.object(app, 'show_error_dialog'):
+                self.assertFalse(app._validate_retained_context(prior_form.context))
+            self.click(app.btn_providers)
+            self.assertEqual('providers', app.stack.get_visible_child_name())
+            self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
+            self.assertEqual('household-management', app.stack.get_visible_child_name())
+
+            second = self.open(page, 'new')
+            second.entries['name'].set_text('Однакова назва')
+            self.click(second.save)
+            second_id, = [row.household_id for row in desktop.workflows.list_households() if row.household_id != first_id]
+            self.assertEqual(first_id, self.workspace(desktop.workflows).household_id)
+            self.choose(app.household_shell.selector, second_id)
+            self.assertTrue(app.btn_readings.get_sensitive())
+            self.assertEqual(second_id, self.workspace(desktop.workflows).household_id)
+            self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
+
+            for household_id in (first_id, second_id):
+                self.click(self.open(page, (household_id, 'archive')).save)
+            self.assertEqual((), desktop.workflows.list_households())
+            self.assertIsNotNone(app.household_shell.selector)
+            self.assertEqual(GtkHouseholdShell.MANAGEMENT, self.shell_selector(app).get_selected_key())
+            self.assertIsNone(self.workspace(desktop.workflows).household_id)
+            self.assertEqual('household-management', app.stack.get_visible_child_name())
+            self.click(page.controls[(first_id, 'restore')])
+            self.choose(app.household_shell.selector, first_id)
+            self.assertTrue(app.btn_hist.get_sensitive())
+            self.choose(app.household_shell.selector, '')
+            self.assertEqual('legacy', self.workspace(desktop.workflows).workspace_kind)
+            self.assertTrue(app.btn_readings.get_sensitive())
+            self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
+
+            cancelled = self.open(page, (first_id, 'delete'))
+            cancelled.window.destroy()
+            self.assertEqual(2, len(desktop.workflows.list_household_management()))
+            for household_id in (second_id, first_id):
+                self.click(self.open(page, (household_id, 'delete')).save)
+            self.assertEqual((), desktop.workflows.list_household_management())
+            self.assertIsNone(app.household_shell.selector)
+            self.assertEqual('Додати оселю', app.household_shell.controls['new'].get_label())
+
+    def test_missing_database_opens_add_household_and_publishes_valid_creation(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / 'first.sqlite'
+            with patch.object(UtilityTrackerApp, 'install_system_icon'):
+                app = UtilityTrackerApp(database=database, standalone=True)
+            app.register(None)
+            app.activate()
+            self.addCleanup(app.win.destroy)
+            self.assertFalse(database.exists())
+            self.assertEqual('Додати оселю', app.first_household_button.get_label())
+            self.click(app.first_household_button)
+            app.first_household_editor.window.destroy()
+            self.assertFalse(database.exists())
+
+            self.click(app.first_household_button)
+            editor = app.first_household_editor
+            self.addCleanup(editor.window.destroy)
+            editor.entries['address'].set_text('Збережена адреса')
+            self.click(editor.save)
+            self.assertTrue(editor.error.get_visible())
+            self.assertEqual('Збережена адреса', editor.entries['address'].get_text())
+            self.assertFalse(database.exists())
+            editor.entries['name'].set_text('Перша оселя')
+            def fail_link(_source, _target):
+                raise OSError('Injected failure to publish SQLite fixture')
+            def fixture_provisioning(target, *, now):
+                return SQLiteHouseholdInitialConfiguration(target, now=now, link=fail_link)
+            with patch('application.gtk_startup.SQLiteHouseholdInitialConfiguration', side_effect=fixture_provisioning):
+                self.click(editor.save)
+            self.assertIn('Не вдалося опублікувати базу', editor.error.get_text())
+            self.assertEqual('Перша оселя', editor.entries['name'].get_text())
+            self.assertFalse(database.exists())
+            self.click(editor.save)
+
+            self.assertTrue(database.is_file())
+            workflows = app.workflows
+            assert workflows is not None
+            household, = workflows.list_households()
+            self.assertEqual(('Перша оселя', 'Збережена адреса'), (household.name, household.address))
+            self.assertEqual(household.household_id, self.shell_selector(app).get_selected_key())
+            self.assertEqual((), workflows.list_services())
 
     def close_pages(self):
         for page in self.pages:
@@ -301,13 +441,13 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.click(app.btn_meters)
         context = self.workflow.context
         metering_page = app.meters
-        selector_items = tuple(app.household_shell.selector._keys)
+        selector_items = tuple(self.shell_selector(app)._keys)
         app.meters.address.set_text('Synthetic')
         self.click(app.meters.create_household)
         self.assertTrue(app.meters.error.get_visible())
         self.assertTrue(app.meters.error.has_css_class('form-error'))
         self.assertEqual('Synthetic', app.meters.address.get_text())
-        self.assertEqual(selector_items, tuple(app.household_shell.selector._keys))
+        self.assertEqual(selector_items, tuple(self.shell_selector(app)._keys))
         app.meters.name.set_text('C')
         app.meters.address.set_text('Synthetic')
         self.click(app.meters.create_household)
@@ -319,8 +459,8 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertIs(metering_page, app.meters)
         self.assertEqual('meters', app.stack.get_visible_child_name())
         self.assertTrue(app.btn_meters.has_css_class('sidebar-button-active'))
-        self.assertIn(created.household_id, app.household_shell.selector._keys)
-        self.assertEqual('', app.household_shell.selector.get_selected_key())
+        self.assertIn(created.household_id, self.shell_selector(app)._keys)
+        self.assertEqual('', self.shell_selector(app).get_selected_key())
         self.choose(app.household_shell.selector, self.a)
         self.click(app.btn_services)
         retained = self.open(app.services, 'new')

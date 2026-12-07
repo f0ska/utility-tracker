@@ -110,7 +110,9 @@ class SchemaCompatibilityTests(MigrationFixture):
         actual = inventory(upgraded)
         last = inventory(self.conn)
         self.assertEqual(first, last)
-        expected_names = SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES
+        expected_names = SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + (
+            'household_archive_status',
+        )
         self.assertEqual(expected_names, tuple(name for name, _ in actual.supported_schema))
         self.assertEqual(len(expected_names), len(set(name for name, _ in actual.supported_schema)))
         differences = [name for (name, before), (_, after) in zip(first.supported_schema, actual.supported_schema, strict=True) if before != after]

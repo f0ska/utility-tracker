@@ -169,6 +169,27 @@ class ActivationTests(unittest.TestCase):
         self.assertNotIn('1012', str(build_quick_report(self.reader.get_period_details('2026-08'))))
         self.assertEqual(self.operations.prepare_operation('h','water','install').operation_month,'2026-09')
 
+    def test_legacy_creation_skips_archived_owner_and_keeps_unrelated_service(self):
+        from adapters.sqlite_households import SQLiteHouseholds
+
+        self.adopt()
+        retained = self.editor.load('2026-08')
+        water = UtilityPeriodInput('water', (NamedValue('main', Decimal(1010)),))
+        self.assertIn('water', {utility.service_key for utility in retained.utilities})
+        before = self.store.load_stream('water')
+        households = SQLiteHouseholds(self.factory)
+        households.archive_household('h')
+        with self.assertRaises(PeriodCalculationError):
+            self.periods.save('2026-08', (water,), expected_metering_context=retained.expected_metering_context)
+        fresh = self.editor.load('2026-08')
+        self.assertNotIn('water', {utility.service_key for utility in fresh.utilities})
+        with self.assertRaises(PeriodCalculationError):
+            self.periods.save('2026-08', (water,), expected_metering_context=fresh.expected_metering_context)
+        self.periods.save('2026-08', (UtilityPeriodInput('garbage'),), expected_metering_context=fresh.expected_metering_context)
+        self.assertEqual(self.store.load_stream('water'), before)
+        self.assertIsNone(self.reader.get_utility_details('2026-08', 'water'))
+        self.assertIsNotNone(self.reader.get_utility_details('2026-08', 'garbage'))
+
     def test_absent_adoption_and_measured_zero_obligation(self):
         result = self.adopt(False)
         self.assertEqual(result.activation_facts[0][3], 'absent')

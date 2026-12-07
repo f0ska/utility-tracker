@@ -88,11 +88,12 @@ def rebuild(conn, *, failure_injector=None):
     else:
         raise MigrationError('Unsupported household schema for rebuild')
     source = set(SOURCE_FAMILIES) - {'household_schema_versions', 'household_write_scope'}
-    if names != source | derived:
+    archive = {db_households.HOUSEHOLD_ARCHIVE_TABLE} & names
+    if names != source | derived | archive:
         raise MigrationError('Unsupported table population for rebuild')
     tables = tuple(TableInventory(name, (), 0, '', _schema(conn, name)) for name in names)
     supported = dict(_select_supported_schema(tables))
-    for name in source:
+    for name in source | archive:
         if not _schema_equal(_schema(conn, name), supported[name]):
             raise MigrationError('Unsupported source schema: ' + name)
     if versions == (2,):
@@ -101,7 +102,7 @@ def rebuild(conn, *, failure_injector=None):
                 raise MigrationError('Unsupported derived schema: ' + name)
     if conn.execute('SELECT 1 FROM household_write_scope').fetchone() or conn.execute('SELECT 1 FROM metering_write_scope').fetchone():
         raise MigrationError('Active write scope prevents rebuild')
-    preserve = source - set(METADATA_FAMILIES)
+    preserve = (source - set(METADATA_FAMILIES)) | archive
     before = {name: _rows(conn, name)[1] for name in preserve}
     try:
         conn.execute('BEGIN IMMEDIATE')
@@ -120,6 +121,8 @@ def rebuild(conn, *, failure_injector=None):
                 inject('after_drop')
         for name, definition in db_households._TABLES.items():
             conn.execute(f'CREATE TABLE household_{name} ({definition})')
+        if not archive:
+            conn.execute(db_households.HOUSEHOLD_ARCHIVE_SCHEMA)
         db_households._guards(conn)
         conn.execute('INSERT INTO household_schema_versions VALUES (2)')
         db_household_migration.initialize(conn)

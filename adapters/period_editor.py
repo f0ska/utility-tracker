@@ -26,7 +26,9 @@ class SQLitePeriodEditor:
                 SELECT * FROM utility_services
                 WHERE active = 1 ORDER BY sort_order, key
             """).fetchall()
-            utilities = tuple(self._utility(conn, period, row) for row in services)
+            saved = conn.execute('SELECT 1 FROM periods WHERE period=?', (period,)).fetchone()
+            archived = frozenset() if saved else self.metering.archived_period_services(conn, period)
+            utilities = tuple(self._utility(conn, period, row) for row in services if row['key'] not in archived)
         return PeriodEditor(period, period, utilities, expected_metering_context=context)
 
     @staticmethod

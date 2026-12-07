@@ -402,6 +402,29 @@ class DesktopWorkflow:
     def submit_catalogue(self, form):
         return self._households().submit_catalogue(form)
 
+    def enter_household_management(self):
+        context = self._households().enter_household_management()
+        self._invalidate_confirmations()
+        self._activate_workspace()
+        return context
+
+    def list_household_management(self):
+        return self._households().list_household_management()
+
+    def archive_household(self, context, household_id):
+        self._households().archive_household(context, household_id)
+        self._invalidate_confirmations()
+        self._activate_workspace()
+
+    def restore_household(self, context, household_id):
+        self._households().restore_household(context, household_id)
+        self._invalidate_confirmations()
+
+    def delete_household(self, context, household_id, *, confirmed):
+        self._households().delete_household(context, household_id, confirmed=confirmed)
+        self._invalidate_confirmations()
+        self._activate_workspace()
+
     def list_households(self):
         return self._households().list_households()
 

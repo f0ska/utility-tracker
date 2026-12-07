@@ -68,6 +68,20 @@ class HouseholdTariffTests(HouseholdFixture):
         self.assertEqual({t: self.snapshot(t) for t in preserved}, preserved)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM household_write_scope').fetchone()[0], 0)
 
+    def test_archiving_consumer_requires_new_preview_and_keeps_saved_charge(self):
+        previous = self.preview()
+        before = self.periods.read(self.b, '2026-01')
+        self.store.archive_household(self.b)
+        with self.assertRaises(HouseholdConflictError):
+            self.workflow.confirm_plan(previous, True)
+        self.assertEqual(self.store.get_plan(self.plan.plan_id).revision, 0)
+        fresh = self.preview()
+        self.assertEqual(fresh.attached, previous.attached)
+        self.assertEqual(fresh.eligible, ((self.a, '2026-01', self.services[self.a].service_id),))
+        self.workflow.confirm_plan(fresh, True)
+        self.assertEqual(self.periods.read(self.a, '2026-01').charges[0].calculated, Decimal(223))
+        self.assertEqual(self.periods.read(self.b, '2026-01'), before)
+
     def test_population_growth_revision_context_and_clock_invalidate_tokens(self):
         preview = self.preview()
         self.add_service(self.a, 'a', 'Another instance')

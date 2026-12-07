@@ -14,7 +14,7 @@ from application.metering_storage import MeteringStorage
 SQLITE_STORAGE: MeteringStorage = SQLiteMetering()
 ROOT = Path(__file__).resolve().parents[1]
 RECORDS = {
-    'Household', 'Supplier', 'SupplierAccount', 'ComponentBinding', 'ServiceBinding',
+    'Household', 'HouseholdManagementRow', 'Supplier', 'SupplierAccount', 'ComponentBinding', 'ServiceBinding',
     'StreamSnapshot', 'MeteringComponentChoice', 'MeteringServiceChoice',
     'MeteredServiceCalculation', 'PreparationMapping', 'PreparationFacts',
 }

@@ -4,11 +4,18 @@ import os
 from pathlib import Path
 
 from adapters.onboarding_sqlite import (
+    OnboardingPersistenceError,
     SQLiteHouseholdInitialConfiguration,
     SQLiteInitialConfiguration,
 )
 from application.composition import kyiv_clock
-from application.onboarding import HouseholdOnboardingWorkflow, OnboardingWorkflow
+from application.onboarding import (
+    CompleteHouseholdConfiguration,
+    HouseholdOnboardingWorkflow,
+    OnboardingError,
+    OnboardingWorkflow,
+)
+from core.service_presets import BUILT_IN_PRESETS
 
 
 def prepare_gtk_arguments(argv, default_database):
@@ -79,6 +86,23 @@ class GtkStartupCoordinator:
 
     def complete(self, command):
         self._onboarding_workflow().complete(command)
+        return self._activate_published_database()
+
+    def complete_first_household(self, name: str, address: str):
+        """Publish the GTK starter database with just its first household."""
+        if not self.needs_onboarding or not self._household_setup:
+            raise OnboardingError("Початкове налаштування вже завершено")
+        if not name.strip():
+            raise OnboardingError("Вкажіть назву оселі")
+        now = self._clock()
+        command = CompleteHouseholdConfiguration(name, address, now.strftime("%Y-%m"), ())
+        try:
+            SQLiteHouseholdInitialConfiguration(self._database, now=now).complete(command, {}, BUILT_IN_PRESETS)
+        except OnboardingPersistenceError as error:
+            raise OnboardingError(str(error)) from error
+        return self._activate_published_database()
+
+    def _activate_published_database(self):
         if self._before_build is not None:
             self._before_build()
         self.completed_desktop = self._build_application(

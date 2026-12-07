@@ -1,6 +1,7 @@
 """Additive, empty household workspace schema; never adopts legacy facts."""
 import sqlite3
 
+from core.household_migration import HOUSEHOLD_ARCHIVE_TABLE
 from core.households import HouseholdError
 
 
@@ -112,6 +113,12 @@ def _trigger(connection: sqlite3.Connection, name: str, table: str, operation: s
     connection.execute(f"CREATE TRIGGER {name} BEFORE {operation} ON household_{table} WHEN {predicate} BEGIN SELECT RAISE(ABORT, '{message}'); END")
 
 
+HOUSEHOLD_ARCHIVE_SCHEMA = (
+    f'CREATE TABLE {HOUSEHOLD_ARCHIVE_TABLE} (household_id TEXT PRIMARY KEY NOT NULL '
+    'REFERENCES metering_households(household_id))'
+)
+
+
 def initialize(connection: sqlite3.Connection) -> None:
     """Create version two atomically, or validate an already initialized schema."""
     if connection.in_transaction:
@@ -138,6 +145,15 @@ def initialize(connection: sqlite3.Connection) -> None:
                 connection.execute(f'CREATE TABLE household_{name} ({definition})')
             _guards(connection)
             connection.execute('INSERT INTO household_schema_versions VALUES (2)')
+        if HOUSEHOLD_ARCHIVE_TABLE not in tables:
+            connection.execute(HOUSEHOLD_ARCHIVE_SCHEMA)
+        else:
+            schema = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+                (HOUSEHOLD_ARCHIVE_TABLE,),
+            ).fetchone()[0]
+            if schema != HOUSEHOLD_ARCHIVE_SCHEMA:
+                raise HouseholdError('Incompatible household archive schema')
         if connection.execute('SELECT 1 FROM household_write_scope').fetchone() is not None:
             raise HouseholdError('Persisted household write scope is invalid')
         from db_household_migration import initialize as initialize_migration

@@ -125,6 +125,17 @@ class MigrationFixture(unittest.TestCase):
 
 
 class MigrationTests(MigrationFixture):
+    def test_archive_metadata_is_optional_and_does_not_change_source_digest(self):
+        digest = inventory(self.conn).source_digest
+        self.conn.execute('DROP TABLE household_archive_status')
+        self.conn.commit()
+        self.assertEqual(inventory(self.conn).source_digest, digest)
+        self.assertFalse(preview(self.conn, self.manifest()).diagnostics)
+        db_households.initialize(self.conn)
+        self.store.archive_household(self.household)
+        self.assertEqual(inventory(self.conn).source_digest, digest)
+        proposed = preview(self.conn, self.manifest())
+        self.assertIn('archived-destination', {diagnostic.code for diagnostic in proposed.diagnostics})
     def test_future_placeholder_public_save_failure_retry_and_preservation(self):
         # Keep ordinary/fixed services active; metered services are independently
         # covered by the existing metering suite and need no invented endpoints.

@@ -1,4 +1,5 @@
 """Shared selection and retained configuration-form policy."""
+from dataclasses import replace
 from typing import cast
 
 from application.desktop_household_contract import (
@@ -30,7 +31,7 @@ from core.households import (
     next_month,
 )
 from core.metering import ChannelValue
-from core.metering_records import StreamSnapshot
+from core.metering_records import Household, StreamSnapshot
 from core.period_workflow import UtilityPeriodInput
 
 
@@ -42,8 +43,6 @@ class DesktopHouseholdWorkflow:
         self.context = storage.workspace_context()
 
     def select_household(self, household_id: str) -> HouseholdContext:
-        if household_id not in {h.household_id for h in self.storage.list_households()}:
-            raise HouseholdError('Unknown household')
         context = HouseholdContext('household', household_id, self.context.selection_generation + 1)
         self.storage.save_workspace(context)
         self.context = context
@@ -198,8 +197,36 @@ class DesktopHouseholdWorkflow:
         if context != self.context:
             raise HouseholdConflictError('Workspace selection changed; reopen the form')
 
+    def enter_household_management(self) -> HouseholdContext:
+        self.context = replace(self.context, selection_generation=self.context.selection_generation + 1)
+        return self.context
+
+    def list_household_management(self):
+        return self.storage.list_household_management()
+
     def list_households(self):
-        return self.storage.list_households()
+        return tuple(Household(row.household_id, row.name, row.address)
+                     for row in self.list_household_management() if not row.archived)
+
+    def archive_household(self, context, household_id):
+        self._check_context(context)
+        self.storage.archive_household(household_id)
+        self._clear_unavailable_household(household_id)
+
+    def restore_household(self, context, household_id):
+        self._check_context(context)
+        self.storage.restore_household(household_id)
+
+    def delete_household(self, context, household_id, *, confirmed):
+        self._check_context(context)
+        if not confirmed:
+            raise HouseholdError('Підтвердьте видалення оселі')
+        self.storage.delete_household(household_id)
+        self._clear_unavailable_household(household_id)
+
+    def _clear_unavailable_household(self, household_id):
+        if self.context.household_id == household_id:
+            self.context = HouseholdContext('legacy', None, self.context.selection_generation + 1)
 
     def create_household(self, context, name, address=None):
         self._check_context(context)

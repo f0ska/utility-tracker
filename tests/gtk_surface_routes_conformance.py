@@ -238,6 +238,8 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 return 'empty-page-state'
             if text in ('Налаштування тарифів', 'Особові рахунки', 'Лічильники', 'Оберіть оселю'):
                 return 'page-heading-or-absence'
+            if text == 'Додайте постачальника, потім вкажіть типи послуг, які він надає.':
+                return 'empty-provider-catalogue'
             if text.startswith('Оселя: '):
                 return 'household-identity'
         if (app.stack.get_visible_child_name() == 'accounts' and
@@ -330,7 +332,10 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
     def destinations(self, app, variant, details_period=None):
         model = app.stack.get_pages()
         names = {model.get_item(i).get_name() for i in range(model.get_n_items())}
-        self.assertEqual({'dashboard', 'history', 'tariffs', 'accounts', 'meters', 'services', 'details'}, names)
+        self.assertEqual({
+            'dashboard', 'history', 'tariffs', 'accounts', 'meters', 'services',
+            'providers', 'details', 'household-management',
+        }, names)
         sidebar = [n for n in descendants(app.win) if isinstance(n, Gtk.Button) and n.has_css_class('sidebar-button')]
         reached = set()
         for button in sidebar:
@@ -339,7 +344,17 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             reached.add(route)
             for width in (450, 760):
                 self.inspect(app, variant, route, width)
-        self.assertEqual(names - {'details'}, reached)
+        self.assertEqual(names - {'details', 'household-management'}, reached)
+        selector = app.household_shell.selector
+        if selector is not None:
+            previous = selector.get_selected_key()
+            selector.set_selected_key(app.household_shell.MANAGEMENT)
+            self.assertEqual('household-management', app.stack.get_visible_child_name())
+            for width in (450, 760):
+                self.inspect(app, variant, 'household-management', width)
+            selector = app.household_shell.selector
+            assert selector is not None
+            selector.set_selected_key(previous)
         if details_period:
             for origin in ('dashboard', 'history'):
                 app.switch_tab(origin)
@@ -401,7 +416,6 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         from datetime import datetime
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from types import SimpleNamespace
 
         from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
         from application.onboarding import HouseholdOnboardingWorkflow
@@ -424,14 +438,8 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 app = UtilityTrackerApp(DesktopApplication(fixture.workflows))
             app.win = Gtk.Window(title='Synthetic startup widths')
             self.addCleanup(app.win.destroy)
-            pages = []
-            def construct(*args):
-                page = GtkInitialConfiguration(*args)
-                pages.append(page)
-                return page
-            with patch.object(app, '_startup', SimpleNamespace(onboarding=lambda: workflow)), patch('app_gtk.GtkInitialConfiguration', side_effect=construct):
-                app.build_onboarding()
-            page = pages[0]
+            page = GtkInitialConfiguration(workflow, lambda: None, lambda: None)
+            app.win.set_child(page.widget)
             states = ('presets',) if variant == 'legacy' else ('zero', 'added', 'duplicate', 'removed')
             for state in states:
                 if state == 'added':

@@ -41,7 +41,11 @@ class SQLiteNormalizedPeriodWorkflow:
                 context = self.metering.period_context(conn, period, self.clock)
                 if context != expected_metering_context:
                     raise PeriodCalculationError('Missing or stale metering form context')
-                activated = self.metering.applicable(conn, period)
+                archived = self.metering.archived_period_services(conn, period)
+                if any(item.service_key in archived for item in utilities):
+                    raise PeriodCalculationError('Послуга належить архівованій оселі')
+                activated = tuple(row for row in self.metering.applicable(conn, period)
+                                  if row['service_key'] not in archived)
                 self._save_endpoints(conn, period, utilities, activated)
                 supplied = {item.service_key: item for item in utilities}
                 for row in activated:

@@ -41,10 +41,12 @@ class MigrationV3Tests(MigrationFixture):
             rebuild(self.conn, failure_injector=fail)
         self.assertEqual(before, tuple(self.conn.iterdump()))
         source = inventory(self.conn).source_digest
-        rebuild(self.conn)
-        self.assertEqual(source, inventory(self.conn).source_digest)
-        rebuild(self.conn)
-        self.assertEqual(source, inventory(self.conn).source_digest)
+        self.store.archive_household(self.household)
+        for _ in range(2):
+            rebuild(self.conn)
+            snapshot = inventory(self.conn)
+            self.assertEqual(source, snapshot.source_digest)
+            self.assertEqual(snapshot.archived_households, (self.household,))
 
     def v3_manifest(self):
         data = self.raw

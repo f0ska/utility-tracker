@@ -1,6 +1,6 @@
 # UI feedback backlog
 
-This document tracks user-reported presentation findings. Evidence uses synthetic
+This document tracks user-reported interface findings. Evidence uses synthetic
 fixtures; private screenshots and account values are not copied here.
 
 | ID | Finding | Status | Evidence / next step |
@@ -28,3 +28,4 @@ fixtures; private screenshots and account values are not copied here.
 | UI-21 | Give all existing cards the same styling regardless of width. | Implemented; focused checks passed | Shared surface, 1 px border, 20 px corners, 24 px padding and shadow apply to main and existing Quick Report cards. Rendered comparisons cover 450/760/1200, light/dark and backdrop; native PreferencesGroup boxed lists have zero allocation and add no painted card. |
 | UI-22 | Replace the fragmented Details table appearance with one coherent table. | Implemented; focused checks passed | Adjacent full-width cells form a flat header band and continuous row rules, with common padding and preserved text/numeric alignment. Synthetic summary, settlement, utility and empty/missing-calculation routes retain standalone table boundaries and exact data roles. |
 | UI-23 | Preserve the current scroll position when switching Details tabs, including the first switch. | Implemented; focused checks passed | Real pointer, native keyboard and programmatic transitions retain top/nonzero positions in both workspaces and from Dashboard/History. Notebook-only focus suppression preserves other-control reveal; three rebuilds, stale-controller notification and failed-build state preservation have focused regression coverage. |
+| UI-24 | Adding a household in GTK shows an error. | Implemented | The template tariff screen skips provider tariffs. Clean-start GTK coverage verifies that adding the first household closes the form, activates the household, and keeps the tariff visible in the catalogue. |

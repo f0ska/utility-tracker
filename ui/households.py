@@ -552,6 +552,9 @@ class GtkHouseholdTariffs(HouseholdPage):
         self.start('Спільні тарифні плани')
         self.add('new', 'Новий план', self.new)
         for plan in self.workflows.list_plans():
+            # Only preset plans store their channel definitions as a JSON object.
+            if not plan.structure_signature.startswith('{'):
+                continue
             self.content = section(plan.name, card=True)
             self.box.append(self.content)
             self.content.append(label(tariff_schedule(plan)))

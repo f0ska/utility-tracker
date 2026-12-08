@@ -16,6 +16,9 @@ from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from app_gtk import UtilityTrackerApp
 from application.composition import DesktopApplication, build_desktop_application
 from application.desktop_interfaces import DesktopWorkflows
+from application.household_storage import CatalogServiceCommand
+from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
+from core.utility_configuration import CatalogService, ServiceTariffPlan
 from tests.parity import household_cases
 from ui.households import (
     GtkHouseholdAccounts,
@@ -200,6 +203,18 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertEqual((), workflows.list_catalog_services())
             self.assertEqual((), workflows.list_suppliers())
             self.assertEqual((), workflows.list_service_tariff_plans())
+            service = workflows.save_catalog_service_with_providers(
+                CatalogServiceCommand(CatalogService('internet', 'Інтернет')),
+                (),
+                ('Провайдер',),
+            )
+            provider, = workflows.list_suppliers()
+            tariff = ServiceTariffPlan(
+                'internet-tariff', provider.supplier_id, service.catalog_service_id, 'Домашній інтернет',
+                (TariffComponentDefinition('monthly', 'Абонплата', ChargeKind.FIXED, '', None,
+                                           (TariffRateDefinition('2026-01-01', Decimal('250')),)),),
+            )
+            workflows.create_service_tariff_plan(tariff)
             self.click(app.btn_catalogue)
             self.assertEqual('catalogue', app.stack.get_visible_child_name())
             self.assertFalse(app.btn_readings.get_sensitive())
@@ -218,7 +233,12 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             household, = workflows.list_households()
             self.assertEqual(('Перша оселя', 'Збережена адреса'), (household.name, household.address))
             self.assertEqual(household.household_id, self.shell_selector(app).get_selected_key())
+            self.assertFalse(editor.window.get_visible())
             self.assertEqual((), workflows.list_services())
+            self.assertEqual((tariff,), workflows.list_service_tariff_plans())
+            self.click(app.btn_catalogue)
+            app.catalogue.widget.set_current_page(2)
+            self.assertIn('Абонплата: 250 грн/місяць', self.rendered(app.catalogue.pages['tariffs']))
 
     def close_pages(self):
         for page in self.pages:

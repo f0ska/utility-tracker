@@ -19,10 +19,17 @@ from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from app_gtk import UtilityTrackerApp
 from application.composition import DesktopApplication, build_desktop_application
 from application.desktop_interfaces import DesktopWorkflows
-from application.household_storage import CatalogServiceCommand
+from application.household_storage import (
+    CatalogServiceCommand,
+    ServiceChange,
+    ServiceSetup,
+)
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
+from core.metering import MeasurementChannel
 from core.utility_configuration import (
     CatalogService,
+    MeasurementBinding,
+    MeterCapability,
     ServiceTariffPlan,
     TariffMeasurementRole,
 )
@@ -210,6 +217,167 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.click(app.btn_dash)
             self.assertTrue(app.dashboard_warning.get_visible())
             self.assertFalse(app.btn_readings.get_sensitive())
+
+    def open_services_from_shell(self):
+        with patch.object(UtilityTrackerApp, 'install_system_icon'):
+            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app.win = Gtk.Window()
+        self.addCleanup(app.win.destroy)
+        app.build_ui()
+        self.click(app.btn_services)
+        self.assertEqual('services', app.stack.get_visible_child_name())
+        self.pages.append(app.services)
+        return app
+
+    def test_native_canonical_provider_switch_retains_explicit_sum_and_authority(self):
+        workflow = self.workflow
+        context = self.workspace(workflow)
+        first = workflow.create_provider('Старий постачальник').supplier_id
+        second = workflow.create_provider('Новий постачальник').supplier_id
+        foreign = workflow.create_provider('Сторонній постачальник').supplier_id
+        workflow.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('switch-water', 'Вода для переходу')), (first, second), (),
+        )
+        accounts = {}
+        for provider, name, component, role in (
+            (first, 'old', 'volume', 'water'), (second, 'new', 'usage', 'volume'),
+        ):
+            workflow.create_service_tariff_plan(ServiceTariffPlan(
+                name, provider, 'switch-water', name,
+                (TariffComponentDefinition(component, 'Обсяг', ChargeKind.METERED, 'м³', role,
+                                           (TariffRateDefinition('2026-01-01', Decimal('2')),)),),
+                (TariffMeasurementRole(role, 'Обсяг', 'м³'),),
+            ))
+            supplier = workflow.create_supplier_account(context, provider, name)
+            accounts[provider] = workflow.create_account(context, name, supplier.supplier_account_id).account_id
+        ids = [workflow.create_stream(context, (MeasurementChannel('main', 'main', 'м³'),)).stream.stream_id
+               for _ in range(2)]
+        members = tuple(MeterCapability(identity, 'main', 'м³') for identity in ids)
+        setup = ServiceSetup(self.a, first, accounts[first], 'metered', '2026-02', 'switch-water', 'Питна вода',
+                             'old', bindings=(MeasurementBinding('new', 'volume', 'water', '2026-02', members, 'SUM'),))
+        service = workflow.commit_service(workflow.prepare_service(setup))
+        later = ServiceChange(self.a, service.service_id, second, accounts[second], 'metered', '2026-06', 'new',
+                              bindings=(MeasurementBinding(service.service_id, 'usage', 'volume', '2026-06', members, 'SUM'),))
+        workflow.commit_service(workflow.prepare_service(later))
+        app = self.open_services_from_shell()
+        row = (service.service_id, 'switch')
+        self.assertEqual('Змінити постачальника', app.services.controls[row].get_label())
+        before = self.native_facts()
+        cancelled = self.open(app.services, row)
+        self.fill(cancelled.entries['month'], '2026-03')
+        self.click(self.find_button(cancelled.box, 'Закрити'))
+        self.assertEqual(before, self.native_facts())
+
+        def prepare():
+            editor = self.open(app.services, row)
+            self.assertNotIn('service', editor.choices)
+            self.assertIn('Вода для переходу', self.rendered(editor.box))
+            self.assertIn('Питна вода', self.rendered(editor.box))
+            self.fill(editor.entries['month'], '2026-06')
+            self.assertFalse(editor.choices['provider'].set_selected_key(second))
+            self.choose(editor.choices['provider'], first)
+            self.fill(editor.entries['month'], '2026-03')
+            self.assertFalse(editor.choices['provider'].set_selected_key(first))
+            self.assertFalse(editor.choices['provider'].set_selected_key(foreign))
+            self.choose(editor.choices['provider'], second)
+            self.assertFalse(editor.choices['account'].set_selected_key(accounts[first]))
+            self.choose(editor.choices['account'], accounts[second])
+            self.choose(editor.choices['plan'], 'new')
+            return editor
+
+        stale = prepare()
+        source = ('source', 'usage')
+        self.assertEqual('', stale.choices[source].get_selected_key())
+        self.click(stale.save)
+        self.assertIn('Оберіть джерело', stale.error.get_text())
+        self.assertTrue(stale.error.get_visible())
+        self.assertEqual(before, self.native_facts())
+        chosen = ('SUM', tuple(sorted(members, key=lambda item: item.stream_id)))
+        self.choose(stale.choices[source], chosen)
+        self.choose(self.shell_selector(app), self.b)
+        self.choose(self.shell_selector(app), self.a)
+        self.click(stale.save)
+        self.assertIn('Робочий простір змінився', stale.error.get_text())
+        self.assertEqual('2026-03', stale.entries['month'].get_text())
+        self.assertEqual(chosen, stale.choices[source].get_selected_key())
+        self.assertEqual(before, self.native_facts())
+        stale.window.destroy()
+
+        valid = prepare()
+        self.choose(valid.choices[source], chosen)
+        self.click(valid.save)
+        self.assertFalse(valid.window.get_visible())
+        earlier = workflow.resolve_service(service.service_id, '2026-02')
+        after = workflow.resolve_service(service.service_id, '2026-03')
+        future = workflow.resolve_service(service.service_id, '2026-06')
+        self.assertEqual(first, earlier.assignment.provider_id)
+        self.assertEqual((second, accounts[second], 'new'), (
+            after.assignment.provider_id, after.assignment.account_id, after.assignment.plan_id,
+        ))
+        self.assertEqual('2026-06', future.assignment.effective_month)
+        assert after.measurement_bindings is not None
+        binding, = after.measurement_bindings
+        self.assertEqual(('usage', 'volume', 'SUM', set(members)),
+                         (binding.component_key, binding.role_key, binding.operation, set(binding.sources)))
+
+    def test_native_canonical_cessation_confirms_exact_cutoff_and_future_resumption(self):
+        service = self.canonical_fixed_service()
+        workflow = self.workflow
+        workflow.submit_activity(workflow.activity_form(service.service_id, '2026-06', active=False))
+        workflow.submit_resume(workflow.resume_form(service.service_id, '2026-06'), ())
+        app = self.open_services_from_shell()
+        row = (service.service_id, 'cease')
+        self.assertEqual('Припинити послугу', app.services.controls[row].get_label())
+        self.assertIn((self.services[self.a].service_id, 'disable'), app.services.controls)
+        before = self.native_facts()
+        cancelled = self.open(app.services, row)
+        self.fill(cancelled.entries['month'], '2026-03')
+        self.click(self.find_button(cancelled.box, 'Перевірити'))
+        self.assertIn('«Canonical service» неактивна з 2026-03', self.rendered(cancelled.box))
+        self.assertIn('Заплановане відновлення з 2026-06', self.rendered(cancelled.box))
+        self.click(self.find_button(cancelled.box, 'Закрити'))
+        self.assertEqual(before, self.native_facts())
+
+        stale = self.open(app.services, row)
+        preview = self.find_button(stale.box, 'Перевірити')
+        self.fill(stale.entries['month'], '2026-03')
+        self.click(preview)
+        self.assertTrue(stale.save.get_sensitive())
+        self.fill(stale.entries['month'], '2026-04')
+        self.assertFalse(stale.save.get_sensitive())
+        self.assertNotIn('неактивна з 2026-03', self.rendered(stale.box))
+        self.click(preview)
+        self.assertIn('неактивна з 2026-04', self.rendered(stale.box))
+        self.choose(self.shell_selector(app), self.b)
+        self.click(stale.save)
+        self.assertTrue(stale.error.get_visible())
+        self.assertIn('Робочий простір змінився', stale.error.get_text())
+        self.assertEqual('2026-04', stale.entries['month'].get_text())
+        self.assertEqual(before, self.native_facts())
+        stale.window.destroy()
+        self.choose(self.shell_selector(app), self.a)
+
+        revised = self.open(app.services, row)
+        self.fill(revised.entries['month'], '2026-03')
+        self.click(self.find_button(revised.box, 'Перевірити'))
+        workflow.submit_activity(workflow.activity_form(service.service_id, '2026-08', active=False))
+        revised_facts = self.native_facts()
+        self.click(revised.save)
+        self.assertIn('Послуга змінилася', revised.error.get_text())
+        self.assertEqual('2026-03', revised.entries['month'].get_text())
+        self.assertEqual(revised_facts, self.native_facts())
+        revised.window.destroy()
+        app.services.refresh()
+
+        valid = self.open(app.services, row)
+        self.fill(valid.entries['month'], '2026-03')
+        self.click(self.find_button(valid.box, 'Перевірити'))
+        self.click(valid.save)
+        self.assertFalse(valid.window.get_visible())
+        for month, active in (('2026-02', True), ('2026-03', False), ('2026-05', False), ('2026-06', True)):
+            self.assertEqual(active, workflow.resolve_service(service.service_id, month).activity.active)
+            services = self.periods.editor(self.a, month).services
+            self.assertEqual(active, any(item.service.service_id == service.service_id for item in services))
 
     def test_missing_database_opens_catalogue_before_first_household(self):
         with TemporaryDirectory() as directory:

@@ -152,7 +152,7 @@ class HouseholdMetering:
             for table in ('household_activity', 'household_assignments', 'household_component_bindings', 'utility_agreements', 'utility_measurement_bindings', 'utility_activity_metadata', 'utility_assignment_metadata'):
                 result.extend((table, *tuple(r)) for r in conn.execute(f'SELECT * FROM {table} WHERE household_id=? AND service_id=? ORDER BY 1,2,3', (household_id, service_id)))
             result.extend(('sources', *tuple(r)) for r in conn.execute('SELECT * FROM utility_source_terms WHERE service_id=? ORDER BY 1,2,3,4,5', (service_id,)))
-            for (plan_id,) in conn.execute('SELECT DISTINCT plan_id FROM household_assignments WHERE household_id=? AND service_id=? ORDER BY plan_id', (household_id, service_id)):
+            for (plan_id,) in conn.execute('SELECT DISTINCT plan_id FROM household_assignments WHERE household_id=? AND service_id=? AND plan_id IS NOT NULL ORDER BY plan_id', (household_id, service_id)):
                 result.append(('plan', SQLiteHouseholds._plan(conn, plan_id)))
                 result.extend(('roles', *tuple(r)) for r in conn.execute('SELECT * FROM utility_plan_roles WHERE plan_id=? ORDER BY role_key', (plan_id,)))
         return tuple(result)

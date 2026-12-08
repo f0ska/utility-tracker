@@ -20,7 +20,11 @@ from application.desktop_contract import (
     ValidationError,
 )
 from application.desktop_household_contract import SharedRateEdit
-from application.household_storage import CatalogServiceCommand, ServiceSetup
+from application.household_storage import (
+    CatalogServiceCommand,
+    ServiceChange,
+    ServiceSetup,
+)
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import HouseholdConflictError, HouseholdError
 from core.metering import MeasurementChannel
@@ -104,6 +108,184 @@ class HouseholdDesktopTests(HouseholdFixture):
         )
         service = workflow.commit_service(workflow.prepare_service(setup))
         return household, account.account_id, service.service_id, stream_id
+
+    def change_configuration(self, workflow, household, service, provider, account, month, stream=None):
+        bindings = () if stream is None else (MeasurementBinding(
+            service, 'charge', 'energy', month, (MeterCapability(stream, 'main', 'kWh'),),
+        ),)
+        command = ServiceChange(household, service, provider, account,
+                                'monthly_amount' if stream is None else 'metered', month,
+                                None if stream is None else 'catalogue-plan', bindings=bindings)
+        return workflow.commit_service(workflow.prepare_service(command))
+
+    def assert_lifecycle_rejected(self, workflow, service, operation, message):
+        resolved = workflow.service_histories(service)
+        streams = workflow.list_streams()
+        facts = self.facts()
+        with self.assertRaisesRegex((HouseholdError, ValidationError), message):
+            operation()
+        self.assertEqual(resolved, workflow.service_histories(service))
+        self.assertEqual(streams, workflow.list_streams())
+        self.assertEqual(facts, self.facts())
+
+    def test_dated_change_cannot_split_saved_stream_episode(self):
+        provider = self.catalogue_service_fixture(self.build(), 'metered')
+        for change in ('provider', 'activity'):
+            with self.subTest(change=change):
+                workflow = self.build()
+                home, account, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', change)
+                assert stream is not None
+                workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
+                if change == 'provider':
+                    later = self.store.create_account(home, 'Later account', self.store.create_supplier_account(home, provider, 'later').supplier_account_id)
+                    self.change_configuration(workflow, home, service, provider, later.account_id, '2026-03', stream)
+                    def operation():
+                        return self.change_configuration(workflow, home, service, provider, account, '2026-02')
+                else:
+                    workflow.commit_service(workflow.prepare_service(ServiceSetup(
+                        home, provider, account, 'metered', '2026-03', 'catalogue',
+                        plan_id='catalogue-plan', bindings=(MeasurementBinding(
+                            'new', 'charge', 'energy', '2026-03', (MeterCapability(stream, 'main', 'kWh'),),
+                        ),),
+                    )))
+                    # Preserve a later inactive boundary so March has no saved charge for the edited service.
+                    workflow.submit_activity(workflow.activity_form(service, '2026-03', active=False))
+                    def operation():
+                        return workflow.submit_activity(workflow.activity_form(service, '2026-02', active=False))
+                form = workflow.period_form('2026-03')
+                fields = {field.key: '120' if '2026-03' in field.key else '110'
+                          for group in form.groups for field in group.fields}
+                workflow.submit_period(form.submission(fields))
+                saved = self.periods.read(home, '2026-03')
+                self.assertEqual(['2026-02', '2026-03'],
+                                 [r.month for r in workflow.list_streams()[0].episodes[0].readings])
+                self.assert_lifecycle_rejected(workflow, service, operation, 'recorded meter history')
+                self.assertEqual(saved, self.periods.read(home, '2026-03'))
+
+    def test_cessation_preserves_opening_and_reachable_final_month(self):
+        now = [datetime(2026, 2, 21)]
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
+        provider = self.catalogue_service_fixture(workflow, 'metered')
+        for cutoff, today, message in (
+            ('2026-01', datetime(2026, 2, 21), 'recorded meter history'),
+            ('2026-03', datetime(2026, 5, 21), 'final meter period'),
+            ('2026-03', datetime(2026, 3, 21), None),
+        ):
+            with self.subTest(cutoff=cutoff, today=today):
+                now[0] = datetime(2026, 2, 21)
+                _, _, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', 'Continuity')
+                assert stream is not None
+                workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
+                workflow.submit_activity(workflow.activity_form(service, '2026-06', active=False))
+                workflow.submit_resume(workflow.resume_form(service, '2026-06'), ())
+                now[0] = today
+                form = workflow.activity_form(service, cutoff, active=False)
+                if message:
+                    self.assert_lifecycle_rejected(workflow, service, lambda: workflow.submit_activity(form), message)
+                    continue
+                workflow.submit_activity(form)
+                period = workflow.period_form('2026-02')
+                workflow.submit_period(period.submission({f.key: '115' for g in period.groups for f in g.fields}))
+                closing = workflow.list_streams()[0].episodes[0].closing
+                assert closing is not None
+                self.assertEqual('2026-02', closing.month)
+                self.assertFalse(workflow.resolve_service(service, '2026-03').activity.active)
+                self.assertTrue(workflow.resolve_service(service, '2026-06').activity.active)
+
+    def test_meter_preparation_after_former_consumer_switches_to_monthly_amount(self):
+        workflow = self.build()
+        provider = self.catalogue_service_fixture(workflow, 'metered')
+        home, account, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', 'Shared meter')
+        assert stream is not None
+        workflow.commit_service(workflow.prepare_service(ServiceSetup(
+            home, provider, account, 'metered', '2026-01', 'catalogue', plan_id='catalogue-plan',
+            bindings=(MeasurementBinding('new', 'charge', 'energy', '2026-01', (MeterCapability(stream, 'main', 'kWh'),)),),
+        )))
+        self.change_configuration(workflow, home, service, provider, account, '2026-02')
+        workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
+        self.assertEqual(self.values('100'), workflow.list_streams()[0].episodes[0].opening_values)
+
+    def test_gained_stream_needs_usable_episode_or_ordinary_installation(self):
+        now = [datetime(2026, 2, 21)]
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
+        provider = self.catalogue_service_fixture(workflow, 'metered')
+        for case, month in (('retrospective', '2026-02'), ('unreachable', '2026-04'),
+                            ('later opening', '2026-04'), ('reachable', '2026-06'),
+                            ('inactive at edit', '2026-02')):
+            with self.subTest(case=case):
+                now[0] = datetime(2026, 2, 21)
+                home, account, owner, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', case)
+                assert stream is not None
+                target = workflow.commit_service(workflow.prepare_service(ServiceSetup(
+                    home, provider, account, 'monthly_amount', '2026-01', 'catalogue',
+                ))).service_id
+                if case not in ('retrospective', 'inactive at edit'):
+                    workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
+                    workflow.submit_activity(workflow.activity_form(owner, '2026-03', active=False))
+                if case == 'inactive at edit':
+                    workflow.submit_activity(workflow.activity_form(target, '2026-02', active=False))
+                    workflow.submit_resume(workflow.resume_form(target, '2026-03'), ())
+                if case == 'later opening':
+                    form = workflow.period_form('2026-02')
+                    workflow.submit_period(form.submission({
+                        f.key: '110' if '.main' in f.key else '20' for g in form.groups for f in g.fields
+                    }))
+                    workflow.submit_resume(workflow.resume_form(owner, '2026-05'), ((stream, self.values('300')),))
+                if case == 'reachable':
+                    now[0] = datetime(2026, 3, 21)
+                    self.change_configuration(workflow, home, target, provider, account, month, stream)
+                    self.assertEqual('metered', workflow.resolve_service(target, month).assignment.billing_method)
+                else:
+                    now[0] = datetime(2026, 5, 21)
+                    self.assert_lifecycle_rejected(workflow, target, lambda: self.change_configuration(
+                        workflow, home, target, provider, account, month, stream,
+                    ), 'meter opening')
+
+    def test_provider_switch_bills_new_account_and_keeps_frozen_old_charge_payable(self):
+        workflow = self.build()
+        old = self.catalogue_service_fixture(workflow, 'fixed')
+        new = workflow.create_provider('New provider').supplier_id
+        catalogue, = workflow.list_catalog_services()
+        workflow.save_catalog_service_with_providers(CatalogServiceCommand(catalogue, catalogue.revision), (old, new), ())
+        other_home, other_account, other_service, _ = self.connect_catalogue_service(
+            workflow, old, 'fixed', '2026-01', 'Other household',
+        )
+        january = workflow.period_form('2026-01')
+        workflow.submit_period(january.submission({}))
+        home, old_account, service, _ = self.connect_catalogue_service(
+            workflow, old, 'fixed', '2026-01', 'Moving household',
+        )
+        january = workflow.period_form('2026-01')
+        workflow.submit_period(january.submission({}))
+        historic = self.periods.read(home, '2026-01')
+        new_personal = self.store.create_supplier_account(home, new, 'NEW')
+        new_account = self.store.create_account(home, 'New settlement', new_personal.supplier_account_id).account_id
+        later_external = self.store.create_supplier_account(home, old, 'LATER')
+        later_account = self.store.create_account(home, 'Later settlement', later_external.supplier_account_id).account_id
+        later = ServiceChange(home, service, old, later_account, 'fixed', '2026-04', 'catalogue-plan')
+        workflow.commit_service(workflow.prepare_service(later))
+        self.change_configuration(workflow, home, service, new, new_account, '2026-02')
+        february = workflow.period_form('2026-02')
+        field, = february.groups[0].fields
+        workflow.submit_period(february.submission({field.key: '31.25'}))
+        charge, = self.periods.read(home, '2026-02').charges
+        self.assertEqual((service, new_account, None, 'NEW', Decimal('31.25')), (
+            charge.service_id, charge.account_id, charge.plan_id, charge.payment_account_text, charge.billed,
+        ))
+        self.assertEqual(historic, self.periods.read(home, '2026-01'))
+        self.assertEqual((old, new, old), tuple(workflow.resolve_service(service, month).assignment.provider_id
+                                               for month in ('2026-01', '2026-02', '2026-04')))
+        self.assertEqual(later_account, workflow.resolve_service(service, '2026-04').assignment.account_id)
+        self.assert_lifecycle_rejected(workflow, service, lambda: workflow.submit_activity(
+            workflow.activity_form(service, '2026-02', active=False),
+        ), 'saved charge')
+        financial = workflow.financial_form('2026-01', account_id=old_account)
+        workflow.submit_financial(SubmitHouseholdFinancial(financial, 'payment', Decimal('2'), '2026-02-21'))
+        self.assertEqual(Decimal('0'), workflow.account_settlement(old_account).balance)
+        self.assertEqual(-Decimal('31.25'), workflow.account_settlement(new_account).balance)
+        workflow.select_household(other_home)
+        self.assertEqual(old, workflow.resolve_service(other_service, '2026-02').assignment.provider_id)
+        self.assertEqual(-Decimal('2'), workflow.account_settlement(other_account).balance)
 
     def test_catalogue_metered_periods_share_tariff_with_independent_sources_and_accounts(self):
         workflow = self.build()

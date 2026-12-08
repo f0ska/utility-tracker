@@ -46,7 +46,7 @@ def build_desktop_workflow(
         connection_factory = db.connection_factory(database)
     metering = SQLiteMetering(connection_factory)
     metering.initialize()
-    households = SQLiteHouseholds(connection_factory)
+    households = SQLiteHouseholds(connection_factory, desktop_clock=clock)
     households.initialize()
     periods = HouseholdPeriods(households)
     selection = DesktopHouseholdWorkflow(households, periods, HouseholdMetering(households, clock))

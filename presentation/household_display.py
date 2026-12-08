@@ -8,10 +8,10 @@ from core.metering import MeasurementStream
 from core.metering_records import StreamSnapshot
 
 
-def channel_labels(stream: MeasurementStream) -> dict[str, str]:
+def channel_labels(stream: MeasurementStream, *, named: bool = False) -> dict[str, str]:
     """Keep identities as keys; disambiguate equal visible channel descriptions."""
     roles = {'main': 'Основний', 'night': 'Ніч', 'day': 'День'}
-    descriptions = [f'{roles.get(c.role, "Канал")} ({c.unit})' for c in stream.channels]
+    descriptions = [f'{roles.get(c.role, c.role if named else "Канал")} ({c.unit})' for c in stream.channels]
     totals = Counter(descriptions)
     seen: Counter[str] = Counter()
     result = {}
@@ -26,8 +26,30 @@ def stream_label(stream: MeasurementStream, number: int) -> str:
     return f'Потік №{number} · ' + ', '.join(channel_labels(stream).values())
 
 
-def episode_history(snapshot: StreamSnapshot) -> str:
-    labels = channel_labels(snapshot.stream)
+def household_meter_captions(streams: tuple[StreamSnapshot, ...], names: dict[str, str]) -> dict[str, str]:
+    captions = [(snapshot.stream.stream_id, names.get(snapshot.stream.stream_id) or stream_label(snapshot.stream, number))
+                for number, snapshot in enumerate(streams, 1)]
+    totals = Counter(caption for _, caption in captions)
+    reserved = set(totals)
+    next_number: Counter[str] = Counter()
+    result = {}
+    for stream_id, caption in captions:
+        if totals[caption] == 1:
+            result[stream_id] = caption
+            continue
+        while True:
+            next_number[caption] += 1
+            unique = f'{caption} №{next_number[caption]}'
+            if unique not in reserved:
+                reserved.add(unique)
+                result[stream_id] = unique
+                break
+    return result
+
+
+def episode_history(snapshot: StreamSnapshot, *, labels: dict[str, str] | None = None) -> str:
+    if labels is None:
+        labels = channel_labels(snapshot.stream)
     lines = []
     for number, episode in enumerate(snapshot.episodes, 1):
         opening = ', '.join(f'{labels[v.channel_id]}: {v.value}' for v in episode.opening_values)

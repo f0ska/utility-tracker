@@ -13,6 +13,7 @@ from application.desktop_contract import (
 from application.desktop_support import parse_decimal, previous_period
 from core.metering import MeteringError
 from core.period_workflow import (
+    AmountUpdate,
     NamedValue,
     PeriodCalculationError,
     UtilityPeriodInput,
@@ -189,12 +190,20 @@ class DesktopHouseholdPeriodWorkflow:
         owners = {}
         consumers = {stream_id: [] for stream_id in snapshots}
         ordered = {}
+
+        def preset_for(service):
+            plan = service.plan
+            key = service.service.preset_key
+            if plan is None or key is None or plan.structure_signature == 'service' or plan.structure_signature.startswith('utility:'):
+                return None
+            return BUILT_IN_PRESETS.get(key)
+
         def components(service):
             if service.plan is None:
                 return ()
-            if service.plan.structure_signature.startswith('utility:'):
+            preset = preset_for(service)
+            if preset is None:
                 return service.plan.components
-            preset = BUILT_IN_PRESETS.get(service.service.preset_key)
             order = {c.key: c.sort_order for c in preset.components}
             return sorted(service.plan.components, key=lambda c: order.get(c.key, len(order)))
 
@@ -217,6 +226,7 @@ class DesktopHouseholdPeriodWorkflow:
         groups = []
         for service in editor.services:
             service_id = service.service.service_id
+            preset = preset_for(service)
             channels = []
             for stream_id in ordered[service_id]:
                 snapshot = snapshots[stream_id]
@@ -227,17 +237,15 @@ class DesktopHouseholdPeriodWorkflow:
                 for channel_id in channel_ids:
                     channel = next(c for c in snapshot.stream.channels if c.channel_id == channel_id)
                     label = None
-                    if not service.plan.structure_signature.startswith('utility:'):
-                        preset = BUILT_IN_PRESETS.get(service.service.preset_key)
-                        if preset.version == service.service.preset_version:
-                            for binding in bindings:
-                                component = next(c for c in service.plan.components if c.key == binding.component_key)
-                                if binding.channel_id == channel_id:
-                                    match = next((c for c in preset.channels if c.key == component.channel_key
-                                                  and channel.role in (c.key, c.title) and channel.unit == c.unit), None)
-                                    if match:
-                                        label = match.title
-                                        break
+                    if preset is not None and preset.version == service.service.preset_version:
+                        for binding in bindings:
+                            component = next(c for c in service.plan.components if c.key == binding.component_key)
+                            if binding.channel_id == channel_id:
+                                match = next((c for c in preset.channels if c.key == component.channel_key
+                                              and channel.role in (c.key, c.title) and channel.unit == c.unit), None)
+                                if match:
+                                    label = match.title
+                                    break
                     label = label or {'night': 'Ніч', 'day': 'День', 'main': 'Основний'}.get(channel.role)
                     label = label or (channel.role.replace('_', ' ').strip().capitalize() if channel.role else 'Канал')
                     channels.append((snapshot, channel, label))
@@ -255,6 +263,8 @@ class DesktopHouseholdPeriodWorkflow:
                         caption = f'{label} ({month})' if month == previous else label
                         fields.append(DecimalField(f'stream.{snapshot.stream.stream_id}.{month}.{channel.channel_id}', caption, channel.unit, None, True, editor.period_revision is None))
             fields.extend(DecimalField(f'{service_id}.quantity.{c.key}', c.title, c.unit, quantities[service_id].get(c.key), True, editor.period_revision is None) for c in components(service) if c.kind.value == 'quantity')
+            if service.assignment.billing_method == 'monthly_amount' and editor.period_revision is None:
+                fields.append(DecimalField(f'{service_id}.billed', 'Сума від постачальника', 'грн', None, True, True))
             others = list(dict.fromkeys(other for stream_id in ordered[service_id]
                                         for other in consumers[stream_id] if other != service_id))
             hint = 'Спільне джерело: ' + ', '.join(titles[other] for other in others) if others else None
@@ -296,6 +306,15 @@ class DesktopHouseholdPeriodWorkflow:
                 if episode is None:
                     raise HouseholdError('Missing meter episode')
                 endpoints.append(HouseholdStreamInput(stream, episode.episode_id, tuple(ChannelValue(c.channel_id, values[f'stream.{stream}.{month}.{c.channel_id}']) for c in snapshot.stream.channels), month))
-        inputs = tuple(UtilityPeriodInput(s.service.service_id, quantities=tuple(NamedValue(c.key, values[f'{s.service.service_id}.quantity.{c.key}']) for c in (s.plan.components if s.plan else ()) if c.kind.value == 'quantity')) for s in retained.editor.services)
-        self.selection.submit_month(retained, inputs, tuple(endpoints))
+        inputs = []
+        for service in retained.editor.services:
+            service_id = service.service.service_id
+            if service.assignment.billing_method == 'monthly_amount':
+                inputs.append(UtilityPeriodInput(service_id, billed=AmountUpdate(values[f'{service_id}.billed'])))
+                continue
+            components = service.plan.components if service.plan else ()
+            quantities = tuple(NamedValue(c.key, values[f'{service_id}.quantity.{c.key}'])
+                               for c in components if c.kind.value == 'quantity')
+            inputs.append(UtilityPeriodInput(service_id, quantities=quantities))
+        self.selection.submit_month(retained, tuple(inputs), tuple(endpoints))
         return MutationResult('Місяць збережено', frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY, RefreshTarget.DETAILS}))

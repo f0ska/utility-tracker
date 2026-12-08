@@ -11,13 +11,16 @@ from gi.repository import Gtk
 from application.desktop_contract import SubmitHouseholdFinancial
 from application.desktop_household_contract import SharedRateEdit
 from application.desktop_interfaces import DesktopWorkflows
-from application.household_storage import UtilityCatalogueCommand
+from application.desktop_metering_contract import HouseholdMeteringScreen
+from application.household_storage import ServiceSetup, UtilityCatalogueCommand
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import HouseholdComponentBinding, HouseholdError
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
 from core.utility_configuration import (
+    MeasurementBinding,
+    MeterCapability,
     ProviderOffering,
     TariffMeasurementRole,
     TariffPlan,
@@ -27,7 +30,7 @@ from presentation.household_display import (
     channel_labels,
     distinct_labels,
     episode_history,
-    stream_label,
+    household_meter_captions,
     tariff_schedule,
 )
 from ui.dialogs import ModalWindow
@@ -81,10 +84,11 @@ class HouseholdEditor:
         self.entries[key] = entry
         return entry
 
-    def choice(self, key, caption, items, selected=None):
+    def choice(self, key, caption, items, selected=None, *, group=None):
         control = KeyDropDown()
         control.replace_choices(items, selected)
-        choice_row(self.box, caption, control, f'Немає доступних варіантів: {caption.lower()}')
+        choice_row(self.box if group is None else group, caption, control,
+                   f'Немає доступних варіантів: {caption.lower()}')
         self.choices[key] = control
         return control
 
@@ -206,6 +210,7 @@ class HouseholdPage:
 class GtkHouseholdShell(HouseholdPage):
     MANAGEMENT = object()
     _SEPARATOR = object()
+    _PROMPT = object()
 
     def __init__(
         self, workflows: DesktopWorkflows, on_success: Callable[[], None],
@@ -246,24 +251,28 @@ class GtkHouseholdShell(HouseholdPage):
         if items:
             items.append((self._SEPARATOR, ''))
         items.append((self.MANAGEMENT, 'Керування оселями'))
+        show_prompt = managing and not on_management_page
+        if show_prompt:
+            items.insert(0, (self._PROMPT, 'Оберіть оселю'))
         selected = context.household_id or '' if context else ''
         if managing:
-            selected = self.MANAGEMENT
+            selected = self._PROMPT if show_prompt else self.MANAGEMENT
         self.selector.replace_choices(items, selected)
-        if (managing and not on_management_page) or (not self.allow_legacy and selected == ''):
+        if not self.allow_legacy and selected == '':
             self.selector.set_selected(Gtk.INVALID_LIST_POSITION)
         self._selected = self.selector.get_selected_key()
         factory = Gtk.SignalListItemFactory()
-        factory.connect('bind', self._bind_list_item)
+        factory.connect('bind', self._bind_list_item, show_prompt)
         self.selector.set_list_factory(factory)
         self.box.append(choice(self.selector, 'Немає осель'))
         self.selector.connect('notify::selected', self.select)
 
     @staticmethod
-    def _bind_list_item(_factory, item):
+    def _bind_list_item(_factory, item, show_prompt):
         caption = item.get_item().get_string()
-        item.set_selectable(bool(caption))
-        item.set_activatable(bool(caption))
+        actionable = bool(caption) and not (show_prompt and item.get_position() == 0)
+        item.set_selectable(actionable)
+        item.set_activatable(actionable)
         item.set_child(label(caption) if caption else Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
     def select(self, selector, _property):
@@ -272,7 +281,7 @@ class GtkHouseholdShell(HouseholdPage):
         selected = selector.get_selected_key()
         if selected == self._selected:
             return
-        if selected is self._SEPARATOR or selected is None:
+        if selected in (self._SEPARATOR, self._PROMPT, None):
             if self._selected is None:
                 selector.set_selected(Gtk.INVALID_LIST_POSITION)
             else:
@@ -351,6 +360,17 @@ class GtkHouseholdManagement(HouseholdPage):
         return editor
 
 
+def meter_captions(screen):
+    names = {
+        meter.snapshot.stream.stream_id: meter.name for meter in screen.meters
+        if meter.origin == 'explicit' or meter.name != meter.snapshot.stream.stream_id
+    }
+    return household_meter_captions(screen.streams, names), {
+        snapshot.stream.stream_id: channel_labels(snapshot.stream, named=snapshot.stream.stream_id in names)
+        for snapshot in screen.streams
+    }
+
+
 class GtkHouseholdServices(HouseholdPage):
     def __init__(self, workflows, on_success, *, allow_presets=True):
         super().__init__(workflows, on_success)
@@ -362,13 +382,17 @@ class GtkHouseholdServices(HouseholdPage):
             self.content.append(label('Оберіть оселю'))
             return
         services = self.workflows.list_services()
+        self.add('catalogue' if self.allow_presets else 'new', 'Додати послугу', self.connect_catalogue)
         if self.allow_presets:
-            self.add('new', 'Додати послугу', self.new)
-        elif not services:
+            self.add('new', 'Додати послугу за шаблоном', self.new)
+        if not services:
             self.content.append(label('Підключень немає. Спільні послуги налаштовуються в розділі «Послуги й тарифи».'))
+        presets = {(preset.key, preset.version) for preset in BUILT_IN_PRESETS.all()}
         for service in services:
             self.content = section(service.title, card=True)
             self.box.append(self.content)
+            preset_service = (self.allow_presets and service.catalog_service_id is None
+                              and (service.preset_key, service.preset_version) in presets)
             for action, caption, callback in (
                 ('assignment', 'Рахунок і план з місяця', self.assignment),
                 ('disable', 'Останній активний місяць', self.disable),
@@ -376,9 +400,147 @@ class GtkHouseholdServices(HouseholdPage):
                 ('defaults', 'Типові обсяги', self.defaults),
                 ('history', 'Історія призначень', self.history),
             ):
-                if action in ('assignment', 'defaults') and not self.allow_presets:
+                if action in ('assignment', 'defaults') and not preset_service:
                     continue
                 self.add((service.service_id, action), caption, lambda s=service, c=callback: c(s.service_id))
+
+    def connect_catalogue(self):
+        context = self.workflows.context
+        assert context is not None and context.household_id is not None
+        editor = self.editor('Підключення послуги з каталогу')
+        services = distinct_labels([(s.catalog_service_id, s.title)
+                                    for s in self.workflows.list_catalog_services() if not s.archived])
+        providers = distinct_labels([(p.supplier_id, p.name)
+                                     for p in self.workflows.list_suppliers() if not p.archived])
+        memberships = self.workflows.list_provider_services()
+        plans = self.workflows.list_service_tariff_plans()
+        accounts = self.workflows.list_accounts()
+        personal_accounts = self.workflows.list_supplier_accounts()
+        screen = self.workflows.metering_screen()
+        assert isinstance(screen, HouseholdMeteringScreen)
+        stream_labels, register_labels = meter_captions(screen)
+
+        service = editor.choice('service', 'Послуга', list(services.items()))
+        provider = editor.choice('provider', 'Постачальник', [])
+        method = editor.choice('method', 'Спосіб нарахування', [
+            ('metered', 'За показниками'), ('fixed', 'Фіксований тариф'),
+            ('monthly_amount', 'Щомісячна сума від постачальника'),
+        ])
+        plan_row = section()
+        editor.box.append(plan_row)
+        plan = editor.choice('plan', 'Тариф', [], group=plan_row)
+        editor.entry('month', 'Перший місяць РРРР-ММ', date.today().strftime('%Y-%m'))
+        account = editor.choice('account', 'Рахунок оплати', [])
+        submission = editor.choice('submission', 'Особовий рахунок для подання показників', [])
+        sources = editor.page.add_section('Джерела показників')
+        editor.page.body.reorder_child_after(editor.actions, sources)
+        source_rows = section()
+        sources.append(source_rows)
+        source_fields = {}
+        compatible_plans = {}
+        updating = False
+
+        def refresh_sources(*_args):
+            nonlocal source_rows
+            if updating:
+                return
+            sources.remove(source_rows)
+            source_rows = section()
+            sources.append(source_rows)
+            for key in source_fields:
+                del editor.choices[key]
+            source_fields.clear()
+            tariff = compatible_plans.get(plan.get_selected_key())
+            if tariff is not None:
+                roles = {role.role_key: role for role in tariff.measurement_roles}
+                for component in tariff.components:
+                    if component.kind is not ChargeKind.METERED:
+                        continue
+                    role = roles[component.channel_key]
+                    key = ('source', component.key)
+                    registers = [
+                        ((snapshot.stream.stream_id, register.channel_id),
+                         f'{stream_labels[snapshot.stream.stream_id]} · {register_labels[snapshot.stream.stream_id][register.channel_id]}')
+                        for snapshot in screen.streams for register in snapshot.stream.channels
+                        if register.unit == role.unit
+                    ]
+                    control = KeyDropDown()
+                    control.replace_choices([('', 'Оберіть регістр'), *registers] if registers else [])
+                    choice_row(source_rows, f'{component.title} ({role.unit})', control,
+                               'Створіть лічильник з відповідною одиницею в розділі «Лічильники»')
+                    editor.choices[key] = control
+                    source_fields[key] = role
+            sources.set_visible(bool(source_fields))
+
+        def refresh_plan(*_args):
+            nonlocal updating
+            if updating:
+                return
+            updating = True
+            provider_id = provider.get_selected_key()
+            billing_method = method.get_selected_key()
+            compatible_plans.clear()
+            if billing_method != 'monthly_amount':
+                for tariff in plans:
+                    if (tariff.provider_id, tariff.catalog_service_id) != (provider_id, service.get_selected_key()):
+                        continue
+                    kinds = {component.kind for component in tariff.components}
+                    if (billing_method == 'metered' and ChargeKind.METERED in kinds
+                            or billing_method == 'fixed' and kinds == {ChargeKind.FIXED}):
+                        compatible_plans[tariff.plan_id] = tariff
+            plan.replace_choices(distinct_labels([(t.plan_id, t.name) for t in compatible_plans.values()]).items(), '')
+            plan_row.set_visible(billing_method != 'monthly_amount')
+            updating = False
+            refresh_sources()
+
+        def refresh_provider(*_args):
+            if updating:
+                return
+            personal = {a.supplier_account_id: a.account_number for a in personal_accounts
+                        if a.supplier_id == provider.get_selected_key()}
+            account.replace_choices(distinct_labels([
+                (a.account_id, f'{a.title} · {personal[a.supplier_account_id]}')
+                for a in accounts if a.supplier_account_id in personal
+            ]).items(), '')
+            submission.replace_choices([('', 'Не задано'), *distinct_labels(list(personal.items())).items()], '')
+            refresh_plan()
+
+        def refresh_service(*_args):
+            nonlocal updating
+            service_id = service.get_selected_key()
+            available = {m.provider_id for m in memberships if m.active and m.catalog_service_id == service_id}
+            updating = True
+            provider.replace_choices([(key, caption) for key, caption in providers.items() if key in available], '')
+            updating = False
+            refresh_provider()
+
+        def save():
+            self.workflows.validate_context(context)
+            month = editor.text('month').strip()
+            bindings = []
+            for key, role in source_fields.items():
+                selected = editor.key(key)
+                if not selected:
+                    raise ValueError('Оберіть регістр для кожної складової тарифу')
+                stream_id, channel_id = selected
+                bindings.append(MeasurementBinding(
+                    'new', key[1], role.role_key, month, (MeterCapability(stream_id, channel_id, role.unit),),
+                ))
+            billing_method = editor.key('method')
+            setup = ServiceSetup(
+                context.household_id, editor.key('provider'), editor.key('account'), billing_method,
+                month, editor.key('service'), plan_id=None if billing_method == 'monthly_amount' else editor.key('plan'),
+                submission_supplier_account_id=editor.key('submission') or None, bindings=tuple(bindings),
+            )
+            self.workflows.commit_service(self.workflows.prepare_service(setup))
+
+        service.connect('notify::selected', refresh_service)
+        provider.connect('notify::selected', refresh_provider)
+        method.connect('notify::selected', refresh_plan)
+        plan.connect('notify::selected', refresh_sources)
+        refresh_service()
+        editor.action('Підключити', save)
+        return editor
 
     def new(self):
         if not self.allow_presets:
@@ -396,15 +558,18 @@ class GtkHouseholdServices(HouseholdPage):
             if context != self.workflows.context:
                 raise ValueError('Робочий простір змінився; відкрийте форму знову')
             preset = BUILT_IN_PRESETS.get(editor.key('preset'))
-            streams = self.workflows.list_streams()
+            screen = self.workflows.metering_screen()
+            assert isinstance(screen, HouseholdMeteringScreen)
+            stream_labels, register_labels = meter_captions(screen)
             selected_sources = {}
             for component in preset.components:
                 if component.channel_key is None:
                     continue
                 channel = next(c for c in preset.channels if c.key == component.channel_key)
-                compatible = [(s.stream.stream_id, c.channel_id) for s in streams for c in s.stream.channels if c.role == channel.key and c.unit == channel.unit]
+                compatible = [(s.stream.stream_id, c.channel_id) for s in screen.streams for c in s.stream.channels if c.role == channel.key and c.unit == channel.unit]
                 selected_sources[component.key] = compatible
-                editor.choice(('source', component.key), component.title, [(str(i), f'{stream} · {channel}') for i, (stream, channel) in enumerate(compatible)])
+                editor.choice(('source', component.key), component.title, [(str(i), f'{stream_labels[stream]} · {register_labels[stream][register]}')
+                               for i, (stream, register) in enumerate(compatible)])
             def create():
                 bindings = tuple((key, *items[int(editor.key(('source', key)))]) for key, items in selected_sources.items())
                 self.workflows.create_service(context, preset.key, editor.text('title'), editor.text('month'), editor.key('account'), editor.key('plan'), submission_supplier_account_id=editor.key('submission') or None, bindings=bindings)
@@ -745,26 +910,27 @@ class GtkHouseholdMeters(HouseholdPage):
     def refresh(self):
         self.start('Лічильники оселі')
         screen = self.workflows.metering_screen()
-        from application.desktop_metering_contract import HouseholdMeteringScreen
         if not isinstance(screen, HouseholdMeteringScreen):
             raise ValueError('Оберіть оселю')
         self.screen = screen
         household = next(h for h in self.workflows.list_households() if h.household_id == screen.household_id)
-        self.stream_labels = {s.stream.stream_id: stream_label(s.stream, i) for i, s in enumerate(screen.streams, 1)}
-        self.channel_labels = {s.stream.stream_id: channel_labels(s.stream) for s in screen.streams}
+        self.stream_labels, self.channel_labels = meter_captions(screen)
         self.content.append(label(f'Оселя: {household.name}'))
+        self.add('named', 'Додати лічильник', self.new_meter)
         if self.allow_presets:
             self.content = section('Послуга та зв’язки', card=True)
             self.box.append(self.content)
             self.services = KeyDropDown()
-            self.services.replace_choices([(s.service.service_id, s.service.title) for s in screen.services])
+            self.services.replace_choices([(s.service.service_id, s.service.title) for s in screen.services if s.preset is not None])
             choice_row(self.content, 'Послуга', self.services, 'Спочатку додайте послугу')
             self.add('create', 'Створити окремий потік для вибраної послуги', self.create)
             self.add('binding', 'Прив’язати складові до потоку', self.binding)
+            for key in ('create', 'binding'):
+                self.controls[key].set_sensitive(self.services.get_selected_key() is not None)
         self.content = section('Потік, стан та історія', card=True)
         self.box.append(self.content)
         self.streams = KeyDropDown()
-        self.streams.replace_choices([(s.stream.stream_id, self.stream_labels[s.stream.stream_id]) for s in screen.streams])
+        self.streams.replace_choices(list(self.stream_labels.items()), getattr(self, 'selected_stream', None))
         choice_row(self.content, 'Потік', self.streams, 'Спочатку створіть потік')
         self.state = label('')
         self.history = label('')
@@ -777,26 +943,57 @@ class GtkHouseholdMeters(HouseholdPage):
         self.add('remove', 'Зняти лічильник', lambda: self.operation('remove'), style='btn-danger')
         self.show_stream()
 
+    def new_meter(self):
+        context = self.screen.context
+        editor = self.editor('Новий лічильник')
+        editor.entry('name', 'Назва лічильника')
+        registers = editor.page.add_section('Регістри')
+        editor.page.body.reorder_child_after(editor.actions, registers)
+        count = 0
+
+        def add_register():
+            nonlocal count
+            count += 1
+            editor.box = registers
+            editor.entry(('register', count), f'Назва регістра {count}', 'Основний' if count == 1 else '')
+            editor.entry(('unit', count), f'Одиниця виміру регістра {count}')
+
+        def save():
+            self.workflows.validate_context(context)
+            channels = tuple(MeasurementChannel(
+                str(index), editor.text(('register', index)).strip(), editor.text(('unit', index)).strip(),
+            ) for index in range(1, count + 1))
+            meter = self.workflows.create_named_meter(context, editor.text('name'), channels)
+            self.selected_stream = meter.snapshot.stream.stream_id
+
+        add_register()
+        editor.action('Додати регістр', add_register, close=False)
+        editor.action('Зберегти лічильник', save)
+        return editor
+
     def show_stream(self):
-        snapshot = next((s for s in self.screen.streams if s.stream.stream_id == self.streams.get_selected_key()), None)
+        self.selected_stream = self.streams.get_selected_key()
+        snapshot = next((s for s in self.screen.streams if s.stream.stream_id == self.selected_stream), None)
         self.state.set_text('')
         self.history.set_text('')
         if snapshot is None:
+            for key in ('install', 'absent', 'remove'):
+                self.controls[key].set_sensitive(False)
             return
         opened = any(e.closing is None for e in snapshot.episodes)
         self.state.set_text('Лічильник встановлено' if opened else 'Лічильника немає — доступні рахунок постачальника та оплата')
         self.controls['install'].set_sensitive(not opened)
         self.controls['absent'].set_sensitive(not snapshot.episodes)
         self.controls['remove'].set_sensitive(opened)
-        self.history.set_text(episode_history(snapshot))
+        self.history.set_text(episode_history(snapshot, labels=self.channel_labels[snapshot.stream.stream_id]))
 
     def create(self):
         if not self.allow_presets:
             raise ValueError('Налаштування підключень оселі ще недоступне')
         context = self.screen.context
         selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
-        if selected is None:
-            raise ValueError('Спочатку додайте послугу')
+        if selected is None or selected.preset is None:
+            raise ValueError('Оберіть послугу зі стандартним типом')
         self.workflows.create_stream(context, tuple(MeasurementChannel(c.key, c.key, c.unit) for c in selected.preset.channels))
         self.changed()
 
@@ -807,8 +1004,8 @@ class GtkHouseholdMeters(HouseholdPage):
         if not self.allow_presets:
             raise ValueError('Налаштування підключень оселі ще недоступне')
         selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
-        if selected is None:
-            raise ValueError('Спочатку додайте послугу')
+        if selected is None or selected.preset is None:
+            raise ValueError('Оберіть послугу зі стандартним типом')
         context = self.screen.context
         editor = self.editor('Джерела складових послуги')
         choices = {}
@@ -827,10 +1024,12 @@ class GtkHouseholdMeters(HouseholdPage):
 
     def operation(self, action):
         form = self.workflows.meter_form(self.streams.get_selected_key() or '', action)
+        stream = form.preparation.snapshot.stream
         editor = self.editor('Встановлення' if action == 'install' else 'Зняття')
+        editor.box.append(label(self.stream_labels[stream.stream_id]))
         editor.box.append(label(f'Місяць операції: {form.preparation.operation_month}'))
-        for channel in form.preparation.snapshot.stream.channels:
-            editor.entry(channel.channel_id, channel_labels(form.preparation.snapshot.stream)[channel.channel_id])
+        for channel in stream.channels:
+            editor.entry(channel.channel_id, self.channel_labels[stream.stream_id][channel.channel_id])
         editor.action('Зберегти', lambda: self.workflows.submit_meter(form, tuple(ChannelValue(c.channel_id, Decimal(editor.text(c.channel_id))) for c in form.preparation.snapshot.stream.channels)), style='btn-danger' if action == 'remove' else 'btn-primary')
         return editor
 

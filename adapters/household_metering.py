@@ -157,6 +157,24 @@ class HouseholdMetering:
                 result.extend(('roles', *tuple(r)) for r in conn.execute('SELECT * FROM utility_plan_roles WHERE plan_id=? ORDER BY role_key', (plan_id,)))
         return tuple(result)
 
+    def _canonical_collection(self, conn: sqlite3.Connection, household_id: str, stream_id: str, month: str) -> bool:
+        for service_id in self.households._source_consumers(conn, household_id, stream_id):
+            _, history = self.households._histories(conn, household_id, service_id)
+            if not history or month < history[0].effective_month:
+                continue
+            if not resolve_effective(history, household_id, service_id, month).active:
+                continue
+            assignment = conn.execute(
+                'SELECT billing_method FROM household_assignments WHERE household_id=? AND service_id=? '
+                'AND effective_month<=? ORDER BY effective_month DESC LIMIT 1',
+                (household_id, service_id, month),
+            ).fetchone()
+            if assignment is not None and assignment[0] == 'metered':
+                bindings = self.households._measurement_bindings(conn, household_id, service_id, month)
+                if any(source.stream_id == stream_id for binding in bindings for source in binding.sources):
+                    return True
+        return False
+
     def _prepare(self, conn: sqlite3.Connection, household_id: str, stream_id: str, action: str) -> HouseholdMeterPreparation:
         if action not in ('install', 'remove'):
             raise HouseholdError('Unknown meter action')
@@ -178,6 +196,11 @@ class HouseholdMetering:
                 paid = paid or conn.execute('SELECT 1 FROM household_payments WHERE household_id=? AND account_id=? AND effective_month=?', (household_id, account, previous)).fetchone() is not None
         closed = period or (saved if relevant is not None else paid)
         month = current if closed else previous
+        if (month == previous
+                and all(e.opening.month == current for e in snapshot.episodes)
+                and not self.collecting(conn, household_id, stream_id, previous)
+                and self._canonical_collection(conn, household_id, stream_id, current)):
+            month = current
         if not self.collecting(conn, household_id, stream_id, month):
             raise HouseholdError('Stream is inactive; use lifecycle resumption')
         opened = next((e for e in snapshot.episodes if e.closing is None), None)

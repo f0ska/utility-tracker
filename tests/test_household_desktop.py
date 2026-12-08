@@ -17,10 +17,21 @@ from application.desktop_contract import (
     SubmitHouseholdFinancial,
     SubmitQuantityDefaults,
     SubmitTariffs,
+    ValidationError,
 )
 from application.desktop_household_contract import SharedRateEdit
+from application.household_storage import CatalogServiceCommand, ServiceSetup
+from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import HouseholdConflictError, HouseholdError
+from core.metering import MeasurementChannel
 from core.payments import PaymentAmountChoice
+from core.utility_configuration import (
+    CatalogService,
+    MeasurementBinding,
+    MeterCapability,
+    ServiceTariffPlan,
+    TariffMeasurementRole,
+)
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -57,6 +68,124 @@ def history_filter_fixture(case, workflow):
 
 
 class HouseholdDesktopTests(HouseholdFixture):
+    def catalogue_service_fixture(self, workflow, method):
+        provider = workflow.create_provider('Catalogue provider').supplier_id
+        workflow.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('catalogue', 'Catalogue service')), (provider,), (),
+        )
+        if method != 'monthly_amount':
+            metered = method == 'metered'
+            component = TariffComponentDefinition(
+                'charge', 'Charge', ChargeKind.METERED if metered else ChargeKind.FIXED,
+                'kWh' if metered else '', 'energy' if metered else None,
+                (TariffRateDefinition('2026-01-01', Decimal('2')),),
+            )
+            roles = (TariffMeasurementRole('energy', 'Energy', 'kWh'),) if metered else ()
+            workflow.create_service_tariff_plan(
+                ServiceTariffPlan('catalogue-plan', provider, 'catalogue', 'Catalogue plan', (component,), roles),
+            )
+        return provider
+
+    def connect_catalogue_service(self, workflow, provider, method, month, home):
+        household = self.store.create_household(home).household_id
+        personal = self.store.create_supplier_account(household, provider, home)
+        account = self.store.create_account(household, 'Catalogue account', personal.supplier_account_id)
+        context = workflow.select_household(household)
+        stream_id = None
+        bindings = ()
+        if method == 'metered':
+            snapshot = workflow.create_stream(context, (MeasurementChannel('main', 'main', 'kWh'),))
+            stream_id = snapshot.stream.stream_id
+            bindings = (MeasurementBinding('new', 'charge', 'energy', month,
+                                           (MeterCapability(stream_id, 'main', 'kWh'),)),)
+        setup = ServiceSetup(
+            household, provider, account.account_id, method, month, 'catalogue',
+            plan_id=None if method == 'monthly_amount' else 'catalogue-plan', bindings=bindings,
+        )
+        service = workflow.commit_service(workflow.prepare_service(setup))
+        return household, account.account_id, service.service_id, stream_id
+
+    def test_catalogue_metered_periods_share_tariff_with_independent_sources_and_accounts(self):
+        workflow = self.build()
+        provider = self.catalogue_service_fixture(workflow, 'metered')
+        for home, opening, endpoint, amount in (('Catalogue A', '100', '111', '22'),
+                                               ('Catalogue B', '200', '219', '38')):
+            household, account, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', home)
+            assert stream is not None
+            workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values(opening))
+            form = workflow.period_form()
+            group, = form.groups
+            field, = group.fields
+            self.assertEqual(service, group.service_key)
+            self.assertEqual(f'stream.{stream}.2026-01.main', field.key)
+            workflow.submit_period(form.submission({field.key: endpoint}))
+            charge, = self.periods.read(household, '2026-01').charges
+            self.assertEqual((service, 'catalogue-plan', account, home, Decimal(amount)),
+                             (charge.service_id, charge.plan_id, charge.account_id,
+                              charge.payment_account_text, charge.calculated))
+            meter, = workflow.list_streams()
+            self.assertEqual((stream, self.values(endpoint)),
+                             (meter.stream.stream_id, meter.episodes[0].readings[0].values))
+            self.assertEqual(-Decimal(amount), workflow.account_settlement(account).balance)
+
+    def test_catalogue_current_month_install_remove_and_reinstall_when_predecessor_unsaved(self):
+        workflow = self.build()
+        provider = self.catalogue_service_fixture(workflow, 'metered')
+        household, _, _, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-02', 'New connection')
+        assert stream is not None
+        for action, value in (('install', '100'), ('remove', '110'), ('install', '300'), ('remove', '305')):
+            form = workflow.meter_form(stream, action)
+            self.assertEqual('2026-02', form.preparation.operation_month)
+            workflow.submit_meter(form, self.values(value))
+        snapshot, = workflow.list_streams()
+        for episode, opening, closing in zip(snapshot.episodes, ('100', '300'), ('110', '305'), strict=True):
+            assert episode.closing is not None
+            self.assertEqual(('2026-02', '2026-02'), (episode.opening.month, episode.closing.month))
+            self.assertEqual((self.values(opening), self.values(closing)), (episode.opening_values, episode.closing_values))
+        form = workflow.period_form('2026-02')
+        self.assertEqual((), form.groups)
+        workflow.submit_period(form.submission({}))
+        charge, = self.periods.read(household, '2026-02').charges
+        self.assertEqual(Decimal('30'), charge.calculated)
+
+    def test_catalogue_fixed_period_calculates_without_fields(self):
+        workflow = self.build()
+        provider = self.catalogue_service_fixture(workflow, 'fixed')
+        household, _, _, _ = self.connect_catalogue_service(workflow, provider, 'fixed', '2026-01', 'Fixed')
+        form = workflow.period_form()
+        self.assertEqual((), form.groups)
+        workflow.submit_period(form.submission({}))
+        charge, = self.periods.read(household, '2026-01').charges
+        self.assertEqual((Decimal('2'), None, 'catalogue-plan'), (charge.calculated, charge.billed, charge.plan_id))
+
+    def test_catalogue_monthly_amount_requires_input_and_persists_explicit_zero(self):
+        workflow = self.build()
+        provider = self.catalogue_service_fixture(workflow, 'monthly_amount')
+        household, account, service, _ = self.connect_catalogue_service(workflow, provider, 'monthly_amount', '2026-01', 'Monthly amount')
+        form = workflow.period_form()
+        group, = form.groups
+        field, = group.fields
+        self.assertEqual(service, group.service_key)
+        self.assertEqual((None, True, True), (field.initial, field.required, field.editable))
+        before = self.facts()
+        for values in ({}, {field.key: '-1'}, {field.key: 'NaN'}, {field.key: 'Infinity'}):
+            with self.subTest(values=values):
+                with self.assertRaises(ValidationError):
+                    workflow.submit_period(form.submission(values))
+                self.assertEqual(before, self.facts())
+        workflow.submit_period(form.submission({field.key: '41,25'}))
+        following = workflow.period_form('2026-02')
+        next_field, = following.groups[0].fields
+        self.assertIsNone(next_field.initial)
+        workflow.submit_period(following.submission({next_field.key: '0'}))
+        for month, value in (('2026-01', '41.25'), ('2026-02', '0')):
+            charge, = self.periods.read(household, month).charges
+            self.assertEqual((account, None, None, Decimal(value), 'billed', (), ()),
+                             (charge.account_id, charge.plan_id, charge.calculated, charge.billed,
+                              charge.obligation_basis, charge.lines, charge.inputs))
+        self.assertEqual(-Decimal('41.25'), workflow.account_settlement(account).balance)
+        self.assertEqual((), workflow.period_form('2026-02').groups)
+
     def test_management_keeps_history_and_deletes_only_empty_households(self):
         workflow = self.build()
         self.install(self.a, 'a')
@@ -992,6 +1121,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         from application.desktop_workflow import DesktopWorkflow
         expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household select_legacy financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period cancel_confirmation billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip tariff_form submit_tariffs quantity_defaults_form submit_quantity_defaults resolve_tariff_recalculation account_form submit_accounts dashboard history details quick_report export_form build_export metering_screen create_metering_household create_metering_supplier create_metering_account create_metering_stream metering_binding_form submit_metering_binding prepare_adoption prepare_operation submit_metering_preparation list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
         expected.update("""prepare_catalog_service commit_catalog_service list_catalog_services prepare_provider_service commit_provider_service list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
+        expected.update(('save_catalog_service_with_providers', 'create_named_meter'))
         expected.update(('enter_household_management', 'list_household_management',
                          'archive_household', 'restore_household', 'delete_household'))
         actual = {name for name, value in vars(DesktopWorkflow).items() if not name.startswith('_') and callable(value)}

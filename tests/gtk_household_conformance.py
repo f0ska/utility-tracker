@@ -1,8 +1,11 @@
 """GTK household controls run against the actual shared workflow and adapters."""
 # pyright: reportMissingImports=false
 # ruff: noqa: E402
+from contextlib import closing
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from sqlite3 import connect
 from tempfile import TemporaryDirectory
 from typing import Any, cast
 from unittest.mock import patch
@@ -18,7 +21,11 @@ from application.composition import DesktopApplication, build_desktop_applicatio
 from application.desktop_interfaces import DesktopWorkflows
 from application.household_storage import CatalogServiceCommand
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.utility_configuration import CatalogService, ServiceTariffPlan
+from core.utility_configuration import (
+    CatalogService,
+    ServiceTariffPlan,
+    TariffMeasurementRole,
+)
 from tests.parity import household_cases
 from ui.households import (
     GtkHouseholdAccounts,
@@ -67,6 +74,17 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         assert selector is not None
         return selector
 
+    def test_preset_meter_controls_with_canonical_records(self):
+        canonical = self.canonical_fixed_service()
+        legacy = self.services[self.a].service_id
+        meters = self.make_page('meters')
+        self.assertFalse(meters.services.set_selected_key(canonical.service_id))
+        self.choose(meters.services, legacy)
+        self.assertTrue(meters.controls['create'].get_sensitive())
+        self.open(meters, 'binding')
+        self.assertTrue(meters.controls['remove'].get_sensitive())
+        self.open(meters, 'remove')
+
     def test_manage_households_from_zero_through_archived_only_to_zero(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / 'initialized.sqlite'
@@ -105,7 +123,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertFalse(app.dashboard_warning.get_visible())
             self.assertTrue(app.btn_readings.get_sensitive())
             app.switch_tab('services')
-            self.assertNotIn('new', app.services.controls)
+            self.assertEqual('Додати послугу', app.services.controls['new'].get_label())
             with self.assertRaisesRegex(ValueError, 'недоступне'):
                 app.services.new()
             app.switch_tab('meters')
@@ -144,6 +162,11 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
                 self.assertFalse(app._validate_retained_context(prior_form.context))
             self.click(app.btn_catalogue)
             self.assertEqual('catalogue', app.stack.get_visible_child_name())
+            selected_item = self.shell_selector(app).get_selected_item()
+            self.assertIsNotNone(selected_item)
+            self.assertEqual('Оберіть оселю', selected_item.get_string())
+            self.assertFalse(app.btn_services.get_sensitive())
+            self.assertFalse(app.btn_readings.get_sensitive())
             self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
             self.assertEqual('household-management', app.stack.get_visible_child_name())
 
@@ -191,10 +214,13 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
     def test_missing_database_opens_catalogue_before_first_household(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / 'first.sqlite'
-            with patch.object(UtilityTrackerApp, 'install_system_icon'):
+            def build(*, database, clock):
+                return build_desktop_application(database=database, clock=lambda: datetime(2026, 2, 21))
+            with (patch.object(UtilityTrackerApp, 'install_system_icon'),
+                  patch.object(UtilityTrackerApp, '_build_desktop', side_effect=build)):
                 app = UtilityTrackerApp(database=database, standalone=True)
-            app.register(None)
-            app.activate()
+                app.register(None)
+                app.activate()
             self.addCleanup(app.win.destroy)
             self.assertTrue(database.is_file())
             workflows = app.workflows
@@ -239,6 +265,160 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.click(app.btn_catalogue)
             app.catalogue.widget.set_current_page(2)
             self.assertIn('Абонплата: 250 грн/місяць', self.rendered(app.catalogue.pages['tariffs']))
+            self.exercise_catalogue_subscription_and_meter(app, database, provider.supplier_id)
+
+    def exercise_catalogue_subscription_and_meter(self, app, database, provider):
+        workflows = app.workflows
+        context = self.workspace(workflows)
+        alternate = workflows.create_provider('Інший постачальник').supplier_id
+        workflows.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('water', 'Вода')), (provider, alternate), (),
+        )
+        plan = ServiceTariffPlan(
+            'water-tariff', provider, 'water', 'Вода за показниками',
+            (TariffComponentDefinition('volume', 'Обсяг', ChargeKind.METERED, 'м³', 'volume',
+                                       (TariffRateDefinition('2026-02-01', Decimal('2')),)),),
+            (TariffMeasurementRole('volume', 'Обсяг', 'м³'),),
+        )
+        workflows.create_service_tariff_plan(plan)
+        personal = workflows.create_supplier_account(context, provider, 'H-101')
+        account = workflows.create_account(context, 'Оплата H-101', personal.supplier_account_id)
+        other_personal = workflows.create_supplier_account(context, alternate, 'H-202')
+        other_account = workflows.create_account(context, 'Оплата H-202', other_personal.supplier_account_id)
+
+        def facts():
+            with closing(connect(database)) as conn:
+                return tuple(line for line in conn.iterdump() if 'household_workspace_state' not in line)
+
+        def open_editor(page, key):
+            editor = self.open(page, key)
+            self.addCleanup(editor.window.destroy)
+            return editor
+
+        self.click(app.btn_meters)
+        meters = app.meters.household
+        before = facts()
+        cancelled = open_editor(meters, 'named')
+        self.fill(cancelled.entries['name'], 'Скасований')
+        cancelled.window.destroy()
+        self.assertEqual(before, facts())
+
+        identities = []
+        for _ in range(2):
+            meter = open_editor(meters, 'named')
+            self.fill(meter.entries['name'], 'Водомір')
+            self.fill(meter.entries[('unit', 1)], 'м³')
+            self.click(meter.save)
+            self.assertFalse(meter.window.get_visible())
+            identities.append(meters.streams.get_selected_key())
+        self.assertEqual(2, len(set(identities)))
+        self.assertEqual({'Водомір'}, {meter.name for meter in workflows.list_meters()})
+        self.assertTrue(all(not meter.snapshot.episodes for meter in workflows.list_meters()))
+        self.assertEqual((), workflows.list_services())
+
+        def selected_caption(control):
+            return control.get_model().get_string(control.get_selected())
+
+        captions = {}
+        for identity in identities:
+            self.choose(meters.streams, identity)
+            captions[identity] = selected_caption(meters.streams)
+        self.assertEqual(2, len(set(captions.values())))
+        self.assertTrue(all('Водомір' in caption for caption in captions.values()))
+
+        self.click(app.btn_services)
+        before = facts()
+        cancelled = open_editor(app.services, 'new')
+        self.choose(cancelled.choices['service'], 'water')
+        cancelled.window.destroy()
+        self.assertEqual(before, facts())
+
+        editor = open_editor(app.services, 'new')
+        self.choose(editor.choices['service'], 'water')
+        self.choose(editor.choices['provider'], alternate)
+        self.assertFalse(editor.choices['plan'].set_selected_key(plan.plan_id))
+        self.assertFalse(editor.choices['account'].set_selected_key(account.account_id))
+        self.choose(editor.choices['provider'], provider)
+        self.assertFalse(editor.choices['account'].set_selected_key(other_account.account_id))
+        self.assertFalse(editor.choices['submission'].set_selected_key(other_personal.supplier_account_id))
+        self.choose(editor.choices['account'], account.account_id)
+        self.choose(editor.choices['submission'], personal.supplier_account_id)
+        self.choose(editor.choices['plan'], plan.plan_id)
+        source_key = ('source', 'volume')
+        self.fill(editor.entries['month'], '2026-02')
+        self.click(editor.save)
+        self.assertTrue(editor.error.get_visible())
+        self.assertEqual(before, facts())
+        for identity, caption in captions.items():
+            self.choose(editor.choices[source_key], (identity, '1'))
+            self.assertIn(caption, selected_caption(editor.choices[source_key]))
+        self.choose(editor.choices['method'], 'fixed')
+        self.assertFalse(editor.choices['plan'].set_selected_key(plan.plan_id))
+        self.assertNotIn(source_key, editor.choices)
+        self.choose(editor.choices['method'], 'metered')
+        self.assertEqual('', editor.choices[source_key].get_selected_key())
+        self.choose(editor.choices[source_key], (identities[1], '1'))
+        self.fill(editor.entries['month'], '2026-13')
+        self.click(editor.save)
+        self.assertTrue(editor.error.get_visible())
+        self.assertEqual(before, facts())
+        self.fill(editor.entries['month'], '2026-02')
+        self.click(editor.save)
+        self.assertFalse(editor.window.get_visible())
+        subscription, = workflows.list_services()
+        resolved = workflows.resolve_service(subscription.service_id, '2026-02')
+        self.assertEqual(account.account_id, resolved.assignment.account_id)
+        self.assertEqual(plan.plan_id, resolved.assignment.plan_id)
+        bindings = resolved.measurement_bindings
+        assert bindings is not None
+        self.assertEqual((identities[1], '1'), (bindings[0].sources[0].stream_id, bindings[0].sources[0].channel_id))
+        self.assertEqual('services', app.stack.get_visible_child_name())
+        self.assertIn('Вода', self.rendered(app.services.widget))
+        self.assertEqual(2, len(workflows.list_meters()))
+        self.assertTrue(all(not meter.snapshot.episodes for meter in workflows.list_meters()))
+
+        monthly = open_editor(app.services, 'new')
+        self.choose(monthly.choices['service'], 'internet')
+        self.assertFalse(monthly.choices['provider'].set_selected_key(alternate))
+        self.choose(monthly.choices['provider'], provider)
+        self.choose(monthly.choices['method'], 'monthly_amount')
+        self.assertIsNone(monthly.choices['plan'].get_selected_key())
+        self.fill(monthly.entries['month'], '2026-02')
+        self.click(monthly.save)
+        internet = next(service for service in workflows.list_services() if service.catalog_service_id == 'internet')
+        self.assertIsNone(workflows.resolve_service(internet.service_id, '2026-02').assignment.plan_id)
+        self.assertIn('Інтернет', self.rendered(app.services.widget))
+
+        self.click(app.btn_meters)
+        meters = app.meters.household
+        self.choose(meters.streams, identities[1])
+        install = open_editor(meters, 'install')
+        self.assertIn(captions[identities[1]], self.rendered(install.box))
+        self.assertIn('2026-02', self.rendered(install.box))
+        self.fill(install.entries['1'], '10')
+        self.click(install.save)
+        by_id = {s.stream.stream_id: s for s in workflows.list_streams()}
+        self.assertEqual((), by_id[identities[0]].episodes)
+        self.assertEqual(Decimal('10'), by_id[identities[1]].episodes[0].opening_values[0].value)
+        self.assertIn('Основний (м³): 10', self.rendered(meters.history))
+
+        retained_meter = open_editor(meters, 'named')
+        self.fill(retained_meter.entries['name'], 'Прострочений')
+        self.fill(retained_meter.entries[('unit', 1)], 'м³')
+        self.click(app.btn_services)
+        retained = open_editor(app.services, 'new')
+        self.choose(retained.choices['service'], 'internet')
+        self.choose(retained.choices['method'], 'monthly_amount')
+        self.fill(retained.entries['month'], '2026-03')
+        other = workflows.create_household(context, 'Друга оселя').household_id
+        app._refresh_household_selector()
+        self.choose(self.shell_selector(app), other)
+        self.choose(self.shell_selector(app), context.household_id)
+        before = facts()
+        for editor in (retained_meter, retained):
+            self.click(editor.save)
+            self.assertTrue(editor.error.get_visible())
+            self.assertEqual(before, facts())
 
     def close_pages(self):
         for page in self.pages:

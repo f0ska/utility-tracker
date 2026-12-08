@@ -488,6 +488,9 @@ class DesktopWorkflow:
     def create_stream(self, context, channels):
         return self._households().create_stream(context, channels)
 
+    def create_named_meter(self, context, name, channels):
+        return self._households().create_named_meter(context, name, channels)
+
     def assignment_form(self, service_id, month):
         return self._households().assignment_form(service_id, month)
 

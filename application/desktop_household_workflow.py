@@ -13,12 +13,14 @@ from application.desktop_household_contract import (
     UtilityCatalogueForm,
 )
 from application.household_storage import (
+    HouseholdMeterConfiguration,
     HouseholdMeterCreation,
     HouseholdMeterStorage,
     HouseholdPeriodSnapshot,
     HouseholdPeriodStorage,
     HouseholdStorage,
     HouseholdStreamInput,
+    NamedHouseholdMeterCreation,
     UtilityAgreementChange,
     UtilityAgreementSetup,
     UtilityCatalogueCommand,
@@ -30,7 +32,7 @@ from core.households import (
     HouseholdService,
     next_month,
 )
-from core.metering import ChannelValue
+from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 from core.metering_records import Household, StreamSnapshot
 from core.period_workflow import UtilityPeriodInput
 
@@ -284,7 +286,6 @@ class DesktopHouseholdWorkflow:
     def meter_creation_form(self, service_type_id, name, channels):
         from uuid import uuid4
 
-        from core.metering import MeasurementStream
         household = self.require_context(self.context)
         if self.meters is None:
             raise HouseholdError('Household meter storage is unavailable')
@@ -302,10 +303,19 @@ class DesktopHouseholdWorkflow:
             raise HouseholdError('Household meter storage is unavailable')
         return self.meters.list_streams(self.require_context(self.context))
 
+    def create_named_meter(self, context: HouseholdContext, name: str,
+                           channels: tuple[MeasurementChannel, ...]) -> HouseholdMeterConfiguration:
+        from uuid import uuid4
+
+        household = self.require_context(context)
+        if self.meters is None:
+            raise HouseholdError('Household meter storage is unavailable')
+        command = NamedHouseholdMeterCreation(MeasurementStream(uuid4().hex, household, channels), name.strip())
+        return self.meters.commit_named_creation(self.meters.prepare_named_creation(command))
+
     def create_stream(self, context, channels):
         from uuid import uuid4
 
-        from core.metering import MeasurementStream
         household = self.require_context(context)
         if self.meters is None:
             raise HouseholdError('Household meter storage is unavailable')

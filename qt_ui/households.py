@@ -206,8 +206,11 @@ class QtHouseholdServices(HouseholdPage):
             self.box.addWidget(label('Оберіть оселю'))
             return
         self.add('new', 'Додати послугу', self.new)
+        presets = {(preset.key, preset.version) for preset in BUILT_IN_PRESETS.all()}
         for service in self.workflows.list_services():
             self.box.addWidget(label(f'{service.title} · {service.service_id}'))
+            preset_service = (service.catalog_service_id is None
+                              and (service.preset_key, service.preset_version) in presets)
             for action, caption, callback in (
                 ('assignment', 'Рахунок і план з місяця', self.assignment),
                 ('disable', 'Останній активний місяць', self.disable),
@@ -215,6 +218,8 @@ class QtHouseholdServices(HouseholdPage):
                 ('defaults', 'Типові обсяги', self.defaults),
                 ('history', 'Історія призначень', self.history),
             ):
+                if action in ('assignment', 'defaults') and not preset_service:
+                    continue
                 self.add((service.service_id, action), caption, lambda s=service, c=callback: c(s.service_id))
 
     def new(self):
@@ -381,6 +386,8 @@ class QtHouseholdTariffs(HouseholdPage):
         self.start('Спільні тарифні плани')
         self.add('new', 'Новий план', self.new)
         for plan in self.workflows.list_plans():
+            if not plan.structure_signature.startswith('{'):
+                continue
             self.box.addWidget(label(f'{plan.name} · {plan.plan_id}'))
             self.box.addWidget(label(tariff_schedule(plan)))
             self.add(plan.plan_id, 'Редагувати / копіювати', lambda p=plan: self.edit(p.plan_id))
@@ -433,10 +440,12 @@ class QtHouseholdMeters(HouseholdPage):
         self.channel_labels = {s.stream.stream_id: channel_labels(s.stream) for s in screen.streams}
         self.box.addWidget(label(f'Оселя: {household.name}'))
         self.services = KeyDropDown()
-        self.services.replace_choices([(s.service.service_id, s.service.title) for s in screen.services])
+        self.services.replace_choices([(s.service.service_id, s.service.title) for s in screen.services if s.preset is not None])
         self.box.addWidget(self.services)
         self.add('create', 'Створити окремий потік для вибраної послуги', self.create)
         self.add('binding', 'Прив’язати складові до потоку', self.binding)
+        for key in ('create', 'binding'):
+            self.controls[key].setEnabled(self.services.get_selected_key() is not None)
         self.streams = KeyDropDown()
         self.streams.replace_choices([(s.stream.stream_id, self.stream_labels[s.stream.stream_id]) for s in screen.streams])
         self.box.addWidget(self.streams)
@@ -466,7 +475,9 @@ class QtHouseholdMeters(HouseholdPage):
 
     def create(self):
         context = self.screen.context
-        selected = next(s for s in self.screen.services if s.service.service_id == self.services.get_selected_key())
+        selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
+        if selected is None or selected.preset is None:
+            raise ValueError('Оберіть послугу зі стандартним типом')
         self.workflows.create_stream(context, tuple(MeasurementChannel(c.key, c.key, c.unit) for c in selected.preset.channels))
         self.changed()
 
@@ -474,7 +485,9 @@ class QtHouseholdMeters(HouseholdPage):
         self.state.setText('Лічильника немає. Потік збережено без епізоду; рахунок постачальника та оплата доступні у нарахуваннях.')
 
     def binding(self):
-        selected = next(s for s in self.screen.services if s.service.service_id == self.services.get_selected_key())
+        selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
+        if selected is None or selected.preset is None:
+            raise ValueError('Оберіть послугу зі стандартним типом')
         context = self.screen.context
         editor = self.editor('Джерела складових послуги')
         choices = {}

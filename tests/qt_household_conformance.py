@@ -101,6 +101,34 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
     def control_enabled(self, control):
         return control.isEnabled()
 
+    def test_canonical_records_preserve_qt_preset_controls_and_navigation(self):
+        canonical = self.canonical_fixed_service()
+        legacy = self.services[self.a].service_id
+        with self.subTest(surface='meters'):
+            meters = self.make_page('meters')
+            self.assertEqual(-1, meters.services.findData(canonical.service_id))
+            self.choose(meters.services, legacy)
+            self.assertTrue(meters.controls['create'].isEnabled())
+            self.open(meters, 'binding')
+            self.assertTrue(meters.controls['remove'].isEnabled())
+            self.open(meters, 'remove')
+        with self.subTest(surface='services'):
+            services = self.make_page('services')
+            self.assertIn('Canonical service', self.rendered(services.widget))
+            for action in ('assignment', 'defaults'):
+                self.assertNotIn((canonical.service_id, action), services.controls)
+                self.assertIn((legacy, action), services.controls)
+        with self.subTest(surface='tariffs and shell'):
+            self.workflow.select_household(self.b)
+            shell, _, _ = self.shell()
+            shell.household_shell.refresh()
+            self.choose(shell.household_shell.selector, self.a)
+            self.click(shell.findChild(QPushButton, 'route-tariffs'))
+            self.assertIn(self.plan.plan_id, self.rendered(shell.tariffs.widget))
+            self.click(shell.findChild(QPushButton, 'route-meters'))
+            self.assertEqual('meters', shell.current_route)
+            self.assertIn('Лічильник встановлено', self.rendered(shell.meters.widget))
+
     def test_native_financial_validation_recovery(self):
         shell, dialogs, _ = self.shell()
         service, account = self.services[self.a].service_id, self.accounts[self.a].account_id

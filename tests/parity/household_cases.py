@@ -9,8 +9,10 @@ from datetime import datetime
 from decimal import Decimal
 
 from application.composition import build_desktop_workflow
-from core.catalog import TariffRateDefinition
+from application.household_storage import CatalogServiceCommand, ServiceSetup
+from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.metering import ChannelValue, MeasurementChannel
+from core.utility_configuration import CatalogService, ServiceTariffPlan
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -31,6 +33,22 @@ class HouseholdCases(HouseholdFixture):
         assert self.workflow.context is not None
         self.pages = []
         self.addCleanup(self.close_pages)
+
+    def canonical_fixed_service(self):
+        provider = self.workflow.create_provider('Canonical provider').supplier_id
+        self.workflow.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('canonical', 'Canonical service')), (provider,), (),
+        )
+        self.workflow.create_service_tariff_plan(ServiceTariffPlan(
+            'canonical-plan', provider, 'canonical', 'Canonical plan',
+            (TariffComponentDefinition('fee', 'Fee', ChargeKind.FIXED, '', None,
+                                       (TariffRateDefinition('2026-01-01', Decimal('2')),)),),
+        ))
+        personal = self.workflow.create_supplier_account(self.workflow.context, provider, 'Canonical account')
+        account = self.workflow.create_account(self.workflow.context, 'Canonical account', personal.supplier_account_id)
+        setup = ServiceSetup(self.a, provider, account.account_id, 'fixed', '2026-02', 'canonical',
+                             plan_id='canonical-plan')
+        return self.workflow.commit_service(self.workflow.prepare_service(setup))
 
     def make_page(self, kind):
         raise NotImplementedError

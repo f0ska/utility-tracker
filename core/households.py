@@ -21,6 +21,28 @@ class HouseholdConflictError(HouseholdError):
     """A retained configuration revision is stale."""
 
 
+@dataclass(frozen=True)
+class PendingFinalReading:
+    household_id: str
+    stream_id: str
+    episode_id: str
+    stream_revision: int
+    month: str
+    actionable: bool
+
+
+class HouseholdArchiveError(HouseholdError):
+    """An archive is blocked by a service or unfinished meter collection."""
+
+    def __init__(self, message: str, household_id: str, *, final_month: str | None = None,
+                 actionable_month: str | None = None, pending: PendingFinalReading | None = None):
+        super().__init__(message)
+        self.household_id = household_id
+        self.final_month = final_month
+        self.actionable_month = actionable_month
+        self.pending = pending
+
+
 def validate_month(month: str) -> str:
     try:
         if len(month) != 7 or month[4] != '-' or not month[:4].isdigit() or not month[5:].isdigit():

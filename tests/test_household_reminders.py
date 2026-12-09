@@ -19,10 +19,17 @@ def multi_stream_fixture(case):
     case.add_service(case.a, 'third', 'Third')
     case.add_service(case.a, 'a', 'Shared')
     from decimal import Decimal
+
     from application.household_storage import UtilityAgreementSetup
     from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-    from core.utility_configuration import (MeasurementBinding, MeterCapability, ProviderOffering,
-        ServiceType, TariffMeasurementRole, TariffPlan)
+    from core.utility_configuration import (
+        MeasurementBinding,
+        MeterCapability,
+        ProviderOffering,
+        ServiceType,
+        TariffMeasurementRole,
+        TariffPlan,
+    )
     provider = case.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
         (case.accounts[case.a].supplier_account_id,)).fetchone()[0]
     case.store.create_service_type(ServiceType('combined-type', 'Combined', 'volume'))

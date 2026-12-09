@@ -1,5 +1,6 @@
 """Transactional household configuration
 legacy configuration is never adopted."""
+import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -11,11 +12,25 @@ from uuid import uuid4
 
 import db
 import db_utility_configuration as configuration
+from adapters.provider_availability import (
+    assignment_cutoff,
+    ended_canonical_stream,
+    list_cutoffs,
+    pending_terminal_month,
+    require_assignment_open,
+    source_consumers,
+    source_events,
+    subscription_cutoffs,
+    terminal_month_before_write,
+)
 from adapters.sqlite_metering import SQLiteMetering
 from application.household_storage import (
     CatalogServiceCommand,
     CatalogServicePreparation,
     HouseholdMeterServiceConfiguration,
+    ProviderAvailabilityNotice,
+    ProviderCutoffImpact,
+    ProviderCutoffPreparation,
     ProviderServiceCommand,
     ProviderServicePreparation,
     ServiceChange,
@@ -27,15 +42,22 @@ from application.household_storage import (
     UtilityCataloguePreparation,
     UtilityConfigurationPreparation,
 )
-from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
+from core.catalog import (
+    ChargeKind,
+    TariffComponentDefinition,
+    TariffRateDefinition,
+    UtilityDefinition,
+)
 from core.households import (
     HouseholdAccount,
+    HouseholdArchiveError,
     HouseholdComponentBinding,
     HouseholdConflictError,
     HouseholdContext,
     HouseholdError,
     HouseholdPlan,
     HouseholdService,
+    PendingFinalReading,
     ResolvedService,
     ServiceActivity,
     ServiceAssignment,
@@ -46,19 +68,28 @@ from core.households import (
     resolve_service,
     validate_month,
 )
+from core.metering import MeteringError, MonthlyReading, calculate_monthly_consumption
 from core.metering_records import (
     Household,
     HouseholdManagementRow,
+    MeteringStorageError,
     StreamSnapshot,
     Supplier,
     SupplierAccount,
 )
-from core.period_workflow import NamedValue
+from core.period_workflow import (
+    NamedValue,
+    PeriodCalculationError,
+    UtilityPeriodInput,
+    calculate_utility_period,
+)
 from core.service_presets import BUILT_IN_PRESETS, built_in_service_type_key
+from core.services import BillingMode
 from core.utility_configuration import (
     CatalogService,
     MeasurementBinding,
     MeterCapability,
+    ProviderCutoff,
     ProviderOffering,
     ProviderService,
     ServiceTariffPlan,
@@ -68,6 +99,7 @@ from core.utility_configuration import (
     assert_measurement_compatible,
     assert_provider_service_available,
     assert_service_method_compatible,
+    effective_provider_cutoff,
 )
 
 
@@ -236,6 +268,181 @@ class SQLiteHouseholds:
         with self.transaction() as conn:
             return tuple(ProviderService(r[0], r[1], bool(r[2]), r[3]) for r in conn.execute('SELECT provider_id,catalog_service_id,active,revision FROM utility_provider_services WHERE (? IS NULL OR provider_id=?) AND (? IS NULL OR catalog_service_id=?) ORDER BY provider_id,catalog_service_id', (provider_id, provider_id, catalog_service_id, catalog_service_id)))
 
+    def list_provider_cutoffs(self) -> tuple[ProviderCutoff, ...]:
+        with self.transaction() as conn:
+            return list_cutoffs(conn)
+
+    def list_available_provider_services(self, catalog_service_id: str, month: str) -> tuple[ProviderService, ...]:
+        validate_month(month)
+        with self.transaction() as conn:
+            cutoffs = list_cutoffs(conn)
+            rows = conn.execute("""
+                SELECT m.provider_id,m.catalog_service_id,m.revision FROM utility_provider_services m
+                JOIN utility_catalog_services c USING(catalog_service_id)
+                WHERE m.catalog_service_id=? AND m.active=1 AND c.archived=0 ORDER BY m.provider_id
+            """, (catalog_service_id,))
+            return tuple(ProviderService(provider, service, True, revision)
+                         for provider, service, revision in rows
+                         if (cutoff := effective_provider_cutoff(cutoffs, provider, service)) is None or month < cutoff)
+
+    @staticmethod
+    def _availability_boundaries(conn, household, service):
+        return {r[0] for r in conn.execute("""
+            SELECT effective_month FROM household_assignments WHERE household_id=? AND service_id=?
+            UNION SELECT effective_month FROM household_activity WHERE household_id=? AND service_id=?
+        """, (household, service, household, service))}
+
+    def _cutoff_state(self, conn, cutoff):
+        existing = list_cutoffs(conn)
+        if any((c.provider_id, c.catalog_service_id) == (cutoff.provider_id, cutoff.catalog_service_id)
+               for c in existing):
+            raise HouseholdConflictError('Provider availability cutoff already exists')
+        target = conn.execute('SELECT * FROM metering_suppliers WHERE supplier_id=?', (cutoff.provider_id,)).fetchone()
+        if target is None:
+            raise HouseholdError('Unknown provider')
+        if cutoff.catalog_service_id is None:
+            memberships = tuple(tuple(row) for row in conn.execute(
+                'SELECT * FROM utility_provider_services WHERE provider_id=? ORDER BY catalog_service_id',
+                (cutoff.provider_id,),
+            ))
+        else:
+            row = conn.execute("""
+                SELECT m.*,c.title,c.revision,c.archived FROM utility_provider_services m
+                JOIN utility_catalog_services c USING(catalog_service_id)
+                WHERE provider_id=? AND catalog_service_id=?
+            """, (cutoff.provider_id, cutoff.catalog_service_id)).fetchone()
+            if row is None:
+                raise HouseholdError('Unknown provider service')
+            memberships = (tuple(row),)
+        relevant = tuple(c for c in existing if c.provider_id == cutoff.provider_id
+                         and (cutoff.catalog_service_id is None or c.catalog_service_id is None))
+        authority: list[object] = [tuple(target), memberships, relevant, self._earliest_desktop_month()]
+        affected_streams = set()
+        affected = []
+        for home, name, service, title, revision in conn.execute("""
+            SELECT DISTINCT h.household_id,h.name,s.service_id,s.title,s.revision
+            FROM household_assignments a JOIN household_services s USING(household_id,service_id)
+            JOIN metering_households h USING(household_id)
+            WHERE a.provider_id=? AND a.billing_method IS NOT NULL
+                AND (? IS NULL OR s.catalog_service_id=?) ORDER BY h.household_id,s.service_id
+        """, (cutoff.provider_id, cutoff.catalog_service_id, cutoff.catalog_service_id)):
+            points = self._availability_boundaries(conn, home, service) | {cutoff.cutoff_month}
+
+            def newly_excluded(month):
+                after = assignment_cutoff(conn, home, service, month, (*existing, cutoff))
+                return (after is not None and month >= after
+                        and self._service_collecting(conn, home, service, month))
+
+            first = next((month for month in sorted(points) if newly_excluded(month)), None)
+            if first is None:
+                continue
+            if any(newly_excluded(row[0]) for row in conn.execute(
+                'SELECT month FROM household_charges WHERE household_id=? AND service_id=? AND month>=?',
+                (home, service, first),
+            )):
+                raise HouseholdError(f'Provider cutoff affects a saved charge for {title}')
+            affected.append(ProviderCutoffImpact(home, name, service, title, first))
+            authority.append((home, service, revision, tuple(sorted(points))))
+            affected_streams.update((home, stream) for stream in self._subscription_streams(conn, home, service))
+        for home, stream in sorted(affected_streams):
+            consumers = tuple((self._service(conn, home, service), subscription_cutoffs(conn, home, service))
+                              for service in self._source_consumers(conn, home, stream))
+            authority.append((home, stream, SQLiteMetering._load(conn, stream), consumers))
+        return ProviderCutoffPreparation(cutoff, tuple(affected), tuple(authority))
+
+    def prepare_provider_cutoff(self, cutoff: ProviderCutoff) -> ProviderCutoffPreparation:
+        with self.transaction() as conn:
+            return self._cutoff_state(conn, cutoff)
+
+    def commit_provider_cutoff(self, expected: ProviderCutoffPreparation) -> ProviderCutoff:
+        with self.transaction(write=True) as conn:
+            cutoff = expected.cutoff
+            if self._cutoff_state(conn, cutoff) != expected:
+                raise HouseholdConflictError('Provider cutoff impact changed')
+            by_household = {}
+            for affected in expected.affected:
+                streams = by_household.setdefault(affected.household_id, set())
+                streams.update(self._subscription_streams(conn, affected.household_id, affected.service_id))
+            collection = {
+                home: self._streams_collection_before(conn, home, streams, cutoff.cutoff_month)
+                for home, streams in by_household.items()
+            }
+            if cutoff.catalog_service_id is None:
+                conn.execute('INSERT INTO utility_provider_cutoffs VALUES (?,?)', (cutoff.provider_id, cutoff.cutoff_month))
+            else:
+                conn.execute('INSERT INTO utility_provider_service_cutoffs VALUES (?,?,?)',
+                             (cutoff.provider_id, cutoff.catalog_service_id, cutoff.cutoff_month))
+            earliest = self._earliest_desktop_month()
+            for home, before in collection.items():
+                self._finish_collection_change(conn, home, before, earliest, provider_cutoff=True)
+            return cutoff
+
+    def provider_availability_notices(self, household_id: str) -> tuple[ProviderAvailabilityNotice, ...]:
+        from db_household_migration import (
+            household_cutover_month,
+            is_imported_placeholder,
+        )
+        horizon = self._earliest_desktop_month()
+        if horizon is None:
+            return ()
+        with self.transaction() as conn:
+            self._require_household_status(conn, household_id, archived=False)
+            horizon = max(horizon, household_cutover_month(conn, household_id) or horizon)
+            cutoffs = list_cutoffs(conn)
+            frozen = {row[0] for row in conn.execute(
+                'SELECT month FROM household_periods WHERE household_id=? AND month>=?', (household_id, horizon),
+            ) if not is_imported_placeholder(conn, household_id, row[0])}
+            notices = []
+            for service, title, revision in conn.execute(
+                'SELECT service_id,title,revision FROM household_services WHERE household_id=? ORDER BY sort_order,service_id',
+                (household_id,),
+            ):
+                points = {horizon, *self._availability_boundaries(conn, household_id, service)}
+                points.update(c.cutoff_month for c in cutoffs)
+                points.update(next_month(m) for m in frozen if m != '9999-12')
+                by_provider: dict[str, ProviderAvailabilityNotice] = {}
+                for month in sorted(points):
+                    if month < horizon:
+                        continue
+                    cutoff = assignment_cutoff(conn, household_id, service, month, cutoffs)
+                    if cutoff is None or month < cutoff:
+                        continue
+                    activity = conn.execute(
+                        'SELECT active FROM household_activity WHERE household_id=? AND service_id=? '
+                        'AND effective_month<=? ORDER BY effective_month DESC LIMIT 1',
+                        (household_id, service, month),
+                    ).fetchone()
+                    if activity is None or not activity[0]:
+                        continue
+                    provider, name = conn.execute("""
+                        SELECT provider_id,name FROM household_assignments a
+                        JOIN metering_suppliers p ON p.supplier_id=a.provider_id
+                        WHERE household_id=? AND service_id=? AND effective_month<=?
+                        ORDER BY effective_month DESC LIMIT 1
+                    """, (household_id, service, month)).fetchone()
+                    current = by_provider.get(provider)
+                    switch = current.switch_month if current else None
+                    cessation = current.cessation_month if current else None
+                    if month not in frozen:
+                        assignment_end = self._next_service_event(conn, 'household_assignments', household_id, service, month)
+                        if switch is None and not any(m >= month and (assignment_end is None or m < assignment_end) for m in frozen):
+                            switch = month
+                        activity_end = self._next_service_event(conn, 'household_activity', household_id, service, month)
+                        if cessation is None and not self._saved_affected(conn, household_id, service, month, activity_end):
+                            cessation = month
+                    by_provider[provider] = ProviderAvailabilityNotice(
+                        household_id, service, revision, title, provider, name, cutoff, switch, cessation,
+                    )
+                notices.extend(by_provider.values())
+            return tuple(notices)
+
+    @staticmethod
+    def _next_service_event(conn: sqlite3.Connection, table: str, household_id: str, service_id: str, month: str) -> str | None:
+        return conn.execute(
+            f'SELECT min(effective_month) FROM {table} WHERE household_id=? AND service_id=? AND effective_month>?',
+            (household_id, service_id, month),
+        ).fetchone()[0]
+
     def _provider_service_state(self, conn, command):
         r = command.record
         provider = conn.execute('SELECT supplier_id,name FROM metering_suppliers WHERE supplier_id=?', (r.provider_id,)).fetchone()
@@ -269,21 +476,24 @@ class SQLiteHouseholds:
             return result
 
     @staticmethod
-    def _available(conn, provider_id, catalog_service_id):
+    def _available(conn, provider_id, catalog_service_id, month=None):
         p = conn.execute('SELECT supplier_id,name FROM metering_suppliers WHERE supplier_id=?', (provider_id,)).fetchone()
         s = conn.execute('SELECT catalog_service_id,title,revision,archived FROM utility_catalog_services WHERE catalog_service_id=?', (catalog_service_id,)).fetchone()
         m = conn.execute('SELECT provider_id,catalog_service_id,active,revision FROM utility_provider_services WHERE provider_id=? AND catalog_service_id=?', (provider_id, catalog_service_id)).fetchone()
         if p is None or s is None or m is None:
             raise HouseholdError('Provider service configuration required')
         assert_provider_service_available(CatalogService(s[0], s[1], s[2], bool(s[3])), ProviderService(m[0], m[1], bool(m[2]), m[3]), Supplier(*p))
+        if month is not None:
+            cutoff = effective_provider_cutoff(list_cutoffs(conn), provider_id, catalog_service_id)
+            if cutoff is not None and month >= cutoff:
+                raise HouseholdError(f'Provider service is unavailable from {cutoff}')
         return s
 
     def _service_state(self, conn, command):
         from db_household_migration import assert_cutover, is_imported_placeholder
         household, month = command.household_id, command.effective_month
         assert_cutover(conn, household, month)
-        if conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (household,)).fetchone() is None:
-            raise HouseholdError('Unknown household')
+        self._require_household_status(conn, household, archived=False)
         service = None if isinstance(command, ServiceSetup) else self._service(conn, household, command.service_id)
         catalog_id = command.catalog_service_id if service is None else (service.catalog_service_id or command.catalog_service_id)
         if catalog_id is None:
@@ -298,7 +508,7 @@ class SQLiteHouseholds:
                 WHERE household_id=? AND service_id=? AND catalog_service_id IS NOT NULL''', (household, service.service_id, household, service.service_id))
             if any(row[0] != catalog_id for row in evidence):
                 raise HouseholdError('Catalogue service conflicts with historical evidence')
-        self._available(conn, command.provider_id, catalog_id)
+        self._available(conn, command.provider_id, catalog_id, month)
         account = conn.execute('SELECT s.supplier_id FROM household_accounts a JOIN metering_supplier_accounts s USING(supplier_account_id) WHERE a.household_id=? AND a.account_id=? AND s.household_id=?', (household, command.account_id, household)).fetchone()
         if account is None or account[0] != command.provider_id:
             raise HouseholdError('Provider and household account disagree')
@@ -366,6 +576,10 @@ class SQLiteHouseholds:
         for table in ('metering_channels', 'utility_meter_metadata', 'utility_meter_capabilities', 'household_stream_collection'):
             state.append(self._rows(conn, table, 'stream_id', streams))
         ids = {r[0] for r in conn.execute('SELECT service_id FROM household_services WHERE household_id=?', (household,))}
+        pertinent_cutoffs = {c for identity in ids for c in subscription_cutoffs(conn, household, identity)}
+        pertinent_cutoffs.update(c for c in list_cutoffs(conn) if c.provider_id == command.provider_id
+                                 and c.catalog_service_id in (None, catalog_id))
+        state.append(('provider_cutoffs', frozenset(pertinent_cutoffs)))
         state.append(self._rows(conn, 'utility_source_terms', 'service_id', ids))
         state.extend(('snapshot', stream, SQLiteMetering._load(conn, stream)) for stream in sorted(streams))
         return ServiceConfigurationPreparation(command, service.revision if service else None, tuple(state))
@@ -412,16 +626,15 @@ class SQLiteHouseholds:
             earliest = self._earliest_desktop_month() if isinstance(command, ServiceChange) else None
             prior_collection = (self._collection_before(conn, household, identity, month)
                                 if isinstance(command, ServiceChange) else {})
-            prior_use = (self._service_use_before(conn, household, identity, month, command.bindings)
-                         if earliest is not None and check_gains else {})
+            gain_horizon = earliest if check_gains else None
+            prior_use = self._service_use_before(conn, household, identity, month, command.bindings)
             if assignment_changed:
                 conn.execute('''INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,provider_id,billing_method,revision) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,submission_supplier_account_id=excluded.submission_supplier_account_id,plan_id=excluded.plan_id,provider_id=excluded.provider_id,billing_method=excluded.billing_method,revision=excluded.revision''', (household, identity, month, command.account_id, command.submission_supplier_account_id, command.plan_id, command.provider_id, command.billing_method, revision))
                 configuration.write_assignment_boundary(conn, household, identity, month, None, command.account_id, command.plan_id)
             configuration.write_measurement_boundary(conn, household, identity, month, command.bindings)
             conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household, identity))
             conn.execute('UPDATE utility_agreements SET revision=? WHERE household_id=? AND service_id=?', (revision, household, identity))
-            if earliest is not None and check_gains:
-                self._check_gained_streams(conn, household, identity, prior_use, earliest)
+            self._check_gained_streams(conn, household, identity, prior_use, gain_horizon)
             self._finish_collection_change(conn, household, prior_collection, earliest)
             return self._service(conn, household, identity)
 
@@ -580,8 +793,7 @@ class SQLiteHouseholds:
         validate_month(command.effective_month)
         assert_cutover(conn, command.household_id, command.effective_month)
         household, month = command.household_id, command.effective_month
-        if conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (household,)).fetchone() is None:
-            raise HouseholdError('Unknown household')
+        self._require_household_status(conn, household, archived=False)
         if conn.execute('SELECT 1 FROM household_periods WHERE household_id=? AND month=?', (household, month)).fetchone() and not is_imported_placeholder(conn, household, month):
             raise HouseholdError('Saved month is immutable')
         revision = None
@@ -880,9 +1092,187 @@ class SQLiteHouseholds:
             (household_id,),
         )
 
+    def _assert_archivable(self, conn, household_id):
+        month = (self._desktop_clock or date.today)().isoformat()[:7]
+        services = tuple(conn.execute(
+            'SELECT service_id,title FROM household_services WHERE household_id=? ORDER BY sort_order,service_id',
+            (household_id,),
+        ))
+        for service, title in services:
+            current = conn.execute(
+                'SELECT active FROM household_activity WHERE household_id=? AND service_id=? '
+                'AND effective_month<=? ORDER BY effective_month DESC LIMIT 1',
+                (household_id, service, month),
+            ).fetchone()
+            future = conn.execute(
+                'SELECT 1 FROM household_activity WHERE household_id=? AND service_id=? AND effective_month>? AND active=1',
+                (household_id, service, month),
+            ).fetchone()
+            if (current is not None and current[0]) or future is not None:
+                raise HouseholdArchiveError(f'Спочатку припиніть активну або заплановану послугу «{title}»', household_id)
+        streams = {stream for service, _ in services for stream in self._subscription_streams(conn, household_id, service)}
+        for stream in sorted(streams):
+            pending = self.pending_final_reading(conn, SQLiteMetering._load(conn, stream))
+            if pending is None:
+                continue
+            label = conn.execute('SELECT name FROM utility_meter_metadata WHERE stream_id=?', (stream,)).fetchone()
+            raise HouseholdArchiveError(
+                f'Завершіть облік за {pending.month} для лічильника «{label[0] if label and label[0] else stream}»',
+                household_id, final_month=pending.month, actionable_month=pending.month if pending.actionable else None,
+                pending=pending,
+            )
+
+    def validate_archive_final_reading(self, pending: PendingFinalReading) -> None:
+        with self.transaction() as conn:
+            self._require_household_status(conn, pending.household_id, archived=False)
+            try:
+                self._assert_archivable(conn, pending.household_id)
+            except HouseholdArchiveError as error:
+                if pending.actionable and error.pending == pending:
+                    return
+            raise HouseholdConflictError('Стан обліку змінився. Відкрийте підтвердження знову')
+
+    def pending_final_reading(
+        self, conn: sqlite3.Connection, snapshot: StreamSnapshot, *, include_closed: bool = False,
+    ) -> PendingFinalReading | None:
+        terminal = pending_terminal_month(conn, snapshot)
+        pending = None
+        if terminal is not None:
+            pending = PendingFinalReading(
+                snapshot.stream.household_id, snapshot.stream.stream_id, snapshot.episodes[-1].episode_id,
+                snapshot.revision, terminal, self._final_reading_actionable(conn, snapshot, terminal),
+            )
+        if not include_closed or (pending is not None and pending.actionable):
+            return pending
+        channels = {channel.channel_id for channel in snapshot.stream.channels}
+        for episode in reversed(snapshot.episodes):
+            if episode.closing is None or {v.channel_id for v in episode.closing_values or ()} != channels:
+                continue
+            month = episode.closing.month
+            if pending_terminal_month(conn, snapshot, provider_gap_only=True, closed_episode=episode) != month:
+                continue
+            if self._final_reading_actionable(conn, snapshot, month):
+                return PendingFinalReading(
+                    snapshot.stream.household_id, snapshot.stream.stream_id, episode.episode_id,
+                    snapshot.revision, month, True,
+                )
+        return pending
+
+    def _final_reading_actionable(self, conn: sqlite3.Connection, snapshot: StreamSnapshot, month: str) -> bool:
+        from db_household_migration import assert_cutover, is_imported_placeholder
+
+        household, stream = snapshot.stream.household_id, snapshot.stream.stream_id
+        today = (self._desktop_clock or date.today)()
+        previous_reporting_month = (today.replace(day=1) - timedelta(days=1)).isoformat()[:7]
+        if month > previous_reporting_month:
+            return False
+        if (conn.execute('SELECT 1 FROM household_periods WHERE household_id=? AND month=?', (household, month)).fetchone()
+                and not is_imported_placeholder(conn, household, month)):
+            return False
+        try:
+            assert_cutover(conn, household, month)
+            services = self._period_services(conn, household, month)
+            if any(service.assignment.billing_method == 'legacy_quantity'
+                   or (service.plan and any(c.kind == ChargeKind.QUANTITY for c in service.plan.components))
+                   for service in services):
+                return False
+            strict = {source.stream_id for service in services if service.measurement_bindings is not None
+                      for binding in service.measurement_bindings for source in binding.sources}
+            streams = {binding.stream_id for service in services for binding in service.bindings}
+            if stream not in streams:
+                return False
+            installed = set()
+            for candidate in streams:
+                history = SQLiteMetering._load(conn, candidate)
+                if not self._final_stream_saveable(conn, history, month, candidate in strict):
+                    return False
+                if any(e.opening.month <= month and (e.closing is None or e.closing.month >= month)
+                       for e in history.episodes):
+                    installed.add(candidate)
+            for service in services:
+                if service.assignment.billing_method == 'monthly_amount':
+                    continue
+                if service.plan is None:
+                    return False
+                if any(binding.stream_id not in installed for binding in service.bindings):
+                    # Ordinary save records an uncalculated charge when a preset meter is absent.
+                    continue
+                identity = service.service.service_id
+                components = service.plan.components
+                mode = BillingMode.METERED
+                if service.service.preset_key is not None and not service.plan.structure_signature.startswith('utility:'):
+                    mode = BillingMode(BUILT_IN_PRESETS.get(service.service.preset_key).catalog_mode)
+                definition = UtilityDefinition(identity, service.service.title, mode, components=components)
+                # Zero quantities verify tariff coverage without choosing readings for the user.
+                calculate_utility_period(month, definition, UtilityPeriodInput(identity), metered_quantities=tuple(
+                    NamedValue(component.key, Decimal(0)) for component in components if component.kind is ChargeKind.METERED
+                ))
+            return True
+        except (HouseholdError, MeteringStorageError, MeteringError, PeriodCalculationError):
+            return False
+
+    def _final_stream_saveable(self, conn: sqlite3.Connection, snapshot: StreamSnapshot, month: str, strict: bool) -> bool:
+        household, stream = snapshot.stream.household_id, snapshot.stream.stream_id
+        previous = _previous_month(month) if month != '0001-01' else None
+        relevant = next((e for e in reversed(snapshot.episodes)
+                         if e.opening.month <= month and (e.closing is None or e.closing.month >= month)), None)
+        dormant = conn.execute(
+            'SELECT dormant_after_month FROM household_stream_collection WHERE stream_id=?', (stream,),
+        ).fetchone()
+        if relevant is None and (strict or (dormant is not None and dormant[0] is not None)):
+            return False
+        if (relevant is not None and previous is not None and relevant.opening.month < month
+                and not stream_collecting(conn, household, stream, previous)):
+            return False
+        if relevant is not None and terminal_month_before_write(conn, snapshot, month, relevant.episode_id):
+            return False
+        consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
+        for missing in consumption.missing_endpoints:
+            if (missing.month not in (month, previous)
+                    or terminal_month_before_write(conn, snapshot, missing.month, missing.episode_id)
+                    or (ended_canonical_stream(conn, stream, missing.month)
+                        and not stream_collecting(conn, household, stream, missing.month))):
+                return False
+            self._assert_stream_mutable(conn, household, stream, missing.month)
+            SQLiteMetering._mutable_month(conn, stream, missing.month)
+        if (snapshot.episodes and snapshot.episodes[-1].closing is None
+                and not stream_collecting(conn, household, stream, next_month(month))):
+            if relevant is None:
+                return False
+            if relevant.closing is not None:
+                return relevant.closing.month == month and snapshot.episodes[-1].opening.month > month
+            SQLiteMetering._mutable_month(conn, stream, month)
+            SQLiteMetering._boundary(snapshot, month)
+        return True
+
+    @staticmethod
+    def _period_services(conn: sqlite3.Connection, household_id: str, month: str) -> tuple[ResolvedService, ...]:
+        return tuple(
+            SQLiteHouseholds._resolve_service(conn, household_id, service_id, month)
+            for (service_id,) in conn.execute(
+                'SELECT service_id FROM household_services WHERE household_id=? ORDER BY sort_order,service_id',
+                (household_id,),
+            )
+            if SQLiteHouseholds._service_collecting(conn, household_id, service_id, month)
+        )
+
+    @staticmethod
+    def _assert_stream_mutable(conn: sqlite3.Connection, household_id: str, stream_id: str, month: str) -> None:
+        from db_household_migration import assert_cutover
+        assert_cutover(conn, household_id, month)
+        for (raw,) in conn.execute(
+            'SELECT payload FROM household_charge_provenance WHERE household_id=? AND month>=?', (household_id, month),
+        ):
+            payload = json.loads(raw)
+            if 'source_kind' in payload:
+                continue
+            if any(s['stream']['stream_id'] == stream_id for s in payload.get('streams', ())):
+                raise HouseholdError('Saved measurement months are immutable')
+
     def archive_household(self, household_id: str) -> None:
         with self.transaction(write=True) as conn:
             self._require_household_status(conn, household_id, archived=False)
+            self._assert_archivable(conn, household_id)
             conn.execute('INSERT INTO household_archive_status VALUES (?)', (household_id,))
             self._clear_household_workspace(conn, household_id)
 
@@ -1099,19 +1489,8 @@ class SQLiteHouseholds:
             result.append(MeasurementBinding(service_id, component.key, row[1], row[0], tuple(sources), row[2]))
         return tuple(result)
 
-    @staticmethod
-    def _source_consumers(conn, household_id, stream_id):
-        return tuple(r[0] for r in conn.execute('SELECT service_id FROM household_component_bindings WHERE household_id=? AND stream_id=? UNION SELECT b.service_id FROM utility_source_terms t JOIN utility_measurement_bindings b USING(service_id,component_key,effective_month) WHERE b.household_id=? AND t.stream_id=? ORDER BY service_id', (household_id, stream_id, household_id, stream_id)))
-
-    @staticmethod
-    def _source_events(conn, household_id, stream_id):
-        events = set()
-        for service_id in SQLiteHouseholds._source_consumers(conn, household_id, stream_id):
-            assignments, activity = SQLiteHouseholds._histories(conn, household_id, service_id)
-            events.update(a.effective_month for a in (*assignments, *activity))
-            events.update(r[0] for r in conn.execute('SELECT effective_month FROM utility_measurement_bindings WHERE household_id=? AND service_id=?', (household_id, service_id)))
-        events.update(r[0] for r in conn.execute('SELECT s.cutover_month FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE s.household_id=? AND s.stream_id=? AND r.completed=1', (household_id, stream_id)))
-        return tuple(sorted(events))
+    _source_consumers = staticmethod(source_consumers)
+    _source_events = staticmethod(source_events)
 
     @staticmethod
     def _validate_bindings(conn: sqlite3.Connection, service: HouseholdService, bindings: tuple[HouseholdComponentBinding, ...]) -> None:
@@ -1144,6 +1523,7 @@ class SQLiteHouseholds:
         service = HouseholdService(uuid4().hex, household_id, preset_key, preset.version, _name(title), sort_order)
         records = tuple(HouseholdComponentBinding(household_id, service.service_id, *b) for b in bindings)
         with self.transaction(write=True) as conn:
+            self._require_household_status(conn, household_id, archived=False)
             from db_household_migration import assert_cutover
             assert_cutover(conn, household_id, effective_month)
             self._validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id, writable=True)
@@ -1252,6 +1632,7 @@ class SQLiteHouseholds:
                        *, expected_revision: int, submission_supplier_account_id: str | None = None) -> HouseholdService:
         validate_month(effective_month)
         with self.transaction(write=True) as conn:
+            self._require_household_status(conn, household_id, archived=False)
             from db_household_migration import assert_cutover
             assert_cutover(conn, household_id, effective_month)
             service = self._service(conn, household_id, service_id)
@@ -1277,12 +1658,15 @@ class SQLiteHouseholds:
         if type(active) is not bool:
             raise HouseholdError('Activity must be boolean')
         with self.transaction(write=True) as conn:
+            self._require_household_status(conn, household_id, archived=False)
             from db_household_migration import assert_cutover
             assert_cutover(conn, household_id, effective_month)
             service = self._service(conn, household_id, service_id)
             self._revision(service, expected_revision)
             _, history = self._histories(conn, household_id, service_id)
             current = resolve_effective(history, household_id, service_id, effective_month)
+            if active:
+                require_assignment_open(conn, household_id, service_id, effective_month)
             if current.active == active:
                 return service
             following = min((a.effective_month for a in history if a.effective_month > effective_month), default=None)
@@ -1302,7 +1686,7 @@ class SQLiteHouseholds:
         if self._desktop_clock is None:
             return None
         today = self._desktop_clock()
-        return (today.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
+        return (today.replace(day=1) - timedelta(days=1)).isoformat()[:7]
 
     @staticmethod
     def _subscription_streams(conn, household, service):
@@ -1313,8 +1697,11 @@ class SQLiteHouseholds:
         )}
 
     def _collection_before(self, conn, household, service, month):
+        return self._streams_collection_before(conn, household, self._subscription_streams(conn, household, service), month)
+
+    def _streams_collection_before(self, conn, household, streams, month):
         result = {}
-        for stream in sorted(self._subscription_streams(conn, household, service)):
+        for stream in sorted(streams):
             snapshot = SQLiteMetering._load(conn, stream)
             if not snapshot.episodes:
                 continue
@@ -1326,7 +1713,7 @@ class SQLiteHouseholds:
             })
         return result
 
-    def _finish_collection_change(self, conn, household, before, earliest):
+    def _finish_collection_change(self, conn, household, before, earliest, *, provider_cutoff=False):
         ready = []
         for stream, (snapshot, history) in before.items():
             losses = [month for month, collected in history.items()
@@ -1342,6 +1729,11 @@ class SQLiteHouseholds:
                     final = _previous_month(gap)
                     if final < episode.opening.month or not stream_collecting(conn, household, stream, final):
                         continue
+                    if provider_cutoff:
+                        try:
+                            SQLiteMetering._mutable_month(conn, stream, final)
+                        except MeteringStorageError as error:
+                            raise HouseholdError(str(error)) from error
                     if any(not stream_collecting(conn, household, stream, point)
                            for point in self._stream_cut_points(conn, household, stream) | {episode.opening.month}
                            if episode.opening.month <= point < gap):
@@ -1350,18 +1742,32 @@ class SQLiteHouseholds:
                     if endpoint and {v.channel_id for v in endpoint.values} == {c.channel_id for c in snapshot.stream.channels}:
                         ready.append((stream, final))
                     elif earliest is not None and final < earliest:
-                        raise HouseholdError(f'Cannot submit the final meter period for {stream} in {final}')
+                        pending = self.pending_final_reading(conn, snapshot) if provider_cutoff else None
+                        if pending is None or pending.month != final or not pending.actionable:
+                            raise HouseholdError(f'Cannot submit the final meter period for {stream} in {final}')
                     break
         for stream, final in ready:
             close_dormant_stream(conn, household, stream, final)
 
     def _stream_cut_points(self, conn, household, stream):
         events = self._source_events(conn, household, stream)
-        return {*events, *(_previous_month(event) for event in events)}
+        return {*events, *(_previous_month(event) for event in events if event != '0001-01')}
+
+    @staticmethod
+    def _service_collecting(conn, household, service, month):
+        activity = conn.execute(
+            'SELECT active FROM household_activity WHERE household_id=? AND service_id=? '
+            'AND effective_month<=? ORDER BY effective_month DESC LIMIT 1',
+            (household, service, month),
+        ).fetchone()
+        if activity is None or not activity[0]:
+            return False
+        cutoff = assignment_cutoff(conn, household, service, month)
+        return cutoff is None or month < cutoff
 
     def _active_service_streams(self, conn, household, service, month):
         _, history = self._histories(conn, household, service)
-        if month < history[0].effective_month or not resolve_effective(history, household, service, month).active:
+        if not self._service_collecting(conn, household, service, month):
             return set()
         return {source.stream_id for binding in self._measurement_bindings(conn, household, service, month)
                 for source in binding.sources}
@@ -1382,7 +1788,7 @@ class SQLiteHouseholds:
             points.update(e.opening.month for e in snapshot.episodes)
             points.update(next_month(e.closing.month) for e in snapshot.episodes if e.closing is not None)
             result[stream] = (snapshot, {
-                point: stream in self._active_service_streams(conn, household, service, point)
+                point: bool(assignments) and stream in self._active_service_streams(conn, household, service, point)
                 for point in sorted(points) if point >= month
             })
         return result
@@ -1392,7 +1798,13 @@ class SQLiteHouseholds:
             for month, used in uses.items():
                 if used or stream not in self._active_service_streams(conn, household, service, month):
                     continue
-                if not self._can_gain_stream(conn, household, snapshot, month, earliest):
+                snapshot = SQLiteMetering._load(conn, stream)
+                if month != '0001-01':
+                    previous = _previous_month(month)
+                    if stream_collecting(conn, household, stream, previous, include_continuation=False):
+                        continue_contiguous_stream(conn, snapshot, previous)
+                        snapshot = SQLiteMetering._load(conn, stream)
+                if earliest is not None and not self._can_gain_stream(conn, household, snapshot, month, earliest):
                     raise HouseholdError(f'No eligible meter opening for {stream} in {month}; choose another source or month')
 
     def _can_gain_stream(self, conn, household, snapshot, month, earliest):
@@ -1421,6 +1833,7 @@ class SQLiteHouseholds:
 
     def replace_bindings(self, household_id: str, service_id: str, bindings: tuple[HouseholdComponentBinding, ...], *, expected_revision: int) -> HouseholdService:
         with self.transaction(write=True) as conn:
+            self._require_household_status(conn, household_id, archived=False)
             service = self._service(conn, household_id, service_id)
             self._revision(service, expected_revision)
             self._validate_bindings(conn, service, bindings)
@@ -1482,20 +1895,42 @@ def charge_write_scope(conn: sqlite3.Connection, purpose: str,
 
 
 def _previous_month(month: str) -> str:
-    return (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
+    return (date.fromisoformat(month + '-01') - timedelta(days=1)).isoformat()[:7]
 
-def stream_collecting(conn: sqlite3.Connection, household_id: str, stream_id: str, month: str) -> bool:
+def stream_collecting(conn: sqlite3.Connection, household_id: str, stream_id: str, month: str,
+                      *, include_continuation: bool = True) -> bool:
     validate_month(month)
     migrated = conn.execute('SELECT s.cutover_month FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE s.household_id=? AND s.stream_id=? AND r.completed=1', (household_id, stream_id)).fetchone()
-    if migrated and next_month(month) == migrated[0]:
+    if include_continuation and migrated and migrated[0] != '0001-01' and month == _previous_month(migrated[0]):
         # The imported continuation owns the boundary preceding new activity.
         return True
     for service_id in SQLiteHouseholds._source_consumers(conn, household_id, stream_id):
-        _, history = SQLiteHouseholds._histories(conn, household_id, service_id)
-        if history and month >= history[0].effective_month and resolve_effective(history, household_id, service_id, month).active:
+        if SQLiteHouseholds._service_collecting(conn, household_id, service_id, month):
             if any(source.stream_id == stream_id for b in SQLiteHouseholds._measurement_bindings(conn, household_id, service_id, month) for source in b.sources):
                 return True
     return False
+
+
+def continue_contiguous_stream(conn: sqlite3.Connection, snapshot: StreamSnapshot, previous: str) -> None:
+    dormant = conn.execute('SELECT dormant_after_month FROM household_stream_collection WHERE stream_id=?', (snapshot.stream.stream_id,)).fetchone()
+    if dormant is None or dormant[0] != previous:
+        return
+    episode = snapshot.episodes[-1] if snapshot.episodes else None
+    if episode is None or episode.closing is None or episode.closing.month != previous:
+        return
+    if {v.channel_id for v in episode.closing_values or ()} != {c.channel_id for c in snapshot.stream.channels}:
+        return
+    SQLiteMetering._mutable_month(conn, snapshot.stream.stream_id, previous)
+    readings = episode.readings + (MonthlyReading(previous, episode.closing_values or ()),)
+    continued = replace(episode, closing=None, closing_values=None, readings=readings)
+    candidate = SQLiteMetering._candidate(snapshot, snapshot.episodes[:-1] + (continued,), previous)
+    conn.execute("DELETE FROM metering_episode_values WHERE episode_id=? AND kind='closing'", (episode.episode_id,))
+    conn.execute('UPDATE metering_episodes SET closing_month=NULL,closing_sequence=NULL WHERE episode_id=?', (episode.episode_id,))
+    conn.execute('INSERT INTO metering_reading_months VALUES (?,?)', (episode.episode_id, previous))
+    SQLiteMetering._write_values(conn, continued, 'monthly', previous, episode.closing_values or ())
+    SQLiteMetering._advance(conn, candidate)
+    conn.execute('UPDATE household_stream_collection SET dormant_after_month=NULL,revision=revision+1 WHERE stream_id=?', (snapshot.stream.stream_id,))
+
 
 
 def close_dormant_stream(conn: sqlite3.Connection, household_id: str, stream_id: str, final_month: str) -> StreamSnapshot:
@@ -1507,12 +1942,13 @@ def close_dormant_stream(conn: sqlite3.Connection, household_id: str, stream_id:
     if stream_collecting(conn, household_id, stream_id, next_month(final_month)):
         return snapshot
     opened = next((e for e in snapshot.episodes if e.closing is None), None)
-    if opened is not None:
-        reading = next((r for r in opened.readings if r.month == final_month), None)
-        if reading is None or {v.channel_id for v in reading.values} != {c.channel_id for c in snapshot.stream.channels}:
-            raise HouseholdError('Final active endpoints required before resumption')
-        meters = SQLiteMetering()
-        snapshot = meters._remove(conn, stream_id, opened.episode_id, final_month, reading.values, snapshot.revision)
+    if opened is None:
+        return snapshot
+    reading = next((r for r in opened.readings if r.month == final_month), None)
+    if reading is None or {v.channel_id for v in reading.values} != {c.channel_id for c in snapshot.stream.channels}:
+        raise HouseholdError('Final active endpoints required before resumption')
+    meters = SQLiteMetering()
+    snapshot = meters._remove(conn, stream_id, opened.episode_id, final_month, reading.values, snapshot.revision)
     conn.execute('INSERT INTO household_stream_collection(stream_id,household_id,last_active_month,dormant_after_month) VALUES (?,?,?,?) ON CONFLICT(stream_id) DO UPDATE SET last_active_month=excluded.last_active_month,dormant_after_month=excluded.dormant_after_month,revision=revision+1', (stream_id, household_id, final_month, final_month))
     return snapshot
 

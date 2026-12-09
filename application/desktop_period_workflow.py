@@ -184,6 +184,9 @@ class DesktopHouseholdPeriodWorkflow:
 
         retained = self.selection.month_form(period or previous_period(self.clock()))
         editor = retained.editor
+        if editor.terminal_blockers:
+            months = ', '.join(sorted({month for _, month in editor.terminal_blockers}))
+            raise ValidationError(f'Спочатку подайте кінцеві показники за {months} у розділі «Лічильники».')
         from core.service_presets import BUILT_IN_PRESETS
 
         snapshots = {s.stream.stream_id: s for s in editor.streams}
@@ -275,7 +278,7 @@ class DesktopHouseholdPeriodWorkflow:
     def _submit_period(self, command):
         from application.household_storage import HouseholdStreamInput
         from core.households import HouseholdError
-        from core.metering import ChannelValue
+        from core.metering import ChannelValue, calculate_monthly_consumption
 
         self.selection.require_context(command.context)
         if not command.expected_metering_context or len(command.expected_metering_context) != 1:
@@ -300,12 +303,20 @@ class DesktopHouseholdPeriodWorkflow:
         endpoints = []
         for snapshot in retained.editor.streams:
             stream = snapshot.stream.stream_id
-            months = {key.split('.')[2] for key in fields if key.startswith(f'stream.{stream}.')}
-            for month in months:
-                episode = next((e for e in reversed(snapshot.episodes) if e.opening.month <= month and (e.closing is None or e.closing.month >= month)), None)
-                if episode is None:
-                    raise HouseholdError('Missing meter episode')
-                endpoints.append(HouseholdStreamInput(stream, episode.episode_id, tuple(ChannelValue(c.channel_id, values[f'stream.{stream}.{month}.{c.channel_id}']) for c in snapshot.stream.channels), month))
+            consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, retained.editor.month)
+            submitted = {}
+            for missing in consumption.missing_endpoints:
+                endpoint = (missing.month, missing.episode_id)
+                key = f'stream.{stream}.{missing.month}.{missing.channel_id}'
+                submitted.setdefault(endpoint, {})[missing.channel_id] = ChannelValue(missing.channel_id, values[key])
+            episodes = {episode.episode_id: episode for episode in snapshot.episodes}
+            for (month, episode_id), missing_values in sorted(submitted.items()):
+                saved = next((r.values for r in episodes[episode_id].readings if r.month == month), ())
+                combined = {channel.channel_id: channel for channel in saved}
+                combined.update(missing_values)
+                endpoints.append(HouseholdStreamInput(
+                    stream, episode_id, tuple(combined[channel.channel_id] for channel in snapshot.stream.channels), month,
+                ))
         inputs = []
         for service in retained.editor.services:
             service_id = service.service.service_id

@@ -75,6 +75,7 @@ class GtkPeriodFormConformanceTests(unittest.TestCase):
 
     def test_real_household_projection_renders_and_submits_keys(self):
         from datetime import datetime
+
         from application.composition import build_desktop_workflow
         from tests.test_household_periods import HouseholdFixture
 

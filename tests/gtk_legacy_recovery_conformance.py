@@ -27,12 +27,18 @@ class GtkLegacyRecoveryConformance(MigrationFixture):
         with patch.object(UtilityTrackerApp, 'install_system_icon'):
             app = UtilityTrackerApp(database=destination, standalone=True)
             self.assertTrue(app.get_flags() & Gio.ApplicationFlags.NON_UNIQUE)
-            self.assertEqual('legacy', app.workflows.context.workspace_kind)
-            form = app.workflows.period_form()
+            workflows = app.workflows
+            assert workflows is not None
+            context = workflows.context
+            assert context is not None
+            self.assertEqual('legacy', context.workspace_kind)
+            form = workflows.period_form()
             values = {field.key: ('200' if '.reading.' in field.key else '1')
                       for group in form.groups for field in group.fields if field.editable}
-            app.workflows.submit_period(form.submission(values))
-            report = app.workflows.quick_report(form.period)
+            workflows.submit_period(form.submission(values))
+            report = workflows.quick_report(form.period)
             self.assertTrue(report)
             reopened = UtilityTrackerApp(database=destination, standalone=True)
-            self.assertEqual(report, reopened.workflows.quick_report(form.period))
+            reopened_workflows = reopened.workflows
+            assert reopened_workflows is not None
+            self.assertEqual(report, reopened_workflows.quick_report(form.period))

@@ -31,7 +31,7 @@ ROUTES = {
     'F08': ('gtk_onboarding_conformance.GtkInitialConfigurationTests', ['test_realized_household_all_presets_duplicates_and_repeated_validation', 'test_render_order_dependency_and_explicit_uncheck', 'test_legacy_repeated_validation_visible_and_input_retained']),
     'F09': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_services_disable_gap_resume_and_shared_stream_continuity', 'test_mixed_resume_controls_submit_only_dormant_stream', 'test_realized_form_routes_geometry_and_dynamic_surfaces']),
     'F10': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_account_assignment_old_account_payment_adjustment_reversals']),
-    'F11': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_plan_copy_preview_save_only_correct_all_and_defaults']),
+    'F11': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_plan_copy_preview_save_only_and_correct_all', 'test_retained_configuration_and_meter_forms_reject_selection_change']),
     'F12': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_duplicate_service_stream_binding_install_remove_and_history']),
     'F13': ('gtk_reporting_forms_conformance.GtkReportingFormsConformanceTests', ['test_export_defaults_and_submission_preserve_selected_periods', 'test_export_renders_copy_and_cancel_callback', 'test_production_export_initial_geometry']),
 }

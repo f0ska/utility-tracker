@@ -64,6 +64,7 @@ def rebuild(conn, *, failure_injector=None):
     from core.household_migration import (
         METADATA_FAMILIES,
         MIGRATION_FAMILIES,
+        PROVIDER_AVAILABILITY_FAMILIES,
         SOURCE_FAMILIES,
         TARGET_FAMILIES,
         UTILITY_CONFIGURATION_FAMILIES,
@@ -87,6 +88,12 @@ def rebuild(conn, *, failure_injector=None):
         derived = set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES) | {'household_schema_versions', 'household_write_scope'}
     else:
         raise MigrationError('Unsupported household schema for rebuild')
+    if versions == (2,):
+        try:
+            if db_utility_configuration.availability_initialized(conn):
+                derived.update(PROVIDER_AVAILABILITY_FAMILIES)
+        except ValueError as error:
+            raise MigrationError('Invalid provider availability extension') from error
     source = set(SOURCE_FAMILIES) - {'household_schema_versions', 'household_write_scope'}
     archive = {db_households.HOUSEHOLD_ARCHIVE_TABLE} & names
     if names != source | derived | archive:

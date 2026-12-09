@@ -1,6 +1,6 @@
 # Deferred service catalogue and household work
 
-Household subscriptions, provider closure, tariff replacement and the migration of real data follow the global catalogue editor. The [service model](service-model.md) defines the shared records and dated household assignments.
+GTK supports household subscriptions and dated provider closure through the shared catalogue. Tariff replacement and migration of real data remain follow-up work. The [service model](service-model.md) defines the shared records and dated household assignments.
 
 ## Connect a household
 
@@ -18,6 +18,10 @@ Handle each household independently. On the affected household's dashboard, show
 - **«Припинити послугу»** opens confirmation for ending that household's subscription.
 
 Navigation leaves the choice to the user. Apply each change only after confirmation for that household. Bulk reassignment is outside this design.
+
+In GTK, open the Providers tab of «Послуги й тарифи» to preview and confirm the first inactive month for a provider or one exact offering. Existing tariff links remain available. A dashboard action starts in the earliest editable month affected by the cutoff and keeps the configured cutoff visible when that month differs.
+
+If a cutoff leaves an eligible final month unsaved, open its readings form from the selected meter after that calendar month ends. The shortcut remains available when a replacement service is active after a gap. Submit the final readings before installing the meter for the replacement service with fresh opening readings.
 
 ## Deactivate or delete
 

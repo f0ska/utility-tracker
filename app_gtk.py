@@ -29,7 +29,7 @@ from application import (
     build_desktop_application,
 )
 from application.composition import kyiv_clock
-from application.desktop_contract import ActionKey, ConflictError
+from application.desktop_contract import ActionKey, ConflictError, PeriodFormMode
 from application.gtk_startup import GtkStartupCoordinator, run_gtk_application
 from application.onboarding import OnboardingError
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
@@ -306,7 +306,8 @@ class UtilityTrackerApp(Gtk.Application):
         self.build_tariffs_view()
         self.build_accounts_view()
         self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh),
-                                  allow_presets=not self._catalogue_only)
+                                  allow_presets=not self._catalogue_only,
+                                  open_final_period=self._open_meter_final_period)
         self.stack.add_named(self.meters.widget, "meters")
         self.build_details_view()
         self.services = GtkHouseholdServices(self.workflows, self._household_changed,
@@ -314,9 +315,13 @@ class UtilityTrackerApp(Gtk.Application):
         self.stack.add_named(self.services.widget, "services")
         self.providers = GtkProviders(self.workflows, self._household_changed)
         self.stack.add_named(self.providers.widget, "providers")
-        self.catalogue = GtkCatalogue(self.workflows, today=lambda: kyiv_clock().date())
+        self.catalogue = GtkCatalogue(
+            self.workflows, today=lambda: kyiv_clock().date(), on_cutoff_changed=self._provider_cutoff_changed,
+        )
         self.stack.add_named(self.catalogue.widget, "catalogue")
-        self.household_management = GtkHouseholdManagement(self.workflows, self._refresh_household_selector)
+        self.household_management = GtkHouseholdManagement(
+            self.workflows, self._refresh_household_selector, open_final_period=self._open_archive_final_period,
+        )
         self.stack.add_named(self.household_management.widget, "household-management")
         
         # Initial refresh
@@ -330,6 +335,20 @@ class UtilityTrackerApp(Gtk.Application):
             return
         self.refresh_dashboard()
         self.refresh_history()
+
+    def _provider_cutoff_changed(self):
+        if self._workspace_actions_allowed() and household_mode(self.workflows):
+            self.services.refresh()
+            self.refresh_meters()
+        self._household_changed()
+
+    def _open_archive_final_period(self, household_id, period):
+        self.workflows.select_household(household_id)
+        self._workspace_changed()
+        self._open_meter_final_period(period)
+
+    def _open_meter_final_period(self, period):
+        self.show_readings_entry_dialog(period, require_editable=True)
 
     def _refresh_household_selector(self):
         self._has_active_households = bool(self.workflows.list_households())
@@ -379,7 +398,8 @@ class UtilityTrackerApp(Gtk.Application):
         self.refresh_tariffs()
         self.stack.remove(self.meters.widget)
         self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh),
-                                  allow_presets=not self._catalogue_only)
+                                  allow_presets=not self._catalogue_only,
+                                  open_final_period=self._open_meter_final_period)
         self.stack.add_named(self.meters.widget, "meters")
         self.refresh_meters()
         self.services.refresh()
@@ -567,6 +587,14 @@ class UtilityTrackerApp(Gtk.Application):
     def open_retained_dashboard_details(self, period, context):
         if self._validate_retained_context(context):
             self.open_dashboard_details(period)
+
+    def open_provider_followup(self, context, notice, *, switch):
+        if not self._validate_retained_context(context):
+            return
+        try:
+            self.services.open_provider_followup(context, notice, switch=switch)
+        except ValueError as error:
+            self.show_error_dialog("Помилка", str(error))
 
     def open_retained_history_details(self, period, context):
         if self._validate_retained_context(context):
@@ -765,15 +793,19 @@ class UtilityTrackerApp(Gtk.Application):
     def on_edit_reading_clicked(self, period):
         self.show_readings_entry_dialog(period)
 
-    def show_readings_entry_dialog(self, period=None):
+    def show_readings_entry_dialog(self, period=None, *, require_editable=False):
         if not self._workspace_actions_allowed():
             return
         title = "Редагування показників" if period else "Зареєструвати показники"
         try:
             form = self.workflows.period_form(period)
         except DesktopWorkflowError as error:
+            if require_editable:
+                raise
             self.show_error_dialog("Помилка", str(error))
             return
+        if require_editable and form.mode is not PeriodFormMode.CREATE:
+            raise ValueError("Цей період уже збережено. Оновіть дані та спробуйте знову.")
 
         dialog = ModalWindow(title=title, transient_for=self.win, modal=True)
         dialog.set_default_size(450, -1)
@@ -793,6 +825,8 @@ class UtilityTrackerApp(Gtk.Application):
                 self.show_error_dialog("Помилка", str(error))
                 return
             self._apply_refreshes(result.refresh)
+            if require_editable:
+                self.refresh_meters()
             dialog.destroy()
 
         period_form = GtkPeriodForm(

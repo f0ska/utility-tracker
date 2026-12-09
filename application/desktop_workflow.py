@@ -270,7 +270,10 @@ class DesktopWorkflow:
         return self._settings.submit_accounts(command)
 
     def dashboard(self) -> DashboardScreen:
-        return self._form_context(self._read_workflow.dashboard())
+        screen = self._form_context(self._read_workflow.dashboard())
+        if screen.context is not None and screen.context.household_id is not None:
+            screen = replace(screen, provider_notices=self.provider_availability_notices(screen.context.household_id))
+        return screen
 
     def history(self, filters: HistoryFilter | None = None) -> HistoryScreen:
         return self._form_context(self._read_workflow.history(filters))
@@ -369,6 +372,21 @@ class DesktopWorkflow:
     def list_provider_services(self, *args, **kwargs):
         return self._households().list_provider_services(*args, **kwargs)
 
+    def list_provider_cutoffs(self, *args, **kwargs):
+        return self._households().list_provider_cutoffs(*args, **kwargs)
+
+    def prepare_provider_cutoff(self, *args, **kwargs):
+        return self._households().prepare_provider_cutoff(*args, **kwargs)
+
+    def commit_provider_cutoff(self, *args, **kwargs):
+        return self._households().commit_provider_cutoff(*args, **kwargs)
+
+    def list_available_provider_services(self, *args, **kwargs):
+        return self._households().list_available_provider_services(*args, **kwargs)
+
+    def provider_availability_notices(self, *args, **kwargs):
+        return self._households().provider_availability_notices(*args, **kwargs)
+
     def prepare_provider_service(self, *args, **kwargs):
         return self._households().prepare_provider_service(*args, **kwargs)
 
@@ -418,6 +436,10 @@ class DesktopWorkflow:
         self._households().archive_household(context, household_id)
         self._invalidate_confirmations()
         self._activate_workspace()
+
+    def validate_archive_final_reading(self, context, pending):
+        self.validate_context(context)
+        self._households().validate_archive_final_reading(context, pending)
 
     def restore_household(self, context, household_id):
         self._households().restore_household(context, household_id)

@@ -192,6 +192,27 @@ class DesktopWorkflowPeriodTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Невідомі поля форми"):
             self.workflow.submit_period(command)
 
+    def test_catalogue_provider_cutoff_keeps_live_predecessor_billing(self):
+        from core.utility_configuration import ProviderCutoff
+
+        provider = self.workflow.create_provider("Canonical supplier")
+        cutoff = ProviderCutoff(provider.supplier_id, None, "2026-06")
+        context = self.workflow.select_legacy()
+        self.assertEqual("legacy", context.workspace_kind)
+        self.workflow.commit_provider_cutoff(self.workflow.prepare_provider_cutoff(cutoff))
+
+        form = self.workflow.period_form()
+        self.assertEqual("2026-06", form.period)
+        values = {field.key: "20" for group in form.groups for field in group.fields}
+        self.workflow.submit_period(form.submission(values))
+
+        self.assertEqual((cutoff,), self.workflow.list_provider_cutoffs())
+        details = self.periods.get_period_details("2026-06")
+        assert details is not None
+        electricity = next(item for item in details.utilities if item.service_key == "electricity")
+        self.assertEqual([Decimal("20"), Decimal("20")], [reading.value for reading in electricity.readings])
+        self.assertEqual(Decimal("0.00"), electricity.calculated)
+
     def test_invalid_decimal_reports_stable_field_path(self):
         form = self.workflow.period_form()
 

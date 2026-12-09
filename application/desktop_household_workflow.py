@@ -84,6 +84,21 @@ class DesktopHouseholdWorkflow:
     def list_provider_services(self, *args, **kwargs):
         return self.storage.list_provider_services(*args, **kwargs)
 
+    def list_provider_cutoffs(self, *args, **kwargs):
+        return self.storage.list_provider_cutoffs(*args, **kwargs)
+
+    def prepare_provider_cutoff(self, *args, **kwargs):
+        return self.storage.prepare_provider_cutoff(*args, **kwargs)
+
+    def commit_provider_cutoff(self, *args, **kwargs):
+        return self.storage.commit_provider_cutoff(*args, **kwargs)
+
+    def list_available_provider_services(self, *args, **kwargs):
+        return self.storage.list_available_provider_services(*args, **kwargs)
+
+    def provider_availability_notices(self, *args, **kwargs):
+        return self.storage.provider_availability_notices(*args, **kwargs)
+
     def prepare_provider_service(self, *args, **kwargs):
         return self.storage.prepare_provider_service(*args, **kwargs)
 
@@ -217,6 +232,10 @@ class DesktopHouseholdWorkflow:
         self._check_context(context)
         self.storage.archive_household(household_id)
         self._clear_unavailable_household(household_id)
+
+    def validate_archive_final_reading(self, context, pending):
+        self._check_context(context)
+        self.storage.validate_archive_final_reading(pending)
 
     def restore_household(self, context, household_id):
         self._check_context(context)

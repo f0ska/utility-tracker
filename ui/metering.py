@@ -146,10 +146,11 @@ class GtkMeteringEditor:
 
 class GtkMetering:
     def __init__(self, workflows: DesktopMeteringWorkflows, on_success: Callable[[MutationResult], None],
-                 *, allow_presets=True):
+                 *, allow_presets=True, open_final_period: Callable[[str], None] | None = None):
         self.workflows = workflows
         self.on_success = on_success
         self.allow_presets = allow_presets
+        self.open_final_period = open_final_period
         creation_context = getattr(workflows, 'context', None)
         self.household_id = None
         self.dialogs = []
@@ -231,7 +232,7 @@ class GtkMetering:
                 self.household = GtkHouseholdMeters(
                     cast(DesktopWorkflows, self.workflows),
                     lambda: self.on_success(MutationResult('Збережено', frozenset(RefreshTarget))),
-                    allow_presets=self.allow_presets,
+                    allow_presets=self.allow_presets, open_final_period=self.open_final_period,
                 )
             self.household.widget.set_child(None)
             self.widget.set_child(self.household.box)

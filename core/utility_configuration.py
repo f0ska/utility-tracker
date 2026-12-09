@@ -56,6 +56,28 @@ class ProviderService:
 
 
 @dataclass(frozen=True)
+class ProviderCutoff:
+    provider_id: str
+    catalog_service_id: str | None
+    cutoff_month: str
+
+    def __post_init__(self):
+        _required(self.provider_id)
+        if self.catalog_service_id is not None:
+            _required(self.catalog_service_id)
+        month = validate_month(self.cutoff_month)
+        if not month.isascii() or month == '0001-01':
+            raise UtilityConfigurationError('Cutoff requires a representable preceding calendar month')
+
+
+def effective_provider_cutoff(cutoffs: tuple[ProviderCutoff, ...], provider_id: str,
+                              catalog_service_id: str) -> str | None:
+    return min((cutoff.cutoff_month for cutoff in cutoffs
+                if cutoff.provider_id == provider_id
+                and cutoff.catalog_service_id in (None, catalog_service_id)), default=None)
+
+
+@dataclass(frozen=True)
 class ServiceType:
     service_type_id: str
     title: str

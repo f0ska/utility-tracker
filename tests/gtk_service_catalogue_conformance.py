@@ -15,7 +15,7 @@ from gi.repository import GLib, Gtk
 from application.composition import build_desktop_application
 from application.desktop_household_contract import SharedRateEdit
 from application.household_storage import CatalogServiceCommand
-from core.utility_configuration import CatalogService
+from core.utility_configuration import CatalogService, ProviderCutoff
 from ui.metering import KeyDropDown
 from ui.service_catalogue import GtkCatalogue
 
@@ -65,6 +65,47 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self._field(modal, 'Назва нового постачальника').set_text(name)
         self._click(modal, 'Додати')
         return self._find(modal, Gtk.CheckButton, f'{name} · новий')
+
+    def test_provider_and_offering_cutoff_drafts_require_fresh_confirmation(self):
+        provider = self.workflows.create_provider('Мережа').supplier_id
+        for key, title in (('water', 'Вода'), ('heat', 'Тепло')):
+            self.workflows.save_catalog_service_with_providers(
+                CatalogServiceCommand(CatalogService(key, title)), (provider,), (),
+            )
+        self.catalogue.widget.set_current_page(1)
+        self.catalogue.refresh()
+        page = self.catalogue.pages['providers']
+        month_caption = 'Перший місяць без послуги (РРРР-ММ)'
+        confirm_caption = 'Підтвердити припинення'
+
+        self._click(page, 'Припинити пропозицію «Вода»')
+        modal = self._modal('Припинити пропозицію')
+        month = self._field(modal, month_caption)
+        month.set_text('2027-01')
+        self._click(modal, 'Перевірити')
+        confirm = self._find(modal, Gtk.Button, confirm_caption)
+        self.assertTrue(confirm.get_sensitive())
+        month.set_text('2027-02')
+        self.assertFalse(confirm.get_sensitive())
+        confirm.emit('clicked')
+        self.assertEqual((), self.workflows.list_provider_cutoffs())
+        self._click(modal, 'Перевірити')
+        self._click(modal, 'Закрити')
+        self.assertEqual((), self.workflows.list_provider_cutoffs())
+
+        for control, title, cutoff, service in (
+            ('Припинити пропозицію «Вода»', 'Припинити пропозицію', '2027-02', 'water'),
+            ('Припинити роботу постачальника', 'Припинити роботу постачальника', '2027-03', None),
+        ):
+            self._click(page, control)
+            modal = self._modal(title)
+            self._field(modal, month_caption).set_text(cutoff)
+            self._click(modal, 'Перевірити')
+            self._click(modal, confirm_caption)
+            self.assertIn(ProviderCutoff(provider, service, cutoff), self.workflows.list_provider_cutoffs())
+        self._find(page, Gtk.Label, 'Окреме припинення пропозиції з 2027-02.')
+        self._find(page, Gtk.Label, 'Пропозиція недоступна з 2027-03.')
+        self._find(page, Gtk.Label, 'Постачальник припиняє роботу з 2027-03.')
 
     def test_service_submission_writes_only_selected_drafts_and_retains_stale_edit(self):
         self._click(self.window, 'Додати послугу')

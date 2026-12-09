@@ -29,6 +29,22 @@ TABLES = {
     'utility_compatibility_issues': 'owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(owner_kind,owner_id,code)',
 }
 
+_CUTOFF = """cutoff_month TEXT NOT NULL CHECK(
+    cutoff_month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'
+    AND substr(cutoff_month,1,4) BETWEEN '0001' AND '9999'
+    AND substr(cutoff_month,6,2) BETWEEN '01' AND '12'
+    AND cutoff_month <> '0001-01')"""
+AVAILABILITY_TABLES = {
+    'utility_provider_cutoffs': (
+        'provider_id TEXT PRIMARY KEY NOT NULL REFERENCES metering_suppliers(supplier_id), ' + _CUTOFF
+    ),
+    'utility_provider_service_cutoffs': (
+        'provider_id TEXT NOT NULL, catalog_service_id TEXT NOT NULL, ' + _CUTOFF
+        + ', PRIMARY KEY(provider_id,catalog_service_id), FOREIGN KEY(provider_id,catalog_service_id)'
+        ' REFERENCES utility_provider_services(provider_id,catalog_service_id)'
+    ),
+}
+
 _BUILT_INS = (
     ('electricity', 'Електрика', 'energy'), ('gas', 'Газ', 'volume'),
     ('cold_water', 'Холодна вода', 'volume'), ('waste', 'Вивіз сміття', 'none'),
@@ -51,6 +67,24 @@ def initialized(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def availability_initialized(conn: sqlite3.Connection) -> bool:
+    actual = dict(conn.execute("SELECT name,sql FROM sqlite_master WHERE type='table'"))
+    present = actual.keys() & AVAILABILITY_TABLES.keys()
+    if not present:
+        return False
+    if present != AVAILABILITY_TABLES.keys():
+        raise HouseholdError('Incomplete provider availability schema')
+    for name, definition in AVAILABILITY_TABLES.items():
+        if actual[name] != f'CREATE TABLE {name} ({definition})':
+            raise HouseholdError('Incompatible provider availability table: ' + name)
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE tbl_name=? AND type IN ('trigger','index') AND sql IS NOT NULL",
+            (name,),
+        ).fetchone():
+            raise HouseholdError('Incompatible provider availability guards: ' + name)
+    return True
+
+
 def _transaction(conn):
     if not conn.in_transaction:
         raise HouseholdError('Utility configuration requires caller transaction')
@@ -58,12 +92,19 @@ def _transaction(conn):
 
 def initialize(conn: sqlite3.Connection) -> None:
     _transaction(conn)
-    if initialized(conn):
-        return
-    else:
+    configuration_exists = initialized(conn)
+    availability_exists = availability_initialized(conn)
+    if availability_exists and not configuration_exists:
+        raise HouseholdError('Provider availability requires utility configuration')
+    if not configuration_exists:
         for name, definition in TABLES.items():
             conn.execute(f'CREATE TABLE {name} ({definition})')
         conn.execute('INSERT INTO utility_configuration_schema_versions VALUES (2)')
+    if not availability_exists:
+        for name, definition in AVAILABILITY_TABLES.items():
+            conn.execute(f'CREATE TABLE {name} ({definition})')
+    if configuration_exists:
+        return
     if conn.execute(
         "SELECT 1 FROM normalized_state WHERE key='database_origin' AND value='household_catalogue'",
     ).fetchone() is None:

@@ -6,6 +6,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from adapters.household_metering import HouseholdMetering
+from adapters.provider_availability import (
+    ended_canonical_stream,
+    terminal_month_before_write,
+)
 from adapters.sqlite_households import SQLiteHouseholds, charge_write_scope
 from application.household_storage import (
     HouseholdChargeSnapshot,
@@ -20,7 +24,6 @@ from core.households import (
     HouseholdError,
     ResolvedService,
     next_month,
-    resolve_effective,
     validate_month,
 )
 from core.metering import MonthlyReading, calculate_monthly_consumption
@@ -32,6 +35,7 @@ from core.period_workflow import (
     calculate_utility_period,
     validate_monthly_amount,
 )
+from core.reminders import Reminder, ReminderKind
 from core.service_presets import BUILT_IN_PRESETS
 from core.services import BillingMode
 from core.utility_configuration import aggregate_measurement
@@ -46,16 +50,7 @@ class HouseholdPeriods:
     def _resolved(conn: sqlite3.Connection, household_id: str, month: str) -> tuple[ResolvedService, ...]:
         if not conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (household_id,)).fetchone():
             raise HouseholdError('Unknown household')
-        services = []
-        for row in conn.execute('SELECT service_id FROM household_services WHERE household_id=? ORDER BY sort_order,service_id', (household_id,)):
-            service = SQLiteHouseholds._service(conn, household_id, row[0])
-            _, history = SQLiteHouseholds._histories(conn, household_id, service.service_id)
-            if month < history[0].effective_month:
-                continue
-            if not resolve_effective(history, household_id, service.service_id, month).active:
-                continue
-            services.append(SQLiteHouseholds._resolve_service(conn, household_id, service.service_id, month))
-        return tuple(services)
+        return SQLiteHouseholds._period_services(conn, household_id, month)
 
     def _editor(self, conn: sqlite3.Connection, household_id: str, month: str) -> HouseholdPeriodEditor:
         validate_month(month)
@@ -74,7 +69,14 @@ class HouseholdPeriods:
             else:
                 values = tuple(NamedValue(r[0], Decimal(r[1])) for r in conn.execute('SELECT component_key,value FROM household_charge_inputs WHERE household_id=? AND month=? AND service_id=? ORDER BY component_key', (household_id, month, service_id)))
             quantities.append(HouseholdServiceQuantities(service_id, tuple(v for v in values if v.key in keys)))
-        return HouseholdPeriodEditor(household_id, month, services, streams, None if unsaved or row is None else row[0], tuple(quantities))
+        blockers = tuple(
+            (snapshot.stream.stream_id, terminal)
+            for snapshot in streams
+            if unsaved and (terminal := terminal_month_before_write(conn, snapshot, month)) is not None
+        )
+        return HouseholdPeriodEditor(
+            household_id, month, services, streams, None if unsaved or row is None else row[0], tuple(quantities), blockers,
+        )
 
     def editor(self, household_id: str, month: str) -> HouseholdPeriodEditor:
         with self.households.transaction() as conn:
@@ -106,6 +108,7 @@ class HouseholdPeriods:
 
     def save(self, expected: HouseholdPeriodEditor, inputs: tuple[UtilityPeriodInput, ...], readings: tuple[HouseholdStreamInput, ...] = ()) -> HouseholdPeriodSnapshot:
         with self.households.transaction(write=True) as conn:
+            self.households._require_household_status(conn, expected.household_id, archived=False)
             fresh = self._editor(conn, expected.household_id, expected.month)
             if fresh != expected:
                 raise HouseholdConflictError('Month configuration or readings changed')
@@ -128,6 +131,12 @@ class HouseholdPeriods:
                 previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
                 if reading_month not in (previous, month):
                     raise HouseholdError('Only current and immediately preceding endpoints are accepted')
+                terminal = terminal_month_before_write(conn, snapshot, reading_month, endpoint.episode_id)
+                if terminal is not None:
+                    raise HouseholdError(f'Complete final readings for {terminal} before continuing collection')
+                if (ended_canonical_stream(conn, endpoint.stream_id, reading_month)
+                        and not self.metering.collecting(conn, household, endpoint.stream_id, reading_month)):
+                    raise HouseholdError('Inactive stream endpoint')
                 self.metering._assert_mutable(conn, household, endpoint.stream_id, reading_month)
                 if {v.channel_id for v in endpoint.values} != {c.channel_id for c in snapshot.stream.channels}:
                     raise HouseholdError('Complete endpoint required')
@@ -140,6 +149,10 @@ class HouseholdPeriods:
                 dormant = conn.execute('SELECT dormant_after_month FROM household_stream_collection WHERE stream_id=?', (stream_id,)).fetchone()
                 if opened is None and (stream_id in strict_streams or (dormant is not None and dormant[0] is not None)):
                     raise HouseholdError('Stream requires a confirmed installation or resumption opening')
+                if opened is not None:
+                    terminal = terminal_month_before_write(conn, snapshot, month, opened.episode_id)
+                    if terminal is not None:
+                        raise HouseholdError(f'Complete final readings for {terminal} before continuing collection')
                 if opened is not None and opened.opening.month < month and not self.metering.collecting(conn, household, stream_id, previous):
                     raise HouseholdError('Inactive gap requires a fresh opening episode')
                 consumptions[stream_id] = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
@@ -157,6 +170,10 @@ class HouseholdPeriods:
             # Endpoint closure is transactionally part of the final active save.
             for stream_id in streams:
                 if not self.metering.collecting(conn, household, stream_id, next_month(month)):
+                    episodes = snapshots[stream_id].episodes
+                    if (episodes and episodes[-1].opening.month > month
+                            and any(e.closing is not None and e.closing.month == month for e in episodes)):
+                        continue
                     self.metering.close_dormant(conn, household, stream_id, month)
                 else:
                     conn.execute('INSERT INTO household_stream_collection(stream_id,household_id,last_active_month) VALUES (?,?,?) ON CONFLICT(stream_id) DO UPDATE SET last_active_month=max(last_active_month,excluded.last_active_month),dormant_after_month=NULL,revision=revision+1', (stream_id, household, month))
@@ -406,15 +423,21 @@ class HouseholdPeriodReader:
 
         return tuple(project(u) for u in details.utilities)
 
-    def get_reminders(self, now):
-        from core.reminders import Reminder, ReminderKind
-
+    def get_reminders(self, now) -> tuple[Reminder, ...]:
         month = (now.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
-        editor = self.periods.editor(self.household_id, month)
+        from db_household_migration import household_cutover_month
+        with self.periods.households.transaction() as conn:
+            cutover = household_cutover_month(conn, self.household_id)
+            if cutover is not None and month < cutover:
+                return ()
+            editor = self.periods._editor(conn, self.household_id, month)
         reminders = []
         if month not in self.list_periods():
             missing_by_stream = {}
+            blocked_streams = dict(editor.terminal_blockers)
             for snapshot in editor.streams:
+                if snapshot.stream.stream_id in blocked_streams:
+                    continue
                 consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
                 missing_by_stream[snapshot.stream.stream_id] = {
                     endpoint.month for endpoint in consumption.missing_endpoints
@@ -423,7 +446,7 @@ class HouseholdPeriodReader:
             for resolved in editor.services:
                 months = set()
                 for stream_id in {binding.stream_id for binding in resolved.bindings}:
-                    months.update(missing_by_stream[stream_id])
+                    months.update(missing_by_stream.get(stream_id, ()))
                 if months:
                     clauses.append(f"{resolved.service.title}: потрібні показники за {', '.join(sorted(months))}")
             if clauses:

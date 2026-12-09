@@ -11,11 +11,13 @@ from application.desktop_household_contract import SharedRateEdit
 from application.desktop_interfaces import DesktopWorkflows
 from application.household_storage import CatalogServiceCommand
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.households import HouseholdConflictError
+from core.households import HouseholdConflictError, validate_month
 from core.utility_configuration import (
     CatalogService,
+    ProviderCutoff,
     ServiceTariffPlan,
     TariffMeasurementRole,
+    effective_provider_cutoff,
 )
 from presentation.catalogue_feedback import catalogue_error_message
 from presentation.household_display import distinct_labels
@@ -68,9 +70,13 @@ def _rate_text(component: TariffComponentDefinition, rate: TariffRateDefinition 
 
 
 class GtkCatalogue:
-    def __init__(self, workflows: DesktopWorkflows, *, today: Callable[[], date]):
+    def __init__(
+        self, workflows: DesktopWorkflows, *, today: Callable[[], date],
+        on_cutoff_changed: Callable[[], None] | None = None,
+    ):
         self.workflows = workflows
         self.today = today
+        self.on_cutoff_changed = on_cutoff_changed
         self.widget = Gtk.Notebook(scrollable=True)
         self.pages = {}
         for key, title in (('services', 'Послуги'), ('providers', 'Постачальники'), ('tariffs', 'Тарифи')):
@@ -122,7 +128,7 @@ class GtkCatalogue:
         service_names = distinct_labels([(service.catalog_service_id, service.title) for service in services])
         linked = {(item.provider_id, item.catalog_service_id) for item in memberships if item.active}
         self._render_services(services, provider_names, linked)
-        self._render_providers(provider_names, service_names, linked, tariffs)
+        self._render_providers(provider_names, service_names, memberships, tariffs)
         available_service_ids = {service.catalog_service_id for service in services if not service.archived}
         can_create_tariff = any(service_id in available_service_ids for _provider_id, service_id in linked)
         self._render_tariffs(tariffs, provider_names, service_names, can_create_tariff)
@@ -158,17 +164,108 @@ class GtkCatalogue:
             if not selected:
                 action(group, 'Відкрити послугу', lambda identity=service.catalog_service_id: self._open_service(identity))
 
-    def _render_providers(self, provider_names, service_names, linked, tariffs):
+    def _render_providers(self, provider_names, service_names, memberships, tariffs):
         page = self._page('providers', 'Постачальники')
+        cutoffs = self.workflows.list_provider_cutoffs()
+        recorded = {(cutoff.provider_id, cutoff.catalog_service_id): cutoff.cutoff_month for cutoff in cutoffs}
         if not provider_names:
             page.body.append(label('Додайте постачальника під час створення послуги.'))
         for provider_id in sorted(provider_names, key=lambda key: provider_names[key].casefold()):
-            group = page.add_section(provider_names[provider_id])
-            related = sorted(service_names[service_id] for service_id in service_names if (provider_id, service_id) in linked)
-            group.append(label(', '.join(related) or 'Послуг не додано.'))
+            provider_name = provider_names[provider_id]
+            group = page.add_section(provider_name)
+            provider_cutoff = recorded.get((provider_id, None))
+            if provider_cutoff is not None:
+                group.append(label(f'Постачальник припиняє роботу з {provider_cutoff}.'))
+            else:
+                action(group, 'Припинити роботу постачальника',
+                       lambda key=provider_id, name=provider_name: self._close_availability(key, name),
+                       'btn-danger')
+            related = sorted((member for member in memberships if member.provider_id == provider_id),
+                             key=lambda member: service_names[member.catalog_service_id].casefold())
+            if not related:
+                group.append(label('Послуг не додано.'))
+            for member in related:
+                service_id = member.catalog_service_id
+                service_name = service_names[service_id]
+                group.append(label(service_name if member.active else f'{service_name} · підключення вимкнено'))
+                effective = effective_provider_cutoff(cutoffs, provider_id, service_id)
+                own_cutoff = recorded.get((provider_id, service_id))
+                if own_cutoff is not None:
+                    group.append(label(f'Окреме припинення пропозиції з {own_cutoff}.'))
+                if effective is not None and effective != own_cutoff:
+                    group.append(label(f'Пропозиція недоступна з {effective}.'))
+                if own_cutoff is None:
+                    action(group, f'Припинити пропозицію «{service_name}»',
+                           lambda key=provider_id, name=provider_name, sid=service_id, title=service_name:
+                           self._close_availability(key, name, sid, title), 'btn-danger')
             for tariff in tariffs:
                 if tariff.provider_id == provider_id:
                     action(group, tariff.name, lambda plan_id=tariff.plan_id: self._open_tariff(plan_id))
+
+    def _close_availability(self, provider_id, provider_name, service_id=None, service_name=None):
+        title = 'Припинити роботу постачальника' if service_id is None else 'Припинити пропозицію'
+
+        def changed():
+            self.refresh()
+            if self.on_cutoff_changed is not None:
+                self.on_cutoff_changed()
+
+        editor = self._editor(title, changed)
+        editor.box.append(label(provider_name if service_name is None else f'{provider_name} · {service_name}'))
+        month = editor.entry('cutoff', 'Перший місяць без послуги (РРРР-ММ)')
+        summary = label('')
+        summary.set_visible(False)
+        editor.box.append(summary)
+        prepared = None
+
+        def invalidate(*_args):
+            nonlocal prepared
+            prepared = None
+            summary.set_visible(False)
+            confirm.set_sensitive(False)
+
+        def preview():
+            nonlocal prepared
+            invalidate()
+            raw_month = month.get_text().strip()
+            try:
+                validate_month(raw_month)
+                cutoff = ProviderCutoff(provider_id, service_id, raw_month)
+            except ValueError:
+                raise ValueError('Вкажіть перший місяць без послуги у форматі РРРР-ММ.') from None
+            try:
+                prepared = self.workflows.prepare_provider_cutoff(cutoff)
+            except ValueError as error:
+                raise ValueError(catalogue_error_message(error)) from error
+            impact = [
+                f'{item.household_name} · {item.service_title} · з {item.first_affected_month}'
+                for item in prepared.affected
+            ]
+            summary.set_text('\n'.join([
+                f'Перший місяць без послуги: {raw_month}.',
+                *(impact or ['Немає підключень, яких стосується ця зміна.']),
+            ]))
+            summary.set_visible(True)
+            confirm.set_sensitive(True)
+
+        def commit():
+            if not editor.window.get_visible():
+                return
+            if prepared is None or prepared.cutoff.cutoff_month != month.get_text().strip():
+                raise ValueError('Перевірте місяць і наслідки припинення.')
+            try:
+                self.workflows.commit_provider_cutoff(prepared)
+            except HouseholdConflictError:
+                invalidate()
+                raise ValueError('Підключення або дані каталогу змінилися. Повторіть перевірку.') from None
+            except ValueError as error:
+                raise ValueError(catalogue_error_message(error)) from error
+
+        editor.action('Перевірити', preview, close=False)
+        confirm = editor.action('Підтвердити припинення', commit, style='btn-danger')
+        confirm.set_sensitive(False)
+        month.connect('changed', invalidate)
+        editor.window.present()
 
     def _open_tariff(self, identity: str | None):
         self._tariff_id = identity

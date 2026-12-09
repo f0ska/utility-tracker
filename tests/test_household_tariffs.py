@@ -71,6 +71,8 @@ class HouseholdTariffTests(HouseholdFixture):
     def test_archiving_consumer_requires_new_preview_and_keeps_saved_charge(self):
         previous = self.preview()
         before = self.periods.read(self.b, '2026-01')
+        service = self.services[self.b]
+        self.store.set_activity(self.b, service.service_id, '2026-02', False, expected_revision=service.revision)
         self.store.archive_household(self.b)
         with self.assertRaises(HouseholdConflictError):
             self.workflow.confirm_plan(previous, True)

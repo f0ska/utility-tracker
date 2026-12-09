@@ -9,6 +9,7 @@ from dataclasses import replace
 from adapters.household_migration import apply, inventory, preview
 from core.household_migration import (
     MIGRATION_FAMILIES,
+    PROVIDER_AVAILABILITY_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
     UTILITY_CONFIGURATION_FAMILIES,
@@ -63,7 +64,7 @@ def source_state(conn):
 
 
 class SchemaCompatibilityTests(MigrationFixture):
-    def historical(self, predecessor=PREDECESSOR, additions=(OBLIGATION, READING)):
+    def historical(self: MigrationFixture, predecessor=PREDECESSOR, additions=(OBLIGATION, READING)):
         """Restore synthetic data by named columns; construct schema with real ALTERs."""
         connection = sqlite3.connect(':memory:')
         connection.row_factory = sqlite3.Row
@@ -110,7 +111,7 @@ class SchemaCompatibilityTests(MigrationFixture):
         actual = inventory(upgraded)
         last = inventory(self.conn)
         self.assertEqual(first, last)
-        expected_names = SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + (
+        expected_names = SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (
             'household_archive_status',
         )
         self.assertEqual(expected_names, tuple(name for name, _ in actual.supported_schema))

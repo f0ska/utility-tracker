@@ -129,6 +129,23 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertIsNone(self.conn.execute('SELECT connection_id FROM utility_agreements').fetchone())
 
+    def test_availability_extension_upgrades_only_wholly_absent_state(self):
+        before = tuple(self.conn.execute('SELECT * FROM utility_configuration_schema_versions'))
+        for table in reversed(configuration.AVAILABILITY_TABLES):
+            self.conn.execute(f'DROP TABLE {table}')
+        self.conn.commit()
+        db_households.initialize(self.conn)
+        self.assertEqual(before, tuple(self.conn.execute('SELECT * FROM utility_configuration_schema_versions')))
+        for table in configuration.AVAILABILITY_TABLES:
+            self.assertEqual((), tuple(self.conn.execute(f'SELECT * FROM {table}')))
+        self.conn.execute('DROP TABLE utility_provider_service_cutoffs')
+        self.conn.commit()
+        with self.assertRaisesRegex(HouseholdError, 'Incomplete provider availability'):
+            db_households.initialize(self.conn)
+        self.assertIsNone(self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='utility_provider_service_cutoffs'",
+        ).fetchone())
+
     def test_schema_version_and_partial_population_rejected(self):
         self.conn.execute('DROP TABLE utility_compatibility_issues')
         self.conn.commit()

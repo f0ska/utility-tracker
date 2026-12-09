@@ -8,6 +8,10 @@ from decimal import Decimal, InvalidOperation
 
 import db
 import db_utility_configuration as configuration
+from adapters.provider_availability import (
+    ended_canonical_stream,
+    terminal_month_before_write,
+)
 from adapters.sqlite_catalog_reader import load_utility_definition
 from application.metering_storage import MeterOperationResult, PreparedMeterOperation
 from core.catalog import ChargeKind, MeterChannelDefinition
@@ -354,6 +358,9 @@ class SQLiteMetering:
                     raise MeteringStorageError('Invalid prepared operation')
                 _text(operation.new_episode_id)
             snapshot = facts.snapshot
+            if operation.action == 'remove':
+                self._require_terminal_endpoint(conn, snapshot, operation.operation_month)
+            self._require_household_cutoff_authority(conn, stream_id, operation.operation_month)
             if adoption:
                 assert operation.baseline_source is not None
                 self._activate(conn, facts, operation.operation_month, operation.baseline_source)
@@ -546,6 +553,7 @@ class SQLiteMetering:
         _text(episode_id)
         with self._transaction(write=True) as conn:
             self._reject_activated(conn, stream_id)
+            self._require_household_cutoff_authority(conn, stream_id, month)
             return self._install(conn, stream_id, episode_id, month, values, expected_revision)
 
     def _install(self, conn: sqlite3.Connection, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], expected_revision: int) -> StreamSnapshot:
@@ -559,12 +567,20 @@ class SQLiteMetering:
         candidate = self._candidate(old, old.episodes + (episode,), month)
         conn.execute('INSERT INTO metering_episodes VALUES (?, ?, ?, ?, NULL, NULL)', (episode_id, stream_id, month, episode.opening.sequence))
         self._write_values(conn, episode, 'opening', month, values)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='household_stream_collection'").fetchone():
+            # The successor cannot inherit the prior episode's system dormancy.
+            conn.execute(
+                'UPDATE household_stream_collection SET dormant_after_month=NULL,revision=revision+1 '
+                'WHERE stream_id=? AND dormant_after_month IS NOT NULL', (stream_id,),
+            )
         self._advance(conn, candidate)
         return candidate
 
     def remove(self, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], *, expected_revision: int) -> StreamSnapshot:
         with self._transaction(write=True) as conn:
             self._reject_activated(conn, stream_id)
+            self._require_terminal_endpoint(conn, self._load(conn, stream_id), month, episode_id)
+            self._require_household_cutoff_authority(conn, stream_id, month)
             return self._remove(conn, stream_id, episode_id, month, values, expected_revision)
 
     def _remove(self, conn: sqlite3.Connection, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], expected_revision: int) -> StreamSnapshot:
@@ -592,6 +608,8 @@ class SQLiteMetering:
     def save_monthly_reading(self, stream_id: str, episode_id: str, reading: MonthlyReading, *, expected_revision: int) -> StreamSnapshot:
         with self._transaction(write=True) as conn:
             self._reject_activated(conn, stream_id)
+            self._require_terminal_endpoint(conn, self._load(conn, stream_id), reading.month, episode_id)
+            self._require_household_cutoff_authority(conn, stream_id, reading.month)
             return self._save_monthly_reading(conn, stream_id, episode_id, reading, expected_revision)
 
     def _save_monthly_reading(self, conn: sqlite3.Connection, stream_id: str, episode_id: str, reading: MonthlyReading, expected_revision: int) -> StreamSnapshot:
@@ -615,6 +633,19 @@ class SQLiteMetering:
             return ()
         return tuple(tuple(row) for table, order in (('activations', 'stream_id'), ('active_services', 'service_key'), ('legacy_channels', 'legacy_channel_id'))
                      for row in conn.execute(f'SELECT * FROM metering_{table} WHERE stream_id = ? ORDER BY {order}', (stream_id,)))
+
+    @staticmethod
+    def _require_terminal_endpoint(
+        conn: sqlite3.Connection, snapshot: StreamSnapshot, month: str, episode_id: str | None = None,
+    ) -> None:
+        terminal = terminal_month_before_write(conn, snapshot, month, episode_id, provider_gap_only=True)
+        if terminal is not None:
+            raise MeteringStorageError(f'Complete final readings for {terminal} in the household meter or period workflow')
+
+    @staticmethod
+    def _require_household_cutoff_authority(conn: sqlite3.Connection, stream_id: str, month: str) -> None:
+        if ended_canonical_stream(conn, stream_id, month):
+            raise MeteringStorageError('Provider cutoff requires the household meter or period workflow')
 
     @staticmethod
     def _reject_activated(conn: sqlite3.Connection, stream_id: str) -> None:

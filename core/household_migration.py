@@ -9,6 +9,7 @@ from typing import Literal, cast
 
 from core.households import validate_month
 from core.service_presets import BUILT_IN_PRESETS
+from core.utility_configuration import ProviderCutoff, effective_provider_cutoff
 
 
 class MigrationError(ValueError):
@@ -50,6 +51,8 @@ UTILITY_CONFIGURATION_FAMILIES = (
     'utility_compatibility_issues',
 )
 
+PROVIDER_AVAILABILITY_FAMILIES = ('utility_provider_cutoffs', 'utility_provider_service_cutoffs')
+
 METADATA_FAMILIES = ('schema_migrations', 'normalized_state', 'metering_schema_versions',
                      'household_schema_versions', 'metering_write_scope', 'household_write_scope')
 COPIED_FAMILIES = ('utility_services', 'tariff_components', 'tariff_rates', 'quantity_defaults',
@@ -59,7 +62,7 @@ COPIED_FAMILIES = ('utility_services', 'tariff_components', 'tariff_rates', 'qua
 
 
 def family_disposition(name: str) -> str:
-    if name in UTILITY_CONFIGURATION_FAMILIES:
+    if name in UTILITY_CONFIGURATION_FAMILIES or name in PROVIDER_AVAILABILITY_FAMILIES:
         return 'validate-existing-configuration'
     if name in METADATA_FAMILIES or name in MIGRATION_FAMILIES:
         return 'metadata'
@@ -464,6 +467,7 @@ class SourceInventory:
     saved_lines: tuple['SavedMeteredLine', ...] = ()
     real_episode_channels: tuple[str, ...] = ()
     archived_households: tuple[str, ...] = ()
+    provider_cutoffs: tuple[ProviderCutoff, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -529,6 +533,9 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
     schemas = dict(source.supported_schema)
     tables = {table.name: table for table in source.tables}
     required = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES)
+    cutoff_families = set(PROVIDER_AVAILABILITY_FAMILIES) & tables.keys()
+    if cutoff_families:
+        required.update(PROVIDER_AVAILABILITY_FAMILIES)
     recognized = required | set(MIGRATION_FAMILIES) | {HOUSEHOLD_ARCHIVE_TABLE}
     for name in sorted(required - set(schemas)):
         reject('missing-supported-schema', name, 'Supported fixture signature missing')
@@ -649,6 +656,35 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
     for row in (*manifest.accounts, *manifest.services, *manifest.streams):
         if row.household_id not in households:
             reject('unknown-household', row.household_id, 'Mapped identity has no household')
+    providers = {identity.identity for identity in source.target_identities if identity.kind == 'provider'}
+    memberships = {(identity.identity, identity.text[0]) for identity in source.target_identities
+                   if identity.kind == 'provider_service'}
+    cutoff_keys = set()
+    for cutoff in source.provider_cutoffs:
+        key = (cutoff.provider_id, cutoff.catalog_service_id)
+        if key in cutoff_keys or cutoff.provider_id not in providers or (
+            cutoff.catalog_service_id is not None and key not in memberships
+        ):
+            reject('invalid-provider-cutoff', cutoff.provider_id, 'Cutoff identity is missing or duplicated')
+        cutoff_keys.add(key)
+    whole, offerings = PROVIDER_AVAILABILITY_FAMILIES
+    cutoff_rows = (
+        (whole, tuple(sorted((c.provider_id, c.cutoff_month)
+                             for c in source.provider_cutoffs if c.catalog_service_id is None))),
+        (offerings, tuple(sorted((c.provider_id, c.catalog_service_id, c.cutoff_month)
+                                 for c in source.provider_cutoffs if c.catalog_service_id is not None))),
+    )
+    for family, rows in cutoff_rows:
+        table = tables.get(family)
+        if ((table is None and rows) or (table is not None and
+                (table.count != len(rows) or table.digest != canonical_digest(rows)))):
+            reject('provider-cutoff-evidence-mismatch', family, 'Cutoff records differ from table inventory')
+    if manifest.version == 3:
+        for service in manifest.services:
+            if service.provider_id is not None and service.catalog_service_id is not None:
+                cutoff = effective_provider_cutoff(source.provider_cutoffs, service.provider_id, service.catalog_service_id)
+                if cutoff is not None and manifest.cutover_month >= cutoff:
+                    reject('closed-provider-service', service.service_id, f'Provider service unavailable from {cutoff}')
     for identity in source.target_identities:
         if identity.kind == 'household' and identity.identity in households:
             row = households[identity.identity]

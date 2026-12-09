@@ -242,6 +242,8 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 return 'empty-provider-catalogue'
             if app.active_tab == 'catalogue' and text == 'Послуг ще немає.':
                 return 'empty-service-catalogue'
+            if app.active_tab == 'services' and text == 'Підключень немає. Спільні послуги налаштовуються в розділі «Послуги й тарифи».':
+                return 'empty-household-services'
             if text.startswith('Оселя: '):
                 return 'household-identity'
         if (app.stack.get_visible_child_name() == 'accounts' and

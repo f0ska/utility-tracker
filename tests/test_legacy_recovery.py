@@ -21,6 +21,7 @@ from core.defaults import QuantityDefaultUpdate
 from core.metering import ChannelValue
 from core.period_workflow import BilledUpdate, UtilityPeriodInput
 from core.tariff_workflow import RateUpdate
+from core.utility_configuration import ProviderCutoff
 from tests.test_household_migration import MigrationFixture
 
 
@@ -47,7 +48,10 @@ class LegacyRecoveryTests(MigrationFixture):
         transitions = HouseholdMetering(self.store, lambda: date(2026, 9, 15))
         removal = transitions.prepare(self.household, 'real-gas', 'remove')
         transitions.commit(removal, (ChannelValue('main', Decimal('8')),))
-        self.store.archive_household(self.household)
+        self.store.archive_household('empty')
+        provider = self.store.list_suppliers()[0].supplier_id
+        cutoff = ProviderCutoff(provider, None, '2026-10')
+        self.store.commit_provider_cutoff(self.store.prepare_provider_cutoff(cutoff))
         original_dump = tuple(self.conn.iterdump())
         workflow = SQLiteNormalizedPeriodWorkflow(self.factory)
         with self.assertRaisesRegex(sqlite3.IntegrityError, 'Legacy source migrated'):
@@ -60,6 +64,7 @@ class LegacyRecoveryTests(MigrationFixture):
             recover_legacy_database(Path(self.path), destination)
         with sqlite3.connect(destination) as snapshot:
             self.assertEqual((), tuple(snapshot.execute('SELECT household_id FROM household_archive_status')))
+            self.assertEqual((), tuple(snapshot.execute('SELECT * FROM utility_provider_cutoffs')))
             recovered_families = source_state(snapshot)[1]
             self.assertEqual(baseline_families, recovered_families)
             self.assertEqual(baseline_digests, {name: (len(rows), digest(rows)) for name, (_, rows) in recovered_families.items()})

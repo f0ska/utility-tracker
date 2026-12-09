@@ -96,9 +96,14 @@ def initialize(connection: sqlite3.Connection) -> None:
             connection.execute(f"CREATE TRIGGER household_migration_freeze_{table}_{operation.lower()} BEFORE {operation} ON {table} WHEN EXISTS(SELECT 1 FROM household_migration_runs WHERE completed=1) BEGIN SELECT RAISE(ABORT,'Legacy source migrated; use household workspace'); END")
 
 
-def assert_cutover(connection: sqlite3.Connection, household_id: str, month: str) -> None:
+def household_cutover_month(connection: sqlite3.Connection, household_id: str) -> str | None:
     row = connection.execute('SELECT h.cutover_month FROM household_migration_households h JOIN household_migration_runs r USING(migration_id) WHERE h.household_id=? AND r.completed=1', (household_id,)).fetchone()
-    if row and row[0] is not None and month < row[0]:
+    return row[0] if row else None
+
+
+def assert_cutover(connection: sqlite3.Connection, household_id: str, month: str) -> None:
+    cutoff = household_cutover_month(connection, household_id)
+    if cutoff is not None and month < cutoff:
         raise HouseholdError('Month precedes migration cutover')
 
 

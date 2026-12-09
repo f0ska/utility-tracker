@@ -14,6 +14,7 @@ import db_metering
 import paths
 from adapters import household_migration as migration
 from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.provider_availability import list_cutoffs
 from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_metering import SQLiteMetering
@@ -187,6 +188,8 @@ def _recover(source, destination, target_lock):
                 recovered.row_factory = sqlite3.Row
                 db_metering.initialize(recovered)
                 db_households.initialize(recovered)
+                if list_cutoffs(recovered):
+                    raise MigrationError('Derived provider availability was retained in legacy recovery')
                 if _facts(recovered) != facts:
                     raise MigrationError('Initialization changed archived facts')
                 if SQLiteHouseholds(db.connection_factory(staged)).workspace_context().workspace_kind != 'legacy':

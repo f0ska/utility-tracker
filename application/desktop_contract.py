@@ -4,6 +4,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Literal, Mapping, Protocol
 
+from application.household_storage import ProviderAvailabilityNotice
 from core.account_ledger import HouseholdHistoryCharge, HouseholdHistoryFact
 from core.households import HouseholdContext
 from core.payments import PaymentAmountChoice
@@ -490,6 +491,7 @@ class DashboardScreen:
     context: HouseholdContext | None = None
     groups: tuple[DashboardGroup, ...] = ()
     accounts: tuple[DashboardAccountSummary, ...] = ()
+    provider_notices: tuple[ProviderAvailabilityNotice, ...] = ()
 
 
 @dataclass(frozen=True)

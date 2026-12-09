@@ -14,11 +14,11 @@ from gi.repository import GLib, Gtk, Pango
 from application.desktop_contract import (
     ActionKey,
     ActionTone,
+    DashboardAccountSummary,
     DashboardAction,
     DashboardAmount,
-    DashboardGroup,
-    DashboardAccountSummary,
     DashboardCard,
+    DashboardGroup,
     DashboardScreen,
     DesktopActionCommand,
 )
@@ -33,7 +33,7 @@ from tests.parity.dashboard_cases import (
 )
 from ui.dashboard import GtkDashboard
 from ui.form_style import Adw
-from ui.styles import CSS_STYLE, _BASE_STYLE, _stylesheet, install_application_styles
+from ui.styles import _BASE_STYLE, CSS_STYLE, _stylesheet, install_application_styles
 
 
 def descendants(widget):
@@ -78,6 +78,13 @@ def css_rule(selector):
 class GtkRecordingDashboardCallbacks:
     def __init__(self) -> None:
         self._recorder = RecordingDashboardCallbacks()
+        self.retained_actions: list[DesktopActionCommand] = []
+
+    def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None:
+        self.retained_actions.append(command)
+
+    def open_provider_followup(self, context, notice, *, switch):
+        self.calls.append(("provider-followup", context, notice, switch))
 
     @property
     def calls(self) -> list[tuple[object, ...]]:
@@ -1024,10 +1031,8 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         copies[0].emit("clicked")
         copies[1].emit("clicked")
         self.assertEqual((Decimal("7.25"), context), self.callbacks.retained)
-        retained = []
-        self.callbacks.perform_retained_dashboard_action = retained.append
         buttons(self.dashboard.widget, "Skip second")[0].emit("clicked")
-        self.assertEqual([command], retained)
+        self.assertEqual([command], self.callbacks.retained_actions)
 
     def test_unknown_selection_policy_fails_fast(self):
         screen = maximal_dashboard_screen()

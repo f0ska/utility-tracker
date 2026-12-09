@@ -17,6 +17,7 @@ from adapters.household_ledger import HouseholdLedger
 from adapters.household_migration_history import encode_imported_history
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.provider_availability import list_cutoffs
 from adapters.sqlite_account_ledger import SQLiteAccountLedger
 from adapters.sqlite_catalog_reader import load_utility_definition
 from adapters.sqlite_households import SQLiteHouseholds, charge_write_scope
@@ -30,6 +31,7 @@ from core.catalog import (
 from core.household_migration import (
     HOUSEHOLD_ARCHIVE_TABLE,
     MIGRATION_FAMILIES,
+    PROVIDER_AVAILABILITY_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
     UTILITY_CONFIGURATION_FAMILIES,
@@ -96,7 +98,7 @@ def _supported_schema():
         with sqlite3.connect(path) as reference:
             db_metering.initialize(reference)
             db_households.initialize(reference)
-            return tuple((name, _schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + (HOUSEHOLD_ARCHIVE_TABLE,))
+            return tuple((name, _schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (HOUSEHOLD_ARCHIVE_TABLE,))
 
 
 @lru_cache(maxsize=1)
@@ -265,6 +267,16 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
         rowsets[name] = rows
         tables.append(TableInventory(name, pk, len(rows), canonical_digest(_table_payload(rows)), _schema(conn, name)))
     expected = set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES)
+    try:
+        has_cutoffs = db_utility_configuration.availability_initialized(conn)
+        cutoffs = list_cutoffs(conn) if has_cutoffs else ()
+    except ValueError as error:
+        raise MigrationError('Invalid provider availability extension') from error
+    if has_cutoffs:
+        expected.update(PROVIDER_AVAILABILITY_FAMILIES)
+        for name in PROVIDER_AVAILABILITY_FAMILIES:
+            if conn.execute(f'PRAGMA foreign_key_check({name})').fetchone():
+                raise MigrationError('Invalid provider availability ownership: ' + name)
     unknown = set(names) - expected - {HOUSEHOLD_ARCHIVE_TABLE}
     if expected - set(names) or unknown:
         raise MigrationError(f'Unsupported table population: missing={sorted(expected-set(names))}, unknown={sorted(unknown)}')
@@ -330,7 +342,7 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
     nonempty = {r['household_id'] for name in TARGET_FAMILIES if name not in ('household_workspace_state', 'household_plans', 'household_plan_components', 'household_plan_rates') for r in rowsets[name] if 'household_id' in r}
     nonempty.update(_configuration_occupancy(rowsets))
     return SourceInventory(digest, tuple(tables), _select_supported_schema(tables), max(versions, default=0), normalized.get('authoritative') == '1', _version(conn, 'metering_schema_versions'), _version(conn, 'household_schema_versions'), tuple(services), channels, tuple(sorted(account_keys)), tuple(snapshots), tuple(identities), (), tuple(sorted(nonempty)), tuple(provenance_errors), endpoints, tuple(lines), real,
-                           tuple(r['household_id'] for r in rowsets.get(HOUSEHOLD_ARCHIVE_TABLE, ())))
+                           tuple(r['household_id'] for r in rowsets.get(HOUSEHOLD_ARCHIVE_TABLE, ())), cutoffs)
 
 
 def _version(conn, table):
@@ -351,7 +363,7 @@ def _oracle(conn, source, manifest):
     details = _source_details(conn)
     ledger = {a.source_account_key: asdict(SQLiteAccountLedger._read(conn, a.source_account_key)) for a in manifest.accounts}
     baselines = {s.stream_id: asdict(historical_import(manifest, s, source)) for s in manifest.streams if s.historical_episode}
-    return _json({'details': [(list(key), asdict(detail), asdict(projected)) for key, (detail, projected) in details.items()], 'ledger': ledger, 'baselines': baselines, 'utility_configuration': [(t.name, t.primary_key, t.count, t.digest) for t in sorted(source.tables, key=lambda t: t.name) if t.name in UTILITY_CONFIGURATION_FAMILIES]})
+    return _json({'details': [(list(key), asdict(detail), asdict(projected)) for key, (detail, projected) in details.items()], 'ledger': ledger, 'baselines': baselines, 'utility_configuration': [(t.name, t.primary_key, t.count, t.digest) for t in sorted(source.tables, key=lambda t: t.name) if t.name in UTILITY_CONFIGURATION_FAMILIES or t.name in PROVIDER_AVAILABILITY_FAMILIES]})
 
 
 def preview(conn: sqlite3.Connection, manifest: MigrationManifest) -> MigrationPreview:

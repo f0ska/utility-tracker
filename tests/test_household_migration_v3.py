@@ -1,12 +1,15 @@
 """Isolated v3 transfer development checks."""
 import sqlite3
 from dataclasses import replace
+from datetime import datetime
 
 import db_household_migration
 from adapters.household_migration import apply, inventory, preview
 from adapters.household_target_rebuild import rebuild
-from core.household_migration import SOURCE_FAMILIES, parse_manifest
+from application.composition import build_desktop_workflow
+from core.household_migration import SOURCE_FAMILIES, MigrationError, parse_manifest
 from core.households import HouseholdError
+from core.utility_configuration import ProviderCutoff
 from tests.test_household_migration import MigrationFixture
 
 
@@ -85,6 +88,95 @@ class MigrationV3Tests(MigrationFixture):
         self.assertTrue(result.completed)
         self.assertEqual(len(manifest.catalog_services), self.conn.execute('SELECT count(*) FROM utility_catalog_services').fetchone()[0])
         self.assertEqual(len(manifest.supplier_accounts), self.conn.execute("SELECT count(*) FROM metering_supplier_accounts WHERE supplier_id='v3-provider'").fetchone()[0])
+
+    def test_provider_cutoff_revalidates_v3_planned_memberships_and_inactive_assignments(self):
+        self.conn.execute("INSERT INTO metering_suppliers VALUES ('v3-provider','Provider')")
+        self.conn.commit()
+        self.v3_manifest()
+        self.raw['services'][0]['cutover_active'] = False
+        manifest = self.manifest()
+        prepared = preview(self.conn, manifest)
+        self.assertEqual((), prepared.diagnostics)
+        cutoff = ProviderCutoff('v3-provider', None, '2026-09')
+        self.store.commit_provider_cutoff(self.store.prepare_provider_cutoff(cutoff))
+        snapshot = inventory(self.conn)
+        self.assertEqual(manifest.source_digest, snapshot.source_digest)
+        self.assertEqual((cutoff,), snapshot.provider_cutoffs)
+        rejected = preview(self.conn, manifest)
+        self.assertEqual({service.service_id for service in manifest.services},
+                         {d.location for d in rejected.diagnostics if d.code == 'closed-provider-service'})
+        before = tuple(self.conn.iterdump())
+        with self.assertRaisesRegex(MigrationError, 'Stale or invalid'):
+            apply(self.conn, manifest, prepared)
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+
+    def test_cutover_dashboard_skips_previous_editor_and_retains_future_notice(self):
+        manifest = self.v3_manifest()
+        apply(self.conn, manifest, preview(self.conn, manifest))
+        workflow = build_desktop_workflow(self.factory, clock=lambda: datetime(2026, 9, 15))
+        workflow.select_household(self.household)
+        service = next(item for item in manifest.services if item.source_service_key == 'gas')
+        cutoff = ProviderCutoff('v3-provider', service.catalog_service_id, '2026-10')
+        workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
+        workflow.dashboard()
+        notice, = workflow.provider_availability_notices(self.household)
+        self.assertEqual((service.service_id, '2026-10'), (notice.service_id, notice.switch_month))
+
+        def charges_before(month):
+            return tuple(tuple(row) for row in self.conn.execute(
+                'SELECT * FROM household_charges WHERE household_id=? AND month<? ORDER BY month,service_id',
+                (self.household, month),
+            ))
+
+        history = charges_before('2026-09')
+        self.assertTrue(history)
+        september_amounts = {
+            item.service_id: str(20 + index)
+            for index, item in enumerate(manifest.services) if item.cutover_active
+        }
+        september = workflow.period_form('2026-09')
+        workflow.submit_period(september.submission({
+            f'{identity}.billed': amount for identity, amount in september_amounts.items()
+        }))
+        preceding = charges_before('2026-10')
+        october_amounts = {identity: '35' for identity in september_amounts if identity != service.service_id}
+        self.assertIn('service-electricity', october_amounts)
+        october = workflow.period_form('2026-10')
+        workflow.submit_period(october.submission({
+            f'{identity}.billed': amount for identity, amount in october_amounts.items()
+        }))
+
+        for month, expected in (('2026-09', september_amounts), ('2026-10', october_amounts)):
+            rows = self.conn.execute(
+                'SELECT service_id,provider_id,billed FROM household_charges WHERE household_id=? AND month=?',
+                (self.household, month),
+            )
+            self.assertEqual({(identity, 'v3-provider', amount) for identity, amount in expected.items()},
+                             {tuple(row) for row in rows})
+        self.assertEqual(history, charges_before('2026-09'))
+        self.assertEqual(preceding, charges_before('2026-10'))
+
+    def test_cutover_closure_cannot_amend_migrated_continuation_endpoint(self):
+        self.v3_manifest()
+        gas = next(service for service in self.raw['services'] if service['source_service_key'] == 'gas')
+        gas.update(cutover_method='metered', cutover_plan_id=gas['plan_id'])
+        manifest = self.manifest()
+        prepared = preview(self.conn, manifest)
+        self.assertEqual((), prepared.diagnostics)
+        apply(self.conn, manifest, prepared)
+        workflow = build_desktop_workflow(self.factory, clock=lambda: datetime(2026, 9, 15))
+        cutoff = ProviderCutoff('v3-provider', gas['catalog_service_id'], '2026-09')
+        before = tuple(self.conn.iterdump())
+        with self.assertRaisesRegex(ValueError, 'precedes migration cutover'):
+            workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+        workflow.select_household(self.household)
+        streams = workflow.list_streams()
+        for service in manifest.services:
+            if service.cutover_active:
+                workflow.submit_activity(workflow.activity_form(service.service_id, '2026-09', active=False))
+        self.assertEqual(streams, workflow.list_streams())
+        workflow.archive_household(workflow.enter_household_management(), self.household)
 
     def test_late_failure_rolls_back_created_entities(self):
         manifest = self.v3_manifest()

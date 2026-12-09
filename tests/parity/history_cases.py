@@ -2,24 +2,37 @@ from application.desktop_contract import (
     ActionKey,
     ActionTone,
     HistoryAction,
+    HistoryFilter,
     HistoryPeriod,
     HistoryScreen,
     HistoryServiceSummary,
     StatusTone,
 )
+from core.households import HouseholdContext
 
 
 class StubHistoryWorkflow:
     def __init__(self, screen: HistoryScreen):
         self.screen = screen
+        self.context: HouseholdContext | None = None
 
-    def history(self) -> HistoryScreen:
+    def history(self, filters: HistoryFilter | None = None) -> HistoryScreen:
         return self.screen
 
 
 class RecordingHistoryCallbacks:
     def __init__(self):
-        self.calls: list[tuple[str, ...]] = []
+        self.calls: list[tuple[object, ...]] = []
+
+    def apply_retained_history_filter(
+        self, filters: HistoryFilter, context: HouseholdContext | None,
+    ) -> None:
+        self.calls.append(("filter", filters, context))
+
+    def open_retained_history_reversal(
+        self, context: HouseholdContext, account_id: str, kind: str, fact_id: str,
+    ) -> None:
+        self.calls.append(("reversal", context, account_id, kind, fact_id))
 
     def open_retained_history_details(self, period, context):
         self.retained = (period, context)

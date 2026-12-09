@@ -14,6 +14,8 @@ from application.desktop_contract import (
     DashboardScreen,
     ReminderTone,
 )
+from application.household_storage import ProviderAvailabilityNotice
+from ui.form_style import action as notice_action
 from ui.form_style import actions as action_area
 from ui.form_style import apply_card_style, card_header, content_card, heading_row
 
@@ -97,6 +99,10 @@ class DashboardCallbacks(Protocol):
 
     def copy_retained_amount(self, amount: Decimal, context: HouseholdContext | None) -> bool: ...
 
+    def open_provider_followup(
+        self, context: HouseholdContext | None, notice: ProviderAvailabilityNotice, *, switch: bool,
+    ) -> None: ...
+
 
 class GtkDashboard:
     """GTK adapter for the complete dashboard screen."""
@@ -148,6 +154,7 @@ class GtkDashboard:
         self._box.append(self._utility)
         self._append_header(screen)
         self._append_reminders(screen)
+        self._append_provider_notices(screen)
         self._append_selection_total()
 
         if screen.empty_message:
@@ -160,6 +167,36 @@ class GtkDashboard:
         self._box.append(cards)
         for card_model in screen.cards:
             self._append_card(cards, screen.period, card_model, screen.context)
+
+    def _append_provider_notices(self, screen: DashboardScreen):
+        for notice in screen.provider_notices:
+            container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            container.add_css_class("reminder-banner")
+            message = f"«{notice.service_title}» · {notice.provider_name} · припинення з {notice.cutoff_month}"
+            switch = notice.switch_month
+            cessation = notice.cessation_month
+            if switch is None:
+                message += "\nНемає доступного місяця для зміни постачальника."
+            elif switch != notice.cutoff_month:
+                message += f"\nЗмінити постачальника з {switch}"
+            if cessation is None:
+                message += "\nНемає доступного місяця для припинення послуги."
+            elif cessation != notice.cutoff_month:
+                message += f"\nПрипинити послугу з {cessation}"
+            caption = Gtk.Label(label=message, wrap=True, xalign=0)
+            caption.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            container.append(caption)
+            if switch is not None or cessation is not None:
+                controls = action_area()
+                container.append(controls)
+                if switch is not None:
+                    notice_action(controls, "Змінити постачальника",
+                                  lambda item=notice: self._callbacks.open_provider_followup(screen.context, item, switch=True))
+                if cessation is not None:
+                    notice_action(controls, "Припинити послугу",
+                                  lambda item=notice: self._callbacks.open_provider_followup(screen.context, item, switch=False),
+                                  "btn-danger")
+            self._utility.append(container)
 
     def _append_reminders(self, screen):
         for reminder in screen.reminders:

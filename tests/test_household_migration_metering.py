@@ -280,10 +280,13 @@ class MigrationMeteringTests(MigrationFixture):
 
     def test_legacy_stream_before_extension_initialization_and_completed_retry(self):
         import db_households
-        from core.household_migration import UTILITY_CONFIGURATION_FAMILIES
+        from core.household_migration import (
+            PROVIDER_AVAILABILITY_FAMILIES,
+            UTILITY_CONFIGURATION_FAMILIES,
+        )
         # Reconstruct a pre-extension database with its original physical records.
         self.conn.execute('PRAGMA foreign_keys=OFF')
-        for name in reversed(UTILITY_CONFIGURATION_FAMILIES):
+        for name in reversed(UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES):
             self.conn.execute('DROP TABLE ' + name)
         self.conn.commit()
         digest = self.raw['source_digest']
@@ -295,7 +298,7 @@ class MigrationMeteringTests(MigrationFixture):
         result = apply(self.conn, manifest, prepared)
         # The completed record is authoritative even after extension reconstruction.
         self.conn.execute('PRAGMA foreign_keys=OFF')
-        for name in reversed(UTILITY_CONFIGURATION_FAMILIES):
+        for name in reversed(UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES):
             self.conn.execute('DROP TABLE ' + name)
         self.conn.commit()
         retained = {name: tuple(tuple(r) for r in self.conn.execute('SELECT * FROM ' + name)) for name in ('household_migration_runs', 'household_migration_source_rows', 'household_migration_keys', 'household_charges', 'household_payments')}

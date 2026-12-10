@@ -28,7 +28,8 @@ class HouseholdCases(HouseholdFixture):
         self.install(self.b, 'b')
         self.save(self.a, '2026-01', '110')
         self.save(self.b, '2026-01', '107')
-        self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 2, 21))
+        self.now = datetime(2026, 2, 21)
+        self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: self.now)
         self.workflow.select_household(self.a)
         assert self.workflow.context is not None
         self.pages = []
@@ -405,6 +406,7 @@ class HouseholdCases(HouseholdFixture):
         self.submit(disable, month='2026-01')
         self.submit(disable)
         self.assertFalse(self.workflow.resolve_service(service_id, '2026-02').activity.active)
+        self.now = datetime(2026, 4, 21)
         resume = self.open(page, (service_id, 'resume'))
         self.submit(resume, month='2026-04')
         self.fill(resume.entries[('a', 'main')], '5')
@@ -418,9 +420,11 @@ class HouseholdCases(HouseholdFixture):
         # Shared active consumer means no independent gap episode is needed.
         shared = self.workflow.create_service(self.workflow.context, 'water', 'Shared consumer', '2026-04', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
         page.refresh()
+        self.now = datetime(2026, 5, 21)
         disable = self.open(page, (shared.service_id, 'disable'))
         self.submit(disable, month='2026-04')
         self.submit(disable)
+        self.now = datetime(2026, 6, 21)
         resume = self.open(page, (shared.service_id, 'resume'))
         self.submit(resume, month='2026-06')
         self.assertEqual({'month'}, set(resume.entries))
@@ -443,6 +447,7 @@ class HouseholdCases(HouseholdFixture):
         # A plan without a supplier permits independently selected payment roles.
         plan = self.workflow.create_plan(self.workflow.context, 'water', 'Independent')
         services = self.make_page('services')
+        self.now = datetime(2026, 3, 21)
         assignment = self.open(services, (self.services[self.a].service_id, 'assignment'))
         self.submit(assignment, month='2026-03')
         self.choose(assignment.choices['account'], new.account_id)
@@ -582,6 +587,7 @@ class HouseholdCases(HouseholdFixture):
         self.assertEqual(Decimal('143'), self.periods.read(self.a, '2026-01').charges[0].calculated)
         self.assertEqual(Decimal('101'), self.periods.read(self.b, '2026-01').charges[0].calculated)
     def test_retained_configuration_and_meter_forms_reject_selection_change(self):
+        self.now = datetime(2026, 4, 21)
         services = self.make_page('services')
         service_id = self.services[self.a].service_id
         assignment = self.open(services, (service_id, 'assignment'))
@@ -620,12 +626,14 @@ class HouseholdCases(HouseholdFixture):
         for stream in streams.values():
             self.workflow.submit_meter(self.workflow.meter_form(stream, 'install'), (ChannelValue('main', Decimal('100')),))
         services = self.make_page('services')
+        self.now = datetime(2026, 3, 21)
         disable = self.open(services, (mixed.service_id, 'disable'))
         self.submit(disable, month='2026-02')
         self.submit(disable)
         period = self.workflow.period_form('2026-02')
         self.workflow.submit_period(period.submission({f.key: '110' for g in period.groups for f in g.fields if f.editable}))
         continuous = next(s for s in self.workflow.list_streams() if s.stream.stream_id == streams['night'])
+        self.now = datetime(2026, 4, 21)
         resume = self.open(services, (mixed.service_id, 'resume'))
         self.submit(resume, month='2026-04')
         self.assertEqual({'month', (streams['dormant'], 'main')}, set(resume.entries))

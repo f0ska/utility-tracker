@@ -17,6 +17,7 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import GLib, Gtk
 
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
+from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_metering import SQLiteMetering
 from app_gtk import UtilityTrackerApp
 from application.composition import (
@@ -258,6 +259,14 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         for supplier in (provider, alternate):
             personal = workflow.create_supplier_account(context, supplier.supplier_id, supplier.name)
             accounts[supplier.supplier_id] = workflow.create_account(context, supplier.name, personal.supplier_account_id)
+        draft_accounts = {
+            supplier.supplier_id: workflow.create_account(
+                context, 'Додатковий рахунок', workflow.create_supplier_account(
+                    context, supplier.supplier_id, 'Додатковий особовий рахунок',
+                ).supplier_account_id,
+            ).account_id
+            for supplier in (provider, alternate)
+        }
         affected, unaffected = (
             workflow.commit_service(workflow.prepare_service(ServiceSetup(
                 home, provider.supplier_id, accounts[provider.supplier_id].account_id,
@@ -298,12 +307,30 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
 
         self.click(app.btn_services)
         setup_editor = self.open(app.services, 'catalogue')
-        self.choose(setup_editor.choices['service'], 'canonical')
         self.fill(setup_editor.entries['month'], '2026-02')
-        self.assertTrue(setup_editor.choices['provider'].set_selected_key(provider.supplier_id))
+        self.choose(setup_editor.choices['service'], 'other')
+        self.choose(setup_editor.choices['service'], 'canonical')
+        provider_choice = setup_editor.choices['provider']
+        account_choice = setup_editor.choices['account']
+        self.assertEqual(provider.supplier_id, provider_choice.get_selected_key())
+        original = provider.supplier_id
+        first_draft = next(key for key in (accounts[original].account_id, draft_accounts[original])
+                           if key != account_choice.get_selected_key())
+        self.choose(account_choice, first_draft)
         self.fill(setup_editor.entries['month'], '2026-03')
-        self.assertFalse(setup_editor.choices['provider'].set_selected_key(provider.supplier_id))
-        self.assertTrue(setup_editor.choices['provider'].set_selected_key(alternate.supplier_id))
+        self.assertFalse(provider_choice.set_selected_key(provider.supplier_id))
+        self.assertEqual(alternate.supplier_id, provider_choice.get_selected_key())
+        self.fill(setup_editor.entries['month'], '2026-02')
+        self.assertEqual(provider.supplier_id, provider_choice.get_selected_key())
+        self.assertEqual(first_draft, account_choice.get_selected_key())
+        self.fill(setup_editor.entries['month'], '2026-03')
+        fallback = alternate.supplier_id
+        fallback_draft = next(key for key in (accounts[fallback].account_id, draft_accounts[fallback])
+                              if key != account_choice.get_selected_key())
+        self.choose(account_choice, fallback_draft)
+        self.fill(setup_editor.entries['month'], '2026-02')
+        self.assertEqual(alternate.supplier_id, provider_choice.get_selected_key())
+        self.assertEqual(fallback_draft, account_choice.get_selected_key())
         self.choose(setup_editor.choices['service'], 'other')
         self.assertTrue(setup_editor.choices['provider'].set_selected_key(provider.supplier_id))
         setup_editor.window.destroy()
@@ -318,7 +345,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertIn('Послуга або її доступність змінилася', error.call_args.args[1])
         app.refresh_dashboard()
         retained = self.find_button(dashboard, 'Припинити послугу')
-        workflow.submit_activity(workflow.activity_form(affected.service_id, '2026-06', active=False))
+        self.store.set_activity(home, affected.service_id, '2026-06', False, expected_revision=affected.revision)
         with patch.object(app, 'show_error_dialog') as error:
             retained.emit('clicked')
             self.assertIn('Послуга або її доступність змінилася', error.call_args.args[1])
@@ -327,7 +354,14 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.click(self.find_button(dashboard, 'Припинити послугу'))
         cease = app.services.dialogs[-1]
         self.assertEqual('2026-03', cease.text('month'))
-        self.click(self.find_button(cease.box, 'Перевірити'))
+        before = self.native_facts()
+        preview = self.find_button(cease.box, 'Перевірити')
+        self.click(preview)
+        self.assertIn('поточний', cease.error.get_text())
+        self.assertFalse(cease.save.get_sensitive())
+        self.assertEqual(before, self.native_facts())
+        self.now = datetime(2026, 4, 21)
+        self.click(preview)
         self.assertIn('«Canonical service» неактивна з 2026-03', self.rendered(cease.box))
         self.click(self.find_button(cease.box, 'Закрити'))
 
@@ -340,6 +374,11 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.choose(switch.choices['plan'], 'alternate')
         account = accounts[alternate.supplier_id].account_id
         self.choose(switch.choices['account'], account)
+        self.click(switch.save)
+        self.assertIn('поточний', switch.error.get_text())
+        self.assertEqual('2026-05', switch.text('month'))
+        self.assertEqual(before, self.native_facts())
+        self.now = datetime(2026, 5, 21)
         self.click(switch.save)
         self.assertFalse(switch.window.get_visible())
         self.assertIn('припинення з 2026-03', self.rendered(dashboard))
@@ -516,7 +555,8 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         cutoff = ProviderCutoff(first, 'water', cutoff_month)
         if not late:
             workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
-        workflow.commit_service(workflow.prepare_service(ServiceChange(
+        storage = SQLiteHouseholds(connection_factory(database), desktop_clock=lambda: now[0])
+        storage.commit_service(storage.prepare_service(ServiceChange(
             home.household_id, service.service_id, second, accounts['new'], 'metered', replacement_month, 'new',
             bindings=(MeasurementBinding(service.service_id, 'volume', 'water', replacement_month, (source,)),),
         )))
@@ -829,6 +869,69 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual('2026-03', replacement.opening.month)
         self.assertEqual(self.values('300'), replacement.opening_values)
 
+    def test_native_catalogue_setup_keeps_default_provider_during_month_edits(self):
+        workflow = self.workflow
+        context = self.workspace(workflow)
+        original = workflow.create_provider('A · Початковий').supplier_id
+        fallback = workflow.create_provider('B · Інший').supplier_id
+        workflow.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('dated-draft', 'Послуга з датою')), (original, fallback), (),
+        )
+        workflow.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('draft-other', 'Інша послуга')), (fallback,), (),
+        )
+        accounts = {}
+        for provider in (original, fallback):
+            personal = workflow.create_supplier_account(context, provider, provider)
+            accounts[provider] = workflow.create_account(context, 'Рахунок', personal.supplier_account_id).account_id
+        cutoff = ProviderCutoff(original, 'dated-draft', '2026-03')
+        workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
+        page = self.make_page('services')
+
+        def open_setup():
+            editor = self.open(page, 'catalogue')
+            self.fill(editor.entries['month'], '2026-02')
+            self.choose(editor.choices['service'], 'draft-other')
+            self.choose(editor.choices['service'], 'dated-draft')
+            self.assertEqual(original, editor.choices['provider'].get_selected_key())
+            return editor
+
+        before = self.native_facts()
+        editor = open_setup()
+        self.choose(editor.choices['method'], 'monthly_amount')
+        self.fill(editor.entries['month'], '2026-03')
+        self.assertEqual(fallback, editor.choices['provider'].get_selected_key())
+        self.click(editor.save)
+        self.assertIn('поточний', editor.error.get_text())
+        self.assertEqual(before, self.native_facts())
+        self.fill(editor.entries['month'], '2026-02')
+        self.assertEqual(original, editor.choices['provider'].get_selected_key())
+        self.assertEqual(accounts[original], editor.choices['account'].get_selected_key())
+        previous = {service.service_id for service in workflow.list_services()}
+        self.click(editor.save)
+        self.assertFalse(editor.window.get_visible())
+        created, = [service.service_id for service in workflow.list_services() if service.service_id not in previous]
+        assignment = workflow.resolve_service(created, '2026-02').assignment
+        self.assertEqual((original, accounts[original]), (assignment.provider_id, assignment.account_id))
+
+        untouched = open_setup()
+        self.fill(untouched.entries['month'], '2026-03')
+        self.assertEqual(fallback, untouched.choices['provider'].get_selected_key())
+        self.fill(untouched.entries['month'], '2026-02')
+        self.assertEqual(original, untouched.choices['provider'].get_selected_key())
+        self.fill(untouched.entries['month'], '2026-03')
+        self.choose(untouched.choices['method'], 'monthly_amount')
+        self.fill(untouched.entries['month'], '2026-02')
+        self.assertEqual(fallback, untouched.choices['provider'].get_selected_key())
+        self.assertEqual(accounts[fallback], untouched.choices['account'].get_selected_key())
+
+        self.fill(untouched.entries['month'], '2026-13')
+        self.choose(untouched.choices['service'], 'draft-other')
+        self.choose(untouched.choices['service'], 'dated-draft')
+        self.choose(untouched.choices['method'], 'fixed')
+        self.fill(untouched.entries['month'], '2026-02')
+        self.assertEqual(original, untouched.choices['provider'].get_selected_key())
+
     def test_native_canonical_provider_switch_retains_explicit_sum_and_authority(self):
         workflow = self.workflow
         context = self.workspace(workflow)
@@ -858,7 +961,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         service = workflow.commit_service(workflow.prepare_service(setup))
         later = ServiceChange(self.a, service.service_id, second, accounts[second], 'metered', '2026-06', 'new',
                               bindings=(MeasurementBinding(service.service_id, 'usage', 'volume', '2026-06', members, 'SUM'),))
-        workflow.commit_service(workflow.prepare_service(later))
+        self.store.commit_service(self.store.prepare_service(later))
         app = self.open_services_from_shell()
         row = (service.service_id, 'switch')
         self.assertEqual('Змінити постачальника', app.services.controls[row].get_label())
@@ -905,6 +1008,17 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
 
         valid = prepare()
         self.choose(valid.choices[source], chosen)
+        self.fill(valid.entries['month'], '2026-06')
+        self.assertFalse(valid.choices['provider'].set_selected_key(second))
+        self.fill(valid.entries['month'], '2026-03')
+        self.assertEqual(second, valid.choices['provider'].get_selected_key())
+        self.assertEqual(accounts[second], valid.choices['account'].get_selected_key())
+        self.assertEqual('new', valid.choices['plan'].get_selected_key())
+        self.assertEqual(chosen, valid.choices[source].get_selected_key())
+        self.click(valid.save)
+        self.assertIn('поточний', valid.error.get_text())
+        self.assertEqual(before, self.native_facts())
+        self.now = datetime(2026, 3, 21)
         self.click(valid.save)
         self.assertFalse(valid.window.get_visible())
         earlier = workflow.resolve_service(service.service_id, '2026-02')
@@ -920,19 +1034,202 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual(('usage', 'volume', 'SUM', set(members)),
                          (binding.component_key, binding.role_key, binding.operation, set(binding.sources)))
 
+    def test_native_preset_confirmation_retires_after_month_edit(self):
+        service = self.services[self.a].service_id
+        account = self.accounts[self.a]
+        supplier = self.plan.supplier_id
+        assert supplier is not None
+        personal = self.workflow.create_supplier_account(self.workflow.context, supplier, 'Replacement')
+        changed_account = self.workflow.create_account(self.workflow.context, 'Replacement', personal.supplier_account_id)
+        self.assertNotEqual(account.account_id, changed_account.account_id)
+        self.now = datetime(2026, 4, 21)
+        assignment = self.workflow.assignment_form(service, '2026-03')
+        self.workflow.submit_assignment(replace(assignment, submission_supplier_account_id=account.supplier_account_id))
+        page = self.make_page('services')
+        for route in ('assignment', 'disable', 'resume'):
+            with self.subTest(invalid_calendar=route):
+                malformed = self.open(page, (service, route))
+                self.fill(malformed.entries['month'], '2026-13')
+                self.click(malformed.save)
+                self.assertIn('РРРР-ММ', malformed.error.get_text())
+                malformed.window.destroy()
+        for route, month, next_month, prepare_caption, confirm_caption in (
+            ('assignment', '2026-02', '2026-03', 'Завантажити місяць', 'Зберегти призначення'),
+            ('disable', '2026-02', '2026-03', 'Перевірити', 'Підтвердити вимкнення'),
+            ('resume', '2026-06', '2026-05', 'Підготувати початкові показники', 'Відновити'),
+        ):
+            with self.subTest(route=route):
+                if route == 'resume':
+                    self.now = datetime(2026, 6, 21)
+                    self.save(self.a, '2026-04')
+                    blocked = self.open(page, (service, route))
+                    self.fill(blocked.entries['month'], '2026-04')
+                    self.click(blocked.save)
+                    saved_facts = self.native_facts()
+                    self.click(blocked.save)
+                    self.assertIn('збережений', blocked.error.get_text())
+                    self.assertEqual(saved_facts, self.native_facts())
+                    blocked.window.destroy()
+                future = '2026-07' if route == 'resume' else '2026-05'
+                editor = self.open(page, (service, route))
+                prepare = self.find_button(editor.box, prepare_caption)
+                self.fill(editor.entries['month'], month)
+                self.click(prepare)
+                old = self.find_button(editor.box, confirm_caption)
+                before = self.native_facts()
+                if route == 'assignment':
+                    self.choose(editor.choices['account'], changed_account.account_id)
+                elif route == 'resume':
+                    self.fill(editor.entries[('a', 'main')], '120')
+                self.fill(editor.entries['month'], next_month)
+                self.assertFalse(old.get_sensitive())
+                old.emit('clicked')
+                self.drain()
+                self.assertEqual(before, self.native_facts())
+                self.assertTrue(editor.window.get_visible())
+                self.fill(editor.entries['month'], future)
+                self.click(prepare)
+                self.assertIn('поточний', editor.error.get_text())
+                self.assertEqual(future, editor.text('month'))
+                if route == 'assignment':
+                    self.assertEqual(changed_account.account_id, editor.key('account'))
+                elif route == 'resume':
+                    self.assertEqual('120', editor.text(('a', 'main')))
+                self.fill(editor.entries['month'], month)
+                old.emit('clicked')
+                self.drain()
+                self.assertEqual(before, self.native_facts())
+                self.assertTrue(editor.window.get_visible())
+                if route == 'assignment':
+                    self.fill(editor.entries['month'], next_month)
+                    self.click(prepare)
+                    self.assertEqual(changed_account.account_id, editor.key('account'))
+                    self.assertEqual(account.supplier_account_id, editor.key('submission'))
+                    self.click(editor.save)
+                    self.assertEqual(self.accounts[self.a].account_id,
+                                     self.workflow.resolve_service(service, month).assignment.account_id)
+                    self.assertEqual(changed_account.account_id,
+                                     self.workflow.resolve_service(service, next_month).assignment.account_id)
+                elif route == 'disable':
+                    self.fill(editor.entries['month'], next_month)
+                    self.click(prepare)
+                    self.assertIn('Неактивна з 2026-04', self.rendered(editor.box))
+                    self.click(editor.save)
+                    self.assertTrue(self.workflow.resolve_service(service, '2026-03').activity.active)
+                    self.assertFalse(self.workflow.resolve_service(service, '2026-04').activity.active)
+                    self.save(self.a, '2026-02', '115')
+                    self.save(self.a, '2026-03', '117')
+                else:
+                    self.fill(editor.entries['month'], next_month)
+                    self.click(prepare)
+                    self.assertEqual('120', editor.text(('a', 'main')))
+                    self.click(editor.save)
+                    self.assertFalse(self.workflow.resolve_service(service, '2026-04').activity.active)
+                    self.assertTrue(self.workflow.resolve_service(service, next_month).activity.active)
+                    _, history = self.workflow.service_histories(service)
+                    self.assertNotIn(month, {row.effective_month for row in history})
+                self.assertFalse(editor.window.get_visible())
+
+    def test_native_preset_setup_rejects_future_and_saved_period_without_more_streams(self):
+        page = self.make_page('services')
+        editor = self.open(page, 'new')
+        self.choose(editor.choices['preset'], 'water')
+        self.choose(editor.choices['account'], self.accounts[self.a].account_id)
+        self.choose(editor.choices['plan'], self.plan.plan_id)
+        self.fill(editor.entries['title'], 'Ще одна послуга')
+        self.fill(editor.entries['month'], '2026-03')
+        streams = self.workflow.list_streams()
+        self.click(self.find_button(editor.box, 'Створити новий порожній потік для цього типу'))
+        added, = set(self.workflow.list_streams()) - set(streams)
+        self.assertEqual((), added.episodes)
+        for key in (('source', 'supply'), ('source', 'drainage')):
+            self.choose(editor.choices[key], '0')
+        before = self.native_facts()
+        for month, message in (('2026-03', 'поточний'), ('2026-01', 'збережений'), ('2026-13', 'РРРР-ММ')):
+            with self.subTest(month=month):
+                self.fill(editor.entries['month'], month)
+                self.click(editor.save)
+                self.assertIn(message, editor.error.get_text())
+                self.assertEqual(month, editor.text('month'))
+                self.assertEqual(before, self.native_facts())
+        self.fill(editor.entries['month'], '2026-02')
+        self.click(editor.save)
+        self.assertFalse(editor.window.get_visible())
+        added_service, = [s for s in self.workflow.list_services() if s.title == 'Ще одна послуга']
+        _, history = self.workflow.service_histories(added_service.service_id)
+        self.assertEqual(('2026-02',), tuple(row.effective_month for row in history))
+
+    def test_native_resumption_restores_opening_after_contiguous_draft(self):
+        service_id = self.services[self.a].service_id
+        self.now = datetime(2026, 3, 21)
+        page = self.make_page('services')
+        disable = self.open(page, (service_id, 'disable'))
+        self.submit(disable, month='2026-02')
+        self.submit(disable)
+        period = self.workflow.period_form('2026-02')
+        self.workflow.submit_period(period.submission({
+            field.key: '120' for group in period.groups for field in group.fields if field.editable
+        }))
+
+        self.now = datetime(2026, 4, 21)
+        before = self.native_facts()
+        resume = self.open(page, (service_id, 'resume'))
+        opening = ('a', 'main')
+        self.submit(resume, month='2026-04')
+        self.fill(resume.entries[opening], '5')
+        for month in ('2026-03', '2026-04'):
+            self.fill(resume.entries['month'], month)
+            self.click(self.find_button(resume.box, 'Підготувати початкові показники'))
+            self.assertFalse(resume.error.get_visible())
+            self.assertEqual({'month', opening} if month == '2026-04' else {'month'}, set(resume.entries))
+        self.assertEqual(before, self.native_facts())
+        self.assertEqual('5', resume.entries[opening].get_text())
+
+        self.submit(resume)
+        snapshot = next(s for s in self.workflow.list_streams() if s.stream.stream_id == 'a')
+        self.assertEqual('2026-04', snapshot.episodes[-1].opening.month)
+        self.assertEqual(self.values('5'), snapshot.episodes[-1].opening_values)
+
+    def test_native_preset_resumption_explains_migration_cutover(self):
+        self.conn.execute(
+            "INSERT INTO household_migration_runs VALUES ('calendar-test','source','mapping','2026-02',1,'{}',0)",
+        )
+        self.conn.execute(
+            "INSERT INTO household_migration_households VALUES ('calendar-test',?,'2026-02')", (self.a,),
+        )
+        self.conn.execute("UPDATE household_migration_runs SET completed=1 WHERE migration_id='calendar-test'")
+        self.conn.commit()
+        before = self.native_facts()
+        page = self.make_page('services')
+        editor = self.open(page, (self.services[self.a].service_id, 'resume'))
+        self.fill(editor.entries['month'], '2026-01')
+        self.click(editor.save)
+        self.assertIn('перенесенню даних', editor.error.get_text())
+        self.assertEqual(before, self.native_facts())
+
     def test_native_canonical_cessation_confirms_exact_cutoff_and_future_resumption(self):
         service = self.canonical_fixed_service()
         workflow = self.workflow
-        workflow.submit_activity(workflow.activity_form(service.service_id, '2026-06', active=False))
-        workflow.submit_resume(workflow.resume_form(service.service_id, '2026-06'), ())
+        ceased = self.store.set_activity(self.a, service.service_id, '2026-06', False,
+                                         expected_revision=service.revision)
+        resumed = self.store.set_activity(self.a, service.service_id, '2026-06', True,
+                                          expected_revision=ceased.revision)
+        self.now = datetime(2026, 4, 21)
         app = self.open_services_from_shell()
         row = (service.service_id, 'cease')
         self.assertEqual('Припинити послугу', app.services.controls[row].get_label())
         self.assertIn((self.services[self.a].service_id, 'disable'), app.services.controls)
         before = self.native_facts()
         cancelled = self.open(app.services, row)
+        preview = self.find_button(cancelled.box, 'Перевірити')
+        for bad_month, message in (('2026-13', 'РРРР-ММ'), ('2026-01', 'ще не налаштовано')):
+            with self.subTest(month=bad_month):
+                self.fill(cancelled.entries['month'], bad_month)
+                self.click(preview)
+                self.assertIn(message, cancelled.error.get_text())
+                self.assertFalse(cancelled.save.get_sensitive())
         self.fill(cancelled.entries['month'], '2026-03')
-        self.click(self.find_button(cancelled.box, 'Перевірити'))
+        self.click(preview)
         self.assertIn('«Canonical service» неактивна з 2026-03', self.rendered(cancelled.box))
         self.assertIn('Заплановане відновлення з 2026-06', self.rendered(cancelled.box))
         self.click(self.find_button(cancelled.box, 'Закрити'))
@@ -960,7 +1257,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         revised = self.open(app.services, row)
         self.fill(revised.entries['month'], '2026-03')
         self.click(self.find_button(revised.box, 'Перевірити'))
-        workflow.submit_activity(workflow.activity_form(service.service_id, '2026-08', active=False))
+        self.store.set_activity(self.a, service.service_id, '2026-08', False, expected_revision=resumed.revision)
         revised_facts = self.native_facts()
         self.click(revised.save)
         self.assertIn('Послуга змінилася', revised.error.get_text())
@@ -1129,6 +1426,11 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.fill(editor.entries['month'], '2026-13')
         self.click(editor.save)
         self.assertTrue(editor.error.get_visible())
+        self.assertEqual(before, facts())
+        self.fill(editor.entries['month'], '2026-03')
+        self.click(editor.save)
+        self.assertIn('поточний', editor.error.get_text())
+        self.assertEqual('2026-03', editor.text('month'))
         self.assertEqual(before, facts())
         self.fill(editor.entries['month'], '2026-02')
         self.click(editor.save)

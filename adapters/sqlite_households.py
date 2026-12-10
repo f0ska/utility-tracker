@@ -496,7 +496,7 @@ class SQLiteHouseholds:
         return s
 
     def _service_state(self, conn, command):
-        from db_household_migration import assert_cutover, is_imported_placeholder
+        from db_household_migration import assert_cutover
         household, month = command.household_id, command.effective_month
         assert_cutover(conn, household, month)
         self._require_household_status(conn, household, archived=False)
@@ -532,7 +532,7 @@ class SQLiteHouseholds:
         for b in command.bindings:
             for source in b.sources:
                 assert_household_stream(conn, household, source.stream_id)
-        saved = tuple(r[0] for r in conn.execute('SELECT month FROM household_periods WHERE household_id=? AND month>=?', (household, month)) if not is_imported_placeholder(conn, household, r[0]))
+        saved = tuple(self._saved_months(conn, household, month))
         if service is None and saved:
             raise HouseholdError('New service affects saved household months')
         if service is not None:
@@ -991,8 +991,7 @@ class SQLiteHouseholds:
         return (account, plan_id, active, self._binding_semantics(bindings))
 
     def _validate_utility_intervals(self, conn, command):
-        from db_household_migration import is_imported_placeholder
-        saved = tuple(r[0] for r in conn.execute('SELECT month FROM household_periods WHERE household_id=? AND month>=? ORDER BY month', (command.household_id, command.effective_month)) if not is_imported_placeholder(conn, command.household_id, r[0]))
+        saved = tuple(self._saved_months(conn, command.household_id, command.effective_month))
         if isinstance(command, UtilityAgreementSetup):
             if saved:
                 raise HouseholdError('New agreement affects saved household months')
@@ -1590,7 +1589,8 @@ class SQLiteHouseholds:
 
     def create_service(self, household_id: str, preset_key: str, title: str, effective_month: str,
                        account_id: str, plan_id: str, *, submission_supplier_account_id: str | None = None,
-                       bindings: tuple[tuple[str, str, str], ...] = (), sort_order: int = 0) -> HouseholdService:
+                       bindings: tuple[tuple[str, str, str], ...] = (), sort_order: int = 0,
+                       protect_saved_periods: bool = False) -> HouseholdService:
         validate_month(effective_month)
         preset = BUILT_IN_PRESETS.get(preset_key)
         service = HouseholdService(uuid4().hex, household_id, preset_key, preset.version, _name(title), sort_order)
@@ -1601,6 +1601,8 @@ class SQLiteHouseholds:
             assert_cutover(conn, household_id, effective_month)
             self._validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id, writable=True)
             self._validate_bindings(conn, service, records)
+            if protect_saved_periods and next(self._saved_months(conn, household_id, effective_month), None) is not None:
+                raise HouseholdError('Ця зміна зачіпає збережений період оселі. Оберіть інший місяць.')
             conn.execute('INSERT INTO household_services(service_id,household_id,preset_key,preset_version,title,sort_order,revision) VALUES (?,?,?,?,?,?,?)', (service.service_id, household_id, preset_key, preset.version, service.title, sort_order, 0))
             conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,?,?,0)', (household_id, service.service_id, effective_month, account_id, submission_supplier_account_id, plan_id))
             conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,0)', (household_id, service.service_id, effective_month, 1))
@@ -1698,6 +1700,30 @@ class SQLiteHouseholds:
             raise HouseholdConflictError('Service revision changed')
 
     @staticmethod
+    def _saved_months(
+        conn: sqlite3.Connection, household_id: str, month: str, next_event: str | None = None,
+    ) -> Iterator[str]:
+        from db_household_migration import is_imported_placeholder
+
+        for (saved_month,) in conn.execute(
+            'SELECT month FROM household_periods WHERE household_id=? AND month>=? '
+            'AND (? IS NULL OR month<?) ORDER BY month',
+            (household_id, month, next_event, next_event),
+        ):
+            if not is_imported_placeholder(conn, household_id, saved_month):
+                yield saved_month
+
+    def _assert_reactivation_preserves_saved_periods(
+        self, conn: sqlite3.Connection, household_id: str, service_id: str,
+        month: str, next_event: str | None,
+    ) -> None:
+        cutoffs = list_cutoffs(conn)
+        for saved_month in self._saved_months(conn, household_id, month, next_event):
+            cutoff = assignment_cutoff(conn, household_id, service_id, saved_month, cutoffs)
+            if cutoff is None or saved_month < cutoff:
+                raise HouseholdError('Ця зміна зачіпає збережений період оселі. Оберіть інший місяць.')
+
+    @staticmethod
     def _saved_affected(conn: sqlite3.Connection, household_id: str, service_id: str, month: str, next_event: str | None) -> bool:
         return conn.execute('SELECT 1 FROM household_charges WHERE household_id=? AND service_id=? AND month>=? AND (? IS NULL OR month<?) LIMIT 1', (household_id, service_id, month, next_event, next_event)).fetchone() is not None
 
@@ -1726,7 +1752,8 @@ class SQLiteHouseholds:
             configuration.sync_service(conn, household_id, service_id, mutation='assignment', effective_month=effective_month)
             return self._service(conn, household_id, service_id)
 
-    def set_activity(self, household_id: str, service_id: str, effective_month: str, active: bool, *, expected_revision: int) -> HouseholdService:
+    def set_activity(self, household_id: str, service_id: str, effective_month: str, active: bool, *,
+                     expected_revision: int, protect_saved_periods: bool = False) -> HouseholdService:
         validate_month(effective_month)
         if type(active) is not bool:
             raise HouseholdError('Activity must be boolean')
@@ -1745,6 +1772,8 @@ class SQLiteHouseholds:
             following = min((a.effective_month for a in history if a.effective_month > effective_month), default=None)
             if self._saved_affected(conn, household_id, service_id, effective_month, following):
                 raise HouseholdError('Activity would change a saved charge')
+            if active and protect_saved_periods:
+                self._assert_reactivation_preserves_saved_periods(conn, household_id, service_id, effective_month, following)
             prior_collection = (self._collection_before(conn, household_id, service_id, effective_month)
                                 if not active else {})
             earliest = self._earliest_desktop_month() if not active else None

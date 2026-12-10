@@ -295,7 +295,8 @@ class DestinationFalsifierTests(HouseholdFixture):
         self.assertEqual(['107'], [item.text for card in workflow.quick_report('2026-01').cards for item in card.items])
 
     def test_old_account_remains_payable_and_foreign_stale_commands_leave_literal_balances(self):
-        workflow = self.workflow
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 21))
+        workflow.select_household(self.a)
         old = self.accounts[self.a].account_id
         replacement = workflow.create_account(workflow.context, 'Replacement')
         assignment = workflow.assignment_form(self.services[self.a].service_id, '2026-03')

@@ -1,6 +1,4 @@
 from dataclasses import dataclass
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from adapters.excel_export import build_periods_workbook
 from adapters.household_ledger import HouseholdLedger
@@ -18,7 +16,7 @@ from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_metering import SQLiteMetering
 from adapters.tariff_settings import SQLiteTariffSettingsReader
 from application.desktop_billing_workflow import DesktopHouseholdBillingWorkflow
-from application.desktop_household_workflow import DesktopHouseholdWorkflow
+from application.desktop_household_workflow import DesktopHouseholdWorkflow, kyiv_clock
 from application.desktop_interfaces import DesktopWorkflows
 from application.desktop_metering_workflow import DesktopMeteringWorkflow
 from application.desktop_settings_workflow import DesktopHouseholdSettingsWorkflow
@@ -28,10 +26,6 @@ from application.desktop_workflow import DesktopWorkflow
 @dataclass(frozen=True)
 class DesktopApplication:
     workflows: DesktopWorkflows
-
-
-def kyiv_clock() -> datetime:
-    return datetime.now(ZoneInfo("Europe/Kyiv"))
 
 
 def build_desktop_workflow(
@@ -49,7 +43,7 @@ def build_desktop_workflow(
     households = SQLiteHouseholds(connection_factory, desktop_clock=clock)
     households.initialize()
     periods = HouseholdPeriods(households)
-    selection = DesktopHouseholdWorkflow(households, periods, HouseholdMetering(households, clock))
+    selection = DesktopHouseholdWorkflow(households, periods, HouseholdMetering(households, clock), clock=clock)
     def ledger_factory(household_id):
         return HouseholdLedger(households, household_id)
     return DesktopWorkflow(

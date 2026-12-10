@@ -270,7 +270,8 @@ class HouseholdMetering:
             raise HouseholdConflictError('Service revision changed')
         return self.commit_resume(expected, openings)
 
-    def commit_resume(self, expected: HouseholdResumePreparation, openings: tuple[tuple[str, tuple[ChannelValue, ...]], ...]):
+    def commit_resume(self, expected: HouseholdResumePreparation, openings: tuple[tuple[str, tuple[ChannelValue, ...]], ...],
+                      *, protect_saved_periods: bool = False):
         household_id, service_id, month = expected.household_id, expected.service_id, expected.month
         expected_revision = expected.service_revision
         validate_month(month)
@@ -295,6 +296,8 @@ class HouseholdMetering:
             following = min((a.effective_month for a in history if a.effective_month > month), default=None)
             if self.households._saved_affected(conn, household_id, service_id, month, following):
                 raise HouseholdError('Resumption affects saved charges')
+            if protect_saved_periods and not state.active:
+                self.households._assert_reactivation_preserves_saved_periods(conn, household_id, service_id, month, following)
             bindings = self.households._measurement_bindings(conn, household_id, service_id, month)
             supplied = dict(openings)
             required: set[str] = set()

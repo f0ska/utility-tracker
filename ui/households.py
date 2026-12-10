@@ -89,8 +89,8 @@ class HouseholdEditor:
         self.actions = self.page.add_actions()
         button(self.actions, "Закрити", self.window.destroy)
 
-    def entry(self, key, caption, initial: object = ''):
-        entry = entry_row(self.box, caption, initial)
+    def entry(self, key, caption, initial: object = '', *, group=None):
+        entry = entry_row(self.box if group is None else group, caption, initial)
         self.entries[key] = entry
         return entry
 
@@ -464,7 +464,10 @@ class GtkHouseholdServices(HouseholdPage):
 
     def _resolve_captured(self, context, captured, month):
         self._require_service(context, captured)
-        resolved = self.workflows.resolve_service(captured.service_id, month)
+        try:
+            resolved = self.workflows.resolve_service(captured.service_id, month)
+        except HouseholdError as error:
+            raise ValueError(self._lifecycle_message(error)) from error
         if resolved.service != captured:
             raise ValueError('Послуга змінилася. Оновіть список і відкрийте форму знову.')
         return resolved
@@ -490,14 +493,23 @@ class GtkHouseholdServices(HouseholdPage):
     @staticmethod
     def _lifecycle_message(error):
         message = str(error)
+        if message == 'Expected a valid calendar month YYYY-MM':
+            return 'Вкажіть дійсний календарний місяць у форматі РРРР-ММ.'
+        if message == 'No configuration at requested month':
+            return 'На вказаний місяць послугу ще не налаштовано. Оберіть інший місяць.'
+        if message == 'Month precedes migration cutover':
+            return 'Вказаний місяць передує перенесенню даних оселі. Оберіть інший місяць.'
         if message.startswith('Change interrupts recorded meter history'):
             return 'Ця зміна перериває збережену історію лічильника. Оберіть інший місяць.'
         if message.startswith('Cannot submit the final meter period'):
             return 'Останній період лічильника вже недоступний для подання. Оберіть інший місяць.'
         if message.startswith('No eligible meter opening'):
             return 'Для цього джерела неможливо додати початкові показники. Оберіть інше джерело або місяць.'
-        if message in ('Activity would change a saved charge', 'Configuration change affects saved month'):
+        if message in ('Activity would change a saved charge', 'Configuration change affects saved month',
+                       'Assignment would change a saved charge', 'Resumption affects saved charges'):
             return 'Ця зміна зачіпає збережені нарахування. Оберіть інший місяць.'
+        if message == 'New service affects saved household months':
+            return 'Ця зміна зачіпає збережений період оселі. Оберіть інший місяць.'
         if message.startswith('Provider service is unavailable from '):
             return f'Пропозиція постачальника недоступна з {message.rsplit(" ", 1)[-1]}. Оберіть іншого постачальника.'
         return message
@@ -611,15 +623,46 @@ class GtkHouseholdServices(HouseholdPage):
         source_fields = {}
         compatible_plans = {}
         updating = False
+        draft_choices = {}
+        draft_sources = {}
         retained = ()
         draft_month = None
-        previous_catalogue_id = None
+        projected_catalogue_id = None
+        intended_provider = None
         provider_options = ()
+        provider_dependents = ('account', 'submission', 'plan')
 
-        def refresh_sources(*_args):
+        def discard_draft(dependents):
+            for dependent in dependents:
+                draft_choices.pop(dependent, None)
+            draft_sources.clear()
+
+        def retain_provider(*, allow_prompt=False):
+            nonlocal intended_provider
+            selected = provider.get_selected_key()
+            if projected_catalogue_id != catalogue_id():
+                return False
+            if not selected and not (allow_prompt and captured is not None and selected == ''):
+                return False
+            if intended_provider != selected:
+                discard_draft(provider_dependents)
+                intended_provider = selected
+            return True
+
+        def remember_choice(control, _property, key):
+            if not updating and retain_provider():
+                draft_choices[key] = control.get_selected_key()
+
+        def remember_source(control, _property, key):
+            if not updating and retain_provider():
+                plan_id, _component_key = key
+                if draft_choices.get('plan') != plan_id:
+                    draft_sources.clear()
+                    draft_choices['plan'] = plan_id
+                draft_sources[key] = control.get_selected_key()
+
+        def refresh_sources():
             nonlocal source_rows
-            if updating:
-                return
             sources.remove(source_rows)
             source_rows = section()
             sources.append(source_rows)
@@ -658,18 +701,17 @@ class GtkHouseholdServices(HouseholdPage):
                                          for members in sums)
                     control = KeyDropDown()
                     prompt = 'Оберіть регістр' if captured is None else 'Оберіть джерело'
-                    control.replace_choices([('', prompt), *registers] if registers else [])
+                    draft_key = (tariff.plan_id, component.key)
+                    control.replace_choices([('', prompt), *registers] if registers else [],
+                                            draft_sources.get(draft_key, ''))
+                    control.connect('notify::selected', remember_source, draft_key)
                     choice_row(source_rows, f'{component.title} ({role.unit})', control,
                                'Створіть лічильник з відповідною одиницею в розділі «Лічильники»')
                     editor.choices[key] = control
                     source_fields[key] = role
             sources.set_visible(bool(source_fields))
 
-        def refresh_plan(*_args):
-            nonlocal updating
-            if updating:
-                return
-            updating = True
+        def refresh_plan():
             provider_id = provider.get_selected_key()
             billing_method = method.get_selected_key()
             compatible_plans.clear()
@@ -681,25 +723,24 @@ class GtkHouseholdServices(HouseholdPage):
                     if (billing_method == 'metered' and ChargeKind.METERED in kinds
                             or billing_method == 'fixed' and kinds == {ChargeKind.FIXED}):
                         compatible_plans[tariff.plan_id] = tariff
-            plan.replace_choices(distinct_labels([(t.plan_id, t.name) for t in compatible_plans.values()]).items(), '')
+            plan.replace_choices(distinct_labels([(t.plan_id, t.name) for t in compatible_plans.values()]).items(),
+                                 draft_choices.get('plan', ''))
             plan_row.set_visible(billing_method != 'monthly_amount')
-            updating = False
             refresh_sources()
 
-        def refresh_provider(*_args):
-            if updating:
-                return
+        def refresh_provider():
             personal = {a.supplier_account_id: a.account_number for a in personal_accounts
                         if a.supplier_id == provider.get_selected_key()}
             account.replace_choices(distinct_labels([
                 (a.account_id, f'{a.title} · {personal[a.supplier_account_id]}')
                 for a in accounts if a.supplier_account_id in personal
-            ]).items(), '')
-            submission.replace_choices([('', 'Не задано'), *distinct_labels(list(personal.items())).items()], '')
+            ]).items(), draft_choices.get('account', ''))
+            submission.replace_choices([('', 'Не задано'), *distinct_labels(list(personal.items())).items()],
+                                       draft_choices.get('submission', ''))
             refresh_plan()
 
-        def refresh_service(*_args):
-            nonlocal updating, retained, draft_month, previous_catalogue_id, provider_options
+        def refresh_service():
+            nonlocal retained, draft_month, projected_catalogue_id, provider_options, intended_provider
             month = editor.text('month').strip()
             service_id = catalogue_id()
             draft_month = None
@@ -724,16 +765,17 @@ class GtkHouseholdServices(HouseholdPage):
             eligible = {m.provider_id for m in available if m.provider_id != current_provider}
             options = tuple((key, caption) for key, caption in provider_names.items()
                             if key in eligible and key in active_providers)
-            service_changed = previous_catalogue_id != service_id
+            service_changed = projected_catalogue_id != service_id
             previous = provider.get_selected_key()
             if options != provider_options or service_changed:
-                updating = True
+                selected = intended_provider or ''
                 if captured is not None and options:
-                    provider.replace_choices([('', 'Оберіть нового постачальника'), *options], previous)
+                    provider.replace_choices([('', 'Оберіть нового постачальника'), *options], selected)
                 else:
-                    provider.replace_choices(options, '' if service_changed else previous)
-                updating = False
-                previous_catalogue_id, provider_options = service_id, options
+                    provider.replace_choices(options, selected)
+                projected_catalogue_id, provider_options = service_id, options
+            if captured is None and intended_provider is None and options:
+                intended_provider = provider.get_selected_key()
             if service_changed or previous != provider.get_selected_key():
                 refresh_provider()
             elif retained != old_sources:
@@ -745,8 +787,8 @@ class GtkHouseholdServices(HouseholdPage):
             month = editor.text('month').strip()
             try:
                 validate_month(month)
-            except ValueError:
-                raise ValueError('Вкажіть перший місяць у форматі РРРР-ММ.') from None
+            except HouseholdError as error:
+                raise ValueError(self._lifecycle_message(error)) from error
             if captured is None:
                 self.workflows.validate_context(context)
             else:
@@ -790,13 +832,46 @@ class GtkHouseholdServices(HouseholdPage):
                 raise ValueError(self._lifecycle_message(error)) from error
 
 
+        def rebuild(refresh):
+            nonlocal updating
+            updating = True
+            try:
+                refresh()
+            finally:
+                updating = False
+
+        def catalogue_changed(*_args):
+            nonlocal projected_catalogue_id, intended_provider
+            projected_catalogue_id = None
+            intended_provider = None
+            discard_draft(provider_dependents)
+            rebuild(refresh_service)
+
+        def provider_changed(*_args):
+            if not updating and retain_provider(allow_prompt=True):
+                rebuild(refresh_provider)
+
+        def method_changed(*_args):
+            if not updating:
+                retain_provider()
+                discard_draft(('plan',))
+                rebuild(refresh_plan)
+
+        def plan_changed(control, _property):
+            if not updating and retain_provider():
+                draft_sources.clear()
+                draft_choices['plan'] = control.get_selected_key()
+                rebuild(refresh_sources)
+
         if service is not None:
-            service.connect('notify::selected', refresh_service)
-        month_entry.connect('changed', refresh_service)
-        provider.connect('notify::selected', refresh_provider)
-        method.connect('notify::selected', refresh_plan)
-        plan.connect('notify::selected', refresh_sources)
-        refresh_service()
+            service.connect('notify::selected', catalogue_changed)
+        month_entry.connect('changed', lambda *_: rebuild(refresh_service))
+        provider.connect('notify::selected', provider_changed)
+        method.connect('notify::selected', method_changed)
+        plan.connect('notify::selected', plan_changed)
+        account.connect('notify::selected', remember_choice, 'account')
+        submission.connect('notify::selected', remember_choice, 'submission')
+        rebuild(refresh_service)
         editor.action('Підключити' if captured is None else 'Зберегти зміну постачальника', save)
         return editor
 
@@ -830,7 +905,10 @@ class GtkHouseholdServices(HouseholdPage):
                                for i, (stream, register) in enumerate(compatible)])
             def create():
                 bindings = tuple((key, *items[int(editor.key(('source', key)))]) for key, items in selected_sources.items())
-                self.workflows.create_service(context, preset.key, editor.text('title'), editor.text('month'), editor.key('account'), editor.key('plan'), submission_supplier_account_id=editor.key('submission') or None, bindings=bindings)
+                try:
+                    self.workflows.create_service(context, preset.key, editor.text('title'), editor.text('month'), editor.key('account'), editor.key('plan'), submission_supplier_account_id=editor.key('submission') or None, bindings=bindings)
+                except HouseholdError as error:
+                    raise ValueError(self._lifecycle_message(error)) from error
             editor.action('Створити послугу з вибраними джерелами', create)
         def stream():
             preset = BUILT_IN_PRESETS.get(editor.key('preset'))
@@ -840,50 +918,142 @@ class GtkHouseholdServices(HouseholdPage):
         editor.action('Обрати наявні джерела / підготувати створення', sources, close=False)
         return editor
 
+    def _month_confirmation(self, editor, prepare, prepare_caption, confirm_caption, *, style=None):
+        active = None
+        confirm = None
+
+        def invalidate(*_args):
+            nonlocal active, confirm
+            active = None
+            if confirm is not None:
+                confirm.set_sensitive(False)
+                editor.actions.remove(confirm)
+                confirm = None
+
+        def load():
+            nonlocal active, confirm
+            invalidate()
+            try:
+                draft = prepare()
+            except HouseholdError as error:
+                raise ValueError(self._lifecycle_message(error)) from error
+
+            def submit():
+                if not editor.window.get_visible():
+                    return
+                if active is not draft:
+                    raise ValueError('Перевірте вказаний місяць і підтвердьте його знову.')
+                try:
+                    draft()
+                except HouseholdError as error:
+                    raise ValueError(self._lifecycle_message(error)) from error
+
+            active = draft
+            confirm = editor.action(confirm_caption, submit, style=style)
+
+        editor.action(prepare_caption, load, close=False)
+        editor.entries['month'].connect('changed', invalidate)
+
     def assignment(self, service_id):
         if not self.allow_presets:
             raise ValueError('Налаштування підключень оселі ще недоступне')
         editor = self.editor('Призначення з місяця')
         editor.entry('month', 'Місяць РРРР-ММ', date.today().strftime('%Y-%m'))
         context = self.workflows.context
+        draft_choices = {}
+        choice_handlers = {}
+
+        def remember_choice(control, _property, key):
+            draft_choices[key] = control.get_selected_key()
+
         def load():
             if context != self.workflows.context:
                 raise ValueError('Робочий простір змінився; відкрийте форму знову')
             form = self.workflows.assignment_form(service_id, editor.text('month'))
-            editor.choice('account', 'Рахунок оплати', [(a.account_id, a.title) for a in self.workflows.list_accounts()], form.account_id)
-            editor.choice('plan', 'План', [(p.plan_id, p.name) for p in self.workflows.list_plans()], form.plan_id)
-            editor.choice('submission', 'Рахунок подання', [('', 'Не задано')] + [(a.supplier_account_id, a.account_number) for a in self.workflows.list_supplier_accounts()], form.submission_supplier_account_id or '')
-            editor.action('Зберегти призначення', lambda: self.workflows.submit_assignment(replace(form, account_id=editor.key('account'), plan_id=editor.key('plan'), submission_supplier_account_id=editor.key('submission') or None)))
-        editor.action('Завантажити місяць', load, close=False)
+            accounts = [(a.account_id, a.title) for a in self.workflows.list_accounts()]
+            plans = [(p.plan_id, p.name) for p in self.workflows.list_plans()]
+            submissions = [('', 'Не задано')] + [(a.supplier_account_id, a.account_number) for a in self.workflows.list_supplier_accounts()]
+            for key, caption, items, selected in (
+                ('account', 'Рахунок оплати', accounts, form.account_id),
+                ('plan', 'План', plans, form.plan_id),
+                ('submission', 'Рахунок подання', submissions, form.submission_supplier_account_id or ''),
+            ):
+                if key in editor.choices:
+                    control = editor.choices[key]
+                    if draft_choices.get(key) in dict(items):
+                        selected = draft_choices[key]
+                    else:
+                        draft_choices.pop(key, None)
+                    with control.handler_block(choice_handlers[key]):
+                        control.replace_choices(items, selected)
+                else:
+                    control = editor.choice(key, caption, items, selected)
+                    choice_handlers[key] = control.connect('notify::selected', remember_choice, key)
+            return lambda: self.workflows.submit_assignment(replace(
+                form, account_id=editor.key('account'), plan_id=editor.key('plan'),
+                submission_supplier_account_id=editor.key('submission') or None,
+            ))
+
+        self._month_confirmation(editor, load, 'Завантажити місяць', 'Зберегти призначення')
         return editor
 
     def disable(self, service_id):
         editor = self.editor('Вимкнути послугу')
         context = self.workflows.context
-        editor.entry('month', 'Останній активний місяць РРРР-ММ')
+        month = editor.entry('month', 'Останній активний місяць РРРР-ММ')
+        summary = label('')
+        editor.box.append(summary)
+        month.connect('changed', lambda *_: summary.set_text(''))
+
         def load():
+            summary.set_text('')
             if context != self.workflows.context:
                 raise ValueError('Робочий простір змінився; відкрийте форму знову')
             form = self.workflows.disconnection_form(service_id, editor.text('month'))
-            editor.box.append(label(f'Неактивна з {form.effective_month}'))
-            editor.action('Підтвердити вимкнення', lambda: self.workflows.submit_activity(form), style='btn-danger')
-        editor.action('Перевірити', load, close=False)
+            summary.set_text(f'Неактивна з {form.effective_month}')
+            return lambda: self.workflows.submit_activity(form)
+
+        self._month_confirmation(editor, load, 'Перевірити', 'Підтвердити вимкнення', style='btn-danger')
         return editor
 
     def resume(self, service_id):
         editor = self.editor('Відновлення послуги')
         context = self.workflows.context
         editor.entry('month', 'Місяць відновлення РРРР-ММ')
+        openings = None
+        opening_draft = {}
+
         def load():
+            nonlocal openings
             if context != self.workflows.context:
                 raise ValueError('Робочий простір змінився; відкрийте форму знову')
             form = self.workflows.resume_form(service_id, editor.text('month'))
             required = tuple(s for s in form.preparation.streams if s.stream.stream_id in form.preparation.required_opening_stream_ids)
+            for key in tuple(editor.entries):
+                if key != 'month':
+                    opening_draft[key] = editor.entries.pop(key).get_text()
+            if openings is not None:
+                editor.box.remove(openings)
+            openings = section()
+            editor.box.append(openings)
             for snapshot in required:
+                stream_id = snapshot.stream.stream_id
                 for channel in snapshot.stream.channels:
-                    editor.entry((snapshot.stream.stream_id, channel.channel_id), f'{snapshot.stream.stream_id} · {channel.role} ({channel.unit})')
-            editor.action('Відновити', lambda: self.workflows.submit_resume(form, tuple((s.stream.stream_id, tuple(ChannelValue(c.channel_id, Decimal(editor.text((s.stream.stream_id, c.channel_id)))) for c in s.stream.channels)) for s in required)))
-        editor.action('Підготувати початкові показники', load, close=False)
+                    key = (stream_id, channel.channel_id)
+                    editor.entry(key, f'{stream_id} · {channel.role} ({channel.unit})',
+                                 opening_draft.get(key, ''), group=openings)
+
+            def submit():
+                readings = tuple(
+                    (s.stream.stream_id, tuple(ChannelValue(c.channel_id, Decimal(editor.text((s.stream.stream_id, c.channel_id))))
+                                               for c in s.stream.channels))
+                    for s in required
+                )
+                self.workflows.submit_resume(form, readings)
+
+            return submit
+
+        self._month_confirmation(editor, load, 'Підготувати початкові показники', 'Відновити')
         return editor
 
     def defaults(self, service_id):

@@ -1,9 +1,11 @@
 """Desktop facade ownership, restart and command isolation against real adapters."""
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
+from adapters.sqlite_households import SQLiteHouseholds
 from application.composition import build_desktop_workflow
 from application.desktop_contract import (
     ActionKey,
@@ -95,7 +97,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             )
         return provider
 
-    def connect_catalogue_service(self, workflow, provider, method, month, home, *, unit='kWh'):
+    def connect_catalogue_service(self, workflow, provider, method, month, home, *, unit='kWh', storage=None):
         household = self.store.create_household(home).household_id
         personal = self.store.create_supplier_account(household, provider, home)
         account = self.store.create_account(household, 'Catalogue account', personal.supplier_account_id)
@@ -111,7 +113,8 @@ class HouseholdDesktopTests(HouseholdFixture):
             household, provider, account.account_id, method, month, 'catalogue',
             plan_id=None if method == 'monthly_amount' else 'catalogue-plan', bindings=bindings,
         )
-        service = workflow.commit_service(workflow.prepare_service(setup))
+        writer = workflow if storage is None else storage
+        service = writer.commit_service(writer.prepare_service(setup))
         return household, account.account_id, service.service_id, stream_id
 
     def change_configuration(self, workflow, household, service, provider, account, month, stream=None):
@@ -122,6 +125,187 @@ class HouseholdDesktopTests(HouseholdFixture):
                                 'monthly_amount' if stream is None else 'metered', month,
                                 None if stream is None else 'catalogue-plan', bindings=bindings)
         return workflow.commit_service(workflow.prepare_service(command))
+
+    def test_service_effective_month_checked_at_prepare_and_submit(self):
+        now = [datetime(2026, 3, 21)]
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
+        provider = self.catalogue_service_fixture(workflow, 'monthly_amount')
+        home, account, service, _ = self.connect_catalogue_service(
+            workflow, provider, 'monthly_amount', '2026-02', 'Dated service edits',
+        )
+        command = ServiceChange(home, service, provider, account, 'monthly_amount', '2026-03')
+        prepared = workflow.prepare_service(command)
+        setup = ServiceSetup(home, provider, account, 'monthly_amount', '2026-03', 'catalogue')
+        prepared_setup = workflow.prepare_service(setup)
+        activity = workflow.activity_form(service, '2026-03', active=False)
+        resume = workflow.resume_form(service, '2026-03')
+        before = self.store.histories(home, service), self.store.list_services(home)
+        now[0] = datetime(2026, 2, 21)
+        for name, call in (
+            ('canonical change preparation', lambda: workflow.prepare_service(command)),
+            ('retained canonical change', lambda: workflow.commit_service(prepared)),
+            ('canonical setup preparation', lambda: workflow.prepare_service(setup)),
+            ('retained canonical setup', lambda: workflow.commit_service(prepared_setup)),
+            ('activity preparation', lambda: workflow.activity_form(service, '2026-03', active=False)),
+            ('retained activity submission', lambda: workflow.submit_activity(activity)),
+            ('last active month', lambda: workflow.disconnection_form(service, '2026-02')),
+            ('resumption preparation', lambda: workflow.resume_form(service, '2026-03')),
+            ('retained resumption submission', lambda: workflow.submit_resume(resume, ())),
+        ):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(HouseholdError, 'поточний'):
+                    call()
+                self.assertEqual(before, (self.store.histories(home, service), self.store.list_services(home)))
+        now[0] = datetime(2026, 12, 31)
+        with self.assertRaisesRegex(HouseholdError, 'поточний'):
+            workflow.disconnection_form(service, '2026-12')
+        now[0] = datetime(2027, 1, 1, 0, 30, tzinfo=ZoneInfo('Europe/Kyiv'))
+        self.assertEqual('2026-12', now[0].astimezone(timezone.utc).strftime('%Y-%m'))
+        form = workflow.disconnection_form(service, '2026-12')
+        self.assertEqual('2027-01', form.effective_month)
+        workflow.submit_activity(form)
+        self.assertTrue(workflow.resolve_service(service, '2026-12').activity.active)
+        self.assertFalse(workflow.resolve_service(service, '2027-01').activity.active)
+
+    def test_composed_default_clock_uses_kyiv_month_at_utc_crossover(self):
+        instant = datetime(2026, 12, 31, 22, 30, tzinfo=timezone.utc)
+
+        def frozen_now(tz=None):
+            return instant.replace(tzinfo=None) if tz is None else instant.astimezone(tz)
+
+        with patch('application.desktop_household_workflow.datetime') as clock_datetime:
+            clock_datetime.now.side_effect = frozen_now
+            workflow = build_desktop_workflow(self.store.connection_factory)
+            provider = self.catalogue_service_fixture(workflow, 'monthly_amount')
+            _, _, service, _ = self.connect_catalogue_service(
+                workflow, provider, 'monthly_amount', '2026-12', 'Kyiv calendar boundary',
+            )
+            form = workflow.disconnection_form(service, '2026-12')
+            self.assertEqual('2027-01', form.effective_month)
+            workflow.submit_activity(form)
+            self.assertFalse(workflow.resolve_service(service, '2027-01').activity.active)
+
+    def test_retained_preset_assignment_revalidates_effective_month(self):
+        now = [datetime(2026, 3, 21)]
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
+        context = workflow.select_household(self.a)
+        service = self.services[self.a].service_id
+        other = workflow.create_account(context, 'Replacement', self.accounts[self.a].supplier_account_id)
+        form = replace(workflow.assignment_form(service, '2026-03'), account_id=other.account_id)
+        before = self.store.histories(self.a, service)
+        now[0] = datetime(2026, 2, 21)
+        with self.assertRaisesRegex(HouseholdError, 'поточний'):
+            workflow.assignment_form(service, '2026-03')
+        with self.assertRaisesRegex(HouseholdError, 'поточний'):
+            workflow.submit_assignment(form)
+        self.assertEqual(before, self.store.histories(self.a, service))
+        now[0] = datetime(2026, 3, 21)
+        workflow.submit_assignment(form)
+        self.assertEqual(other.account_id, workflow.resolve_service(service, '2026-03').assignment.account_id)
+
+    def test_saved_empty_period_blocks_interactive_setup_and_reactivation(self):
+        from application.desktop_household_workflow import DesktopHouseholdWorkflow
+
+        def now():
+            return datetime(2026, 3, 21)
+
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=now)
+        provider = self.catalogue_service_fixture(workflow, 'monthly_amount')
+        home, _, service, _ = self.connect_catalogue_service(
+            workflow, provider, 'monthly_amount', '2026-01', 'Saved empty period',
+        )
+        workflow.submit_activity(workflow.activity_form(service, '2026-02', active=False))
+        supplier = self.plan.supplier_id
+        assert supplier is not None
+        personal = self.store.create_supplier_account(home, supplier, 'Water account')
+        account = self.store.create_account(home, 'Water account', personal.supplier_account_id)
+        stream = workflow.create_stream(workflow.context, (MeasurementChannel('main', 'main', 'м³'),))
+        stream_id = stream.stream.stream_id
+        bindings = (('supply', stream_id, 'main'), ('drainage', stream_id, 'main'))
+        saved = self.save(home, '2026-03')
+        storage_only = DesktopHouseholdWorkflow(self.store, clock=now)
+        storage_only.select_household(home)
+        workflow.select_household(home)
+        resume = workflow.resume_form(service, '2026-02')
+        activity = workflow.activity_form(service, '2026-02', active=True)
+        storage_activity = storage_only.activity_form(service, '2026-02', active=True)
+        before = self.store.histories(home, service), self.store.list_services(home), workflow.list_streams()
+        for name, call in (
+            ('preset setup', lambda: workflow.create_service(
+                workflow.context, 'water', 'New water', '2026-03', account.account_id,
+                self.plan.plan_id, bindings=bindings,
+            )),
+            ('meter resumption', lambda: workflow.submit_resume(resume, ())),
+            ('meter activity', lambda: workflow.submit_activity(activity)),
+            ('storage activity', lambda: storage_only.submit_activity(storage_activity)),
+        ):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(HouseholdError, 'збережений'):
+                    call()
+                self.assertEqual(before, (self.store.histories(home, service), self.store.list_services(home), workflow.list_streams()))
+                self.assertEqual(saved, self.periods.read(home, '2026-03'))
+
+    def test_saved_period_committed_after_resume_preparation_prevents_opening(self):
+        now = [datetime(2026, 2, 21)]
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
+        workflow.select_household(self.a)
+        self.install(self.a, 'a')
+        self.save(self.a, '2026-01', '110')
+        service = self.services[self.a].service_id
+        workflow.submit_activity(workflow.activity_form(service, '2026-02', active=False))
+        now[0] = datetime(2026, 3, 21)
+        resume = workflow.resume_form(service, '2026-03')
+        self.assertEqual(('a',), resume.preparation.required_opening_stream_ids)
+        saved = self.save(self.a, '2026-03')
+        self.assertEqual((), saved.charges)
+        before = self.store.histories(self.a, service), workflow.list_streams()
+        with self.assertRaisesRegex(HouseholdError, 'збережений'):
+            workflow.submit_resume(resume, (('a', self.values('120')),))
+        self.assertEqual(before, (self.store.histories(self.a, service), workflow.list_streams()))
+        self.assertEqual(saved, self.periods.read(self.a, '2026-03'))
+
+    def test_reactivation_keeps_saved_period_excluded_by_activity_or_provider(self):
+        from application.desktop_household_workflow import DesktopHouseholdWorkflow
+
+        def now():
+            return datetime(2026, 4, 21)
+
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=now)
+        provider = self.catalogue_service_fixture(workflow, 'monthly_amount')
+        for writer in ('storage-only', 'metering'):
+            for boundary in ('activity', 'provider'):
+                with self.subTest(writer=writer, boundary=boundary):
+                    home, _, service, _ = self.connect_catalogue_service(
+                        workflow, provider, 'monthly_amount', '2026-01', f'{writer} {boundary}',
+                    )
+                    cutoff = None
+                    if boundary == 'activity':
+                        workflow.submit_activity(workflow.activity_form(service, '2026-04', active=False))
+                    else:
+                        replacement = workflow.create_provider(f'Scheduled replacement {writer}').supplier_id
+                        catalog, = workflow.list_catalog_services()
+                        workflow.save_catalog_service_with_providers(
+                            CatalogServiceCommand(catalog, catalog.revision), (replacement,), (),
+                        )
+                        personal = self.store.create_supplier_account(home, replacement, 'Replacement')
+                        account = self.store.create_account(home, 'Replacement', personal.supplier_account_id)
+                        self.change_configuration(workflow, home, service, replacement, account.account_id, '2026-04')
+                        cutoff = ProviderCutoff(replacement, None, '2026-04')
+                    workflow.submit_activity(workflow.activity_form(service, '2026-02', active=False))
+                    if cutoff is not None:
+                        workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
+                    saved = self.save(home, '2026-04')
+                    self.assertEqual((), saved.charges)
+                    if writer == 'storage-only':
+                        storage_only = DesktopHouseholdWorkflow(self.store, clock=now)
+                        storage_only.select_household(home)
+                        storage_only.submit_activity(storage_only.activity_form(service, '2026-03', active=True))
+                        workflow.select_household(home)
+                    else:
+                        workflow.submit_resume(workflow.resume_form(service, '2026-03'), ())
+                    self.assertEqual([service], [row.service.service_id for row in self.periods.editor(home, '2026-03').services])
+                    self.assertEqual((), self.periods.editor(home, '2026-04').services)
+                    self.assertEqual(saved, self.periods.read(home, '2026-04'))
 
     def test_provider_cutoffs_keep_scope_effective_month_and_frozen_bill(self):
         from application.household_storage import UtilityAgreementSetup
@@ -366,11 +550,11 @@ class HouseholdDesktopTests(HouseholdFixture):
         command = ServiceChange(home, service, other, account.account_id, 'metered', '2026-03', 'other',
                                 bindings=(MeasurementBinding(service, 'charge', 'energy', '2026-03',
                                                              (MeterCapability(stream, 'main', 'kWh'),)),))
+        now[0] = datetime(2026, 3, 21)
         workflow.commit_service(workflow.prepare_service(command))
         self.assertEqual(other, workflow.resolve_service(service, '2026-03').assignment.provider_id)
         self.assertEqual(shared_history, self.store.histories(shared_home, shared_service))
         self.assertEqual((shared_notice,), workflow.provider_availability_notices(shared_home))
-        now[0] = datetime(2026, 3, 21)
         form = workflow.meter_form(stream, 'install')
         self.assertEqual('2026-03', form.preparation.operation_month)
         workflow.submit_meter(form, self.values('300'))
@@ -485,7 +669,6 @@ class HouseholdDesktopTests(HouseholdFixture):
 
         import db
         from adapters.household_periods import HouseholdPeriods
-        from adapters.sqlite_households import SQLiteHouseholds
         from adapters.sqlite_metering import SQLiteMetering
         from application.household_storage import HouseholdStreamInput
         from application.metering_storage import PreparedMeterOperation
@@ -497,7 +680,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         db.init_db(database=database, now=now[0])
         factory = db.connection_factory(database)
         workflow = build_desktop_workflow(factory, clock=lambda: now[0])
-        self.store = SQLiteHouseholds(factory)
+        self.store = SQLiteHouseholds(factory, desktop_clock=lambda: now[0])
         conn = self.enterContext(db.get_connection(database))
         ended = self.catalogue_service_fixture(workflow, 'metered', unit='кВт·год')
         first = workflow.create_provider('Continuing provider').supplier_id
@@ -516,7 +699,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             ('2026-04', ended, account, 'catalogue-plan'),
             ('2026-06', first, first_account, 'first'),
         ):
-            workflow.commit_service(workflow.prepare_service(ServiceChange(
+            self.store.commit_service(self.store.prepare_service(ServiceChange(
                 home, service, provider, target_account, 'metered', month, plan_id,
                 bindings=(MeasurementBinding(service, 'charge', 'energy', month,
                                              (MeterCapability(stream, 'main', 'кВт·год'),)),),
@@ -614,7 +797,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.save_catalog_service_with_providers(CatalogServiceCommand(catalog), (provider,), ())
         command = ServiceChange(home, service.service_id, provider, account, 'monthly_amount', '2026-04',
                                 catalog_service_id=catalog.catalog_service_id)
-        workflow.commit_service(workflow.prepare_service(command))
+        self.store.commit_service(self.store.prepare_service(command))
         cutoff = ProviderCutoff(provider, catalog.catalog_service_id, '2026-02')
         preview = workflow.prepare_provider_cutoff(cutoff)
         self.assertEqual(['2026-04'], [item.first_affected_month for item in preview.affected])
@@ -634,7 +817,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         now = [datetime(2026, 2, 21)]
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
         provider = self.catalogue_service_fixture(workflow, 'metered')
-        home, _, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-03', 'No meter')
+        home, _, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-03', 'No meter', storage=self.store)
         with self.assertRaises(HouseholdArchiveError):
             workflow.archive_household(workflow.enter_household_management(), home)
 
@@ -716,10 +899,12 @@ class HouseholdDesktopTests(HouseholdFixture):
         provider = self.catalogue_service_fixture(self.build(), 'metered')
         for change in ('provider', 'activity'):
             with self.subTest(change=change):
-                workflow = self.build()
+                now = [datetime(2026, 2, 21)]
+                workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
                 home, account, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', change)
                 assert stream is not None
                 workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
+                now[0] = datetime(2026, 3, 21)
                 if change == 'provider':
                     later = self.store.create_account(home, 'Later account', self.store.create_supplier_account(home, provider, 'later').supplier_account_id)
                     self.change_configuration(workflow, home, service, provider, later.account_id, '2026-03', stream)
@@ -757,11 +942,14 @@ class HouseholdDesktopTests(HouseholdFixture):
         ):
             with self.subTest(cutoff=cutoff, today=today):
                 now[0] = datetime(2026, 2, 21)
-                _, _, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', 'Continuity')
+                home, _, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', 'Continuity')
                 assert stream is not None
                 workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
-                workflow.submit_activity(workflow.activity_form(service, '2026-06', active=False))
-                workflow.submit_resume(workflow.resume_form(service, '2026-06'), ())
+                storage = SQLiteHouseholds(self.store.connection_factory, desktop_clock=lambda: now[0])
+                revision = workflow.resolve_service(service, '2026-06').service.revision
+                ceased = storage.set_activity(home, service, '2026-06', False,
+                                              expected_revision=revision)
+                self.meters.resume(ceased.household_id, service, '2026-06', (), expected_revision=ceased.revision)
                 now[0] = today
                 form = workflow.activity_form(service, cutoff, active=False)
                 if message:
@@ -805,19 +993,22 @@ class HouseholdDesktopTests(HouseholdFixture):
                 ))).service_id
                 if case not in ('retrospective', 'inactive at edit'):
                     workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
+                    now[0] = datetime(2026, 3, 21)
                     workflow.submit_activity(workflow.activity_form(owner, '2026-03', active=False))
                 if case == 'inactive at edit':
                     workflow.submit_activity(workflow.activity_form(target, '2026-02', active=False))
+                    now[0] = datetime(2026, 3, 21)
                     workflow.submit_resume(workflow.resume_form(target, '2026-03'), ())
                 if case == 'later opening':
                     form = workflow.period_form('2026-02')
                     workflow.submit_period(form.submission({
                         f.key: '110' if '.main' in f.key else '20' for g in form.groups for f in g.fields
                     }))
+                    now[0] = datetime(2026, 5, 21)
                     workflow.submit_resume(workflow.resume_form(owner, '2026-05'), ((stream, self.values('300')),))
                 if case == 'reachable':
-                    now[0] = datetime(2026, 3, 21)
-                    self.change_configuration(workflow, home, target, provider, account, month, stream)
+                    storage = SQLiteHouseholds(self.store.connection_factory, desktop_clock=lambda: now[0])
+                    self.change_configuration(storage, home, target, provider, account, month, stream)
                     self.assertEqual('metered', workflow.resolve_service(target, month).assignment.billing_method)
                 else:
                     now[0] = datetime(2026, 5, 21)
@@ -847,7 +1038,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         later_external = self.store.create_supplier_account(home, old, 'LATER')
         later_account = self.store.create_account(home, 'Later settlement', later_external.supplier_account_id).account_id
         later = ServiceChange(home, service, old, later_account, 'fixed', '2026-04', 'catalogue-plan')
-        workflow.commit_service(workflow.prepare_service(later))
+        self.store.commit_service(self.store.prepare_service(later))
         self.change_configuration(workflow, home, service, new, new_account, '2026-02')
         february = workflow.period_form('2026-02')
         field, = february.groups[0].fields

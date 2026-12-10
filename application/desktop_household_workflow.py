@@ -1,6 +1,9 @@
 """Shared selection and retained configuration-form policy."""
+from collections.abc import Callable
 from dataclasses import replace
+from datetime import date, datetime
 from typing import cast
+from zoneinfo import ZoneInfo
 
 from application.desktop_household_contract import (
     HouseholdActivityForm,
@@ -31,17 +34,23 @@ from core.households import (
     HouseholdError,
     HouseholdService,
     next_month,
+    validate_month,
 )
 from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 from core.metering_records import Household, StreamSnapshot
 from core.period_workflow import UtilityPeriodInput
 
 
+def kyiv_clock() -> datetime:
+    return datetime.now(ZoneInfo("Europe/Kyiv"))
+
+
 class DesktopHouseholdWorkflow:
-    def __init__(self, storage: HouseholdStorage, periods: HouseholdPeriodStorage | None = None, meters: HouseholdMeterStorage | None = None):
+    def __init__(self, storage: HouseholdStorage, periods: HouseholdPeriodStorage | None = None, meters: HouseholdMeterStorage | None = None, *, clock: Callable[[], date] = kyiv_clock):
         self.storage = storage
         self.periods = periods
         self.meters = meters
+        self._clock = clock
         self.context = storage.workspace_context()
 
     def select_household(self, household_id: str) -> HouseholdContext:
@@ -62,6 +71,12 @@ class DesktopHouseholdWorkflow:
         if context.household_id is None:
             raise HouseholdError('Select a household')
         return context.household_id
+
+    def _require_editable_month(self, month: str) -> None:
+        year, number = map(int, validate_month(month).split('-'))
+        current = self._clock()
+        if (year, number) > (current.year, current.month):
+            raise HouseholdError('Оберіть поточний або минулий звітний місяць.')
 
     def create_service_tariff_plan(self, *args, **kwargs):
         return self.storage.create_service_tariff_plan(*args, **kwargs)
@@ -108,11 +123,13 @@ class DesktopHouseholdWorkflow:
     def prepare_service(self, command):
         if command.household_id != self.require_context(self.context):
             raise HouseholdError('Foreign service command')
+        self._require_editable_month(command.effective_month)
         return self.storage.prepare_service(command)
 
     def commit_service(self, expected):
         if expected.command.household_id != self.require_context(self.context):
             raise HouseholdError('Foreign service preparation')
+        self._require_editable_month(expected.command.effective_month)
         return self.storage.commit_service(expected)
 
     def list_service_types(self):
@@ -132,11 +149,13 @@ class DesktopHouseholdWorkflow:
     def utility_form(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> HouseholdUtilityForm:
         if command.household_id != self.require_context(self.context):
             raise HouseholdError('Foreign utility command')
+        self._require_editable_month(command.effective_month)
         return HouseholdUtilityForm(self.context, self.storage.prepare_utility(command))
 
     def submit_utility(self, form: HouseholdUtilityForm) -> HouseholdService:
         if form.preparation.command.household_id != self.require_context(form.context):
             raise HouseholdError('Foreign utility preparation')
+        self._require_editable_month(form.preparation.command.effective_month)
         return self.storage.commit_utility(form.preparation)
 
     def catalogue_form(self, command: UtilityCatalogueCommand) -> UtilityCatalogueForm:
@@ -147,16 +166,19 @@ class DesktopHouseholdWorkflow:
 
     def assignment_form(self, service_id: str, month: str) -> HouseholdAssignmentForm:
         household_id = self.require_context(self.context)
+        self._require_editable_month(month)
         resolved = self.storage.resolve_service(household_id, service_id, month)
         assignment = resolved.assignment
         return HouseholdAssignmentForm(self.context, service_id, month, resolved.service.revision, assignment.account_id, cast(str, assignment.plan_id), assignment.submission_supplier_account_id)
 
     def submit_assignment(self, form: HouseholdAssignmentForm) -> HouseholdService:
         household_id = self.require_context(form.context)
+        self._require_editable_month(form.effective_month)
         return self.storage.assign_service(household_id, form.service_id, form.effective_month, form.account_id, form.plan_id, expected_revision=form.expected_revision, submission_supplier_account_id=form.submission_supplier_account_id)
 
     def activity_form(self, service_id: str, month: str, *, active: bool) -> HouseholdActivityForm:
         household_id = self.require_context(self.context)
+        self._require_editable_month(month)
         resolved = self.storage.resolve_service(household_id, service_id, month)
         return HouseholdActivityForm(self.context, service_id, month, resolved.service.revision, active)
 
@@ -165,12 +187,13 @@ class DesktopHouseholdWorkflow:
 
     def submit_activity(self, form: HouseholdActivityForm) -> HouseholdService:
         household_id = self.require_context(form.context)
+        self._require_editable_month(form.effective_month)
         if form.active and self.meters is not None:
             prepared = self.meters.prepare_resume(household_id, form.service_id, form.effective_month)
             if prepared.service_revision != form.expected_revision:
                 raise HouseholdConflictError('Service revision changed')
-            return self.meters.commit_resume(prepared, ())
-        return self.storage.set_activity(household_id, form.service_id, form.effective_month, form.active, expected_revision=form.expected_revision)
+            return self.meters.commit_resume(prepared, (), protect_saved_periods=True)
+        return self.storage.set_activity(household_id, form.service_id, form.effective_month, form.active, expected_revision=form.expected_revision, protect_saved_periods=True)
 
 
     def month_form(self, month: str) -> HouseholdMonthForm:
@@ -204,13 +227,15 @@ class DesktopHouseholdWorkflow:
         household = self.require_context(self.context)
         if self.meters is None:
             raise HouseholdError('Household meter storage is unavailable')
+        self._require_editable_month(month)
         return HouseholdResumeForm(self.context, self.meters.prepare_resume(household, service_id, month))
 
     def submit_resume(self, form: HouseholdResumeForm, openings: tuple[tuple[str, tuple[ChannelValue, ...]], ...]) -> HouseholdService:
         household = self.require_context(form.context)
         if household != form.preparation.household_id or self.meters is None:
             raise HouseholdError('Foreign or unavailable resumption preparation')
-        return self.meters.commit_resume(form.preparation, openings)
+        self._require_editable_month(form.preparation.month)
+        return self.meters.commit_resume(form.preparation, openings, protect_saved_periods=True)
 
 
     def _check_context(self, context):
@@ -286,7 +311,9 @@ class DesktopHouseholdWorkflow:
         return self.storage.list_services(self.require_context(self.context))
 
     def create_service(self, context, preset_key, title, effective_month, account_id, plan_id, *, submission_supplier_account_id=None, bindings=(), sort_order=0):
-        return self.storage.create_service(self.require_context(context), preset_key, title, effective_month, account_id, plan_id, submission_supplier_account_id=submission_supplier_account_id, bindings=bindings, sort_order=sort_order)
+        household = self.require_context(context)
+        self._require_editable_month(effective_month)
+        return self.storage.create_service(household, preset_key, title, effective_month, account_id, plan_id, submission_supplier_account_id=submission_supplier_account_id, bindings=bindings, sort_order=sort_order, protect_saved_periods=True)
 
     def service_histories(self, service_id):
         return self.storage.histories(self.require_context(self.context), service_id)

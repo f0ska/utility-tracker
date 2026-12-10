@@ -242,7 +242,8 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
             desktop.copy_plan(stale, 'Stale')
 
     def test_public_command_context_and_reopened_literal_boundaries(self):
-        desktop = self.desktop()
+        now = [datetime(2026, 2, 15)]
+        desktop = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
         desktop.select_household(self.h)
         setup = UtilityAgreementSetup(self.h, 'water-type', 'offer', 'water-plan', self.account.account_id, '2026-02', 'New agreement', self.change().bindings)
         before = self.rows()
@@ -255,7 +256,15 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         service = desktop.submit_utility(desktop.utility_form(setup))
         command = replace(self.change('2026-03', ('hot',)), service_id=service.service_id,
                           bindings=tuple(replace(b, agreement_id=service.service_id) for b in self.change('2026-03', ('hot',)).bindings))
-        desktop.submit_utility(desktop.utility_form(command))
+        now[0] = datetime(2026, 3, 15)
+        retained = desktop.utility_form(command)
+        now[0] = datetime(2026, 2, 15)
+        with self.assertRaisesRegex(HouseholdError, 'поточний'):
+            desktop.utility_form(command)
+        with self.assertRaisesRegex(HouseholdError, 'поточний'):
+            desktop.submit_utility(retained)
+        now[0] = datetime(2026, 3, 15)
+        desktop.submit_utility(retained)
         reopened = SQLiteHouseholds(self.store.connection_factory)
         resolved = reopened.resolve_service(self.h, service.service_id, '2026-03')
         bindings = resolved.measurement_bindings

@@ -1,8 +1,9 @@
 """Retained authority and literal SQLite boundary oracles on synthetic data."""
+import json
 import sqlite3
 import unittest
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -295,13 +296,9 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         self.assertEqual(0, self.conn.execute("SELECT count(*) FROM metering_episodes WHERE stream_id='unused'").fetchone()[0])
         self.save('2026-01', {'cold': '105', 'hot': '103'})
         self.assertEqual('2026-01', self.conn.execute("SELECT closing_month FROM metering_episodes WHERE stream_id='cold'").fetchone()[0])
-        before = self.rows()
-        with self.assertRaises(HouseholdError):
-            self.save('2026-02')
-        self.assertEqual(before, self.rows())
         self.meters.commit(self.meters.prepare(self.h, 'unused', 'install'), self.values('0'))
         before = self.rows()
-        with self.assertRaises(HouseholdError):
+        with self.assertRaisesRegex(HouseholdError, 'endpoints required'):
             self.save('2026-02')
         self.assertEqual(before, self.rows())
         old = tuple(tuple(r) for r in self.conn.execute("SELECT * FROM household_charge_provenance WHERE month='2026-01'"))
@@ -310,31 +307,42 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         self.assertEqual(1, self.conn.execute("SELECT count(*) FROM metering_episodes WHERE stream_id='unused'").fetchone()[0])
         self.assertEqual(old, tuple(tuple(r) for r in self.conn.execute("SELECT * FROM household_charge_provenance WHERE month='2026-01'")))
 
-    def test_sum_missing_opening_rolls_back_other_endpoint_even_when_billed(self):
+    def test_sum_missing_installed_baseline_rolls_back_current_endpoint_even_when_billed(self):
         self.meters.commit(self.meters.prepare(self.h, 'cold', 'install'), self.values('100'))
         editor = self.periods.editor(self.h, '2026-02')
         episode = self.conn.execute("SELECT episode_id FROM metering_episodes WHERE stream_id='cold'").fetchone()[0]
         before = self.rows()
-        with self.assertRaisesRegex(HouseholdError, 'opening'):
+        with self.assertRaisesRegex(HouseholdError, 'endpoints required'):
             self.periods.save(editor, (UtilityPeriodInput(self.service.service_id, billed=AmountUpdate(Decimal('42'))),),
                               (HouseholdStreamInput('cold', episode, self.values('105')),))
         self.assertEqual(before, self.rows())
 
     def test_future_and_earlier_closed_episodes_do_not_cover_selected_month(self):
-        self.install()
         for opening, closing in (('2026-03', None), ('2026-01', '2026-01')):
             with self.subTest(opening=opening, closing=closing):
-                self.conn.execute("UPDATE metering_episodes SET opening_month=?,closing_month=?,closing_sequence=? WHERE stream_id='cold'",
-                                  (opening, closing, 1 if closing else None))
-                self.conn.execute("UPDATE metering_episode_values SET month=? WHERE stream_id='cold' AND kind='opening'", (opening,))
-                self.conn.execute("DELETE FROM metering_episode_values WHERE stream_id='cold' AND kind='closing'")
+                self.setUp()
+                hot = self.meters.commit(self.meters.prepare(self.h, 'hot', 'install'), self.values('100'))
+                cold_clock = self.meters if closing else HouseholdMetering(self.store, lambda: date(2026, 4, 15))
+                cold = cold_clock.commit(cold_clock.prepare(self.h, 'cold', 'install'), self.values('100'))
                 if closing:
-                    self.conn.execute("INSERT INTO metering_episode_values SELECT episode_id,stream_id,'closing',?,'main','100' FROM metering_episodes WHERE stream_id='cold'", (closing,))
-                self.conn.commit()
-                before = self.rows()
-                with self.assertRaisesRegex(HouseholdError, 'opening'):
-                    self.save('2026-02')
-                self.assertEqual(before, self.rows())
+                    cold = cold_clock.commit(cold_clock.prepare(self.h, 'cold', 'remove'), self.values('110'))
+                cold_episode, = cold.episodes
+                self.assertEqual(opening, cold_episode.opening.month)
+                self.assertEqual(closing, cold_episode.closing.month if cold_episode.closing else None)
+                hot_episode, = hot.episodes
+                editor = self.periods.editor(self.h, '2026-02')
+                saved = self.periods.save(
+                    editor, (UtilityPeriodInput(self.service.service_id),), (
+                        HouseholdStreamInput('hot', hot_episode.episode_id, self.values('105'), '2026-01'),
+                        HouseholdStreamInput('hot', hot_episode.episode_id, self.values('110'), '2026-02'),
+                    ),
+                )
+                charge, = saved.charges
+                self.assertIsNone(charge.calculated)
+                self.assertEqual({'supply': None, 'drainage': None}, {
+                    quantity['key']: quantity['value'] for quantity in json.loads(charge.provenance)['metered_quantities']
+                })
+                self.assertEqual(cold, next(s for s in self.meters.list_streams(self.h) if s.stream.stream_id == 'cold'))
 
     def test_legacy_source_only_edit_requires_opening_without_resolving_provider(self):
         self.install()
@@ -348,9 +356,15 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         resolved = self.store.resolve_service(self.h, legacy.service_id, '2026-02')
         assert resolved.plan is not None
         self.assertIsNone(resolved.plan.supplier_id)
+        editor = self.periods.editor(self.h, '2026-02')
+        readings = tuple(
+            HouseholdStreamInput(stream.stream.stream_id, stream.episodes[0].episode_id, self.values(value), month)
+            for stream in editor.streams if stream.stream.stream_id in ('cold', 'hot')
+            for month, value in (('2026-01', '105'), ('2026-02', '110'))
+        )
         before = self.rows()
         with self.assertRaisesRegex(HouseholdError, 'opening'):
-            self.save('2026-02')
+            self.periods.save(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
         self.assertEqual(before, self.rows())
 
     def test_later_assignment_bounds_change_before_unaffected_saved_month(self):

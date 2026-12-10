@@ -484,7 +484,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual(((home.household_id,),), archive)
         self.assertEqual(charges, final_charges)
 
-    def provider_gap_fixture(self, *, late=False):
+    def provider_gap_fixture(self, *, late=False, cutoff_month='2026-02', replacement_month='2026-03'):
         database = Path(self.enterContext(TemporaryDirectory())) / 'gap.sqlite'
         now = [datetime(2026, 1, 21)]
         desktop = build_desktop_application(database=database, clock=lambda: now[0])
@@ -513,14 +513,110 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             bindings=(MeasurementBinding('new', 'volume', 'water', '2026-01', (source,)),),
         )))
         workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
-        cutoff = ProviderCutoff(first, 'water', '2026-02')
+        cutoff = ProviderCutoff(first, 'water', cutoff_month)
         if not late:
             workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
         workflow.commit_service(workflow.prepare_service(ServiceChange(
-            home.household_id, service.service_id, second, accounts['new'], 'metered', '2026-03', 'new',
-            bindings=(MeasurementBinding(service.service_id, 'volume', 'water', '2026-03', (source,)),),
+            home.household_id, service.service_id, second, accounts['new'], 'metered', replacement_month, 'new',
+            bindings=(MeasurementBinding(service.service_id, 'volume', 'water', replacement_month, (source,)),),
         )))
         return database, now, desktop, home, other, service, stream, first, second
+
+    def save_native_absent_bill(self, workflow, month, service_id):
+        from ui.billing_forms import GtkBilledForm
+        from ui.period_form import GtkPeriodForm
+
+        saved = []
+        period = GtkPeriodForm(workflow.period_form(month), lambda command: saved.append(workflow.submit_period(command)), lambda: None)
+        self.assertEqual({}, period._entries)
+        self.click(period._save)
+        self.assertEqual(1, len(saved), self.rendered(period.widget))
+        billed = GtkBilledForm(workflow.billed_form(month, service_id), workflow.submit_billed, lambda: None)
+        self.fill(billed._entry, '42')
+        self.click(self.find_button(billed.widget, 'Зберегти'))
+
+    def test_native_provider_switch_bills_absence_after_dormant_closure(self):
+        database, now, desktop, home, _, service, stream, first, second = self.provider_gap_fixture(late=True)
+        workflow = desktop.workflows
+        original, = workflow.list_streams()
+        SQLiteMetering(connection_factory(database)).save_monthly_reading(
+            stream, original.episodes[0].episode_id, MonthlyReading('2026-01', self.values('110')),
+            expected_revision=original.revision,
+        )
+        cutoff = ProviderCutoff(first, 'water', '2026-02')
+        workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
+        closed, = workflow.list_streams()
+        self.assertEqual(self.values('110'), closed.episodes[0].closing_values)
+        now[0] = datetime(2026, 4, 21)
+        self.save_native_absent_bill(workflow, '2026-03', service.service_id)
+        with closing(connect(database)) as reopened:
+            self.assertEqual((second, None, '42'), reopened.execute(
+                'SELECT provider_id,calculated,billed FROM household_charges WHERE household_id=? AND month=?',
+                (home.household_id, '2026-03'),
+            ).fetchone())
+            self.assertEqual(('2026-01', '2026-01'), reopened.execute(
+                'SELECT last_active_month,dormant_after_month FROM household_stream_collection WHERE stream_id=?', (stream,),
+            ).fetchone())
+        self.assertEqual((closed,), workflow.list_streams())
+        workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('300'))
+        reopened_stream, = workflow.list_streams()
+        old, fresh = reopened_stream.episodes
+        self.assertEqual(closed.episodes[0], old)
+        self.assertEqual(('2026-04', self.values('300')), (fresh.opening.month, fresh.opening_values))
+
+    def test_native_absent_bill_preserves_earlier_closed_final_reading(self):
+        from ui.period_form import GtkPeriodForm
+
+        database, now, desktop, home, _, service, stream, _, second = self.provider_gap_fixture(
+            cutoff_month='2026-03', replacement_month='2026-04',
+        )
+        workflow = desktop.workflows
+        now[0] = datetime(2026, 3, 21)
+        workflow.submit_meter(workflow.meter_form(stream, 'remove'), self.values('120'))
+        now[0] = datetime(2026, 5, 21)
+        with patch.object(UtilityTrackerApp, 'install_system_icon'):
+            app = UtilityTrackerApp(desktop=desktop, database=database)
+        app.win = Gtk.Window()
+        self.addCleanup(app.win.destroy)
+        app.build_ui()
+
+        def shortcuts():
+            return [widget for widget in descendants(app.meters.widget)
+                    if isinstance(widget, Gtk.Button) and widget.get_visible()
+                    and widget.get_label() == 'Відкрити показники за 2026-02']
+
+        app.refresh_meters()
+        self.assertEqual(1, len(shortcuts()))
+        self.save_native_absent_bill(workflow, '2026-04', service.service_id)
+        app.refresh_meters()
+        self.assertEqual(1, len(shortcuts()))
+        forms = []
+
+        def capture(*args):
+            period = GtkPeriodForm(*args)
+            forms.append(period)
+            return period
+
+        with patch('app_gtk.GtkPeriodForm', side_effect=capture):
+            self.click(shortcuts()[0])
+        period, = forms
+        self.assertEqual('2026-02', period._period_entry.get_text())
+        self.assertEqual([f'stream.{stream}.2026-01.main'], list(period._entries))
+        self.fill(next(iter(period._entries.values())), '110')
+        self.click(period._save)
+        with closing(connect(database)) as reopened:
+            final, absent = reopened.execute(
+                'SELECT month,calculated,billed FROM household_charges WHERE household_id=? AND service_id=? ORDER BY month',
+                (home.household_id, service.service_id),
+            ).fetchall()
+            self.assertEqual(('2026-02', Decimal('20'), None), (final[0], Decimal(final[1]), final[2]))
+            self.assertEqual(('2026-04', None, '42'), absent)
+            self.assertEqual((second,), reopened.execute(
+                'SELECT provider_id FROM household_charges WHERE household_id=? AND month=?',
+                (home.household_id, '2026-04'),
+            ).fetchone())
+        self.assertEqual(self.values('120'), workflow.list_streams()[0].episodes[0].closing_values)
+        self.assertEqual([], shortcuts())
 
     def confirm_late_water_cutoff(self, app):
         self.click(app.btn_catalogue)

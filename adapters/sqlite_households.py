@@ -68,7 +68,13 @@ from core.households import (
     resolve_service,
     validate_month,
 )
-from core.metering import MeteringError, MonthlyReading, calculate_monthly_consumption
+from core.metering import (
+    ChannelValue,
+    MeterEpisode,
+    MeteringError,
+    MonthlyReading,
+    calculate_monthly_consumption,
+)
 from core.metering_records import (
     Household,
     HouseholdManagementRow,
@@ -1176,18 +1182,15 @@ class SQLiteHouseholds:
                    or (service.plan and any(c.kind == ChargeKind.QUANTITY for c in service.plan.components))
                    for service in services):
                 return False
-            strict = {source.stream_id for service in services if service.measurement_bindings is not None
-                      for binding in service.measurement_bindings for source in binding.sources}
             streams = {binding.stream_id for service in services for binding in service.bindings}
             if stream not in streams:
                 return False
             installed = set()
             for candidate in streams:
                 history = SQLiteMetering._load(conn, candidate)
-                if not self._final_stream_saveable(conn, history, month, candidate in strict):
+                if not self._final_stream_saveable(conn, history, month, services):
                     return False
-                if any(e.opening.month <= month and (e.closing is None or e.closing.month >= month)
-                       for e in history.episodes):
+                if period_episodes(history, month):
                     installed.add(candidate)
             for service in services:
                 if service.assignment.billing_method == 'monthly_amount':
@@ -1195,7 +1198,7 @@ class SQLiteHouseholds:
                 if service.plan is None:
                     return False
                 if any(binding.stream_id not in installed for binding in service.bindings):
-                    # Ordinary save records an uncalculated charge when a preset meter is absent.
+                    # Ordinary save records an uncalculated charge when a meter is absent.
                     continue
                 identity = service.service.service_id
                 components = service.plan.components
@@ -1211,20 +1214,64 @@ class SQLiteHouseholds:
         except (HouseholdError, MeteringStorageError, MeteringError, PeriodCalculationError):
             return False
 
-    def _final_stream_saveable(self, conn: sqlite3.Connection, snapshot: StreamSnapshot, month: str, strict: bool) -> bool:
+    @staticmethod
+    def _requires_legacy_installation(stream_id: str, services: tuple[ResolvedService, ...]) -> bool:
+        return any(
+            source.stream_id == stream_id
+            for service in services
+            if service.service.catalog_service_id is None and service.measurement_bindings is not None
+            for binding in service.measurement_bindings
+            for source in binding.sources
+        )
+
+    @staticmethod
+    def _requires_resumption_opening(
+        conn: sqlite3.Connection, snapshot: StreamSnapshot, month: str, services: tuple[ResolvedService, ...],
+    ) -> bool:
+        household, stream = snapshot.stream.household_id, snapshot.stream.stream_id
+        for service in services:
+            if not any(binding.stream_id == stream for binding in service.bindings):
+                continue
+            consumer = service.service.service_id
+            start = None
+            for event_month, active in conn.execute(
+                'SELECT effective_month,active FROM household_activity WHERE household_id=? AND service_id=? '
+                'AND effective_month<=? ORDER BY effective_month DESC', (household, consumer, month),
+            ):
+                if not active:
+                    break
+                start = event_month
+            else:
+                # Initial activity has no preceding inactive state.
+                continue
+            if start is None:
+                continue
+            if not SQLiteHouseholds._service_collecting(conn, household, consumer, start):
+                continue
+            if not any(source.stream_id == stream
+                       for binding in SQLiteHouseholds._measurement_bindings(conn, household, consumer, start)
+                       for source in binding.sources):
+                continue
+            if (not stream_collecting(conn, household, stream, _previous_month(start))
+                    and not any(start <= episode.opening.month <= month for episode in snapshot.episodes)):
+                return True
+        return False
+
+    def _final_stream_saveable(
+        self, conn: sqlite3.Connection, snapshot: StreamSnapshot, month: str, services: tuple[ResolvedService, ...],
+    ) -> bool:
         household, stream = snapshot.stream.household_id, snapshot.stream.stream_id
         previous = _previous_month(month) if month != '0001-01' else None
-        relevant = next((e for e in reversed(snapshot.episodes)
-                         if e.opening.month <= month and (e.closing is None or e.closing.month >= month)), None)
-        dormant = conn.execute(
-            'SELECT dormant_after_month FROM household_stream_collection WHERE stream_id=?', (stream,),
-        ).fetchone()
-        if relevant is None and (strict or (dormant is not None and dormant[0] is not None)):
-            return False
-        if (relevant is not None and previous is not None and relevant.opening.month < month
+        episodes = period_episodes(snapshot, month)
+        if not episodes:
+            if self._requires_legacy_installation(stream, services):
+                return False
+            return not self._requires_resumption_opening(conn, snapshot, month, services)
+        relevant = episodes[-1]
+        if (previous is not None and relevant.opening.month < month
                 and not stream_collecting(conn, household, stream, previous)):
             return False
-        if relevant is not None and terminal_month_before_write(conn, snapshot, month, relevant.episode_id):
+        if terminal_month_before_write(conn, snapshot, month, relevant.episode_id):
             return False
         consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
         for missing in consumption.missing_endpoints:
@@ -1233,12 +1280,10 @@ class SQLiteHouseholds:
                     or (ended_canonical_stream(conn, stream, missing.month)
                         and not stream_collecting(conn, household, stream, missing.month))):
                 return False
-            self._assert_stream_mutable(conn, household, stream, missing.month)
+            self._assert_monthly_endpoint_mutable(conn, snapshot, missing.episode_id, missing.month)
             SQLiteMetering._mutable_month(conn, stream, missing.month)
         if (snapshot.episodes and snapshot.episodes[-1].closing is None
                 and not stream_collecting(conn, household, stream, next_month(month))):
-            if relevant is None:
-                return False
             if relevant.closing is not None:
                 return relevant.closing.month == month and snapshot.episodes[-1].opening.month > month
             SQLiteMetering._mutable_month(conn, stream, month)
@@ -1257,16 +1302,44 @@ class SQLiteHouseholds:
         )
 
     @staticmethod
-    def _assert_stream_mutable(conn: sqlite3.Connection, household_id: str, stream_id: str, month: str) -> None:
+    def _assert_monthly_endpoint_mutable(
+        conn: sqlite3.Connection, snapshot: StreamSnapshot, episode_id: str, month: str,
+        values: tuple[ChannelValue, ...] | None = None,
+    ) -> None:
+        episode = next((item for item in snapshot.episodes if item.episode_id == episode_id), None)
+        additive_episode = None
+        if episode is not None:
+            existing = next((reading.values for reading in episode.readings if reading.month == month), ())
+            channel_ids = {channel.channel_id for channel in snapshot.stream.channels}
+            # The shortcut predicts filling missing channels. A write must also preserve every stored value.
+            if channel_ids - {value.channel_id for value in existing} and (
+                values is None or set(existing).issubset(values)
+            ):
+                additive_episode = episode_id
+        SQLiteHouseholds._assert_stream_mutable(
+            conn, snapshot.stream.household_id, snapshot.stream.stream_id, month, additive_episode=additive_episode,
+        )
+
+    @staticmethod
+    def _assert_stream_mutable(
+        conn: sqlite3.Connection, household_id: str, stream_id: str, month: str,
+        *, additive_episode: str | None = None,
+    ) -> None:
         from db_household_migration import assert_cutover
         assert_cutover(conn, household_id, month)
-        for (raw,) in conn.execute(
-            'SELECT payload FROM household_charge_provenance WHERE household_id=? AND month>=?', (household_id, month),
+        for charge_month, raw in conn.execute(
+            'SELECT month,payload FROM household_charge_provenance WHERE household_id=? AND month>=?',
+            (household_id, month),
         ):
             payload = json.loads(raw)
             if 'source_kind' in payload:
                 continue
-            if any(s['stream']['stream_id'] == stream_id for s in payload.get('streams', ())):
+            for saved in payload.get('streams', ()):
+                if saved['stream']['stream_id'] != stream_id:
+                    continue
+                if (additive_episode is not None and month < charge_month
+                        and _frozen_absence_after(saved, charge_month, additive_episode)):
+                    continue
                 raise HouseholdError('Saved measurement months are immutable')
 
     def archive_household(self, household_id: str) -> None:
@@ -1892,6 +1965,39 @@ def charge_write_scope(conn: sqlite3.Connection, purpose: str,
     if conn.execute('SELECT 1 FROM household_write_scope').fetchone():
         raise HouseholdError('Charge scope cleanup failed')
 
+
+
+def _episode_intersects_month(opening: str, closing: str | None, month: str) -> bool:
+    return opening <= month and (closing is None or closing >= month)
+
+
+def period_episodes(snapshot: StreamSnapshot, month: str) -> tuple[MeterEpisode, ...]:
+    return tuple(episode for episode in snapshot.episodes if _episode_intersects_month(
+        episode.opening.month, episode.closing.month if episode.closing else None, month,
+    ))
+
+
+def _frozen_absence_after(saved: dict[str, Any], month: str, episode_id: str) -> bool:
+    closed_target = False
+    seen = set()
+    try:
+        for episode in saved['episodes']:
+            identity = episode['episode_id']
+            if not isinstance(identity, str) or not identity or identity in seen:
+                return False
+            seen.add(identity)
+            opening = episode['opening']['month']
+            closing = None if episode['closing'] is None else validate_month(episode['closing']['month'])
+            validate_month(opening)
+            if closing is not None and closing < opening:
+                return False
+            if _episode_intersects_month(opening, closing, month):
+                return False
+            if identity == episode_id and closing is not None and closing < month:
+                closed_target = True
+    except (KeyError, TypeError, HouseholdError):
+        return False
+    return closed_target
 
 
 def _previous_month(month: str) -> str:

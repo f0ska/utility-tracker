@@ -425,56 +425,47 @@ class HouseholdDesktopTests(HouseholdFixture):
         charge, = self.periods.read(household, '2026-01').charges
         self.assertEqual((service.service_id, Decimal(20)), (charge.service_id, charge.calculated))
 
-    def test_retrospective_cutoff_rejects_missing_opening_for_another_service(self):
+    def test_retrospective_cutoff_accepts_absent_meter_for_another_service(self):
         self.retrospective_cutoff(True)
 
-    def retrospective_cutoff(self, missing_opening):
+    def retrospective_cutoff(self, meter_absent):
         now = [datetime(2026, 2, 21)]
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
         provider = self.catalogue_service_fixture(workflow, 'metered')
         home, account, _, stream = self.connect_catalogue_service(
-            workflow, provider, 'metered', '2026-01', f'Late cutoff {missing_opening}',
+            workflow, provider, 'metered', '2026-01', f'Late cutoff {meter_absent}',
         )
         assert stream is not None
         workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
-        billed_preset = None
-        if not missing_opening:
-            preset_plan = self.store.create_plan('garbage', 'Preset tariff', provider, {
-                'monthly': (TariffRateDefinition('2026-01-01', Decimal('9')),),
-            })
-            billed_preset = self.store.create_service(
-                home, 'garbage', 'Billed preset', '2026-01', account, preset_plan.plan_id,
-            )
-        if missing_opening:
+        if meter_absent:
             context = workflow.select_household(home)
             missing = workflow.create_stream(context, (MeasurementChannel('main', 'main', 'kWh'),))
-            workflow.commit_service(workflow.prepare_service(ServiceSetup(
+            other = workflow.commit_service(workflow.prepare_service(ServiceSetup(
                 home, provider, account, 'metered', '2026-01', 'catalogue', plan_id='catalogue-plan',
                 bindings=(MeasurementBinding('new', 'charge', 'energy', '2026-01',
                                              (MeterCapability(missing.stream.stream_id, 'main', 'kWh'),)),),
             )))
+        else:
+            preset_plan = self.store.create_plan('garbage', 'Preset tariff', provider, {
+                'monthly': (TariffRateDefinition('2026-01-01', Decimal('9')),),
+            })
+            other = self.store.create_service(
+                home, 'garbage', 'Billed preset', '2026-01', account, preset_plan.plan_id,
+            )
         now[0] = datetime(2026, 4, 21)
         cutoff = ProviderCutoff(provider, None, '2026-02')
-        prepared = workflow.prepare_provider_cutoff(cutoff)
-        if missing_opening:
-            before = tuple(self.conn.iterdump())
-            with self.assertRaisesRegex(HouseholdError, 'Cannot submit the final meter period'):
-                workflow.commit_provider_cutoff(prepared)
-            self.assertEqual(before, tuple(self.conn.iterdump()))
-        else:
-            workflow.commit_provider_cutoff(prepared)
-            pending = workflow.list_meters()[0].pending_final
-            self.assertIsNotNone(pending)
-            assert pending is not None
-            self.assertEqual(('2026-01', True), (pending.month, pending.actionable))
-            form = workflow.period_form('2026-01')
-            workflow.submit_period(form.submission({f.key: '110' for g in form.groups for f in g.fields}))
-            closing = workflow.list_streams()[0].episodes[0].closing
-            self.assertEqual('2026-01', closing.month if closing else None)
-            assert billed_preset is not None
-            preset_charge, = [charge for charge in self.periods.read(home, '2026-01').charges
-                              if charge.service_id == billed_preset.service_id]
-            self.assertEqual(Decimal('9'), preset_charge.calculated)
+        workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
+        pending = workflow.list_meters()[0].pending_final
+        self.assertIsNotNone(pending)
+        assert pending is not None
+        self.assertEqual(('2026-01', True), (pending.month, pending.actionable))
+        form = workflow.period_form('2026-01')
+        workflow.submit_period(form.submission({f.key: '110' for g in form.groups for f in g.fields}))
+        closing = workflow.list_streams()[0].episodes[0].closing
+        self.assertEqual('2026-01', closing.month if closing else None)
+        other_charge, = [charge for charge in self.periods.read(home, '2026-01').charges
+                         if charge.service_id == other.service_id]
+        self.assertEqual(None if meter_absent else Decimal('9'), other_charge.calculated)
 
     def test_scheduled_cutoff_gap_blocks_standalone_remove(self):
         self.scheduled_assignment_cutoff_gap('remove')
@@ -922,6 +913,39 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.submit_period(form.submission({}))
         charge, = self.periods.read(household, '2026-02').charges
         self.assertEqual(Decimal('30'), charge.calculated)
+
+    def test_catalogue_meter_absence_saves_provider_amount_without_calculation(self):
+        now = datetime(2026, 2, 21)
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now)
+        provider = self.catalogue_service_fixture(workflow, 'metered')
+        home, account, service, stream = self.connect_catalogue_service(
+            workflow, provider, 'metered', '2026-01', 'Meter absence',
+        )
+        assert stream is not None
+
+        def save_without_readings(month):
+            form = workflow.period_form(month)
+            self.assertEqual((), form.groups)
+            workflow.submit_period(form.submission({}))
+            charge, = self.periods.read(home, month).charges
+            self.assertIsNone(charge.calculated)
+            self.assertIsNone(charge.billed)
+            self.assertEqual((), charge.lines)
+
+        save_without_readings('2026-01')
+        workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
+        workflow.submit_meter(workflow.meter_form(stream, 'remove'), self.values('105'))
+        february = workflow.period_form('2026-02')
+        workflow.submit_period(february.submission({}))
+        final, = self.periods.read(home, '2026-02').charges
+        self.assertEqual(Decimal('10'), final.calculated)
+
+        now = datetime(2026, 4, 21)
+        save_without_readings('2026-03')
+        workflow.submit_billed(workflow.billed_form('2026-03', service).submission('42'))
+        billed, = self.periods.read(home, '2026-03').charges
+        self.assertEqual((None, Decimal('42'), ()), (billed.calculated, billed.billed, billed.lines))
+        self.assertEqual(Decimal('-52'), workflow.account_settlement(account).balance)
 
     def test_catalogue_fixed_period_calculates_without_fields(self):
         workflow = self.build()

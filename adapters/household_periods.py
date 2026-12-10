@@ -10,7 +10,11 @@ from adapters.provider_availability import (
     ended_canonical_stream,
     terminal_month_before_write,
 )
-from adapters.sqlite_households import SQLiteHouseholds, charge_write_scope
+from adapters.sqlite_households import (
+    SQLiteHouseholds,
+    charge_write_scope,
+    period_episodes,
+)
 from application.household_storage import (
     HouseholdChargeSnapshot,
     HouseholdPeriodEditor,
@@ -120,15 +124,18 @@ class HouseholdPeriods:
             if len({(r.stream_id, r.month or month) for r in readings}) != len(readings):
                 raise HouseholdError('Duplicate stream endpoint')
             streams = {s.stream.stream_id: s for s in fresh.streams}
-            strict_streams = {source.stream_id for service in fresh.services
-                              if service.measurement_bindings is not None
-                              for binding in service.measurement_bindings for source in binding.sources}
             if {r.stream_id for r in readings} - streams.keys():
                 raise HouseholdError('Inactive or foreign stream endpoint')
+            participating = {
+                stream_id: episodes[0] for stream_id, snapshot in streams.items()
+                if (episodes := period_episodes(snapshot, month))
+            }
+            previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).isoformat()[:7] if month != '0001-01' else None
             for endpoint in readings:
                 snapshot = streams[endpoint.stream_id]
+                if endpoint.stream_id not in participating:
+                    raise HouseholdError('Inactive stream endpoint')
                 reading_month = endpoint.month or month
-                previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
                 if reading_month not in (previous, month):
                     raise HouseholdError('Only current and immediately preceding endpoints are accepted')
                 terminal = terminal_month_before_write(conn, snapshot, reading_month, endpoint.episode_id)
@@ -137,24 +144,25 @@ class HouseholdPeriods:
                 if (ended_canonical_stream(conn, endpoint.stream_id, reading_month)
                         and not self.metering.collecting(conn, household, endpoint.stream_id, reading_month)):
                     raise HouseholdError('Inactive stream endpoint')
-                self.metering._assert_mutable(conn, household, endpoint.stream_id, reading_month)
                 if {v.channel_id for v in endpoint.values} != {c.channel_id for c in snapshot.stream.channels}:
                     raise HouseholdError('Complete endpoint required')
+                self.households._assert_monthly_endpoint_mutable(conn, snapshot, endpoint.episode_id, reading_month, endpoint.values)
                 self.metering.meters._save_monthly_reading(conn, endpoint.stream_id, endpoint.episode_id, MonthlyReading(reading_month, endpoint.values), self.metering.owned(conn, household, endpoint.stream_id).revision)
             snapshots = {key: self.metering.owned(conn, household, key) for key in streams}
             consumptions = {}
             for stream_id, snapshot in snapshots.items():
-                previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).strftime('%Y-%m')
-                opened = next((e for e in snapshot.episodes if e.opening.month <= month and (e.closing is None or e.closing.month >= month)), None)
-                dormant = conn.execute('SELECT dormant_after_month FROM household_stream_collection WHERE stream_id=?', (stream_id,)).fetchone()
-                if opened is None and (stream_id in strict_streams or (dormant is not None and dormant[0] is not None)):
-                    raise HouseholdError('Stream requires a confirmed installation or resumption opening')
-                if opened is not None:
+                opened = participating.get(stream_id)
+                if opened is None:
+                    if self.households._requires_legacy_installation(stream_id, fresh.services):
+                        raise HouseholdError('Stream requires a confirmed installation or resumption opening')
+                    if self.households._requires_resumption_opening(conn, snapshot, month, fresh.services):
+                        raise HouseholdError('Stream requires a confirmed resumption opening')
+                else:
                     terminal = terminal_month_before_write(conn, snapshot, month, opened.episode_id)
                     if terminal is not None:
                         raise HouseholdError(f'Complete final readings for {terminal} before continuing collection')
-                if opened is not None and opened.opening.month < month and not self.metering.collecting(conn, household, stream_id, previous):
-                    raise HouseholdError('Inactive gap requires a fresh opening episode')
+                    if previous is not None and opened.opening.month < month and not self.metering.collecting(conn, household, stream_id, previous):
+                        raise HouseholdError('Inactive gap requires a fresh opening episode')
                 consumptions[stream_id] = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
             from db_household_migration import is_imported_placeholder
             if is_imported_placeholder(conn, household, month):
@@ -168,7 +176,7 @@ class HouseholdPeriods:
                     for service in fresh.services:
                         self._save_charge(conn, service, month, by_service[service.service.service_id], snapshots, consumptions)
             # Endpoint closure is transactionally part of the final active save.
-            for stream_id in streams:
+            for stream_id in participating:
                 if not self.metering.collecting(conn, household, stream_id, next_month(month)):
                     episodes = snapshots[stream_id].episodes
                     if (episodes and episodes[-1].opening.month > month
@@ -198,7 +206,7 @@ class HouseholdPeriods:
         for binding in resolved.bindings:
             consumption = consumptions[binding.stream_id]
             channel = next(c for c in consumption.channels if c.channel_id == binding.channel_id)
-            installed = any(e.opening.month <= month and (e.closing is None or e.closing.month >= month) for e in snapshots[binding.stream_id].episodes)
+            installed = bool(period_episodes(snapshots[binding.stream_id], month))
             quantities[binding.stream_id, binding.channel_id] = channel.quantity if installed else None
         if resolved.measurement_bindings is not None:
             metered = [NamedValue(b.component_key, aggregate_measurement(b, quantities)) for b in resolved.measurement_bindings]

@@ -9,6 +9,7 @@ from core.households import HouseholdConflictError, HouseholdError
 from core.metering import (
     MeasurementChannel,
     MeasurementStream,
+    MonthlyReading,
     calculate_monthly_consumption,
 )
 from core.period_workflow import UtilityPeriodInput
@@ -120,6 +121,24 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.assertEqual(calculate_monthly_consumption(snapshot.stream, snapshot.episodes, '2026-03').channels[0].quantity, Decimal('5'))
 
 
+    def test_saved_participating_month_protects_endpoint_and_meter_boundary(self):
+        snapshot = self.install(self.a, 'a')
+        episode = snapshot.episodes[0].episode_id
+        snapshot = self.meters.meters.save_monthly_reading(
+            'a', episode, MonthlyReading('2026-01', self.values('110')), expected_revision=snapshot.revision,
+        )
+        snapshot = self.meters.meters.save_monthly_reading(
+            'a', episode, MonthlyReading('2026-02', self.values('120')), expected_revision=snapshot.revision,
+        )
+        february = self.save(self.a, '2026-02')
+        self.assertEqual(Decimal('123'), february.charges[0].calculated)
+        with self.assertRaisesRegex(HouseholdError, 'Saved measurement months are immutable'):
+            self.save(self.a, '2026-01', '111')
+        with self.assertRaisesRegex(HouseholdError, 'Saved measurement months are immutable'):
+            self.meters.prepare(self.a, 'a', 'remove')
+        self.assertEqual(snapshot, self.meters.list_streams(self.a)[0])
+        self.assertEqual(february, self.periods.read(self.a, '2026-02'))
+
     def test_contiguous_resume_after_saved_D_reopens_same_accounting_episode(self):
         self.install(self.a, 'a')
         final = self.save(self.a, '2026-01', '110')
@@ -162,6 +181,28 @@ class HouseholdMeteringTests(HouseholdFixture):
             self.save(self.a, '2026-03')
         self.meters.resume(self.a, scheduled.service_id, '2026-03', (('a', self.values('2')),), expected_revision=scheduled.revision)
         self.assertEqual(self.save(self.a, '2026-03', '7').charges[0].calculated, Decimal('63'))
+
+    def test_scheduled_resume_after_removal_needs_opening(self):
+        self.install(self.a, 'a')
+        self.meters.commit(self.meters.prepare(self.a, 'a', 'remove'), self.values('110'))
+        disabled = self.disconnect()
+        scheduled = self.store.set_activity(self.a, disabled.service_id, '2026-03', True, expected_revision=disabled.revision)
+        with self.assertRaisesRegex(HouseholdError, 'confirmed resumption opening'):
+            self.save(self.a, '2026-04')
+        self.meters.resume(self.a, scheduled.service_id, '2026-03', (('a', self.values('2')),), expected_revision=scheduled.revision)
+        self.assertEqual(self.save(self.a, '2026-03', '7').charges[0].calculated, Decimal('63'))
+
+    def test_shared_resume_during_absence_needs_no_opening(self):
+        self.install(self.a, 'a')
+        disabled = self.disconnect()
+        self.save(self.a, '2026-01', '110')
+        self.store.create_service(
+            self.a, 'water', 'Shared after closure', '2026-02', self.accounts[self.a].account_id,
+            self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
+        )
+        self.assertEqual((), self.meters.prepare_resume(self.a, disabled.service_id, '2026-03').required_opening_stream_ids)
+        self.meters.resume(self.a, disabled.service_id, '2026-03', (), expected_revision=disabled.revision)
+        self.assertEqual([None, None], [charge.calculated for charge in self.save(self.a, '2026-03').charges])
 
     def mixed_resume(self):
         for stream, role in [('n', 'night'), ('c', 'day'), ('d', 'day')]:

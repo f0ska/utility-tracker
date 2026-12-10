@@ -1332,6 +1332,231 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertIn('Абонплата: 250 грн/місяць', self.rendered(app.catalogue.pages['tariffs']))
             self.exercise_catalogue_subscription_and_meter(app, database, provider.supplier_id)
 
+    def test_first_household_from_empty_database_to_readings_and_payment(self):
+        from ui.form_style import FormSection
+
+        database = Path(self.enterContext(TemporaryDirectory())) / 'first-billing.sqlite'
+        now = datetime(2026, 2, 21)
+        month = '2026-02'
+        self.assertFalse(database.exists())
+
+        def build(*, database, clock):
+            return build_desktop_application(database=database, clock=lambda: now)
+
+        with (patch.object(UtilityTrackerApp, 'install_system_icon'),
+              patch.object(UtilityTrackerApp, '_build_desktop', side_effect=build)):
+            app = UtilityTrackerApp(database=database, standalone=True)
+            app.set_application_id(f'{app.get_application_id()}.FirstBillingTest')
+            app.register(None)
+            app.activate()
+        self.addCleanup(app.win.destroy)
+        workflow = app.workflows
+        assert workflow is not None
+        self.assertTrue(database.is_file())
+        self.assertEqual((), workflow.list_households())
+        self.assertEqual((), workflow.list_catalog_services())
+        self.assertEqual((), workflow.list_suppliers())
+        self.assertEqual((), workflow.list_service_tariff_plans())
+
+        def labelled(root, kind, caption):
+            matches = [widget for widget in descendants(root)
+                       if isinstance(widget, kind) and widget.get_label() == caption]
+            self.assertEqual(1, len(matches), f'Expected one {kind.__name__} labelled {caption!r}')
+            return matches[0]
+
+        def button(root, caption):
+            return labelled(root, Gtk.Button, caption)
+
+        def field(root, caption):
+            return labelled(root, Gtk.Label, caption).get_mnemonic_widget()
+
+        def dialog(title):
+            windows = [window for window in getattr(Gtk.Window, 'list_toplevels')()
+                       if window.get_transient_for() == app.win and window.get_visible() and window.get_title() == title]
+            self.assertEqual(1, len(windows), f'Expected dialog {title!r}')
+            return windows[0]
+
+        def save_dialog(window, caption):
+            self.click(button(window, caption))
+            self.assertFalse(window.get_visible(), self.rendered(window))
+
+        self.click(app.household_shell.controls['new'])
+        home_editor = dialog('Нова оселя')
+        self.fill(field(home_editor, 'Назва оселі'), 'Перша оселя')
+        save_dialog(home_editor, 'Додати оселю')
+        home, = workflow.list_households()
+        self.assertEqual('Перша оселя', home.name)
+        self.assertEqual(home.household_id, self.shell_selector(app).get_selected_key())
+
+        catalogue_cases = (
+            ('Вода', 'Водоканал', 'Вода за водомірами', 'metered', (
+                ('Холодна вода', 'м³', '12.50'), ('Гаряча вода', 'м³', '35.00'),
+            )),
+            ('Електрика', 'Енергопостачальник', 'Три зони', 'metered', (
+                ('День', 'кВт·год', '4.32'), ('Ніч', 'кВт·год', '2.16'), ('Пік', 'кВт·год', '6.48'),
+            )),
+            ('Інтернет', 'Інтернет-провайдер', 'Домашній інтернет', 'fixed', (
+                ('Абонплата', '', '250.00'),
+            )),
+            ('Опалення', 'Теплопостачальник', None, 'monthly_amount', ()),
+        )
+        self.click(app.btn_catalogue)
+        catalogue_page = app.catalogue.pages['services']
+        for title, provider, tariff, _, components in catalogue_cases:
+            self.click(button(catalogue_page, 'Додати послугу'))
+            service_dialog = dialog('Нова послуга')
+            self.fill(field(service_dialog, 'Назва послуги'), title)
+            self.fill(field(service_dialog, 'Назва нового постачальника'), provider)
+            self.click(button(service_dialog, 'Додати'))
+            save_dialog(service_dialog, 'Створити послугу')
+            if tariff is not None:
+                self.click(button(catalogue_page, 'Новий тариф'))
+                tariff_dialog = dialog('Новий тариф')
+                self.fill(field(tariff_dialog, 'Назва тарифу'), tariff)
+                self.fill(field(tariff_dialog, 'Дата застосування (РРРР-ММ-ДД)'), f'{month}-01')
+                field(tariff_dialog, 'Кількість складових').set_value(len(components))
+                for index, (component, unit, price) in enumerate(components, 1):
+                    row = next(widget for widget in descendants(tariff_dialog)
+                               if isinstance(widget, FormSection) and widget.get_title() == f'Складова {index}')
+                    self.fill(field(row, 'Назва складової'), component)
+                    if unit:
+                        self.choose(field(row, 'Спосіб розрахунку'), 'metered')
+                        self.fill(field(row, 'Одиниця вимірювання'), unit)
+                        self.fill(field(row, 'Назва регістра'), component)
+                    self.fill(field(row, 'Ціна, грн за одиницю' if unit else 'Ціна, грн/місяць'), price)
+                save_dialog(tariff_dialog, 'Створити тариф')
+                app.catalogue.widget.set_current_page(0)
+                self.drain()
+            self.click(button(catalogue_page, 'Назад до послуг'))
+
+        catalogue_ids = {service.title: service.catalog_service_id for service in workflow.list_catalog_services()}
+        provider_ids = {provider.name: provider.supplier_id for provider in workflow.list_suppliers()}
+        tariff_ids = {plan.name: plan.plan_id for plan in workflow.list_service_tariff_plans()}
+        self.assertEqual({'Вода', 'Електрика', 'Інтернет', 'Опалення'}, set(catalogue_ids))
+        self.assertEqual({case[1] for case in catalogue_cases}, set(provider_ids))
+        self.assertEqual({'Вода за водомірами', 'Три зони', 'Домашній інтернет'}, set(tariff_ids))
+
+        self.click(app.btn_accs)
+        accounts = app.accounts.household
+        for index, (title, provider, _, _, _) in enumerate(catalogue_cases, 1):
+            personal = self.open(accounts, 'supplier_account')
+            self.choose(personal.choices['supplier'], provider_ids[provider])
+            self.submit(personal, number=f'TEST-{index}')
+            personal_id = next(account.supplier_account_id for account in workflow.list_supplier_accounts()
+                               if account.account_number == f'TEST-{index}')
+            account = self.open(accounts, 'account')
+            self.choose(account.choices['supplier_account'], personal_id)
+            self.submit(account, title=f'Рахунок · {title}')
+        account_ids = {account.title: account.account_id for account in workflow.list_accounts()}
+
+        registers = (
+            ('Холодний водомір', 'м³', (('Холодна вода', '100', '103'),)),
+            ('Гарячий водомір', 'м³', (('Гаряча вода', '200', '202'),)),
+            ('Тризонний лічильник', 'кВт·год', (('День', '300', '310'), ('Ніч', '400', '404'), ('Пік', '500', '503'))),
+        )
+        self.click(app.btn_meters)
+        meters = app.meters.household
+        sources = {}
+        for name, unit, channels in registers:
+            meter = self.open(meters, 'named')
+            for index, (name_of_register, _, _) in enumerate(channels, 1):
+                if index > 1:
+                    self.click(button(meter.window, 'Додати регістр'))
+                self.fill(meter.entries['register', index], name_of_register)
+                self.fill(meter.entries['unit', index], unit)
+            self.submit(meter, name=name)
+            stream_id = next(record.snapshot.stream.stream_id for record in workflow.list_meters() if record.name == name)
+            for index, (name_of_register, _, _) in enumerate(channels, 1):
+                sources[name_of_register] = (stream_id, str(index))
+
+        self.click(app.btn_services)
+        for title, provider, tariff, method, components in catalogue_cases:
+            connection = self.open(app.services, 'new')
+            self.fill(connection.entries['month'], month)
+            self.choose(connection.choices['service'], catalogue_ids[title])
+            self.choose(connection.choices['provider'], provider_ids[provider])
+            self.choose(connection.choices['method'], method)
+            self.choose(connection.choices['account'], account_ids[f'Рахунок · {title}'])
+            if tariff is not None:
+                self.choose(connection.choices['plan'], tariff_ids[tariff])
+            if method == 'metered':
+                for index, (name_of_register, _, _) in enumerate(components, 1):
+                    self.choose(connection.choices['source', str(index)], sources[name_of_register])
+            self.submit(connection)
+        self.assertEqual(set(catalogue_ids), {service.title for service in workflow.list_services()})
+
+        self.click(app.btn_meters)
+        for _, _, channels in registers:
+            self.choose(meters.streams, sources[channels[0][0]][0])
+            install = self.open(meters, 'install')
+            for index, (_, opening, _) in enumerate(channels, 1):
+                self.fill(install.entries[str(index)], opening)
+            self.submit(install)
+
+        now = datetime(2026, 3, 21)
+        self.click(app.btn_readings)
+        readings = dialog('Зареєструвати показники')
+        self.assertEqual(month, field(readings, 'Період (РРРР-ММ):').get_text())
+        for _, unit, channels in registers:
+            for name_of_register, _, reading in channels:
+                self.fill(field(readings, f'{name_of_register} ({unit}):'), reading)
+        self.fill(field(readings, 'Сума від постачальника (грн):'), '410.75')
+        save_dialog(readings, 'Зберегти')
+
+        expected_totals = {
+            'Вода': ('metered', Decimal('107.50'), None),
+            'Електрика': ('metered', Decimal('71.28'), None),
+            'Інтернет': ('fixed', Decimal('250.00'), None),
+            'Опалення': ('monthly_amount', None, Decimal('410.75')),
+        }
+        with closing(connect(database)) as reopened:
+            self.assertEqual({sources[role]: Decimal(reading) for _, _, channels in registers
+                              for role, _, reading in channels},
+                             {(stream, channel): Decimal(value) for stream, channel, value in reopened.execute(
+                                 "SELECT stream_id,channel_id,value FROM metering_episode_values WHERE month=? AND kind='monthly'",
+                                 (month,),
+                             )})
+            self.assertEqual(expected_totals, {
+                title: (method, Decimal(calculated) if calculated is not None else None,
+                        Decimal(billed) if billed is not None else None)
+                for title, method, calculated, billed in reopened.execute(
+                    'SELECT title,billing_method,calculated,billed FROM household_charges WHERE household_id=? AND month=?',
+                    (home.household_id, month),
+                )
+            })
+            self.assertEqual({
+                'Холодна вода': (Decimal('3'), Decimal('37.50')),
+                'Гаряча вода': (Decimal('2'), Decimal('70.00')),
+                'День': (Decimal('10'), Decimal('43.20')),
+                'Ніч': (Decimal('4'), Decimal('8.64')),
+                'Пік': (Decimal('3'), Decimal('19.44')),
+                'Абонплата': (None, Decimal('250.00')),
+            }, {title: (Decimal(quantity) if quantity is not None else None, Decimal(amount))
+                for title, quantity, amount in reopened.execute(
+                    'SELECT title,quantity,amount FROM household_charge_lines WHERE household_id=? AND month=?',
+                    (home.household_id, month),
+                )})
+
+        self.click(app.btn_dash)
+        for title in expected_totals:
+            card = next(widget for widget in descendants(app.dashboard.widget)
+                        if widget.has_css_class('dashboard-card') and title in self.rendered(widget).splitlines())
+            self.click(button(card, 'Сплатити'))
+            save_dialog(dialog(f'Сплатити — {title}'), 'Підтвердити оплату')
+
+        with closing(connect(database)) as reopened:
+            payments = reopened.execute('''SELECT h.title,p.account_id,p.amount,p.source_month,p.paid_date
+                FROM household_payments p JOIN household_charges h
+                  ON h.household_id=p.household_id AND h.month=p.source_month AND h.service_id=p.source_service_id
+                WHERE p.household_id=?''', (home.household_id,)).fetchall()
+        self.assertCountEqual([
+            (title, account_ids[f'Рахунок · {title}'], amount, month, '2026-03-21')
+            for title, amount in (('Вода', Decimal('107.50')), ('Електрика', Decimal('71.28')),
+                                  ('Інтернет', Decimal('250.00')), ('Опалення', Decimal('410.75')))
+        ], [(title, account, Decimal(amount), source, paid) for title, account, amount, source, paid in payments])
+        for account in account_ids.values():
+            self.assertEqual(Decimal('0'), workflow.account_settlement(account).balance)
+
     def exercise_catalogue_subscription_and_meter(self, app, database, provider):
         workflows = app.workflows
         context = self.workspace(workflows)

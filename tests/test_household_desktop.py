@@ -97,7 +97,8 @@ class HouseholdDesktopTests(HouseholdFixture):
             )
         return provider
 
-    def connect_catalogue_service(self, workflow, provider, method, month, home, *, unit='kWh', storage=None):
+    def connect_catalogue_service(self, workflow, provider, method, month, home, *, unit='kWh',
+                                  storage=None, submission_provider=None):
         household = self.store.create_household(home).household_id
         personal = self.store.create_supplier_account(household, provider, home)
         account = self.store.create_account(household, 'Catalogue account', personal.supplier_account_id)
@@ -109,8 +110,13 @@ class HouseholdDesktopTests(HouseholdFixture):
             stream_id = snapshot.stream.stream_id
             bindings = (MeasurementBinding('new', 'charge', 'energy', month,
                                            (MeterCapability(stream_id, 'main', unit),)),)
+        submission = (
+            self.store.create_supplier_account(household, submission_provider, f'{home} readings').supplier_account_id
+            if submission_provider is not None else None
+        )
         setup = ServiceSetup(
             household, provider, account.account_id, method, month, 'catalogue',
+            submission_supplier_account_id=submission,
             plan_id=None if method == 'monthly_amount' else 'catalogue-plan', bindings=bindings,
         )
         writer = workflow if storage is None else storage
@@ -1039,7 +1045,27 @@ class HouseholdDesktopTests(HouseholdFixture):
         later_account = self.store.create_account(home, 'Later settlement', later_external.supplier_account_id).account_id
         later = ServiceChange(home, service, old, later_account, 'fixed', '2026-04', 'catalogue-plan')
         self.store.commit_service(self.store.prepare_service(later))
-        self.change_configuration(workflow, home, service, new, new_account, '2026-02')
+        old_personal, = (personal for personal in self.store.list_supplier_accounts(home)
+                         if personal.account_number == 'Moving household')
+        foreign_personal, = self.store.list_supplier_accounts(other_home)
+        switch = ServiceChange(
+            home, service, new, new_account, 'monthly_amount', '2026-02',
+            submission_supplier_account_id=old_personal.supplier_account_id,
+        )
+        for invalid, message in (
+            (replace(switch, submission_supplier_account_id=foreign_personal.supplier_account_id),
+             'Unknown or foreign supplier account'),
+            (replace(switch, submission_supplier_account_id='unknown'), 'Unknown or foreign supplier account'),
+            (replace(switch, account_id=old_account), 'Provider and household account disagree'),
+            (replace(switch, billing_method='fixed', plan_id='catalogue-plan'), 'tariff ownership disagree'),
+        ):
+            with self.subTest(command=invalid):
+                with self.assertRaisesRegex(HouseholdError, message):
+                    workflow.prepare_service(invalid)
+        workflow.commit_service(workflow.prepare_service(switch))
+        assignment = workflow.resolve_service(service, '2026-02').assignment
+        self.assertEqual((new_account, old_personal.supplier_account_id),
+                         (assignment.account_id, assignment.submission_supplier_account_id))
         february = workflow.period_form('2026-02')
         field, = february.groups[0].fields
         workflow.submit_period(february.submission({field.key: '31.25'}))
@@ -1065,9 +1091,22 @@ class HouseholdDesktopTests(HouseholdFixture):
     def test_catalogue_metered_periods_share_tariff_with_independent_sources_and_accounts(self):
         workflow = self.build()
         provider = self.catalogue_service_fixture(workflow, 'metered')
-        for home, opening, endpoint, amount in (('Catalogue A', '100', '111', '22'),
-                                               ('Catalogue B', '200', '219', '38')):
-            household, account, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', home)
+        submitter = workflow.create_provider('Readings company').supplier_id
+        for home, opening, endpoint, amount, submission_provider in (
+            ('Catalogue A', '100', '111', '22', submitter),
+            ('Catalogue B', '200', '219', '38', None),
+        ):
+            household, account, service, stream = self.connect_catalogue_service(
+                workflow, provider, 'metered', '2026-01', home, submission_provider=submission_provider,
+            )
+            reading_text = f'{home} readings' if submission_provider is not None else None
+            submission_id = next(
+                (personal.supplier_account_id for personal in self.store.list_supplier_accounts(household)
+                 if personal.account_number == reading_text),
+                None,
+            )
+            assignment = self.store.resolve_service(household, service, '2026-01').assignment
+            self.assertEqual((account, submission_id), (assignment.account_id, assignment.submission_supplier_account_id))
             assert stream is not None
             workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values(opening))
             form = workflow.period_form()
@@ -1084,6 +1123,26 @@ class HouseholdDesktopTests(HouseholdFixture):
             self.assertEqual((stream, self.values(endpoint)),
                              (meter.stream.stream_id, meter.episodes[0].readings[0].values))
             self.assertEqual(-Decimal(amount), workflow.account_settlement(account).balance)
+            if submission_provider is not None:
+                same_company = self.store.create_supplier_account(household, provider, 'New readings')
+                boundary = ServiceChange(
+                    household, service, provider, account, 'metered', '2026-02', 'catalogue-plan',
+                    submission_supplier_account_id=same_company.supplier_account_id,
+                    bindings=(MeasurementBinding(service, 'charge', 'energy', '2026-02',
+                                                 (MeterCapability(stream, 'main', 'kWh'),)),),
+                )
+                workflow.commit_service(workflow.prepare_service(boundary))
+                february = self.store.resolve_service(household, service, '2026-02').assignment
+                self.assertEqual(same_company.supplier_account_id, february.submission_supplier_account_id)
+                workflow.commit_service(workflow.prepare_service(replace(boundary, submission_supplier_account_id=None)))
+                self.assertIsNone(self.store.resolve_service(household, service, '2026-02').assignment.submission_supplier_account_id)
+            saved, = self.periods.read(household, '2026-01').charges
+            self.assertEqual((home, reading_text), (saved.payment_account_text, saved.submission_account_text))
+            details, = workflow.details('2026-01').utilities
+            self.assertIn(f'Платіжний особовий рахунок: {home}', details.account_text or '')
+            report, = workflow.quick_report('2026-01').cards
+            expected_items = (reading_text, endpoint) if reading_text is not None else (endpoint,)
+            self.assertEqual(expected_items, tuple(item.text for item in report.items))
 
     def test_catalogue_current_month_install_remove_and_reinstall_when_predecessor_unsaved(self):
         workflow = self.build()

@@ -813,7 +813,7 @@
 | `household-fallback:8e770a970e1c559c228a` | integrated | Meter metadata rejects mismatched household or invalid origin and revision | adapters/household_metering.py:74; tests/test_household_metering.py |
 | `household-fallback:93811268c604c8f399ce` | generic-non-target | Manifest validates explicit account household ownership | core/household_migration.py:584; core/household_migration.py:584 |
 | `household-fallback:b8088bface3ed5627231` | generic-non-target | Manifest validates explicit service account ownership | core/household_migration.py:626; core/household_migration.py:626 |
-| `household-fallback:d4e803d3406977a5f655` | generic-non-target | Manifest validates explicit submission account ownership | core/household_migration.py:630; core/household_migration.py:630 |
+| `household-fallback:e29e9bc196321de23bad` | integrated | An explicit submission account must be declared in the service household and may belong to any company | core/household_migration.py:643; tests/test_household_migration_v3.py:test_split_gas_accounts_preserve_historical_evidence_and_cutover_links; tests/test_household_migration_v3.py:test_v3_invalid_mappings_are_rejected_before_writes |
 | `household-fallback:ec73043c2fca9d92b490` | generic-non-target | Manifest validates existing stream household and declared display name | core/household_migration.py:677; core/household_migration.py:677 |
 | `preset-instance:304e962c7c9d113fdc91` | integrated | Manifest validates historical preset mapping | core/household_migration.py:697; tests/test_household_migration.py |
 | `preset-instance:3984aa23c85f35633288` | integrated | Manifest validates mapped historical preset | core/household_migration.py:778; tests/test_household_migration.py |

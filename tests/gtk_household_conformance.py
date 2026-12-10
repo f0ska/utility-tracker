@@ -881,9 +881,16 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             CatalogServiceCommand(CatalogService('draft-other', 'Інша послуга')), (fallback,), (),
         )
         accounts = {}
+        submission_owner = workflow.create_provider('C · Подання').supplier_id
+        submission_id = workflow.create_supplier_account(context, submission_owner, '123').supplier_account_id
         for provider in (original, fallback):
-            personal = workflow.create_supplier_account(context, provider, provider)
+            personal = workflow.create_supplier_account(context, provider, '123')
             accounts[provider] = workflow.create_account(context, 'Рахунок', personal.supplier_account_id).account_id
+        workflow.select_household(self.b)
+        foreign_id = workflow.create_supplier_account(
+            self.workspace(workflow), submission_owner, '456',
+        ).supplier_account_id
+        workflow.select_household(self.a)
         cutoff = ProviderCutoff(original, 'dated-draft', '2026-03')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
         page = self.make_page('services')
@@ -898,21 +905,35 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
 
         before = self.native_facts()
         editor = open_setup()
+        submission = editor.choices['submission']
+        self.assertEqual('', submission.get_selected_key())
+        model = submission.get_model()
+        captions = {model.get_string(i) for i in range(model.get_n_items())}
+        self.assertEqual({'A · Початковий · 123', 'B · Інший · 123', 'C · Подання · 123'},
+                         {caption for caption in captions if caption.endswith(' · 123')})
+        self.assertFalse(submission.set_selected_key(foreign_id))
         self.choose(editor.choices['method'], 'monthly_amount')
         self.fill(editor.entries['month'], '2026-03')
         self.assertEqual(fallback, editor.choices['provider'].get_selected_key())
+        self.choose(submission, submission_id)
         self.click(editor.save)
         self.assertIn('поточний', editor.error.get_text())
         self.assertEqual(before, self.native_facts())
         self.fill(editor.entries['month'], '2026-02')
         self.assertEqual(original, editor.choices['provider'].get_selected_key())
         self.assertEqual(accounts[original], editor.choices['account'].get_selected_key())
+        self.choose(editor.choices['provider'], fallback)
+        self.choose(editor.choices['method'], 'fixed')
+        self.choose(editor.choices['provider'], original)
+        self.choose(editor.choices['method'], 'monthly_amount')
+        self.assertEqual(submission_id, submission.get_selected_key())
         previous = {service.service_id for service in workflow.list_services()}
         self.click(editor.save)
         self.assertFalse(editor.window.get_visible())
         created, = [service.service_id for service in workflow.list_services() if service.service_id not in previous]
         assignment = workflow.resolve_service(created, '2026-02').assignment
         self.assertEqual((original, accounts[original]), (assignment.provider_id, assignment.account_id))
+        self.assertEqual(submission_id, assignment.submission_supplier_account_id)
 
         untouched = open_setup()
         self.fill(untouched.entries['month'], '2026-03')
@@ -925,12 +946,14 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual(fallback, untouched.choices['provider'].get_selected_key())
         self.assertEqual(accounts[fallback], untouched.choices['account'].get_selected_key())
 
+        self.choose(untouched.choices['submission'], submission_id)
         self.fill(untouched.entries['month'], '2026-13')
         self.choose(untouched.choices['service'], 'draft-other')
         self.choose(untouched.choices['service'], 'dated-draft')
         self.choose(untouched.choices['method'], 'fixed')
         self.fill(untouched.entries['month'], '2026-02')
         self.assertEqual(original, untouched.choices['provider'].get_selected_key())
+        self.assertEqual('', untouched.choices['submission'].get_selected_key())
 
     def test_native_canonical_provider_switch_retains_explicit_sum_and_authority(self):
         workflow = self.workflow
@@ -942,6 +965,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             CatalogServiceCommand(CatalogService('switch-water', 'Вода для переходу')), (first, second), (),
         )
         accounts = {}
+        personal_accounts = {}
         for provider, name, component, role in (
             (first, 'old', 'volume', 'water'), (second, 'new', 'usage', 'volume'),
         ):
@@ -952,14 +976,17 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
                 (TariffMeasurementRole(role, 'Обсяг', 'м³'),),
             ))
             supplier = workflow.create_supplier_account(context, provider, name)
+            personal_accounts[provider] = supplier.supplier_account_id
             accounts[provider] = workflow.create_account(context, name, supplier.supplier_account_id).account_id
         ids = [workflow.create_stream(context, (MeasurementChannel('main', 'main', 'м³'),)).stream.stream_id
                for _ in range(2)]
         members = tuple(MeterCapability(identity, 'main', 'м³') for identity in ids)
         setup = ServiceSetup(self.a, first, accounts[first], 'metered', '2026-02', 'switch-water', 'Питна вода',
-                             'old', bindings=(MeasurementBinding('new', 'volume', 'water', '2026-02', members, 'SUM'),))
+                             'old', submission_supplier_account_id=personal_accounts[first],
+                             bindings=(MeasurementBinding('new', 'volume', 'water', '2026-02', members, 'SUM'),))
         service = workflow.commit_service(workflow.prepare_service(setup))
         later = ServiceChange(self.a, service.service_id, second, accounts[second], 'metered', '2026-06', 'new',
+                              submission_supplier_account_id=personal_accounts[second],
                               bindings=(MeasurementBinding(service.service_id, 'usage', 'volume', '2026-06', members, 'SUM'),))
         self.store.commit_service(self.store.prepare_service(later))
         app = self.open_services_from_shell()
@@ -968,6 +995,14 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         before = self.native_facts()
         cancelled = self.open(app.services, row)
         self.fill(cancelled.entries['month'], '2026-03')
+        submission = cancelled.choices['submission']
+        self.assertEqual(personal_accounts[first], submission.get_selected_key())
+        self.fill(cancelled.entries['month'], '2026-06')
+        self.assertEqual(personal_accounts[second], submission.get_selected_key())
+        self.choose(submission, '')
+        self.fill(cancelled.entries['month'], '2026-03')
+        self.assertEqual('', submission.get_selected_key())
+        self.assertEqual('', cancelled.choices['provider'].get_selected_key())
         self.click(self.find_button(cancelled.box, 'Закрити'))
         self.assertEqual(before, self.native_facts())
 
@@ -977,6 +1012,8 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertIn('Вода для переходу', self.rendered(editor.box))
             self.assertIn('Питна вода', self.rendered(editor.box))
             self.fill(editor.entries['month'], '2026-06')
+            self.choose(editor.choices['submission'], personal_accounts[first])
+            self.assertEqual('', editor.choices['provider'].get_selected_key())
             self.assertFalse(editor.choices['provider'].set_selected_key(second))
             self.choose(editor.choices['provider'], first)
             self.fill(editor.entries['month'], '2026-03')
@@ -1008,6 +1045,8 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
 
         valid = prepare()
         self.choose(valid.choices[source], chosen)
+        self.fill(valid.entries['month'], '2026-13')
+        self.assertEqual(personal_accounts[first], valid.choices['submission'].get_selected_key())
         self.fill(valid.entries['month'], '2026-06')
         self.assertFalse(valid.choices['provider'].set_selected_key(second))
         self.fill(valid.entries['month'], '2026-03')
@@ -1028,6 +1067,8 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual((second, accounts[second], 'new'), (
             after.assignment.provider_id, after.assignment.account_id, after.assignment.plan_id,
         ))
+        self.assertEqual(personal_accounts[first], after.assignment.submission_supplier_account_id)
+        self.assertEqual(personal_accounts[second], future.assignment.submission_supplier_account_id)
         self.assertEqual('2026-06', future.assignment.effective_month)
         assert after.measurement_bindings is not None
         binding, = after.measurement_bindings
@@ -1630,9 +1671,8 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertFalse(editor.choices['account'].set_selected_key(account.account_id))
         self.choose(editor.choices['provider'], provider)
         self.assertFalse(editor.choices['account'].set_selected_key(other_account.account_id))
-        self.assertFalse(editor.choices['submission'].set_selected_key(other_personal.supplier_account_id))
+        self.choose(editor.choices['submission'], other_personal.supplier_account_id)
         self.choose(editor.choices['account'], account.account_id)
-        self.choose(editor.choices['submission'], personal.supplier_account_id)
         self.choose(editor.choices['plan'], plan.plan_id)
         source_key = ('source', 'volume')
         self.fill(editor.entries['month'], '2026-02')
@@ -1664,6 +1704,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         resolved = workflows.resolve_service(subscription.service_id, '2026-02')
         self.assertEqual(account.account_id, resolved.assignment.account_id)
         self.assertEqual(plan.plan_id, resolved.assignment.plan_id)
+        self.assertEqual(other_personal.supplier_account_id, resolved.assignment.submission_supplier_account_id)
         bindings = resolved.measurement_bindings
         assert bindings is not None
         self.assertEqual((identities[1], '1'), (bindings[0].sources[0].stream_id, bindings[0].sources[0].channel_id))
@@ -1681,7 +1722,9 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.fill(monthly.entries['month'], '2026-02')
         self.click(monthly.save)
         internet = next(service for service in workflows.list_services() if service.catalog_service_id == 'internet')
-        self.assertIsNone(workflows.resolve_service(internet.service_id, '2026-02').assignment.plan_id)
+        internet_assignment = workflows.resolve_service(internet.service_id, '2026-02').assignment
+        self.assertIsNone(internet_assignment.plan_id)
+        self.assertIsNone(internet_assignment.submission_supplier_account_id)
         self.assertIn('Інтернет', self.rendered(app.services.widget))
 
         self.click(app.btn_meters)

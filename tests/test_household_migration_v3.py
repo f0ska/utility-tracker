@@ -5,11 +5,14 @@ from datetime import datetime
 
 import db_household_migration
 from adapters.household_migration import apply, inventory, preview
+from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.household_target_rebuild import rebuild
+from adapters.normalized_periods import NormalizedPeriodReader
 from application.composition import build_desktop_workflow
 from core.household_migration import SOURCE_FAMILIES, MigrationError, parse_manifest
 from core.households import HouseholdError
 from core.utility_configuration import ProviderCutoff
+from presentation.quick_report import build_quick_report
 from tests.test_household_migration import MigrationFixture
 
 
@@ -88,6 +91,72 @@ class MigrationV3Tests(MigrationFixture):
         self.assertTrue(result.completed)
         self.assertEqual(len(manifest.catalog_services), self.conn.execute('SELECT count(*) FROM utility_catalog_services').fetchone()[0])
         self.assertEqual(len(manifest.supplier_accounts), self.conn.execute("SELECT count(*) FROM metering_supplier_accounts WHERE supplier_id='v3-provider'").fetchone()[0])
+
+    def test_split_gas_accounts_preserve_historical_evidence_and_cutover_links(self):
+        self.conn.execute("UPDATE accounts SET account_number='historical-gas-payment' WHERE service_name='gas'")
+        self.conn.execute("UPDATE accounts SET account_number='historical-gas-reading' WHERE service_name='gas_dist'")
+        self.conn.execute("UPDATE utility_services SET reading_account_key='gas_dist' WHERE key='gas'")
+        self.conn.commit()
+        self.v3_manifest()
+        self.raw['providers'].append(dict(provider_id='distribution', name='Gas Distribution'))
+        for row in self.raw['provider_services'] + self.raw['tariffs'] + self.raw['services']:
+            if row['catalog_service_id'] == 'catalog-gas_dist':
+                row['provider_id'] = 'distribution'
+        for account in self.raw['supplier_accounts']:
+            if account['supplier_account_id'] == 'personal-gas_dist':
+                account['provider_id'] = 'distribution'
+        for service in self.raw['services']:
+            if service['source_service_key'] == 'gas':
+                service['submission_supplier_account_id'] = 'personal-gas_dist'
+
+        manifest = self.manifest()
+        month = '2026-06'
+        source = NormalizedPeriodReader(self.factory)
+        original_details = source.get_period_details(month)
+        assert original_details is not None
+        original_gas = next(row for row in source.get_utilities(month) if row.key == 'gas')
+        before = tuple(self.conn.iterdump())
+        prepared = preview(self.conn, manifest)
+        self.assertEqual((), prepared.diagnostics)
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+        self.assertTrue(apply(self.conn, manifest, prepared).completed)
+
+        target = HouseholdPeriodReader(HouseholdPeriods(self.store), self.household)
+        historical = target.get_period_details(month)
+        assert historical is not None
+        gas_detail = next(row for row in historical.utilities if row.service_key == 'service-gas')
+        self.assertEqual(('historical-gas-payment', 'historical-gas-reading', 'gas_dist'),
+                         (gas_detail.account_number, gas_detail.reading_account_number, gas_detail.reading_account_key))
+        self.assertEqual(build_quick_report(original_details), build_quick_report(historical))
+        imported_gas = next(row for row in target.get_utilities(month) if row.key == 'service-gas')
+        self.assertEqual(replace(original_gas, key='service-gas', account_key='account-gas'), imported_gas)
+
+        gas = self.store.resolve_service(self.household, 'service-gas', manifest.cutover_month).assignment
+        distribution = self.store.resolve_service(
+            self.household, 'service-gas_dist', manifest.cutover_month,
+        ).assignment
+        self.assertEqual(('v3-provider', 'account-gas', 'personal-gas_dist'),
+                         (gas.provider_id, gas.account_id, gas.submission_supplier_account_id))
+        self.assertEqual(('distribution', 'account-gas_dist', None),
+                         (distribution.provider_id, distribution.account_id,
+                          distribution.submission_supplier_account_id))
+        historical_assignments = self.conn.execute(
+            """SELECT assignment.effective_month, account.supplier_account_id,
+                      assignment.submission_supplier_account_id
+               FROM household_assignments AS assignment
+               JOIN household_accounts AS account USING (household_id, account_id)
+               WHERE assignment.household_id=? AND assignment.service_id='service-gas'
+               ORDER BY assignment.effective_month""",
+            (self.household,),
+        )
+        self.assertEqual([(m, 'personal-gas', 'personal-gas_dist') for m in (month, manifest.cutover_month)],
+                         [tuple(row) for row in historical_assignments])
+        charge = self.conn.execute(
+            """SELECT payment_supplier_account_id, submission_supplier_account_id
+               FROM household_charges WHERE household_id=? AND month=? AND service_id='service-gas'""",
+            (self.household, month),
+        ).fetchone()
+        self.assertEqual(('personal-gas', 'personal-gas_dist'), tuple(charge))
 
     def test_provider_cutoff_revalidates_v3_planned_memberships_and_inactive_assignments(self):
         self.conn.execute("INSERT INTO metering_suppliers VALUES ('v3-provider','Provider')")
@@ -194,20 +263,56 @@ class MigrationV3Tests(MigrationFixture):
         manifest = self.v3_manifest()
         account = manifest.supplier_accounts[0]
         stream = next(row for row in manifest.streams if row.mode == 'new')
+        gas = next(row for row in manifest.services if row.source_service_key == 'gas')
+        foreign = replace(account, supplier_account_id='foreign-submission', household_id='empty')
+        mismatched_payment = replace(
+            manifest,
+            providers=manifest.providers + (replace(manifest.providers[0], provider_id='other-provider'),),
+            supplier_accounts=tuple(
+                replace(row, provider_id='other-provider') if row.supplier_account_id == 'personal-gas' else row
+                for row in manifest.supplier_accounts
+            ),
+        )
         invalid = (
             ('missing-provider', replace(manifest, providers=()), 'supplier-account-reference'),
             ('account-provider', replace(manifest, supplier_accounts=(replace(account, provider_id='wrong'),) + manifest.supplier_accounts[1:]), 'supplier-account-reference'),
             ('meter-evidence', replace(manifest, streams=tuple(replace(row, opening_values=()) if row == stream else row for row in manifest.streams)), 'opening-coverage'),
+            ('paying-provider', mismatched_payment, 'supplier-account-reference'),
         )
+        for submission in ('missing-submission', foreign.supplier_account_id):
+            services = tuple(
+                replace(row, submission_supplier_account_id=submission) if row == gas else row
+                for row in manifest.services
+            )
+            mapping = replace(manifest, services=services, supplier_accounts=manifest.supplier_accounts + (foreign,))
+            invalid += ((submission, mapping, 'supplier-account-reference'),)
         for label, mapping, code in invalid:
             with self.subTest(label=label):
                 before = tuple(self.conn.iterdump())
-                self.assertIn(code, {diagnostic.code for diagnostic in preview(self.conn, mapping).diagnostics})
+                rejected = preview(self.conn, mapping)
+                self.assertIn(code, {diagnostic.code for diagnostic in rejected.diagnostics})
                 self.assertEqual(before, tuple(self.conn.iterdump()))
-        self.conn.execute("INSERT INTO metering_suppliers(supplier_id,name) VALUES ('v3-provider','Conflicting name')")
+                with self.assertRaisesRegex(MigrationError, 'Stale or invalid'):
+                    apply(self.conn, mapping, rejected)
+                self.assertEqual(before, tuple(self.conn.iterdump()))
+        self.conn.execute("INSERT INTO metering_suppliers VALUES ('v3-provider','Provider')")
+        self.conn.execute(
+            "INSERT INTO metering_supplier_accounts VALUES ('personal-gas',?,'v3-provider','conflicting-number')",
+            (self.household,),
+        )
         self.conn.commit()
         before = tuple(self.conn.iterdump())
-        self.assertIn('identity-mismatch', {diagnostic.code for diagnostic in preview(self.conn, manifest).diagnostics})
+        rejected = preview(self.conn, manifest)
+        self.assertIn(('identity-mismatch', 'personal-gas'),
+                      {(d.code, d.location) for d in rejected.diagnostics})
+        with self.assertRaisesRegex(MigrationError, 'Stale or invalid'):
+            apply(self.conn, manifest, rejected)
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+        self.conn.execute("UPDATE metering_suppliers SET name='Conflicting name' WHERE supplier_id='v3-provider'")
+        self.conn.commit()
+        before = tuple(self.conn.iterdump())
+        self.assertIn(('identity-mismatch', 'v3-provider'),
+                      {(d.code, d.location) for d in preview(self.conn, manifest).diagnostics})
         self.assertEqual(before, tuple(self.conn.iterdump()))
 
     def test_two_source_services_keep_all_shared_tariff_edges(self):

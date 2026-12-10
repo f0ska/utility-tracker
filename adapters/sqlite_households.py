@@ -518,8 +518,8 @@ class SQLiteHouseholds:
         account = conn.execute('SELECT s.supplier_id FROM household_accounts a JOIN metering_supplier_accounts s USING(supplier_account_id) WHERE a.household_id=? AND a.account_id=? AND s.household_id=?', (household, command.account_id, household)).fetchone()
         if account is None or account[0] != command.provider_id:
             raise HouseholdError('Provider and household account disagree')
-        if command.submission_supplier_account_id is not None and self._supplier_account(conn, household, command.submission_supplier_account_id) != command.provider_id:
-            raise HouseholdError('Submission account and provider disagree')
+        if command.submission_supplier_account_id is not None:
+            self._supplier_account(conn, household, command.submission_supplier_account_id)
         plan = self._service_tariff_plan(conn, command.plan_id) if command.plan_id else None
         assert_service_method_compatible(command.billing_method, plan, command.provider_id, catalog_id)
         if any(b.effective_month != month for b in command.bindings):
@@ -912,7 +912,14 @@ class SQLiteHouseholds:
         service = self._service(conn, command.household_id, command.service_id)
         if service.catalog_service_id is not None and service.catalog_service_id != row[0]:
             raise HouseholdError('Explicit catalogue service mapping required')
-        return ServiceChange(command.household_id, command.service_id, row[1], command.account_id, method, command.effective_month, command.plan_id, bindings=command.bindings, catalog_service_id=row[0] if service.catalog_service_id is None else None)
+        assignments, _ = self._histories(conn, command.household_id, command.service_id)
+        assignment = resolve_effective(assignments, command.household_id, command.service_id, command.effective_month)
+        return ServiceChange(
+            command.household_id, command.service_id, row[1], command.account_id, method,
+            command.effective_month, command.plan_id,
+            submission_supplier_account_id=assignment.submission_supplier_account_id,
+            bindings=command.bindings, catalog_service_id=row[0] if service.catalog_service_id is None else None,
+        )
 
     def prepare_utility(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> UtilityConfigurationPreparation:
         with self.transaction() as conn:

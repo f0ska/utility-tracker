@@ -14,6 +14,7 @@ from application.composition import build_desktop_workflow
 from application.desktop_household_contract import SharedRateEdit
 from application.household_storage import (
     HouseholdStreamInput,
+    ServiceChange,
     UtilityAgreementChange,
     UtilityAgreementSetup,
     UtilityCatalogueCommand,
@@ -254,6 +255,13 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
             desktop.submit_utility(form)
         desktop.select_household(self.h)
         service = desktop.submit_utility(desktop.utility_form(setup))
+        self.assertIsNone(self.store.resolve_service(self.h, service.service_id, '2026-02').assignment.submission_supplier_account_id)
+        personal = self.store.create_supplier_account(self.h, self.provider, 'Readings only')
+        self.store.commit_service(self.store.prepare_service(ServiceChange(
+            self.h, service.service_id, self.provider, self.account.account_id, 'metered', '2026-02',
+            'water-plan', submission_supplier_account_id=personal.supplier_account_id,
+            bindings=tuple(replace(b, agreement_id=service.service_id) for b in setup.bindings),
+        )))
         command = replace(self.change('2026-03', ('hot',)), service_id=service.service_id,
                           bindings=tuple(replace(b, agreement_id=service.service_id) for b in self.change('2026-03', ('hot',)).bindings))
         now[0] = datetime(2026, 3, 15)
@@ -267,6 +275,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         desktop.submit_utility(retained)
         reopened = SQLiteHouseholds(self.store.connection_factory)
         resolved = reopened.resolve_service(self.h, service.service_id, '2026-03')
+        self.assertEqual(personal.supplier_account_id, resolved.assignment.submission_supplier_account_id)
         bindings = resolved.measurement_bindings
         assert bindings is not None
         self.assertEqual({'hot'}, {s.stream_id for b in bindings for s in b.sources})

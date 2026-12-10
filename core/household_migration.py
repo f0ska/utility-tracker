@@ -640,8 +640,8 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
                     reject('supplier-account-reference', service.service_id, 'Payment account must match household and provider')
             if service.submission_supplier_account_id is not None:
                 declared = supplier_accounts.get(service.submission_supplier_account_id)
-                if declared is None or (declared.household_id, declared.provider_id) != (service.household_id, service.provider_id):
-                    reject('supplier-account-reference', service.service_id, 'Submission account must match household and provider')
+                if declared is None or declared.household_id != service.household_id:
+                    reject('supplier-account-reference', service.service_id, 'Submission account must match household')
     households = {h.household_id: h for h in manifest.households}
     for key in (manifest.selected_household_id, manifest.empty_period_household_id):
         if key not in households:

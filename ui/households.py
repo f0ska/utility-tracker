@@ -615,7 +615,12 @@ class GtkHouseholdServices(HouseholdPage):
         plan = editor.choice('plan', 'Тариф', [], group=plan_row)
         month_entry = editor.entry('month', 'Перший місяць РРРР-ММ', initial_month or date.today().strftime('%Y-%m'))
         account = editor.choice('account', 'Рахунок оплати', [])
-        submission = editor.choice('submission', 'Особовий рахунок для подання показників', [])
+        submission_labels = distinct_labels([
+            (a.supplier_account_id, f'{provider_names[a.supplier_id]} · {a.account_number}')
+            for a in personal_accounts
+        ])
+        submission = editor.choice('submission', 'Особовий рахунок для подання показників',
+                                   [('', 'Не задано'), *submission_labels.items()])
         sources = editor.page.add_section('Джерела показників')
         editor.page.body.reorder_child_after(editor.actions, sources)
         source_rows = section()
@@ -625,12 +630,13 @@ class GtkHouseholdServices(HouseholdPage):
         updating = False
         draft_choices = {}
         draft_sources = {}
+        submission_edited = False
         retained = ()
         draft_month = None
         projected_catalogue_id = None
         intended_provider = None
         provider_options = ()
-        provider_dependents = ('account', 'submission', 'plan')
+        provider_dependents = ('account', 'plan')
 
         def discard_draft(dependents):
             for dependent in dependents:
@@ -652,6 +658,11 @@ class GtkHouseholdServices(HouseholdPage):
         def remember_choice(control, _property, key):
             if not updating and retain_provider():
                 draft_choices[key] = control.get_selected_key()
+
+        def submission_changed(*_args):
+            nonlocal submission_edited
+            if not updating:
+                submission_edited = True
 
         def remember_source(control, _property, key):
             if not updating and retain_provider():
@@ -735,8 +746,6 @@ class GtkHouseholdServices(HouseholdPage):
                 (a.account_id, f'{a.title} · {personal[a.supplier_account_id]}')
                 for a in accounts if a.supplier_account_id in personal
             ]).items(), draft_choices.get('account', ''))
-            submission.replace_choices([('', 'Не задано'), *distinct_labels(list(personal.items())).items()],
-                                       draft_choices.get('submission', ''))
             refresh_plan()
 
         def refresh_service():
@@ -760,6 +769,8 @@ class GtkHouseholdServices(HouseholdPage):
                 current_provider = current.assignment.provider_id
                 incumbent.set_text(f'Чинний постачальник: {provider_names.get(current_provider or "", "—")}')
                 retained = current.measurement_bindings or ()
+                if not submission_edited:
+                    submission.set_selected_key(current.assignment.submission_supplier_account_id or '')
             available = self.workflows.list_available_provider_services(service_id, month) if service_id else ()
             draft_month = month
             eligible = {m.provider_id for m in available if m.provider_id != current_provider}
@@ -840,12 +851,14 @@ class GtkHouseholdServices(HouseholdPage):
             finally:
                 updating = False
 
-        def catalogue_changed(*_args):
-            nonlocal projected_catalogue_id, intended_provider
+        def reset_service():
+            nonlocal projected_catalogue_id, intended_provider, submission_edited
             projected_catalogue_id = None
             intended_provider = None
+            submission_edited = False
+            submission.set_selected_key('')
             discard_draft(provider_dependents)
-            rebuild(refresh_service)
+            refresh_service()
 
         def provider_changed(*_args):
             if not updating and retain_provider(allow_prompt=True):
@@ -864,13 +877,13 @@ class GtkHouseholdServices(HouseholdPage):
                 rebuild(refresh_sources)
 
         if service is not None:
-            service.connect('notify::selected', catalogue_changed)
+            service.connect('notify::selected', lambda *_: rebuild(reset_service))
         month_entry.connect('changed', lambda *_: rebuild(refresh_service))
         provider.connect('notify::selected', provider_changed)
         method.connect('notify::selected', method_changed)
         plan.connect('notify::selected', plan_changed)
         account.connect('notify::selected', remember_choice, 'account')
-        submission.connect('notify::selected', remember_choice, 'submission')
+        submission.connect('notify::selected', submission_changed)
         rebuild(refresh_service)
         editor.action('Підключити' if captured is None else 'Зберегти зміну постачальника', save)
         return editor

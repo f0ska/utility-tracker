@@ -93,6 +93,39 @@ class HouseholdDesktopTests(HouseholdFixture):
             )
         return provider
 
+    def test_provider_rename_preserves_identity_and_rejects_stale_edits(self):
+        workflow = build_desktop_workflow(self.store.connection_factory)
+        provider_id = self.catalogue_service_fixture(workflow, 'fixed')
+        duplicate = workflow.create_provider('Catalogue provider')
+        account = self.store.create_supplier_account(self.a, provider_id, 'Catalogue account')
+        original = next(supplier for supplier in workflow.list_suppliers() if supplier.supplier_id == provider_id)
+        memberships = workflow.list_provider_services()
+        tariffs = workflow.list_service_tariff_plans()
+
+        renamed = workflow.rename_provider(provider_id, original.name, '  Renamed provider  ')
+        self.assertEqual(replace(original, name='Renamed provider'), renamed)
+        self.assertEqual(renamed, workflow.rename_provider(provider_id, renamed.name, renamed.name))
+
+        for identity, expected_name in (
+            (provider_id, original.name),
+            (provider_id, f' {renamed.name} '),
+            ('missing', original.name),
+        ):
+            with self.subTest(identity=identity, expected_name=expected_name):
+                with self.assertRaises(HouseholdConflictError):
+                    workflow.rename_provider(identity, expected_name, 'Unwanted name')
+        with self.assertRaises(HouseholdError):
+            workflow.rename_provider(provider_id, renamed.name, '   ')
+
+        self.assertEqual(
+            {provider_id: renamed, duplicate.supplier_id: duplicate},
+            {supplier.supplier_id: supplier for supplier in workflow.list_suppliers()
+             if supplier.supplier_id in (provider_id, duplicate.supplier_id)},
+        )
+        self.assertEqual(memberships, workflow.list_provider_services())
+        self.assertEqual(tariffs, workflow.list_service_tariff_plans())
+        self.assertIn(account, self.store.list_supplier_accounts(self.a))
+
     def connect_catalogue_service(self, workflow, provider, method, month, home, *, unit='kWh',
                                   storage=None, submission_provider=None):
         household = self.store.create_household(home).household_id
@@ -2112,7 +2145,7 @@ class HouseholdDesktopTests(HouseholdFixture):
 
         from application.desktop_interfaces import DesktopWorkflows
         from application.desktop_workflow import DesktopWorkflow
-        expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
+        expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider rename_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
         expected.update("""prepare_catalog_service commit_catalog_service list_catalog_services prepare_provider_service commit_provider_service list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
         expected.update(('save_catalog_service_with_providers', 'create_named_meter'))
         expected.update(('list_provider_cutoffs', 'prepare_provider_cutoff', 'commit_provider_cutoff',

@@ -13,6 +13,7 @@ from application.desktop_metering_workflow import DesktopHouseholdMeteringProjec
 from application.desktop_period_workflow import DesktopHouseholdPeriodWorkflow
 from application.desktop_read_workflow import DesktopReadWorkflow
 from application.desktop_settings_workflow import DesktopHouseholdSettingsWorkflow
+from core.metering_records import Supplier
 from core.settlement import AccountSettlement
 
 
@@ -250,6 +251,9 @@ class DesktopWorkflow:
 
     def create_provider(self, name):
         return self.household.create_provider(name)
+
+    def rename_provider(self, provider_id: str, expected_name: str, name: str) -> Supplier:
+        return self.household.rename_provider(provider_id, expected_name, name)
 
     def utility_form(self, command):
         return self.household.utility_form(command)

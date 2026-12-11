@@ -41,7 +41,6 @@ from presentation.household_display import (
     distinct_labels,
     episode_history,
     household_meter_captions,
-    tariff_schedule,
 )
 from ui.dialogs import ModalWindow
 from ui.form_style import (
@@ -1150,20 +1149,14 @@ class GtkHouseholdAccounts(HouseholdPage):
         return editor
 
 
-class GtkHouseholdTariffs(HouseholdPage):
-    def refresh(self):
-        self.start('Спільні тарифні плани')
-        self.add('new', 'Новий план', self.new)
-        for plan in self.workflows.list_plans():
-            # Only preset plans store their channel definitions as a JSON object.
-            if not plan.structure_signature.startswith('{'):
-                continue
-            self.content = section(plan.name, card=True)
-            self.box.append(self.content)
-            self.content.append(label(tariff_schedule(plan)))
-            self.add(plan.plan_id, 'Редагувати / копіювати', lambda p=plan: self.edit(p.plan_id))
+class CatalogueEditors:
+    """Retained GTK forms for preset plans and older provider offerings."""
 
-    def new(self):
+    def __init__(self, workflows, editor):
+        self.workflows = workflows
+        self.editor = editor
+
+    def new_plan(self):
         context = self.workflows.context
         assert context is not None
         editor = self.editor('Новий тарифний план')
@@ -1173,7 +1166,7 @@ class GtkHouseholdTariffs(HouseholdPage):
         editor.action('Створити', lambda: self.workflows.create_plan(context, editor.key('preset'), editor.text('name'), editor.key('supplier') or None))
         return editor
 
-    def edit(self, plan_id):
+    def edit_plan(self, plan_id):
         form = self.workflows.plan_form(plan_id)
         editor = self.editor(form.plan.name)
         editor.entry('name', 'Назва копії', form.plan.name + ' (копія)')
@@ -1340,6 +1333,30 @@ class GtkHouseholdTariffs(HouseholdPage):
         return editor
 
 
+    def new_provider(self):
+        editor = self.editor('Новий постачальник')
+        editor.entry('name', 'Назва')
+        editor.action('Створити постачальника', lambda: self.workflows.create_provider(editor.text('name')))
+        return editor
+
+    def offering(self):
+        editor = self.editor('Послуга постачальника')
+        editor.choice('provider', 'Постачальник', [(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
+        editor.choice('type', 'Тип послуги', [(t.service_type_id, t.title) for t in self.workflows.list_service_types() if not t.archived])
+        offering_id = uuid4().hex
+
+        def confirm():
+            try:
+                selected = (editor.key('provider'), editor.key('type'))
+                command = UtilityCatalogueCommand('create_offering', ProviderOffering(offering_id, *selected))
+                form = self.workflows.catalogue_form(command)
+                self.workflows.submit_catalogue(form)
+            except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
+                raise ValueError(catalogue_error_message(error)) from error
+
+        editor.action('Підтвердити послугу постачальника', confirm)
+        return editor
+
 class GtkHouseholdMeters(HouseholdPage):
     def __init__(self, workflows, on_success, *, allow_presets=True, open_final_period=None):
         super().__init__(workflows, on_success)
@@ -1492,58 +1509,4 @@ class GtkHouseholdMeters(HouseholdPage):
         for channel in stream.channels:
             editor.entry(channel.channel_id, self.channel_labels[stream.stream_id][channel.channel_id])
         editor.action('Зберегти', lambda: self.workflows.submit_meter(form, tuple(ChannelValue(c.channel_id, Decimal(editor.text(c.channel_id))) for c in form.preparation.snapshot.stream.channels)), style='btn-danger' if action == 'remove' else 'btn-primary')
-        return editor
-
-
-class GtkProviders(GtkHouseholdTariffs):
-    def refresh(self):
-        self.start('Постачальники')
-        self.add('new', 'Додати постачальника', self.new)
-        self.add('offering', 'Додати тип послуги постачальника', self.offering)
-        self.add('tariff', 'Новий тариф постачальника', self.new_utility)
-        type_records = self.workflows.list_service_types()
-        types = distinct_labels([(t.service_type_id, t.title + (' (архів)' if t.archived else '')) for t in type_records])
-        offerings = self.workflows.list_provider_offerings()
-        providers = self.workflows.list_suppliers()
-        provider_labels = distinct_labels([(p.supplier_id, p.name) for p in providers])
-        plans = self.workflows.list_utility_plans()
-        explicit_ids = {p.plan_id for p in plans}
-        preset_plans = self.workflows.list_plans()
-        if not providers:
-            self.content.append(label('Додайте постачальника, потім вкажіть типи послуг, які він надає.'))
-        for provider in providers:
-            self.content = section(provider_labels[provider.supplier_id], card=True)
-            self.box.append(self.content)
-            related = [o for o in offerings if o.provider_id == provider.supplier_id]
-            self.content.append(label(', '.join(types[o.service_type_id] + (' (неактивна)' if not o.active else '') for o in related) or 'Типи послуг ще не вказані'))
-            for offering in related:
-                matching = [p for p in plans if p.offering_id == offering.offering_id]
-                names = list(distinct_labels([(p.plan_id, p.name) for p in matching]).values())
-                self.content.append(label(f'{types[offering.service_type_id]}: ' + (', '.join(names) or 'Тарифів ще немає')))
-            presets = list(distinct_labels([(p.plan_id, p.name) for p in preset_plans if p.supplier_id == provider.supplier_id and p.plan_id not in explicit_ids]).values())
-            if presets:
-                self.content.append(label('Тарифні плани осель: ' + ', '.join(presets)))
-
-    def new(self):
-        editor = self.editor('Новий постачальник')
-        editor.entry('name', 'Назва')
-        editor.action('Створити постачальника', lambda: self.workflows.create_provider(editor.text('name')))
-        return editor
-
-    def offering(self):
-        editor = self.editor('Послуга постачальника')
-        editor.choice('provider', 'Постачальник', [(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
-        editor.choice('type', 'Тип послуги', [(t.service_type_id, t.title) for t in self.workflows.list_service_types() if not t.archived])
-        offering_id = uuid4().hex
-
-        def confirm():
-            try:
-                selected = (editor.key('provider'), editor.key('type'))
-                command = UtilityCatalogueCommand('create_offering', ProviderOffering(offering_id, *selected))
-                form = self.workflows.catalogue_form(command)
-                self.workflows.submit_catalogue(form)
-            except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
-                raise ValueError(catalogue_error_message(error)) from error
-
-        editor.action('Підтвердити послугу постачальника', confirm)
         return editor

@@ -1388,6 +1388,17 @@ class SQLiteHouseholds:
             conn.execute('INSERT INTO metering_suppliers VALUES (?,?)', (record.supplier_id, record.name))
         return record
 
+    def rename_supplier(self, supplier_id: str, expected_name: str, name: str) -> Supplier:
+        record = Supplier(supplier_id, _name(name))
+        with self.transaction(write=True) as conn:
+            result = conn.execute(
+                'UPDATE metering_suppliers SET name=? WHERE supplier_id=? AND name=?',
+                (record.name, supplier_id, expected_name),
+            )
+            if result.rowcount != 1:
+                raise HouseholdConflictError('Provider is missing or its name has changed')
+        return record
+
     def list_supplier_accounts(self, household_id: str) -> tuple[SupplierAccount, ...]:
         with self.transaction() as conn:
             return tuple(SupplierAccount(*r) for r in conn.execute('SELECT supplier_account_id,household_id,supplier_id,account_number FROM metering_supplier_accounts WHERE household_id=? ORDER BY supplier_account_id', (household_id,)))

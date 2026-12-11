@@ -37,7 +37,7 @@ from core.households import (
     validate_month,
 )
 from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
-from core.metering_records import Household, StreamSnapshot
+from core.metering_records import Household, StreamSnapshot, Supplier
 from core.period_workflow import UtilityPeriodInput
 
 
@@ -139,6 +139,9 @@ class DesktopHouseholdWorkflow:
 
     def create_provider(self, name):
         return self.storage.create_supplier(name)
+
+    def rename_provider(self, provider_id: str, expected_name: str, name: str) -> Supplier:
+        return self.storage.rename_supplier(provider_id, expected_name, name)
 
     def utility_form(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> HouseholdUtilityForm:
         if command.household_id != self.require_context(self.context):

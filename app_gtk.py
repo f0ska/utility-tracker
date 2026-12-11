@@ -46,8 +46,6 @@ from ui.households import (
     GtkHouseholdMeters,
     GtkHouseholdServices,
     GtkHouseholdShell,
-    GtkHouseholdTariffs,
-    GtkProviders,
     HouseholdEditor,
     add_household_editor,
     has_selected_household,
@@ -222,11 +220,6 @@ class UtilityTrackerApp(Gtk.Application):
         self.btn_hist.connect("clicked", lambda x: self.switch_tab("history"))
         sidebar_box.append(self.btn_hist)
         
-        self.btn_tariffs = create_sidebar_btn("tariffs", "Тарифи")
-        self.btn_tariffs.connect("clicked", lambda x: self.switch_tab("tariffs"))
-        sidebar_box.append(self.btn_tariffs)
-        self.btn_tariffs.set_visible(not self._catalogue_only)
-        
         self.btn_accs = create_sidebar_btn("accounts", "Рахунки")
         self.btn_accs.connect("clicked", lambda x: self.switch_tab("accounts"))
         self.btn_meters = create_sidebar_btn("meters", "Лічильники")
@@ -237,10 +230,6 @@ class UtilityTrackerApp(Gtk.Application):
         self.btn_services = create_sidebar_btn("services", "Послуги оселі")
         self.btn_services.connect("clicked", lambda _button: self.switch_tab("services"))
         sidebar_box.append(self.btn_services)
-        self.btn_providers = create_sidebar_btn("accounts", "Постачальники")
-        self.btn_providers.connect("clicked", lambda _button: self.switch_tab("providers"))
-        sidebar_box.append(self.btn_providers)
-        self.btn_providers.set_visible(not self._catalogue_only)
         self.btn_catalogue = create_sidebar_btn("tariffs", "Послуги й тарифи")
         self.btn_catalogue.connect("clicked", lambda _button: self.switch_tab("catalogue"))
         sidebar_box.append(self.btn_catalogue)
@@ -294,7 +283,6 @@ class UtilityTrackerApp(Gtk.Application):
         # Build views
         self.build_dashboard_view()
         self.build_history_view()
-        self.build_tariffs_view()
         self.build_accounts_view()
         self.meters = GtkHouseholdMeters(self.workflows, self._household_changed,
                                   allow_presets=not self._catalogue_only,
@@ -304,10 +292,11 @@ class UtilityTrackerApp(Gtk.Application):
         self.services = GtkHouseholdServices(self.workflows, self._household_changed,
                                              allow_presets=not self._catalogue_only)
         self.stack.add_named(self.services.widget, "services")
-        self.providers = GtkProviders(self.workflows, self._household_changed)
-        self.stack.add_named(self.providers.widget, "providers")
         self.catalogue = GtkCatalogue(
             self.workflows, today=lambda: kyiv_clock().date(), on_cutoff_changed=self._provider_cutoff_changed,
+            allow_older_provider_actions=not self._catalogue_only,
+            shared_plans_allowed=lambda: not self._catalogue_only and self._workspace_actions_allowed(),
+            on_shared_plan_changed=self._household_changed,
         )
         self.stack.add_named(self.catalogue.widget, "catalogue")
         self.household_management = GtkHouseholdManagement(
@@ -376,7 +365,7 @@ class UtilityTrackerApp(Gtk.Application):
     def _update_workspace_actions(self):
         self.btn_dash.set_sensitive(not self._managing_households or not self._has_active_households)
         enabled = self._workspace_actions_allowed()
-        for control in (self.btn_hist, self.btn_tariffs, self.btn_accs, self.btn_meters, self.btn_readings):
+        for control in (self.btn_hist, self.btn_accs, self.btn_meters, self.btn_readings):
             control.set_sensitive(enabled)
         self.btn_services.set_sensitive(enabled and self._has_active_households)
 
@@ -387,7 +376,6 @@ class UtilityTrackerApp(Gtk.Application):
         if self._workspace_actions_allowed():
             self.refresh_history()
             self.refresh_accounts()
-            self.refresh_tariffs()
             self.refresh_meters()
             self.services.refresh()
         self.switch_tab("dashboard")
@@ -460,11 +448,9 @@ class UtilityTrackerApp(Gtk.Application):
         self.refresh_log_banner()
 
     def switch_tab(self, tab_name, *, preserve_history=False):
-        if self._catalogue_only and tab_name in ("tariffs", "providers"):
-            return
         if tab_name == "dashboard" and not self.btn_dash.get_sensitive():
             return
-        if tab_name not in ("household-management", "providers", "dashboard", "catalogue") and not self._workspace_actions_allowed():
+        if tab_name not in ("household-management", "dashboard", "catalogue") and not self._workspace_actions_allowed():
             return
         if tab_name == "services" and not self.btn_services.get_sensitive():
             return
@@ -479,19 +465,12 @@ class UtilityTrackerApp(Gtk.Application):
         # Update sidebar styling
         self.btn_dash.remove_css_class("sidebar-button-active")
         self.btn_hist.remove_css_class("sidebar-button-active")
-        self.btn_tariffs.remove_css_class("sidebar-button-active")
         self.btn_accs.remove_css_class("sidebar-button-active")
         self.btn_meters.remove_css_class("sidebar-button-active")
         
         self.btn_services.remove_css_class("sidebar-button-active")
-        self.btn_providers.remove_css_class("sidebar-button-active")
         self.btn_catalogue.remove_css_class("sidebar-button-active")
-        if tab_name == "providers":
-            self.btn_providers.add_css_class("sidebar-button-active")
-            self.providers.refresh()
-            if self._managing_households:
-                self._refresh_household_selector()
-        elif tab_name == "catalogue":
+        if tab_name == "catalogue":
             self.btn_catalogue.add_css_class("sidebar-button-active")
             self.catalogue.refresh()
             if self._managing_households:
@@ -517,9 +496,6 @@ class UtilityTrackerApp(Gtk.Application):
             else:
                 from application.desktop_contract import HistoryFilter
                 self.history.refresh(HistoryFilter())
-        elif tab_name == "tariffs":
-            self.btn_tariffs.add_css_class("sidebar-button-active")
-            self.refresh_tariffs()
         elif tab_name == "accounts":
             self.btn_accs.add_css_class("sidebar-button-active")
             self.refresh_accounts()
@@ -644,16 +620,8 @@ class UtilityTrackerApp(Gtk.Application):
     def open_history_export(self):
         self.on_export_clicked(None)
 
-    # ==========================================
-    # TARIFFS VIEW
-    # ==========================================
-    def build_tariffs_view(self):
-        self.tariffs = GtkHouseholdTariffs(self.workflows, self._household_changed)
-        self.stack.add_named(self.tariffs.widget, "tariffs")
-
     def refresh_tariffs(self):
-        if self._workspace_actions_allowed():
-            self.tariffs.refresh()
+        self.catalogue.refresh()
 
     def on_register_readings_clicked(self, btn):
         self.show_readings_entry_dialog(None)
@@ -952,8 +920,8 @@ class UtilityTrackerApp(Gtk.Application):
         self.details_origin = origin
         self.active_tab = "details"
         self.stack.set_visible_child_name("details")
-        for button in (self.btn_dash, self.btn_hist, self.btn_tariffs,
-                       self.btn_accs, self.btn_meters, self.btn_services, self.btn_providers, self.btn_catalogue):
+        for button in (self.btn_dash, self.btn_hist,
+                       self.btn_accs, self.btn_meters, self.btn_services, self.btn_catalogue):
             button.remove_css_class("sidebar-button-active")
         self.btn_hist.add_css_class("sidebar-button-active")
 

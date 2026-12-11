@@ -11,7 +11,7 @@ from application.desktop_household_contract import SharedRateEdit
 from application.desktop_interfaces import DesktopWorkflows
 from application.household_storage import CatalogServiceCommand
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.households import HouseholdConflictError, validate_month
+from core.households import HouseholdConflictError, HouseholdError, validate_month
 from core.utility_configuration import (
     CatalogService,
     ProviderCutoff,
@@ -20,7 +20,7 @@ from core.utility_configuration import (
     effective_provider_cutoff,
 )
 from presentation.catalogue_feedback import catalogue_error_message
-from presentation.household_display import distinct_labels
+from presentation.household_display import distinct_labels, tariff_schedule
 from ui.form_style import (
     FormPage,
     action,
@@ -30,7 +30,7 @@ from ui.form_style import (
     field_row,
     section,
 )
-from ui.households import HouseholdEditor
+from ui.households import CatalogueEditors, HouseholdEditor
 from ui.metering import KeyDropDown, label
 
 
@@ -73,10 +73,18 @@ class GtkCatalogue:
     def __init__(
         self, workflows: DesktopWorkflows, *, today: Callable[[], date],
         on_cutoff_changed: Callable[[], None] | None = None,
+        allow_older_provider_actions: bool = False,
+        shared_plans_allowed: Callable[[], bool] = lambda: False,
+        on_shared_plan_changed: Callable[[], None] | None = None,
     ):
         self.workflows = workflows
         self.today = today
         self.on_cutoff_changed = on_cutoff_changed
+        self.allow_older_provider_actions = allow_older_provider_actions
+        self.shared_plans_allowed = shared_plans_allowed
+        self.on_shared_plan_changed = on_shared_plan_changed
+        self.editors = CatalogueEditors(workflows, self._retained_editor)
+        self._show_shared_plans = False
         self.widget = Gtk.Notebook(scrollable=True)
         self.pages = {}
         for key, title in (('services', 'Послуги'), ('providers', 'Постачальники'), ('tariffs', 'Тарифи')):
@@ -107,6 +115,18 @@ class GtkCatalogue:
         parent = self.widget.get_root()
         return HouseholdEditor(title, changed, parent if isinstance(parent, Gtk.Window) else None)
 
+    def _retained_editor(self, title):
+        return self._editor(title, self._retained_changed)
+
+    def _retained_changed(self):
+        self.refresh()
+        if self.on_shared_plan_changed is not None:
+            self.on_shared_plan_changed()
+
+    def _present_shared_editor(self, open_editor):
+        if self.shared_plans_allowed():
+            open_editor().window.present()
+
     @staticmethod
     def _save(editor, title, callback):
         def submit():
@@ -128,10 +148,19 @@ class GtkCatalogue:
         service_names = distinct_labels([(service.catalog_service_id, service.title) for service in services])
         linked = {(item.provider_id, item.catalog_service_id) for item in memberships if item.active}
         self._render_services(services, provider_names, linked)
-        self._render_providers(provider_names, service_names, memberships, tariffs)
+        plans = self.workflows.list_plans() if self.allow_older_provider_actions else ()
+        self._render_providers(providers, provider_names, service_names, memberships, tariffs, plans)
+        # Only preset plans store their channel definitions as a JSON object.
+        shared_plans = {plan.plan_id: plan for plan in plans
+                        if plan.structure_signature.startswith('{')} if self.shared_plans_allowed() else {}
         available_service_ids = {service.catalog_service_id for service in services if not service.archived}
         can_create_tariff = any(service_id in available_service_ids for _provider_id, service_id in linked)
-        self._render_tariffs(tariffs, provider_names, service_names, can_create_tariff)
+        if not self.shared_plans_allowed():
+            self._show_shared_plans = False
+        if self._show_shared_plans:
+            self._render_shared_plans(shared_plans, tariffs)
+        else:
+            self._render_tariffs(tariffs, provider_names, service_names, can_create_tariff, shared_plans)
 
     def _open_service(self, identity: str | None):
         self._service_id = identity
@@ -164,15 +193,27 @@ class GtkCatalogue:
             if not selected:
                 action(group, 'Відкрити послугу', lambda identity=service.catalog_service_id: self._open_service(identity))
 
-    def _render_providers(self, provider_names, service_names, memberships, tariffs):
+    def _render_providers(self, providers, provider_names, service_names, memberships, tariffs, plans):
         page = self._page('providers', 'Постачальники')
         cutoffs = self.workflows.list_provider_cutoffs()
         recorded = {(cutoff.provider_id, cutoff.catalog_service_id): cutoff.cutoff_month for cutoff in cutoffs}
-        if not provider_names:
+        if self.allow_older_provider_actions:
+            toolbar = page.add_actions()
+            action(toolbar, 'Додати постачальника', lambda: self.editors.new_provider().window.present(), 'btn-primary')
+            action(toolbar, 'Додати тип послуги постачальника', lambda: self.editors.offering().window.present())
+            action(toolbar, 'Новий тариф постачальника', lambda: self.editors.new_utility().window.present())
+            types = distinct_labels([(record.service_type_id, record.title + (' (архів)' if record.archived else ''))
+                                     for record in self.workflows.list_service_types()])
+            offerings = self.workflows.list_provider_offerings()
+            explicit_plans = self.workflows.list_utility_plans()
+            linked_ids = {plan.plan_id for plan in (*tariffs, *explicit_plans)}
+        elif not providers:
             page.body.append(label('Додайте постачальника під час створення послуги.'))
-        for provider_id in sorted(provider_names, key=lambda key: provider_names[key].casefold()):
+        for provider in sorted(providers, key=lambda record: provider_names[record.supplier_id].casefold()):
+            provider_id = provider.supplier_id
             provider_name = provider_names[provider_id]
             group = page.add_section(provider_name)
+            action(group, 'Редагувати назву', lambda record=provider: self._rename_provider(record))
             provider_cutoff = recorded.get((provider_id, None))
             if provider_cutoff is not None:
                 group.append(label(f'Постачальник припиняє роботу з {provider_cutoff}.'))
@@ -201,6 +242,34 @@ class GtkCatalogue:
             for tariff in tariffs:
                 if tariff.provider_id == provider_id:
                     action(group, tariff.name, lambda plan_id=tariff.plan_id: self._open_tariff(plan_id))
+
+            if self.allow_older_provider_actions:
+                related_offerings = [item for item in offerings if item.provider_id == provider_id]
+                group.append(label('Типи послуг постачальника' if related_offerings else 'Типи послуг ще не вказані.'))
+                for offering in related_offerings:
+                    caption = types[offering.service_type_id] + ('' if offering.active else ' (неактивна)')
+                    names = distinct_labels([(plan.plan_id, plan.name) for plan in explicit_plans
+                                             if plan.offering_id == offering.offering_id])
+                    group.append(label(f'{caption}: ' + (', '.join(names.values()) or 'Тарифів ще немає')))
+                preset_names = distinct_labels([(plan.plan_id, plan.name) for plan in plans
+                                                if plan.supplier_id == provider_id and plan.plan_id not in linked_ids])
+                if preset_names:
+                    group.append(label('Тарифні плани осель: ' + ', '.join(preset_names.values())))
+
+    def _rename_provider(self, provider):
+        editor = self._editor('Редагувати назву постачальника', self.refresh)
+        editor.entry('name', 'Назва', provider.name)
+
+        def submit():
+            try:
+                self.workflows.rename_provider(provider.supplier_id, provider.name, editor.text('name'))
+            except HouseholdConflictError:
+                raise ValueError('Дані постачальника змінилися. Закрийте й відкрийте форму знову.') from None
+            except HouseholdError:
+                raise ValueError('Вкажіть назву постачальника.') from None
+
+        editor.action('Зберегти назву', submit)
+        editor.window.present()
 
     def _close_availability(self, provider_id, provider_name, service_id=None, service_name=None):
         title = 'Припинити роботу постачальника' if service_id is None else 'Припинити пропозицію'
@@ -269,18 +338,42 @@ class GtkCatalogue:
 
     def _open_tariff(self, identity: str | None):
         self._tariff_id = identity
+        self._show_shared_plans = False
         self.widget.set_current_page(2)
         self.refresh()
 
-    def _render_tariffs(self, tariffs, provider_names, service_names, can_create_tariff):
+    def _open_shared_plans(self):
+        self._show_shared_plans = True
+        self.refresh()
+
+    def _render_shared_plans(self, shared_plans, tariffs):
+        page = self._page('tariffs', 'Спільні тарифні плани')
+        toolbar = page.add_actions()
+        action(toolbar, 'Назад до тарифів', lambda: self._open_tariff(None))
+        action(toolbar, 'Новий план', lambda: self._present_shared_editor(self.editors.new_plan), 'btn-primary')
+        canonical_ids = {plan.plan_id for plan in tariffs}
+        for plan in shared_plans.values():
+            if plan.plan_id not in canonical_ids:
+                group = page.add_section(plan.name)
+                group.append(label(tariff_schedule(plan)))
+                self._shared_plan_action(group, plan.plan_id)
+
+    def _shared_plan_action(self, container, plan_id):
+        action(container, 'Редагувати / копіювати',
+               lambda: self._present_shared_editor(lambda: self.editors.edit_plan(plan_id)))
+
+    def _render_tariffs(self, tariffs, provider_names, service_names, can_create_tariff, shared_plans):
         day = self.today()
         selected = next((plan for plan in tariffs if plan.plan_id == self._tariff_id), None)
         page = self._page('tariffs', selected.name if selected else 'Тарифи')
         if selected:
-            self._render_tariff_detail(page, selected, day, provider_names, service_names)
+            self._render_tariff_detail(page, selected, day, provider_names, service_names, shared_plans)
             return
 
-        new_tariff = action(page.add_actions(), 'Новий тариф', self._new_tariff, 'btn-primary')
+        toolbar = page.add_actions()
+        new_tariff = action(toolbar, 'Новий тариф', self._new_tariff, 'btn-primary')
+        if self.shared_plans_allowed():
+            action(toolbar, 'Спільні тарифні плани', self._open_shared_plans)
         new_tariff.set_sensitive(can_create_tariff)
         if not tariffs:
             page.body.append(label('Тарифів ще немає.'))
@@ -326,11 +419,13 @@ class GtkCatalogue:
         service.connect('notify::selected', render)
         render()
 
-    def _render_tariff_detail(self, page, tariff, day, provider_names, service_names):
+    def _render_tariff_detail(self, page, tariff, day, provider_names, service_names, shared_plans):
         page.header.append(label(f'{provider_names[tariff.provider_id]} · {service_names[tariff.catalog_service_id]}'))
         toolbar = page.add_actions()
         action(toolbar, 'Назад до тарифів', lambda: self._open_tariff(None))
         action(toolbar, 'Змінити тариф', lambda: self._edit_prices(tariff.plan_id), 'btn-primary')
+        if tariff.plan_id in shared_plans:
+            self._shared_plan_action(toolbar, tariff.plan_id)
         for component in tariff.components:
             group = page.add_section(component.title)
             current = _rate_at(component, day)

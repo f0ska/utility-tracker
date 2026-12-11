@@ -191,7 +191,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 a, b = first.compute_bounds(app.win)[1], second.compute_bounds(app.win)[1]
                 if b.get_y() >= a.get_y() + a.get_height():
                     self.assertEqual(24, round(b.get_y() - a.get_y() - a.get_height()), (variant, route))
-        if variant.startswith('household') and route in ('services', 'accounts', 'tariffs'):
+        if variant.startswith('household') and route in ('services', 'accounts'):
             for row in nodes:
                 if not hasattr(row, 'commands') or not row.get_mapped():
                     continue
@@ -340,8 +340,8 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         model = app.stack.get_pages()
         names = {model.get_item(i).get_name() for i in range(model.get_n_items())}
         self.assertEqual({
-            'dashboard', 'history', 'tariffs', 'accounts', 'meters', 'services',
-            'providers', 'catalogue', 'details', 'household-management',
+            'dashboard', 'history', 'accounts', 'meters', 'services',
+            'catalogue', 'details', 'household-management',
         }, names)
         sidebar = [n for n in descendants(app.win) if isinstance(n, Gtk.Button) and n.has_css_class('sidebar-button')]
         reached = set()

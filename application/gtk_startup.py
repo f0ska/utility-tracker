@@ -8,14 +8,12 @@ from adapters.onboarding_sqlite import (
     OnboardingPersistenceError,
     SQLiteCatalogueInitialConfiguration,
     SQLiteHouseholdInitialConfiguration,
-    SQLiteInitialConfiguration,
 )
 from application.composition import kyiv_clock
 from application.onboarding import (
     CompleteHouseholdConfiguration,
     HouseholdOnboardingWorkflow,
     OnboardingError,
-    OnboardingWorkflow,
 )
 from core.service_presets import BUILT_IN_PRESETS
 
@@ -49,24 +47,19 @@ def run_gtk_application(argv, default_database, lock_factory, app_factory):
 class GtkStartupCoordinator:
     """Defers ordinary composition until an absent target is configured."""
     def __init__(
-        self, database, build_application, provisioning_factory=SQLiteInitialConfiguration,
-        before_build=None, clock=kyiv_clock, household_setup=False,
+        self, database, build_application, before_build=None, clock=kyiv_clock,
     ):
         self._database = database
         self._build_application = build_application
-        self._provisioning_factory = provisioning_factory
         self._before_build = before_build
         self._clock = clock
-        self._household_setup = household_setup
         self.needs_onboarding = database is not None and not os.path.lexists(database)
         self._onboarding = None
         self.completed_desktop = None
 
     def _onboarding_workflow(self):
         if self._onboarding is None:
-            factory = SQLiteHouseholdInitialConfiguration if self._household_setup else self._provisioning_factory
-            workflow = HouseholdOnboardingWorkflow if self._household_setup else OnboardingWorkflow
-            self._onboarding = workflow(factory(
+            self._onboarding = HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(
                 self._database, now=self._clock(),
             ))
         return self._onboarding
@@ -106,14 +99,14 @@ class GtkStartupCoordinator:
 
     def complete_first_household(self, name: str, address: str):
         """Publish the GTK starter database with just its first household."""
-        if not self.needs_onboarding or not self._household_setup:
+        if not self.needs_onboarding:
             raise OnboardingError("Початкове налаштування вже завершено")
         if not name.strip():
             raise OnboardingError("Вкажіть назву оселі")
         now = self._clock()
         command = CompleteHouseholdConfiguration(name, address, now.strftime("%Y-%m"), ())
         try:
-            SQLiteHouseholdInitialConfiguration(self._database, now=now).complete(command, {}, BUILT_IN_PRESETS)
+            SQLiteHouseholdInitialConfiguration(self._database, now=now).complete(command, BUILT_IN_PRESETS)
         except OnboardingPersistenceError as error:
             raise OnboardingError(str(error)) from error
         return self._activate_published_database()

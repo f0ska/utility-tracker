@@ -28,10 +28,10 @@ changes retain old-account balances and saved ownership. Shared-rate corrections
 require a complete explicit preview. Service disable/resume preserves stream
 continuity or requires fresh manual openings after a collection gap.
 
-New onboarding publishes an explicitly configured household workspace atomically.
-Existing legacy workspaces remain legacy until explicitly switched; creating or
-selecting an empty household performs no migration. Production mapping, opening/
-cutover facts, production rehearsal, execution and eventual legacy removal remain separate.
+Qt first-run setup publishes an explicitly configured household atomically. GTK
+first-run setup publishes an empty catalogue. Both desktops require an active
+household selection for accounting. Production mapping, baseline and cutover facts,
+rehearsal, execution and any source-data cleanup remain separate.
 See the [household contract and evidence matrix](household-integration-spec.md).
 
 ## Unaccepted product options
@@ -131,7 +131,7 @@ and later cleanup can occur without repeating the bounded historical transfer.
 | Independent-stream aggregation; docs/remaining-integration-work.md:79-89 | Deferred/unaccepted | May add component-to-many-stream rules; preserve separate source identities, no automatic aggregation |
 | Persistent physical device/register identity; docs/remaining-integration-work.md:81-85 | Not required | Possible additive future model; cannot reconstruct physical identities from historical readings |
 | Remove inert charges paid/status/paid_date; docs/adr/0002-payment-ledger-and-immutable-history.md:36-39 | Deferred cleanup | Explicit future SQLite table rebuild remains; compatibility data retained rather than dropped during preparation |
-| Remove legacy tables/runtime; docs/remaining-integration-work.md:38-40 | Deferred cleanup | Would require later explicit deletion/table cleanup authority; source archive keeps transfer independent from cleanup |
+| Remove retained source tables; docs/household-migration.md | Deferred cleanup | Would require later explicit table cleanup authority; source archive keeps transfer independent from cleanup |
 | Native release/CI/manual/legal evidence; docs/remaining-integration-work.md:91-100 | Delivered tooling, evidence pending | No accepted database feature/schema change; remains release evidence outside migration |
 | UI feedback UI-01 through UI-23; docs/ui-feedback-backlog.md:8-30 | Delivered | No missing persistence feature stated |
 | Application dependency remediation; docs/architecture-remediation-spec.md:163-167 | Code-only contract | No data migration required by this architecture work |

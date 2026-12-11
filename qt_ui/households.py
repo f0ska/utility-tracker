@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from application.desktop_contract import SubmitHouseholdFinancial
 from application.desktop_household_contract import SharedRateEdit
 from application.desktop_interfaces import DesktopWorkflows
-from core.households import HouseholdComponentBinding
+from core.households import HouseholdComponentBinding, HouseholdError
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
@@ -57,9 +57,9 @@ def button(box, caption, callback):
     return control
 
 
-def household_mode(workflows) -> bool:
+def has_selected_household(workflows) -> bool:
     context = getattr(workflows, 'context', None)
-    return context is not None and context.workspace_kind == 'household'
+    return context is not None and context.household_id is not None
 
 
 def clear(box):
@@ -175,17 +175,25 @@ class QtHouseholdShell(HouseholdPage):
         self.start('Робочий простір')
         self.selector = KeyDropDown()
         context = self.workflows.context
-        self.selector.replace_choices([('', 'Попередній облік')] + [(h.household_id, h.name) for h in self.workflows.list_households()], context.household_id if context else '')
+        selected = context.household_id if context else None
+        self.selector.replace_choices([(h.household_id, h.name) for h in self.workflows.list_households()], selected)
+        if selected is None:
+            self.selector.setPlaceholderText('Оберіть оселю')
+            self.selector.setCurrentIndex(-1)
         self.box.addWidget(self.selector)
         self.selector.currentIndexChanged.connect(self.select)
         self.add('new', 'Нова оселя', self.new)
 
     def select(self, *_args):
         selected = self.selector.get_selected_key()
-        if selected:
+        if selected is None:
+            return
+        try:
             self.workflows.select_household(selected)
-        else:
-            self.workflows.select_legacy()
+        except HouseholdError as error:
+            self.refresh()
+            self.box.addWidget(label(str(error)))
+            return
         self.on_success()
 
     def new(self):
@@ -202,7 +210,7 @@ class QtHouseholdShell(HouseholdPage):
 class QtHouseholdServices(HouseholdPage):
     def refresh(self):
         self.start('Послуги оселі')
-        if not household_mode(self.workflows):
+        if not has_selected_household(self.workflows):
             self.box.addWidget(label('Оберіть оселю'))
             return
         self.add('new', 'Додати послугу', self.new)

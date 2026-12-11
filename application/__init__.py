@@ -16,7 +16,6 @@ from application.desktop_interfaces import (
     DesktopBillingWorkflows,
     DesktopPeriodWorkflows,
     DesktopReadWorkflows,
-    DesktopSettingsWorkflows,
     DesktopWorkflows,
 )
 from application.desktop_workflow import (
@@ -24,7 +23,6 @@ from application.desktop_workflow import (
     ActionTone,
     DesktopWorkflow,
     DesktopWorkflowError,
-    RecalculationRequest,
     RefreshTarget,
     ReminderTone,
     RowRole,
@@ -32,10 +30,7 @@ from application.desktop_workflow import (
     ValidationError,
 )
 from application.onboarding import (
-    CompleteInitialConfiguration,
     OnboardingError,
-    OnboardingState,
-    OnboardingWorkflow,
 )
 
 
@@ -55,17 +50,14 @@ __all__ = [
     "DesktopBillingWorkflows",
     "DesktopPeriodWorkflows",
     "DesktopReadWorkflows",
-    "DesktopSettingsWorkflows",
     "DesktopWorkflows",
     "DesktopWorkflowError",
     "RefreshTarget",
-    "RecalculationRequest",
     "ReminderTone",
     "RowRole",
     "StatusTone",
     "ValidationError",
     "build_desktop_application",
     "build_desktop_workflow",
-    "CompleteInitialConfiguration", "OnboardingError", "OnboardingState",
-    "OnboardingWorkflow",
+    "OnboardingError",
 ]

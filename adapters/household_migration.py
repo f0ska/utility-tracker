@@ -16,9 +16,9 @@ import db_utility_configuration
 from adapters.household_ledger import HouseholdLedger
 from adapters.household_migration_history import encode_imported_history
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
-from adapters.normalized_periods import NormalizedPeriodReader
+from adapters.normalized_periods import NormalizedPeriodReader, previous_readings
 from adapters.provider_availability import list_cutoffs
-from adapters.sqlite_account_ledger import SQLiteAccountLedger
+from adapters.sqlite_account_ledger import read_source_account_ledger
 from adapters.sqlite_catalog_reader import load_utility_definition
 from adapters.sqlite_households import SQLiteHouseholds, charge_write_scope
 from adapters.sqlite_metering import SQLiteMetering
@@ -361,7 +361,7 @@ def _source_details(conn):
 
 def _oracle(conn, source, manifest):
     details = _source_details(conn)
-    ledger = {a.source_account_key: asdict(SQLiteAccountLedger._read(conn, a.source_account_key)) for a in manifest.accounts}
+    ledger = {a.source_account_key: asdict(read_source_account_ledger(conn, a.source_account_key)) for a in manifest.accounts}
     baselines = {s.stream_id: asdict(historical_import(manifest, s, source)) for s in manifest.streams if s.historical_episode}
     return _json({'details': [(list(key), asdict(detail), asdict(projected)) for key, (detail, projected) in details.items()], 'ledger': ledger, 'baselines': baselines, 'utility_configuration': [(t.name, t.primary_key, t.count, t.digest) for t in sorted(source.tables, key=lambda t: t.name) if t.name in UTILITY_CONFIGURATION_FAMILIES or t.name in PROVIDER_AVAILABILITY_FAMILIES]})
 
@@ -630,9 +630,8 @@ def _charges(conn, manifest, originals, details, inject):
                 target_role = next(c.channel_key for c in preset.components if c.key == target)
                 channel_map[source_channels[str(component['channel_id'])]] = target_role
         definition = replace(source_definition, key=service.service_id, channels=tuple(MeterChannelDefinition(c.key,c.title,c.unit,c.show_unit) for c in roles.values()), components=tuple(replace(c,key=key_map[c.key],channel_key=channel_map.get(c.channel_key)) for c in source_definition.components))
-        # Correction uses the immediate prior month, as the original writer does.
-        from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
-        previous = SQLiteNormalizedPeriodWorkflow._previous_readings(conn, row['period'], {key: identity for identity, key in source_channels.items()})
+        # Preserve the source format’s latest earlier reading for each channel.
+        previous = previous_readings(conn, row['period'], {key: identity for identity, key in source_channels.items()})
         current = tuple(NamedValue(channel_map[r['key']], Decimal(r['value'])) for r in conn.execute('SELECT c.key,r.value FROM meter_readings r JOIN meter_channels c ON c.id=r.channel_id WHERE r.period=? AND c.service_key=? AND c.active=1', (row['period'], row['service_key'])) if r['key'] in channel_map)
         previous = tuple(NamedValue(channel_map[key], value) for key, value in previous.items() if key in channel_map)
         quantities = tuple(NamedValue(component_map[str(r['component_id'])], Decimal(r['value'])) for r in conn.execute('SELECT q.* FROM charge_quantities q JOIN tariff_components c ON c.id=q.component_id WHERE q.period=? AND c.service_key=? AND c.active=1', (row['period'], row['service_key'])) if str(r['component_id']) in component_map)
@@ -847,7 +846,7 @@ def apply(conn: sqlite3.Connection, manifest: MigrationManifest, expected_previe
             raise MigrationError('Stale or invalid migration preview: ' + str(fresh.diagnostics))
         source = inventory(conn)
         details = _source_details(conn)
-        ledger = {a.source_account_key:SQLiteAccountLedger._read(conn,a.source_account_key) for a in manifest.accounts}
+        ledger = {a.source_account_key:read_source_account_ledger(conn,a.source_account_key) for a in manifest.accounts}
         # Reconciliation holds the exact canonical manifest, independent of runtime state.
         conn.execute('INSERT INTO household_migration_runs VALUES (?,?,?,?,?,?,0)',(manifest.migration_id,source.source_digest,mapping_digest(manifest),manifest.cutover_month,manifest.version,serialize_manifest(manifest)))
         _archive(conn,manifest)

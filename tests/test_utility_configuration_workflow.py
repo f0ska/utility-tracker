@@ -211,7 +211,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
 
     def test_global_catalogue_and_shared_plan_routes_preserve_context_authority(self):
         desktop = self.desktop()
-        desktop.select_legacy()
+        self.assertIsNone(desktop.context.household_id)
         provider = desktop.create_provider('Duplicate label')
         created = desktop.submit_catalogue(desktop.catalogue_form(UtilityCatalogueCommand('create_type', ServiceType('global', 'Duplicate label', 'none'))))
         assert isinstance(created, ServiceType)
@@ -250,7 +250,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         before = self.rows()
         form = desktop.utility_form(setup)
         self.assertEqual(before, self.rows())
-        desktop.select_legacy()
+        desktop.enter_household_management()
         with self.assertRaises(HouseholdError):
             desktop.submit_utility(form)
         desktop.select_household(self.h)
@@ -479,7 +479,7 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
         workflow.select_household(self.h)
         form = workflow.meter_creation_form('water-type', 'Kitchen', (MeasurementChannel('main', 'Custom register', 'м³'),))
         before = self.rows()
-        workflow.select_legacy()
+        workflow.enter_household_management()
         workflow.select_household(self.h)
         with self.assertRaises(HouseholdError):
             workflow.submit_meter_creation(form)

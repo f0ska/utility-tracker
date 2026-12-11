@@ -3,9 +3,7 @@ from gi.repository import Gtk, Pango
 
 from application.onboarding import (
     CompleteHouseholdConfiguration,
-    CompleteInitialConfiguration,
     HouseholdInitialService,
-    OnboardingError,
 )
 from ui.form_style import FormPage, actions, entry_row, feedback, section, show_error
 
@@ -26,65 +24,7 @@ class GtkInitialConfiguration:
         self._workflow = workflow
         self._on_complete = on_complete
         self._on_cancel = on_cancel
-        self._selected = set()
-        state = workflow.state()
-        if getattr(state, "household_setup", False):
-            self._build_household(state)
-            return
-        self.page = FormPage('Початкове налаштування', 'Оберіть послуги')
-        self.widget = self.page.widget
-        self._legacy_box = self.page.body
-        self.error = feedback()
-        self.page.header.append(self.error)
-        self._accounts = {}
-        self._preset_accounts = {}
-        self._checks = {}
-        for preset in state.presets:
-            check = Gtk.CheckButton(label=preset.title)
-            _wrap_check_caption(check)
-            check.connect("toggled", self._toggled, preset.key)
-            self._checks[preset.key] = check
-            group = self.page.add_section(preset.title)
-            group.add(check)
-            entry = entry_row(group, f"Особовий рахунок: {preset.title}")
-            self._accounts[preset.account_key] = entry
-            self._preset_accounts[preset.key] = preset.account_key
-        self.page.header.append(Gtk.Label(label=state.helper, xalign=0, wrap=True))
-        actions = self.page.add_actions()
-        cancel = Gtk.Button(label="Скасувати")
-        cancel.add_css_class('btn-secondary')
-        cancel.add_css_class("form-native-action")
-        cancel.connect("clicked", lambda *_: on_cancel())
-        complete = Gtk.Button(label="Продовжити")
-        complete.add_css_class('btn-primary')
-        complete.add_css_class("form-native-action")
-        complete.add_css_class('suggested-action')
-        complete.connect("clicked", self._complete)
-        cancel.set_halign(Gtk.Align.END)
-        actions.append(cancel)
-        complete.set_halign(Gtk.Align.END)
-        actions.append(complete)
-
-    def _toggled(self, check, key):
-        if check.get_active():
-            self._selected.add(key)
-        else:
-            self._selected.discard(key)
-        if key == "gas" and check.get_active():
-            self._checks["gas_dist"].set_active(True)
-
-    def _complete(self, *_):
-        accounts = {
-            self._preset_accounts[key]: self._accounts[self._preset_accounts[key]].get_text()
-            for key in self._selected
-        }
-        try:
-            self._workflow.complete(CompleteInitialConfiguration(tuple(self._selected), accounts))
-        except (OnboardingError, RuntimeError) as error:
-            show_error(self.error, str(error))
-            return
-        self.error.set_text('')
-        self._on_complete()
+        self._build_household(workflow.state())
 
     def _build_household(self, state):
         from datetime import datetime, timedelta

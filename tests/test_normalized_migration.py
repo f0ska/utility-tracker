@@ -7,8 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import db
-from adapters.sqlite_account_ledger import SQLiteAccountLedger
+from adapters.sqlite_account_ledger import read_source_account_ledger
 from db_migrations import default_entry_period, migrate_normalized_schema
+from tests.test_normalized_periods import insert_source_reading
 
 
 class NormalizedMigrationTests(unittest.TestCase):
@@ -42,8 +43,8 @@ class NormalizedMigrationTests(unittest.TestCase):
             "water_paid_status": 2,
             "water_paid": 0,
         }
-        db.import_legacy_reading(dict(base, period="2026-05", water_billed=None))
-        db.import_legacy_reading(dict(base, period="2026-06", elec_day_reading=120))
+        insert_source_reading(dict(base, period="2026-05", water_billed=None))
+        insert_source_reading(dict(base, period="2026-06", elec_day_reading=120))
 
         # Open the populated legacy database with the new application version.
         db.init_db()
@@ -199,9 +200,11 @@ class NormalizedMigrationTests(unittest.TestCase):
             conn.execute("DELETE FROM schema_migrations WHERE version >= 19")
             conn.commit()
 
-        before = SQLiteAccountLedger().get("garbage")
+        with db.get_connection() as conn:
+            before = read_source_account_ledger(conn, "garbage")
         db.init_db()
-        after = SQLiteAccountLedger().get("garbage")
+        with db.get_connection() as conn:
+            after = read_source_account_ledger(conn, "garbage")
 
         self.assertEqual(Decimal("-170"), before.balance)
         self.assertEqual(before.periods[0], after.periods[0])
@@ -250,7 +253,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             """, (current_period,)).fetchone())
 
     def test_legacy_payment_and_prepaid_status_become_separate_ledger_facts(self):
-        db.import_legacy_reading({
+        insert_source_reading({
             "period": "2026-06",
             "elec_paid": 150,
             "elec_paid_status": 1,
@@ -316,7 +319,7 @@ class NormalizedMigrationTests(unittest.TestCase):
                 conn.execute("DELETE FROM account_balance_adjustment_reversals")
 
     def test_invalid_legacy_period_rolls_back_without_version_marker(self):
-        db.import_legacy_reading({"period": "2026-99"})
+        insert_source_reading({"period": "2026-99"})
 
         with self.assertRaisesRegex(RuntimeError, "invalid legacy periods"):
             db.init_db()
@@ -341,7 +344,9 @@ class NormalizedMigrationTests(unittest.TestCase):
             conn.execute("DELETE FROM schema_migrations WHERE version = 21")
             conn.commit()
 
-        db.init_db()
+        from application.composition import build_desktop_workflow
+
+        build_desktop_workflow()
 
         with db.get_connection() as conn:
             rates = conn.execute("""
@@ -397,7 +402,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             self.assertEqual(("gas_dist", "gas_dist"), accounts["gas_dist"])
 
     def test_gas_distribution_payment_is_migrated_to_its_own_account(self):
-        db.import_legacy_reading({
+        insert_source_reading({
             "period": "2026-06",
             "gas_dist_paid": 130.58,
             "gas_dist_paid_status": 1,
@@ -570,8 +575,9 @@ class NormalizedMigrationTests(unittest.TestCase):
                     "SELECT COUNT(*) FROM charge_skip_reversals"
                 ).fetchone()[0],
             )
-        from adapters.sqlite_account_ledger import SQLiteAccountLedger
-        SQLiteAccountLedger().append_skip("2026-06", "garbage")
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO charge_skips(period,service_key) VALUES ('2026-06','garbage')")
+            conn.commit()
 
     def test_version_six_current_month_seed_is_repaired_for_default_entry(self):
         db.init_db()
@@ -652,9 +658,9 @@ class NormalizedMigrationTests(unittest.TestCase):
             "water_sub_tariff": 28.10,
             "garbage_tariff": 118.07,
         }
-        db.import_legacy_reading(dict(common, period="2026-05", elec_day_tariff=4.32))
-        db.import_legacy_reading(dict(common, period="2026-06", elec_day_tariff=None))
-        db.import_legacy_reading(dict(common, period="2026-07", elec_day_tariff=4.32))
+        insert_source_reading(dict(common, period="2026-05", elec_day_tariff=4.32))
+        insert_source_reading(dict(common, period="2026-06", elec_day_tariff=None))
+        insert_source_reading(dict(common, period="2026-07", elec_day_tariff=4.32))
 
         db.init_db()
 

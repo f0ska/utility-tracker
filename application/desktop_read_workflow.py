@@ -33,8 +33,8 @@ from application.desktop_contract import (
     UtilityDetailsTab,
     ValidationError,
 )
-from application.desktop_support import payment_due_date
 from constants import UKR_MONTHS
+from core.households import HouseholdContext
 from core.period_workflow import CalculationDetailsStatus
 from core.reminders import Reminder, ReminderKind
 from core.settlement import AccountPeriodSettlementView, SettlementStatus
@@ -44,7 +44,7 @@ from presentation.quick_report import build_quick_report
 class DesktopReadWorkflow:
     """Read-side projections and exports for the desktop application."""
 
-    def __init__(self, period_reader, account_ledger, export_builder, clock, context=None):
+    def __init__(self, period_reader, account_ledger, export_builder, clock, context: HouseholdContext):
         self._period_reader = period_reader
         self._account_ledger = account_ledger
         self._export_builder = export_builder
@@ -60,10 +60,6 @@ class DesktopReadWorkflow:
         )
         details = self._period_reader.get_period_details(period) if periods else None
         utilities = self._period_reader.get_utilities(period) if details else ()
-        settlements = {
-            account_key: self._account_ledger.get(account_key)
-            for account_key in {utility.account_key for utility in utilities}
-        }
         reminder_items = list(self._period_reader.get_reminders(now))
         if now.day >= 15 and self._account_ledger.has_outstanding_before(current_period):
             reminder_items.append(Reminder(
@@ -82,27 +78,29 @@ class DesktopReadWorkflow:
             )
             for item in reminder_items
         )
-        household = bool(self.context and self.context.household_id)
-        snapshot = self._account_ledger.history_snapshot() if household else None
-        classified = {(c.month, c.service_id): c for c in snapshot.charges} if snapshot else {}
-        account_settlements = {account.account_id: account.settlement for account in snapshot.accounts} if snapshot else {}
-        screen = DashboardScreen(
+        snapshot = self._account_ledger.history_snapshot()
+        classified = {(charge.month, charge.service_id): charge for charge in snapshot.charges}
+        account_settlements = {account.account_id: account.settlement for account in snapshot.accounts}
+        cards = []
+        grouped = {}
+        for utility in utilities:
+            charge = classified[period, utility.key]
+            settlement = account_settlements[charge.account_id]
+            month_settlement = next(item for item in settlement.periods if item.period == period)
+            card = _household_dashboard_card(utility, charge, snapshot.facts, self.context, month_settlement)
+            cards.append(card)
+            grouped.setdefault(charge.service_type_id, []).append(card)
+        titles = dict(snapshot.service_types)
+        groups = tuple(
+            DashboardGroup(key, titles.get(key, 'Невідомий тип послуги'),
+                           tuple(sorted(cards, key=lambda card: (card.provider_id or '', card.account_id or ''))))
+            for key, cards in grouped.items()
+        )
+        return DashboardScreen(
             period=period,
             title=f"Поточний стан на {_period_name(period)}",
             reminders=reminders,
-            cards=tuple(
-                _household_dashboard_card(utility, classified[(period, utility.key)], snapshot.facts, self.context, next(item for item in account_settlements[classified[(period, utility.key)].account_id].periods if item.period == period), account_settlements[classified[(period, utility.key)].account_id], now) if snapshot is not None else _dashboard_card(
-                    utility,
-                    next((
-                        item for item in settlements[utility.account_key].periods
-                        if item.period == period
-                    ), None),
-                    settlements[utility.account_key],
-                    now,
-                    self.context,
-                )
-                for utility in utilities
-            ),
+            cards=tuple(cards),
             show_quick_report=bool(
                 details and any(utility.readings for utility in details.utilities)
             ),
@@ -114,44 +112,11 @@ class DesktopReadWorkflow:
             selection_policy="one_per_service",
             selection_summary_label="Обрано до оплати",
             context=self.context,
+            groups=groups,
+            accounts=_account_summaries(snapshot),
         )
-
-        if snapshot is not None:
-            cards = []
-            grouped = {}
-            for card in screen.cards:
-                charge = classified[(period, card.service_key)]
-                cards.append(card)
-                grouped.setdefault(charge.service_type_id, []).append(card)
-            titles = dict(snapshot.service_types)
-            screen = replace(screen, cards=tuple(cards), groups=tuple(
-                DashboardGroup(key, titles.get(key, 'Невідомий тип послуги'), tuple(sorted(value, key=lambda c: (c.provider_id or '', c.account_id or ''))))
-                for key, value in grouped.items()), accounts=_account_summaries(snapshot))
-        return screen
 
     def history(self, filters=None):
-        filters = HistoryFilter()
-        if self.context and self.context.household_id:
-            return self._household_history(filters)
-        periods = tuple(self._period_reader.list_period_details())
-        account_keys = {
-            utility.account_key or utility.service_key
-            for details in periods for utility in details.utilities
-        }
-        settlements = {
-            account_key: self._account_ledger.get(account_key)
-            for account_key in account_keys
-        }
-        return HistoryScreen(
-            title="Історія платежів та показників",
-            periods=tuple(_history_period(details, settlements, self.context) for details in periods),
-            empty_message=None if periods else "Історія порожня.",
-            export_label="Експорт повного діапазону",
-            context=self.context, filters=filters,
-            filter_explanation="",
-        )
-
-    def _household_history(self, filters):
         snapshot = self._account_ledger.history_snapshot()
         accounts = {a.account_id: a for a in snapshot.accounts}
         types = dict(snapshot.service_types)
@@ -324,12 +289,11 @@ class DesktopReadWorkflow:
                     balance=period_settlement.balance_as_of_period,
                     status=period_settlement.status,
                 ))
-        if self.context and self.context.household_id:
-            present = {(s.account_key, s.period) for s in settlements}
-            for account_id, account in self._account_ledger.accounts():
-                for item in account.periods:
-                    if command.start_period <= item.period <= command.end_period and (account_id, item.period) not in present:
-                        settlements.append(AccountPeriodSettlementView(item.period, account_id, 'Історичний рахунок', '', item.amount, item.recorded_payments, item.credit_applied, item.balance_as_of_period, item.status))
+        present = {(s.account_key, s.period) for s in settlements}
+        for account_id, account in self._account_ledger.accounts():
+            for item in account.periods:
+                if command.start_period <= item.period <= command.end_period and (account_id, item.period) not in present:
+                    settlements.append(AccountPeriodSettlementView(item.period, account_id, 'Історичний рахунок', '', item.amount, item.recorded_payments, item.credit_applied, item.balance_as_of_period, item.status))
         try:
             workbook = self._export_builder(
                 periods, tuple(settlements), command.start_period, command.end_period,
@@ -339,7 +303,7 @@ class DesktopReadWorkflow:
         return ExportArtifact(
             workbook=workbook,
             suggested_filename=(
-                f"Комуналка_експорт_{getattr(periods[0], 'household_id', '') + '_' if self.context and self.context.household_id else ''}{command.start_period}_to_"
+                f"Комуналка_експорт_{self.context.household_id}_{command.start_period}_to_"
                 f"{command.end_period}.xlsx"
             ),
         )
@@ -353,7 +317,7 @@ def _period_name(period):
         return period
 
 
-def _household_dashboard_card(utility, charge, facts, context, settlement, account_settlement, now):
+def _household_dashboard_card(utility, charge, facts, context, settlement):
     if charge.skipped:
         actions = [(ActionKey.CANCEL_SKIP, "Скасувати пропуск", ActionTone.WARNING)]
     else:
@@ -384,80 +348,6 @@ def _household_dashboard_card(utility, charge, facts, context, settlement, accou
         context=context, account_id=charge.account_id, provider_id=charge.provider_id,
         service_type_id=charge.service_type_id,
     )
-
-
-def _dashboard_card(utility, settlement, account_settlement, now, context=None):
-    statuses = {
-        SettlementStatus.NO_OBLIGATION: ("Немає нарахування", StatusTone.NEUTRAL),
-        SettlementStatus.SETTLED: ("Сплачено", StatusTone.PAID),
-        SettlementStatus.COVERED_BY_CREDIT: ("Покрито переплатою", StatusTone.PAID),
-        SettlementStatus.SKIPPED: ("Пропущено", StatusTone.PREPAID),
-    }
-    paid_for_period = settlement.amount > 0 and settlement.recorded_payments >= settlement.amount
-    if paid_for_period:
-        status_label, status_tone = "За період сплачено", StatusTone.PAID
-        actions = []
-        if settlement.balance_as_of_period < 0:
-            actions.append(DashboardAction(ActionKey.PAY, "Погасити борг", ActionTone.SUCCESS))
-        if settlement.recorded_payments > 0:
-            actions.append(DashboardAction(ActionKey.CANCEL_PAYMENT, "Скасувати оплату", ActionTone.WARNING))
-    elif settlement.status is SettlementStatus.OUTSTANDING:
-        has_allocation = bool(settlement.payments or settlement.credit_applied)
-        status_label = "Частково сплачено" if has_allocation else "Не сплачено"
-        status_tone = StatusTone.WARNING if has_allocation else StatusTone.UNPAID
-        actions = [
-            DashboardAction(ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY),
-            DashboardAction(ActionKey.PAY, "Сплатити", ActionTone.SUCCESS),
-        ]
-        if settlement.recorded_payments > 0:
-            actions.append(DashboardAction(ActionKey.CANCEL_PAYMENT, "Скасувати оплату", ActionTone.WARNING))
-        if not has_allocation:
-            actions.append(DashboardAction(ActionKey.SKIP, "Пропустити", ActionTone.WARNING))
-    else:
-        status_label, status_tone = statuses[settlement.status]
-        if settlement.status is SettlementStatus.NO_OBLIGATION:
-            actions = [DashboardAction(ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY)]
-        elif settlement.status is SettlementStatus.SKIPPED:
-            actions = [DashboardAction(ActionKey.CANCEL_SKIP, "Скасувати пропуск", ActionTone.WARNING)]
-        else:
-            actions = []
-    return DashboardCard(
-        service_key=utility.key, title=utility.title, description=utility.description,
-        account_number=utility.account_number,
-        account_balance_display=_account_balance_display(
-            settlement, account_settlement, now,
-        ),
-        status_label=status_label, status_tone=status_tone,
-        amounts=(
-            _dashboard_amount("calculated", "Розраховано програмою", utility.calculated, utility.key),
-            _dashboard_amount("billed", "Нараховано компанією", utility.billed, utility.key),
-        ), actions=tuple(replace(action, command=DesktopActionCommand(context, action.key, settlement.period, utility.key)) if context else action for action in actions),
-        context=context,
-    )
-
-
-def _account_balance_display(settlement, account_settlement, now):
-    balance = settlement.balance_as_of_period
-    if balance > 0:
-        return f"Переплата рахунку: {balance:.2f} грн"
-    if balance >= 0:
-        return None
-    if _all_outstanding_payments_are_within_due_date(
-        account_settlement, settlement.period, now.date(),
-    ):
-        return f"До оплати: {-balance:.2f} грн"
-    return f"Борг рахунку: {-balance:.2f} грн"
-
-
-def _all_outstanding_payments_are_within_due_date(
-    account_settlement, through_period, today,
-):
-    outstanding = (
-        item for item in account_settlement.periods
-        if item.period <= through_period and item.status is SettlementStatus.OUTSTANDING
-    )
-    due_dates = tuple(payment_due_date(item.period) for item in outstanding)
-    return bool(due_dates) and all(today <= due_date for due_date in due_dates)
 
 
 def _dashboard_amount(key, label, value, selection_group):

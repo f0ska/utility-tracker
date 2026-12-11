@@ -1,25 +1,28 @@
-import sqlite3
 import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
 
 import db
-from adapters.sqlite_account_ledger import SQLiteAccountLedger
+from adapters.sqlite_account_ledger import read_source_account_ledger
 from core.settlement import SettlementStatus
 
 
-class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
+class SourceAccountLedgerProjectionTests(unittest.TestCase):
     def setUp(self):
         self.original_path = db.DB_PATH
         self.temp_dir = tempfile.TemporaryDirectory()
         db.DB_PATH = Path(self.temp_dir.name) / "settlement.sqlite3"
         db.init_db()
-        self.ledger = SQLiteAccountLedger()
 
     def tearDown(self):
         db.DB_PATH = self.original_path
         self.temp_dir.cleanup()
+
+    def read_ledger(self, account):
+        with db.get_connection() as conn:
+            conn.execute("BEGIN")
+            return read_source_account_ledger(conn, account)
 
     def test_aggregates_account_charges_and_ignores_skipped_service(self):
         with db.get_connection() as conn:
@@ -46,7 +49,7 @@ class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
             """)
             conn.commit()
 
-        result = self.ledger.get("gas")
+        result = self.read_ledger("gas")
 
         june, july = result.periods
         self.assertEqual(Decimal("80"), june.amount)
@@ -66,7 +69,7 @@ class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
             """)
             conn.commit()
 
-        result = self.ledger.get("electricity")
+        result = self.read_ledger("electricity")
 
         self.assertEqual(Decimal("-100"), result.balance)
         self.assertEqual(SettlementStatus.OUTSTANDING, result.periods[0].status)
@@ -85,43 +88,10 @@ class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
             """)
             conn.commit()
 
-        result = self.ledger.get("water")
+        result = self.read_ledger("water")
 
         self.assertEqual(SettlementStatus.SKIPPED, result.periods[0].status)
         self.assertEqual(Decimal("0"), result.balance)
-
-    def test_outstanding_check_uses_ledger_and_excludes_current_period(self):
-        with db.get_connection() as conn:
-            conn.executemany(
-                "INSERT INTO periods(period) VALUES (?)",
-                (("2026-06",), ("2026-07",)),
-            )
-            conn.executemany("""
-                INSERT INTO charges
-                    (period, service_key, calculated, paid, status)
-                VALUES (?, 'electricity', '100', '100', 1)
-            """, (("2026-06",), ("2026-07",)))
-            conn.execute("""
-                INSERT INTO account_payments(account_key, period, amount, paid_date)
-                VALUES ('electricity', '2026-06', '50', '2026-07-10')
-            """)
-            conn.commit()
-
-        self.assertTrue(self.ledger.has_outstanding_before("2026-07"))
-        self.assertFalse(self.ledger.has_outstanding_before("2026-06"))
-
-    def test_reads_charges_and_payments_in_one_snapshot(self):
-        statements = []
-
-        def connections():
-            connection = sqlite3.connect(db.DB_PATH)
-            connection.row_factory = sqlite3.Row
-            connection.set_trace_callback(statements.append)
-            return connection
-
-        SQLiteAccountLedger(connections).get("electricity")
-
-        self.assertIn("BEGIN", statements)
 
     def test_provider_amount_due_snapshot_does_not_create_meter_drift_debt(self):
         with db.get_connection() as conn:
@@ -144,7 +114,7 @@ class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
             ))
             conn.commit()
 
-        result = self.ledger.get("gas")
+        result = self.read_ledger("gas")
 
         self.assertEqual(Decimal("845.20"), result.periods[0].amount)
         self.assertEqual(SettlementStatus.SETTLED, result.periods[0].status)
@@ -164,7 +134,7 @@ class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
             """)
             conn.commit()
 
-        result = self.ledger.get("electricity")
+        result = self.read_ledger("electricity")
 
         self.assertEqual(Decimal("100"), result.periods[0].amount)
         self.assertEqual(SettlementStatus.OUTSTANDING, result.periods[0].status)
@@ -190,7 +160,7 @@ class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
             """)
             conn.commit()
 
-        result = self.ledger.get('shared')
+        result = self.read_ledger('shared')
 
         august = result.periods[0]
         self.assertEqual(Decimal('506.14'), august.amount)
@@ -208,17 +178,31 @@ class SQLiteAccountLedgerProjectionTests(unittest.TestCase):
             """)
             conn.commit()
 
-        self.ledger.append_payment('2026-08', 'water', '456.12', '2026-08-10')
-        self.assertEqual(Decimal('0'), self.ledger.get('water').balance)
+        with db.get_connection() as conn:
+            payment = conn.execute(
+                "INSERT INTO account_payments(account_key,period,amount,paid_date) "
+                "VALUES ('water','2026-08','456.12','2026-08-10') RETURNING id"
+            ).fetchone()[0]
+            conn.commit()
+        self.assertEqual(Decimal('0'), self.read_ledger('water').balance)
 
-        payment = self.ledger.list_payments('2026-08', 'water')[0]
-        self.ledger.reverse_payment('2026-08', 'water', payment.id, 'correction')
-        reversed_result = self.ledger.get('water')
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO account_payment_reversals(payment_id,reason) VALUES (?,'correction')",
+                (payment,),
+            )
+            conn.commit()
+        reversed_result = self.read_ledger('water')
         self.assertEqual(SettlementStatus.OUTSTANDING, reversed_result.periods[0].status)
         self.assertEqual(Decimal('-456.14'), reversed_result.balance)
 
-        self.ledger.append_payment('2026-08', 'water', '456.14', '2026-08-11')
-        restored_result = self.ledger.get('water')
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO account_payments(account_key,period,amount,paid_date) "
+                "VALUES ('water','2026-08','456.14','2026-08-11')"
+            )
+            conn.commit()
+        restored_result = self.read_ledger('water')
         self.assertEqual(SettlementStatus.SETTLED, restored_result.periods[0].status)
         self.assertEqual(Decimal('0'), restored_result.balance)
 

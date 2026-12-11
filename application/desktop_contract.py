@@ -16,16 +16,13 @@ __all__ = [
     "DesktopActionCommand", "HouseholdFinancialForm", "SubmitHouseholdFinancial",
     "PeriodFormMode", "ActionKey", "RefreshTarget", "ReminderTone",
     "ActionTone", "StatusTone", "RowRole", "DecimalField",
-    "UtilityFieldGroup", "SubmitPeriod", "PeriodForm", "MutationResult", "TariffRefreshContext",
+    "UtilityFieldGroup", "SubmitPeriod", "PeriodForm", "MutationResult",
     "SubmitBilled", "BilledForm", "PaymentChoiceOption", "SubmitPayment",
     "PaymentForm", "PaymentCancellationItem", "SubmitPaymentCancellation",
     "PaymentCancellationForm", "BalanceAdjustmentKind",
     "SubmitBalanceAdjustment", "BalanceAdjustmentItem",
     "SubmitBalanceAdjustmentCancellation", "BalanceAdjustmentForm",
-    "SubmitTariffs", "LegacySubmitTariffs", "TariffForm", "TariffGroup", "SubmitQuantityDefaults",
-    "QuantityDefaultsForm", "RecalculationRequest", "TextField",
-    "SubmitAccounts", "AccountForm", "DashboardReminder",
-    "DashboardAmount", "DashboardAction", "DashboardCard",
+    "DashboardReminder", "DashboardAmount", "DashboardAction", "DashboardCard",
     "DashboardScreen", "HistoryServiceSummary", "HistoryAction",
     "HistoryPeriod", "HistoryScreen", "DataRow", "DataTable",
     "UtilityDetailsTab", "DetailsScreen", "QuickReportScreen",
@@ -129,13 +126,6 @@ class PeriodForm:
 class MutationResult:
     notice: str
     refresh: frozenset[RefreshTarget]
-    tariff_refresh: "TariffRefreshContext | None" = None
-
-
-@dataclass(frozen=True)
-class TariffRefreshContext:
-    account_key: str
-    effective_date: str
 
 
 @dataclass(frozen=True)
@@ -287,135 +277,6 @@ class BalanceAdjustmentForm:
     def cancellation(self, adjustment_id, reason):
         return SubmitBalanceAdjustmentCancellation(
             self.account_key, adjustment_id, reason, self.context, self.financial_state,
-        )
-
-
-@dataclass(frozen=True)
-class SubmitTariffs:
-    account_key: str
-    effective_date: str
-    field_keys: tuple[str, ...]
-    values: Mapping[str, str]
-    baseline: Mapping[str, Decimal | None]
-    snapshots: Mapping[str, object]
-    context: HouseholdContext | None = None
-
-    @property
-    def effective_period(self) -> str:
-        """Compatibility projection for existing desktop adapters."""
-        return self.effective_date[:7]
-
-
-@dataclass(frozen=True)
-class LegacySubmitTariffs:
-    """Compatibility command for the legacy overview's partial submission."""
-    effective_date: str
-    values: Mapping[str, str]
-    baseline: Mapping[str, Decimal | None]
-    context: HouseholdContext | None = None
-
-    @property
-    def effective_period(self) -> str:
-        return self.effective_date[:7]
-
-
-@dataclass(frozen=True)
-class TariffForm:
-    effective_date: str
-    fields: tuple[DecimalField, ...]
-    groups: tuple["TariffGroup", ...] = ()
-    quantity_defaults: tuple[DecimalField, ...] = ()
-    account_key: str | None = None
-    snapshots: Mapping[str, object] | None = None
-    context: HouseholdContext | None = None
-
-    def submission(self, values: Mapping[str, str]) -> SubmitTariffs | LegacySubmitTariffs:
-        if not self.account_key:
-            return LegacySubmitTariffs(
-                self.effective_date, MappingProxyType(dict(values)),
-                MappingProxyType({field.key: field.initial for field in self.fields}),
-                self.context,
-            )
-        submitted = dict(values)
-        for field in self.fields:
-            submitted.setdefault(
-                field.key, "" if field.initial is None else str(field.initial),
-            )
-        return SubmitTariffs(
-            self.account_key or "",
-            self.effective_date,
-            tuple(field.key for field in self.fields),
-            MappingProxyType(submitted),
-            MappingProxyType({field.key: field.initial for field in self.fields}),
-            MappingProxyType(dict(self.snapshots or {})), self.context,
-        )
-
-    @property
-    def effective_period(self) -> str:
-        """Compatibility projection for existing desktop adapters."""
-        return self.effective_date[:7]
-
-
-@dataclass(frozen=True)
-class TariffGroup:
-    account_key: str
-    title: str
-    service_keys: tuple[str, ...]
-    fields: tuple[DecimalField, ...]
-
-
-@dataclass(frozen=True)
-class SubmitQuantityDefaults:
-    values: Mapping[str, str]
-    baseline: Mapping[str, Decimal | None]
-    context: HouseholdContext | None = None
-
-
-@dataclass(frozen=True)
-class QuantityDefaultsForm:
-    fields: tuple[DecimalField, ...]
-    context: HouseholdContext | None = None
-
-    def submission(self, values: Mapping[str, str]) -> SubmitQuantityDefaults:
-        return SubmitQuantityDefaults(
-            MappingProxyType(dict(values)),
-            MappingProxyType({field.key: field.initial for field in self.fields}), self.context,
-        )
-
-
-@dataclass(frozen=True)
-class RecalculationRequest:
-    token: str
-    title: str
-    message: str
-    recalculate_label: str
-    save_only_label: str
-
-
-@dataclass(frozen=True)
-class TextField:
-    key: str
-    label: str
-    initial: str
-    account_key: str
-
-
-@dataclass(frozen=True)
-class SubmitAccounts:
-    values: Mapping[str, str]
-    baseline: Mapping[str, str]
-    context: HouseholdContext | None = None
-
-
-@dataclass(frozen=True)
-class AccountForm:
-    fields: tuple[TextField, ...]
-    context: HouseholdContext | None = None
-
-    def submission(self, values: Mapping[str, str]) -> SubmitAccounts:
-        return SubmitAccounts(
-            MappingProxyType(dict(values)),
-            MappingProxyType({field.key: field.initial for field in self.fields}), self.context,
         )
 
 

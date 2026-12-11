@@ -33,7 +33,7 @@ class HouseholdOnboardingTests(unittest.TestCase):
             self.assertEqual([0, 1], sorted(len(s.episodes) for s in streams))
             self.assertEqual(Decimal('100'), next(s for s in streams if s.episodes).episodes[0].opening_values[0].value)
             with sqlite3.connect(target) as conn:
-                for table in ('household_periods', 'household_charges', 'household_payments', 'household_adjustments', 'periods', 'charges', 'account_payments', 'account_balance_adjustments'):
+                for table in ('tariffs', 'accounts', 'utility_services', 'tariff_rates', 'household_periods', 'household_charges', 'household_payments', 'household_adjustments', 'periods', 'charges', 'account_payments', 'account_balance_adjustments'):
                     self.assertEqual(0, conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0], table)
 
     @staticmethod
@@ -90,9 +90,9 @@ class HouseholdOnboardingTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'new.sqlite'
-            coordinator = GtkStartupCoordinator(target, build_desktop_application, clock=lambda: datetime(2026, 2, 21), household_setup=True)
+            coordinator = GtkStartupCoordinator(target, build_desktop_application, clock=lambda: datetime(2026, 2, 21))
             self.assertIsNone(coordinator.desktop())
-            self.assertTrue(getattr(coordinator.state(), 'household_setup', False))
+            self.assertIn('water', {preset.key for preset in coordinator.state().presets})
             desktop = coordinator.complete(self.command())
             self.assertEqual('household', desktop.workflows.context.workspace_kind)
             self.assertEqual(['Water'], [s.title for s in desktop.workflows.list_services()])

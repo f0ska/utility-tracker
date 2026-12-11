@@ -7,24 +7,36 @@ import sys
 import unittest
 from pathlib import Path
 
-from adapters.sqlite_metering import SQLiteMetering
-from application.metering_storage import MeteringStorage
-
-# Static structural conformance; construction neither connects nor initializes.
-SQLITE_STORAGE: MeteringStorage = SQLiteMetering()
 ROOT = Path(__file__).resolve().parents[1]
 RECORDS = {
-    'Household', 'HouseholdManagementRow', 'Supplier', 'SupplierAccount', 'ComponentBinding', 'ServiceBinding',
-    'StreamSnapshot', 'MeteringComponentChoice', 'MeteringServiceChoice',
-    'MeteredServiceCalculation', 'PreparationMapping', 'PreparationFacts',
+    'Household', 'HouseholdManagementRow', 'Supplier', 'SupplierAccount', 'StreamSnapshot',
 }
 ERRORS = {'MeteringStorageError', 'MeteringConflictError', 'MeteringUnknownIdentityError'}
-OPERATIONS = {
-    'list_households', 'list_suppliers', 'list_supplier_accounts', 'list_streams',
-    'list_activations', 'list_catalog_choices', 'create_household', 'create_supplier',
-    'create_supplier_account', 'create_stream', 'get_household', 'get_supplier',
-    'get_service_binding', 'save_service_binding', 'load_preparation_facts', 'commit_preparation',
+RETIRED_MODULES = {
+    'adapters.normalized_tariff_workflow', 'adapters.normalized_workflow', 'adapters.period_editor',
+    'adapters.sqlite_accounts', 'adapters.sqlite_catalog', 'adapters.sqlite_defaults', 'adapters.tariff_settings',
+    'application.metering_storage', 'core.accounts', 'core.defaults', 'core.period_editor',
+    'core.tariff_settings', 'core.tariff_workflow', 'ui.accounts', 'ui.tariffs',
+    'qt_ui.accounts', 'qt_ui.metering', 'qt_ui.tariffs',
 }
+RETIRED_SYMBOLS = {
+    'select_legacy', 'allow_legacy', 'import_legacy_reading', 'SQLiteInitialConfiguration',
+    'CompleteInitialConfiguration', 'OnboardingWorkflow', 'OnboardingState',
+    'SQLiteNormalizedPeriodWorkflow', 'SQLiteNormalizedTariffWorkflow', 'SQLitePeriodEditor',
+    'SQLiteUtilityCatalog', 'SQLiteAccounts', 'SQLiteAccountLedger', 'SQLiteQuantityDefaults', 'SQLiteTariffSettingsReader',
+    'list_activations', 'list_catalog_choices', 'get_service_binding', 'save_service_binding',
+    'load_preparation_facts', 'commit_preparation', 'calculate_service_period', 'MeteringStorage',
+    'MeteringComponentChoice', 'MeteringServiceChoice', 'PreparationMapping', 'PreparationFacts',
+    'PreparedMeterOperation', 'MeterOperationResult', 'ComponentBinding', 'ServiceBinding',
+    'MeteredServiceCalculation', 'IncompleteMeterQuantitiesError', 'authorized_write',
+    'open_balance_adjustment', 'on_adjust_balance_clicked', 'on_cancel_balance_adjustment_clicked',
+    'GtkBalanceAdjustmentForm', 'GtkBalanceAdjustmentCancellationForm',
+    'QtBalanceAdjustmentForm', 'QtBalanceAdjustmentCancellationForm',
+}
+SOURCE_SURFACES = {
+    'adapters.normalized_periods': {'NormalizedPeriodReader': {'get_utility_details', '_details', '_project'}},
+}
+LAZY_COMPOSITION_EXPORTS = {'DesktopApplication', 'build_desktop_application', 'build_desktop_workflow'}
 
 
 def sources():
@@ -72,7 +84,6 @@ class Guard(importlib.abc.MetaPathFinder):
             raise AssertionError('persistence import: ' + fullname)
 sys.meta_path.insert(0, Guard())
 import core.metering_records
-import application.metering_storage
 import application.desktop_metering_contract
 import application.desktop_metering_workflow
 import application.desktop_household_workflow
@@ -84,7 +95,7 @@ assert 'application.composition' not in sys.modules
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_neutral_source_import_ownership(self):
-        neutral = ('application.desktop_metering_contract', 'application.desktop_metering_workflow', 'application.metering_storage', 'application.household_storage', 'application.desktop_household_contract', 'application.desktop_household_workflow', 'application.desktop_workflow', 'application.desktop_billing_workflow', 'application.desktop_settings_workflow', 'application.desktop_period_workflow', 'application.desktop_read_workflow')
+        neutral = ('application.desktop_metering_contract', 'application.desktop_metering_workflow', 'application.household_storage', 'application.desktop_household_contract', 'application.desktop_household_workflow', 'application.desktop_workflow', 'application.desktop_billing_workflow', 'application.desktop_settings_workflow', 'application.desktop_period_workflow', 'application.desktop_read_workflow')
         for module in neutral:
             path, tree = self.sources[module]
             for node, target, _ in imports(module, path, tree):
@@ -96,23 +107,55 @@ assert 'application.composition' not in sys.modules
         for _, target, _ in imports('adapters.sqlite_catalog_reader', path, tree):
             self.assertTrue(target.startswith('core.') or target in sys.stdlib_module_names, target)
 
-    def test_loader_consumers_and_no_catalog_return_path(self):
-        for module in ('adapters.normalized_workflow', 'adapters.sqlite_metering', 'adapters.sqlite_catalog'):
-            path, tree = self.sources[module]
-            targets = [target for _, target, alias in imports(module, path, tree) if alias.name == 'load_utility_definition']
-            self.assertEqual(targets, ['adapters.sqlite_catalog_reader'])
-        production = {name: value for name, value in self.sources.items() if not name.startswith('tests')}
+    def test_workspace_exclusive_declarations_and_exports_are_removed(self):
+        production = {name: source for name, source in self.sources.items() if name.split('.')[0] != 'tests'}
+        self.assertTrue(RETIRED_MODULES.isdisjoint(production), RETIRED_MODULES & production.keys())
+        for module, (path, tree) in production.items():
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.assertNotIn(node.name, RETIRED_SYMBOLS, (path, node.lineno))
+                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            self.assertNotIn(target.id, RETIRED_SYMBOLS, (path, node.lineno))
+                    if any(isinstance(target, ast.Name) and target.id == '__all__' for target in targets):
+                        for value in ast.walk(node):
+                            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                                self.assertNotIn(value.value, RETIRED_SYMBOLS, (path, value.lineno))
+            for node, target, alias in imports(module, path, tree):
+                self.assertTrue({target, target + '.' + alias.name}.isdisjoint(RETIRED_MODULES), (path, node.lineno))
+                self.assertTrue({alias.name, alias.asname}.isdisjoint(RETIRED_SYMBOLS), (path, node.lineno))
+        _, ledger = production['adapters.sqlite_account_ledger']
+        self.assertEqual(
+            {'read_source_account_ledger'},
+            {node.name for node in ledger.body if isinstance(node, (ast.ClassDef, ast.FunctionDef))},
+        )
+        for module, classes in SOURCE_SURFACES.items():
+            _, tree = production[module]
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef) and node.name in classes:
+                    public = {child.name for child in node.body
+                              if isinstance(child, ast.FunctionDef) and child.name != '__init__'}
+                    self.assertEqual(classes[node.name], public, module)
+
+    def test_desktop_launch_import_graph_reaches_household_storage(self):
+        production = {name: source for name, source in self.sources.items() if name.split('.')[0] != 'tests'}
         graph = {}
         for module, (path, tree) in production.items():
             edges = set()
             for _, target, alias in imports(module, path, tree):
-                if target in production:
-                    edges.add(target)
-                candidate = target + '.' + alias.name
-                if candidate in production:
-                    edges.add(candidate)
+                candidates = [target, target + '.' + alias.name]
+                if target == 'application' and alias.name in LAZY_COMPOSITION_EXPORTS | {'*'}:
+                    candidates.append('application.composition')
+                for candidate in candidates:
+                    while candidate:
+                        if candidate in production and candidate != module:
+                            edges.add(candidate)
+                        candidate = candidate.rpartition('.')[0]
             graph[module] = edges
-        for start in ('adapters.normalized_workflow', 'adapters.sqlite_metering'):
+
+        for start in ('app_gtk', 'app_qt', 'application.composition'):
             pending = [start]
             seen = set()
             while pending:
@@ -120,12 +163,19 @@ assert 'application.composition' not in sys.modules
                 if module in seen:
                     continue
                 seen.add(module)
-                self.assertNotEqual(module, 'adapters.sqlite_catalog', (start, seen))
-                pending.extend(graph.get(module, ()))
+                pending.extend(graph[module] - seen)
+            self.assertTrue({
+                'application.composition', 'db', 'adapters.sqlite_households',
+                'adapters.household_periods', 'adapters.household_ledger', 'adapters.household_metering',
+            }.issubset(seen), (start, seen))
+            self.assertTrue(seen.isdisjoint(RETIRED_MODULES | {
+                'legacy_recovery', 'household_migration', 'adapters.household_migration',
+                'adapters.normalized_periods', 'adapters.sqlite_account_ledger',
+            }), (start, seen))
 
     def test_complete_moved_symbol_accounting(self):
         # All repository Python files, including tests, are in this population.
-        old_owners = {'adapters.sqlite_metering', 'db_metering', 'adapters.sqlite_catalog'}
+        old_owners = {'adapters.sqlite_metering', 'db_metering'}
         moved = RECORDS | ERRORS | {'load_utility_definition'}
         for module, (path, tree) in self.sources.items():
             aliases = {}
@@ -154,14 +204,6 @@ assert 'application.composition' not in sys.modules
                             self.assertNotIn(symbol, moved, (module, node.lineno, resolved))
         _, tree = self.sources['core.metering_records']
         self.assertEqual({node.name for node in tree.body if isinstance(node, ast.ClassDef)}, RECORDS | ERRORS)
-        _, tree = self.sources['application.desktop_metering_workflow']
-        used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Attribute) and node.value.attr == 'storage'
-                and isinstance(node.value.value, ast.Name) and node.value.value.id == 'self'}
-        self.assertEqual(used, OPERATIONS)
-        _, tree = self.sources['application.metering_storage']
-        protocol = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'MeteringStorage')
-        self.assertEqual({node.name for node in protocol.body if isinstance(node, ast.FunctionDef)}, OPERATIONS)
 
     def test_canonical_records_and_error_identity(self):
         import dataclasses

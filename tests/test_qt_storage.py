@@ -174,16 +174,16 @@ class PackagedQtDatabaseTests(unittest.TestCase):
                     periods = {row[0] for row in connection.execute(
                         "SELECT effective_from FROM tariff_rates"
                     )}
-                self.assertEqual("2026-12", desktop.workflows.period_form().period)
-        self.assertEqual({"2026-12-01"}, periods)
+                self.assertEqual("2027-01", desktop.workflows.dashboard().period)
+        self.assertEqual(set(), periods)
         self.assertEqual(2, clock.call_count)
 
-    def test_fresh_database_is_seeded_persists_and_lock_lives_through_context(self):
+    def test_fresh_database_remains_seed_free_and_lock_lives_through_context(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "data" / "utility_tracker.db"
             with open_packaged_qt_database(database) as runtime:
                 with runtime.connection_factory() as connection:
-                    self.assertEqual(5, connection.execute("SELECT COUNT(*) FROM utility_services").fetchone()[0])
+                    self.assertEqual(0, connection.execute("SELECT COUNT(*) FROM utility_services").fetchone()[0])
                     self.assertEqual(0, connection.execute("SELECT COUNT(*) FROM periods").fetchone()[0])
                     self.assertEqual(21, connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
                 with self.assertRaises(PackagedDatabaseContentionError):
@@ -194,7 +194,7 @@ class PackagedQtDatabaseTests(unittest.TestCase):
                     connection.commit()
             with open_packaged_qt_database(database) as runtime:
                 with runtime.connection_factory() as connection:
-                    self.assertEqual(5, connection.execute("SELECT COUNT(*) FROM utility_services").fetchone()[0])
+                    self.assertEqual(0, connection.execute("SELECT COUNT(*) FROM utility_services").fetchone()[0])
                     self.assertEqual(
                         "persisted",
                         connection.execute("SELECT value FROM user_marker").fetchone()[0],

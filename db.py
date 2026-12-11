@@ -10,25 +10,6 @@ DB_PATH = None
 
 # Whitelist of all valid column names for the readings table.
 # This prevents potential issues from unexpected keys in reading_data dicts.
-READINGS_COLUMNS = frozenset({
-    'id', 'period', 'created_at',
-    # Electricity
-    'elec_day_reading', 'elec_night_reading', 'elec_day_tariff', 'elec_night_tariff',
-    'elec_calculated', 'elec_billed', 'elec_paid', 'elec_paid_status', 'elec_paid_date',
-    # Gas (Consumption)
-    'gas_reading', 'gas_tariff', 'gas_calculated', 'gas_billed',
-    'gas_paid', 'gas_paid_status', 'gas_paid_date',
-    # Gas (Distribution)
-    'gas_dist_volume', 'gas_dist_tariff', 'gas_dist_calculated', 'gas_dist_billed',
-    'gas_dist_paid', 'gas_dist_paid_status', 'gas_dist_paid_date',
-    # Water
-    'water_reading', 'water_supply_tariff', 'water_drainage_tariff', 'water_sub_tariff',
-    'water_calculated', 'water_billed', 'water_paid', 'water_paid_status', 'water_paid_date',
-    # Garbage
-    'garbage_tariff', 'garbage_calculated', 'garbage_billed',
-    'garbage_paid', 'garbage_paid_status', 'garbage_paid_date',
-})
-
 PAYMENT_PREFIXES = ("elec", "gas", "gas_dist", "water", "garbage")
 
 
@@ -63,84 +44,97 @@ def connection_factory(database):
     return connections
 
 
-def init_db(database=None, now: datetime | None = None, *, catalogue_only=False):
-    """Initialize data structures, seeding defaults for previous-accounting databases."""
+_CREATE_SOURCE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS readings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    period TEXT NOT NULL UNIQUE, -- YYYY-MM
+
+    -- Electricity
+    elec_day_reading REAL,
+    elec_night_reading REAL,
+    elec_day_tariff REAL,
+    elec_night_tariff REAL,
+    elec_calculated REAL,
+    elec_billed REAL,
+    elec_paid REAL,
+    elec_paid_status INTEGER DEFAULT 0, -- 0=Unpaid, 1=Paid, 2=Prepaid/Skip
+    elec_paid_date TEXT,
+
+    -- Gas (Consumption)
+    gas_reading REAL,
+    gas_tariff REAL,
+    gas_calculated REAL,
+    gas_billed REAL,
+    gas_paid REAL,
+    gas_paid_status INTEGER DEFAULT 0,
+    gas_paid_date TEXT,
+
+    -- Gas (Distribution)
+    gas_dist_volume REAL,
+    gas_dist_tariff REAL,
+    gas_dist_calculated REAL,
+    gas_dist_billed REAL,
+    gas_dist_paid REAL,
+    gas_dist_paid_status INTEGER DEFAULT 0,
+    gas_dist_paid_date TEXT,
+
+    -- Water
+    water_reading REAL,
+    water_supply_tariff REAL,
+    water_drainage_tariff REAL,
+    water_sub_tariff REAL,
+    water_calculated REAL,
+    water_billed REAL,
+    water_paid REAL,
+    water_paid_status INTEGER DEFAULT 0,
+    water_paid_date TEXT,
+
+    -- Garbage
+    garbage_tariff REAL,
+    garbage_calculated REAL,
+    garbage_billed REAL,
+    garbage_paid REAL,
+    garbage_paid_status INTEGER DEFAULT 0,
+    garbage_paid_date TEXT,
+
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS tariffs (
+    service_name TEXT PRIMARY KEY,
+    value REAL NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+    service_name TEXT PRIMARY KEY,
+    account_number TEXT NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+
+def init_db(database=None, now: datetime | None = None, *, catalogue_only=False, desktop=False):
+    """Open compatible storage, creating empty accounting schema for a new desktop."""
     with get_connection(database) as conn:
         origin = _database_origin(conn)
-        if catalogue_only and conn.execute(
+        empty_database = not conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
-        ).fetchone():
+        ).fetchone()
+        if catalogue_only and not empty_database:
             raise ValueError("Catalogue initialization requires a new database")
         catalogue_only = catalogue_only or origin == CATALOGUE_DATABASE_ORIGIN
+        if empty_database and (desktop or catalogue_only):
+            # Keep source tables and normalized authority in one retryable transaction.
+            migrate_normalized_schema(
+                conn, now=now, catalogue_only=catalogue_only,
+                empty_source_schema=_CREATE_SOURCE_SCHEMA,
+            )
+            return
+        conn.executescript(_CREATE_SOURCE_SCHEMA)
         cursor = conn.cursor()
-        # Create readings table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS readings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            period TEXT NOT NULL UNIQUE, -- YYYY-MM
-
-            -- Electricity
-            elec_day_reading REAL,
-            elec_night_reading REAL,
-            elec_day_tariff REAL,
-            elec_night_tariff REAL,
-            elec_calculated REAL,
-            elec_billed REAL,
-            elec_paid REAL,
-            elec_paid_status INTEGER DEFAULT 0, -- 0=Unpaid, 1=Paid, 2=Prepaid/Skip
-            elec_paid_date TEXT,
-
-            -- Gas (Consumption)
-            gas_reading REAL,
-            gas_tariff REAL,
-            gas_calculated REAL,
-            gas_billed REAL,
-            gas_paid REAL,
-            gas_paid_status INTEGER DEFAULT 0,
-            gas_paid_date TEXT,
-
-            -- Gas (Distribution)
-            gas_dist_volume REAL,
-            gas_dist_tariff REAL,
-            gas_dist_calculated REAL,
-            gas_dist_billed REAL,
-            gas_dist_paid REAL,
-            gas_dist_paid_status INTEGER DEFAULT 0,
-            gas_dist_paid_date TEXT,
-
-            -- Water
-            water_reading REAL,
-            water_supply_tariff REAL,
-            water_drainage_tariff REAL,
-            water_sub_tariff REAL,
-            water_calculated REAL,
-            water_billed REAL,
-            water_paid REAL,
-            water_paid_status INTEGER DEFAULT 0,
-            water_paid_date TEXT,
-
-            -- Garbage
-            garbage_tariff REAL,
-            garbage_calculated REAL,
-            garbage_billed REAL,
-            garbage_paid REAL,
-            garbage_paid_status INTEGER DEFAULT 0,
-            garbage_paid_date TEXT,
-
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-
-        # Create tariffs table (only once — removed duplicate that was here before)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS tariffs (
-            service_name TEXT PRIMARY KEY,
-            value REAL NOT NULL,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-
-        legacy_writes_allowed = not catalogue_only and not _normalized_authoritative(conn)
+        authoritative = _normalized_authoritative(conn)
+        legacy_writes_allowed = not catalogue_only and not authoritative
 
         # Seed compatibility tariffs only before normalized cutover.
         cursor.execute("SELECT COUNT(*) as cnt FROM tariffs")
@@ -164,18 +158,9 @@ def init_db(database=None, now: datetime | None = None, *, catalogue_only=False)
             # Migration: Ensure the gas distribution volume exists even if DB was already seeded
             cursor.execute("INSERT OR IGNORE INTO tariffs (service_name, value) VALUES ('gas_distribution_volume', 70.66)")
 
-        # Create accounts table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS accounts (
-            service_name TEXT PRIMARY KEY,
-            account_number TEXT NOT NULL,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-
         # Seed default accounts if empty
         cursor.execute("SELECT COUNT(*) as cnt FROM accounts")
-        if not catalogue_only and cursor.fetchone()['cnt'] == 0:
+        if not (desktop and authoritative) and not catalogue_only and cursor.fetchone()['cnt'] == 0:
             default_services = [
                 ('electricity', ''),
                 ('gas', ''),
@@ -228,50 +213,3 @@ def _normalized_authoritative(conn):
         SELECT 1 FROM normalized_state
         WHERE key = 'authoritative' AND value = '1'
     """).fetchone())
-
-
-def import_legacy_reading(reading_data):
-    """Populate pre-cutover storage for the one-time normalized importer."""
-    with get_connection() as conn:
-        if _normalized_authoritative(conn):
-            raise RuntimeError("Legacy importer is unavailable after normalized cutover")
-        _save_reading(conn, reading_data)
-        conn.commit()
-
-
-def _save_reading(conn, reading_data):
-    if not reading_data.get("period"):
-        raise ValueError("reading_data must include a non-empty period")
-
-    for prefix in PAYMENT_PREFIXES:
-        paid_field = f"{prefix}_paid"
-        status_field = f"{prefix}_paid_status"
-        if paid_field in reading_data and reading_data[paid_field] is None:
-            reading_data[paid_field] = 0.0
-        if status_field in reading_data and reading_data[status_field] is None:
-            reading_data[status_field] = 0
-
-    cursor = conn.cursor()
-    writable_columns = READINGS_COLUMNS - {"id", "created_at"}
-    fields = [field for field in reading_data if field in writable_columns]
-    if "period" not in fields:
-        fields.insert(0, "period")
-
-    placeholders = ", ".join("?" for _field in fields)
-    update_fields = [field for field in fields if field != "period"]
-    if update_fields:
-        assignments = ", ".join(
-            f"{field} = excluded.{field}" for field in update_fields
-        )
-        query = f"""
-            INSERT INTO readings ({", ".join(fields)})
-            VALUES ({placeholders})
-            ON CONFLICT(period) DO UPDATE SET {assignments}
-        """
-    else:
-        query = f"""
-            INSERT OR IGNORE INTO readings ({", ".join(fields)})
-            VALUES ({placeholders})
-        """
-
-    cursor.execute(query, [reading_data[field] for field in fields])

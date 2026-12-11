@@ -5,20 +5,10 @@ from adapters.household_ledger import HouseholdLedger
 from adapters.household_metering import HouseholdMetering
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.household_tariffs import HouseholdTariffs
-from adapters.normalized_periods import NormalizedPeriodReader
-from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
-from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
-from adapters.period_editor import SQLitePeriodEditor
-from adapters.sqlite_account_ledger import SQLiteAccountLedger
-from adapters.sqlite_accounts import SQLiteAccounts
-from adapters.sqlite_defaults import SQLiteQuantityDefaults
 from adapters.sqlite_households import SQLiteHouseholds
-from adapters.sqlite_metering import SQLiteMetering
-from adapters.tariff_settings import SQLiteTariffSettingsReader
 from application.desktop_billing_workflow import DesktopHouseholdBillingWorkflow
 from application.desktop_household_workflow import DesktopHouseholdWorkflow, kyiv_clock
 from application.desktop_interfaces import DesktopWorkflows
-from application.desktop_metering_workflow import DesktopMeteringWorkflow
 from application.desktop_settings_workflow import DesktopHouseholdSettingsWorkflow
 from application.desktop_workflow import DesktopWorkflow
 
@@ -36,10 +26,12 @@ def build_desktop_workflow(
     if connection_factory is None:
         import db
         initialization_now = clock()
-        db.init_db(database, now=initialization_now)
+        db.init_db(database, now=initialization_now, desktop=True)
         connection_factory = db.connection_factory(database)
-    metering = SQLiteMetering(connection_factory)
-    metering.initialize()
+    import db_metering
+
+    with connection_factory() as conn:
+        db_metering.initialize(conn)
     households = SQLiteHouseholds(connection_factory, desktop_clock=clock)
     households.initialize()
     periods = HouseholdPeriods(households)
@@ -52,15 +44,6 @@ def build_desktop_workflow(
         household_settings=DesktopHouseholdSettingsWorkflow(selection, households, HouseholdTariffs(households, clock)),
         household_reader_factory=lambda household_id: HouseholdPeriodReader(periods, household_id),
         household_ledger_factory=ledger_factory,
-        metering=DesktopMeteringWorkflow(metering, clock),
-        period_reader=NormalizedPeriodReader(connection_factory),
-        period_editor=SQLitePeriodEditor(connection_factory, clock),
-        period_workflow=SQLiteNormalizedPeriodWorkflow(connection_factory, clock),
-        tariff_settings=SQLiteTariffSettingsReader(connection_factory),
-        tariff_workflow=SQLiteNormalizedTariffWorkflow(connection_factory, clock),
-        quantity_defaults=SQLiteQuantityDefaults(connection_factory),
-        accounts=SQLiteAccounts(connection_factory),
-        account_ledger=SQLiteAccountLedger(connection_factory),
         export_builder=export_builder,
         clock=clock,
     )

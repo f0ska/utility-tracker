@@ -15,8 +15,7 @@ import paths
 from adapters import household_migration as migration
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.provider_availability import list_cutoffs
-from adapters.sqlite_account_ledger import SQLiteAccountLedger
-from adapters.sqlite_households import SQLiteHouseholds
+from adapters.sqlite_account_ledger import read_source_account_ledger
 from adapters.sqlite_metering import SQLiteMetering
 from core.household_migration import (
     MIGRATION_FAMILIES,
@@ -192,8 +191,10 @@ def _recover(source, destination, target_lock):
                     raise MigrationError('Derived provider availability was retained in legacy recovery')
                 if _facts(recovered) != facts:
                     raise MigrationError('Initialization changed archived facts')
-                if SQLiteHouseholds(db.connection_factory(staged)).workspace_context().workspace_kind != 'legacy':
-                    raise MigrationError('Restored workspace is not legacy')
+                if recovered.execute(
+                    'SELECT 1 FROM household_workspace_state WHERE household_id IS NOT NULL'
+                ).fetchone():
+                    raise MigrationError('Restored database has a selected household')
                 for row in recovered.execute('SELECT stream_id FROM metering_streams'):
                     SQLiteMetering._load(recovered, row[0])
                 reader = NormalizedPeriodReader(db.connection_factory(staged))
@@ -201,7 +202,7 @@ def _recover(source, destination, target_lock):
                     if reader.get_utility_details(*row) is None:
                         raise MigrationError('Restored charge details unavailable')
                 for row in recovered.execute('SELECT service_name FROM accounts'):
-                    SQLiteAccountLedger._read(recovered, row[0])
+                    read_source_account_ledger(recovered, row[0])
                 if recovered.execute('PRAGMA integrity_check').fetchone()[0] != 'ok' or recovered.execute('PRAGMA foreign_key_check').fetchone():
                     raise MigrationError('Restored database integrity failure')
                 for name in ('household_write_scope', 'metering_write_scope'):

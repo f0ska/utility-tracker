@@ -32,7 +32,7 @@ class HouseholdDomainTests(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):
             setattr(context, 'household_id', 'other')
         with self.assertRaises(HouseholdError):
-            HouseholdContext('legacy', 'home', 0)
+            HouseholdContext('neutral', 'home', 0)
 
     def test_month_resolution_and_foreign_or_contradictory_history(self):
         initial = ServiceActivity('home', 'water', '2026-06', True)

@@ -50,7 +50,7 @@ lint-imports --no-cache
 The type-checking scope covers framework-neutral code and tests.
 Most of the legacy GTK adapter remains temporarily excluded until PyGObject
 typing is configured; newly extracted framework-neutral, Dashboard, History,
-Tariffs, Accounts, Details, Period Form, Billing Forms, Ledger Forms, Reporting
+Details, Period Form, Billing Forms, Ledger Forms, Reporting
 Forms and Shell Effects modules are checked.
 The basedpyright check has no diagnostic baseline, so every diagnostic fails
 the check. The repository remains in `standard` mode while strict checking is
@@ -62,8 +62,7 @@ interfaces in both GTK and Qt.
 Ruff enforces Python correctness checks and consistently organized imports.
 Import Linter checks four bounded dependency contracts: persistence-independent
 metering application modules, core-owned metering records, an independent catalog
-reader, and no return path from period or metering persistence to the catalog
-writer. The architecture tests complement these checks with the complete
+reader, and household application independence from storage and toolkits. The architecture tests complement these checks with the complete
 production-module graph and guarded runtime imports, including package
 initialization and standalone database-module paths.
 The GTK conformance suite is a separate required gate because GTK widgets need
@@ -83,10 +82,10 @@ the migrated database and create a separate restored database:
 
 ```bash
 python3 legacy_recovery.py --source /absolute/path/migrated.db --destination /absolute/path/legacy-restored.db
-python3 app_gtk.py --database /absolute/path/legacy-restored.db
 ```
 
-Keep both databases. Household changes made after migration remain in the original
+Open the restored database in your separately kept old application. Keep both databases.
+Household changes made after migration remain in the original
 and must be entered separately into household accounting later.
 
 The Qt adapter has a separate dependency set. With no arguments it uses its
@@ -117,15 +116,17 @@ creates backup files. Packaged Qt holds an adjacent, pathname-keyed writer lock
 for its complete event loop; hardlink aliases are unsupported. Storage errors
 are shown as actionable startup errors and the process exits nonzero.
 
-On a missing production database entry, GTK and Qt configure a new household:
-name/address, repeatable named built-in service instances, optional account numbers,
-complete tariff rates and explicit meter presence/manual opening values. A missing
+For a new database, GTK opens the household catalogue and lets you create or
+select a household. Qt first-run setup stages a selected household with its name,
+address, named services, optional account numbers, tariff rates and explicit meter
+presence and opening values. A missing
 meter creates no episode. Setup publishes through restrictive staging and the shared
 writer lock, creating no period, charge, payment or opening-money fact.
 
-The workspace selector explicitly switches between legacy data and a household;
-the choice survives restart. Creating a household leaves selection unchanged and
-never imports legacy data. «Послуги», «Рахунки», «Тарифи» and «Лічильники» provide
+The household selector restores a saved selection when that household is active.
+Otherwise the desktop prompts you to select or create a household. Accounting
+operations become available after selection. Creating or selecting a household
+does not import historical data. «Послуги», «Рахунки», «Тарифи» and «Лічильники» provide
 instance configuration, historical-account settlement, shared-plan preview/correction,
 defaults and month-effective lifecycle operations. Household reports/Excel retain
 frozen saved identities and exclude other households. See the
@@ -139,7 +140,7 @@ refuses both packaged and local production paths.
 The Qt adapter currently implements Dashboard, Details, History, reporting,
 export, create/amend period entry, provider amounts, payments, skips, and
 immutable payment reversals. Tariff and account settings are also live,
-including tariff recalculation confirmation. Balance adjustments and their
+including shared-plan correction previews. Balance adjustments and their
 immutable reversals are live as well.
 
 In a household workspace, create/select an owned stream and bind the explicit
@@ -150,9 +151,8 @@ while an actively shared stream preserves its episode. Provider bills/payments s
 available without an installed meter. Payment and submission accounts change through
 separate month-effective assignments; old accounts retain their own debt/credit.
 
-Legacy mode retains its explicit adoption/confirmed-baseline workflow and existing
-financial restrictions. Production legacy migration/removal, identity editing/deletion
-and retrospective episode correction remain deferred. See
+Production migration, identity editing and deletion, and retrospective episode
+correction remain separate work. See
 [the meter specification](docs/meter-replacement-spec.md).
 
 Remaining integration boundaries and unaccepted product options are recorded in

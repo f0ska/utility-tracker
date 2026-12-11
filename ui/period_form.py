@@ -34,7 +34,7 @@ class GtkPeriodForm:
             raise ValueError("Period form contains duplicate field keys")
         if any(
             group.can_edit != any(field.editable for field in group.fields)
-            and not (form.context is not None and form.context.workspace_kind == "household" and not group.fields)
+            and not (form.context is not None and form.context.household_id is not None and not group.fields)
             for group in form.groups
         ):
             raise ValueError("Period form contains inconsistent group editability")
@@ -52,7 +52,7 @@ class GtkPeriodForm:
         buttons = self._page.add_actions()
         save = Gtk.Button(label="Зберегти")
         self._save = save
-        if form.context is not None and form.context.workspace_kind == "household":
+        if form.context is not None and form.context.household_id is not None:
             save.set_sensitive(form.mode is PeriodFormMode.CREATE)
         save.add_css_class("btn-primary")
         save.add_css_class("form-native-action")

@@ -22,7 +22,6 @@ from qt_ui.households import (
     QtHouseholdShell,
     QtHouseholdTariffs,
 )
-from qt_ui.metering import QtMetering
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.shell import QtShell
 from tests.parity import household_cases
@@ -131,7 +130,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
 
     def test_native_financial_validation_recovery(self):
         shell, dialogs, _ = self.shell()
-        service, account = self.services[self.a].service_id, self.accounts[self.a].account_id
+        service = self.services[self.a].service_id
         def open_form(kind):
             if kind == 'payment':
                 shell.open_payment_form('2026-01', service)
@@ -139,14 +138,8 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
                 shell.open_billed_form('2026-01', service)
             elif kind == 'payment_cancel':
                 shell.open_payment_cancellation('2026-01', service)
-            elif kind == 'adjustment':
-                shell.open_balance_adjustment(account)
-            else:
-                shell.open_balance_adjustment(account)
-                parent = shell._dialogs_in_use[-1]
-                self.click(next(b for b in parent.findChildren(QPushButton) if b.property('adjustmentId')))
             dialog = shell._dialogs_in_use[-1]
-            ids = {'payment': 'payment-submit', 'billed': 'billed-submit', 'payment_cancel': 'payment-cancellation-submit', 'adjustment': 'adjustment-submit', 'adjustment_cancel': 'adjustment-cancellation-submit'}
+            ids = {'payment': 'payment-submit', 'billed': 'billed-submit', 'payment_cancel': 'payment-cancellation-submit'}
             fields = {name: getattr(dialog, '_' + name) for name in ('amount', 'reason', 'period') if hasattr(dialog, '_' + name)}
             if kind == 'payment':
                 assert isinstance(dialog, QtPaymentForm)
@@ -156,10 +149,6 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
                 assert isinstance(dialog, QtPaymentForm)
                 button = dialog._options[PaymentAmountChoice.CUSTOM]
                 result.update(custom=lambda: button.setChecked(True), selected=button.isChecked)
-            if kind == 'adjustment':
-                from qt_ui.ledger_forms import QtBalanceAdjustmentForm
-                assert isinstance(dialog, QtBalanceAdjustmentForm)
-                result['selected'] = dialog._credit.isChecked
             return result
         self.exercise_native_skip_recovery(lambda caption: self.click(self.find_button(shell.dashboard.widget, caption)), dialogs.show_error)
         self.exercise_native_financial_recovery(open_form, dialogs.show_error)
@@ -196,7 +185,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
     def test_native_retained_navigation_and_clipboard(self):
         shell, dialogs, effects = self.shell()
         shell.history.refresh()
-        buttons = [self.find_button(shell.dashboard.widget, 'Детально'), self.find_button(shell.dashboard.widget, 'Швидкий звіт'), self.find_button(shell.history.widget, 'Детально'), self.find_button(shell.history.widget, 'Експорт')]
+        buttons = [self.find_button(shell.dashboard.widget, 'Детально'), self.find_button(shell.dashboard.widget, 'Швидкий звіт'), self.find_button(shell.history.widget, 'Детально'), self.find_button(shell.history.widget, self.workflow.history().export_label)]
         buttons.append(next(b for b in shell.dashboard.widget.findChildren(QToolButton) if b.toolTip() == 'Копіювати суму' and b.isEnabled()))
         for button in buttons:
             button.setParent(shell)
@@ -205,9 +194,8 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         copy = next(b for b in report.findChildren(QPushButton) if b.property('copyPayload'))
         self.click(copy)
         effects.copy.assert_called_once_with('110')
-        for transition in ('b', 'a', 'legacy-roundtrip'):
-            if transition == 'legacy-roundtrip':
-                self.workflow.select_legacy()
+        for transition in ('b', 'a', 'reselect'):
+            if transition == 'reselect':
                 self.workflow.select_household(self.a)
             else:
                 self.choose(shell.household_shell.selector, self.b if transition == 'b' else self.a)
@@ -252,8 +240,8 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
             return self.find_button(page.widget, 'Детально')
         with patch.object(shell, 'open_history_details', wraps=shell.open_history_details) as opened:
             self.exercise_retained_history_authority(render, shell.open_retained_history_details, dialogs.show_error, lambda: (shell.current_route, shell._details_origin))
-            opened.assert_called_once_with('2026-06')
-            self.assertIn('12.00', self.rendered(shell.details.widget))
+            opened.assert_called_once_with('2026-01')
+            self.assertIn('123.00', self.rendered(shell.details.widget))
 
     def test_native_period_validation_recovery(self):
         from unittest.mock import patch
@@ -289,36 +277,36 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertFalse(retained._save.isEnabled())
         self.assertEqual(0, self.conn.execute("SELECT count(*) FROM household_periods WHERE month='2026-03'").fetchone()[0])
 
-    def test_shell_legacy_roundtrip_fresh_creation_and_stack_indices(self):
-        self.conn.execute("INSERT INTO utility_services(key,title,billing_mode,account_key,sort_order) VALUES ('water','Water','calculated','water',0)")
-        self.conn.execute("INSERT INTO meter_channels(service_key,key,title,unit,sort_order) VALUES ('water','main','Main','m3',0)")
-        self.conn.execute("INSERT INTO tariff_components(service_key,key,title,charge_kind,channel_id,sort_order) VALUES ('water','supply','Supply','metered',1,0)")
+    def test_neutral_startup_shell_creation_explicit_selection_and_stack_indices(self):
+        from application.composition import build_desktop_workflow
+
+        self.conn.execute("UPDATE household_workspace_state SET workspace_kind='legacy', household_id=NULL")
         self.conn.commit()
-        self.workflow.select_legacy()
+        self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: self.now)
         shell, _, _ = self.shell()
-        shell.show_meters()
-        old = shell.meters
-        indices = {name: getattr(shell, '_' + name + '_index') for name in ('dashboard', 'history', 'details', 'tariffs', 'accounts', 'services')}
+        self.assertIsNone(shell.household_shell.selector.get_selected_key())
+        self.assertEqual(2, shell.household_shell.selector.count())
+        self.assertIn('Оберіть оселю', self.rendered(shell.dashboard.widget))
+        readings = shell.findChild(QPushButton, 'open-period-form')
+        assert readings is not None
+        self.assertFalse(readings.isEnabled())
+        new = self.open(shell.household_shell, 'new')
+        self.submit(new, name='Created without selection')
+        self.assertIsNone(shell.household_shell.selector.get_selected_key())
+        self.assertIsNone(self.workflow.context.household_id)
+        indices = {name: getattr(shell, '_' + name + '_index') for name in ('dashboard', 'history', 'details', 'tariffs', 'accounts', 'services', 'meters')}
+        self.choose(shell.household_shell.selector, self.b)
         self.choose(shell.household_shell.selector, self.a)
-        self.choose(shell.household_shell.selector, '')
-        shell.show_meters()
-        def select_household(page, key):
-            self.choose(page.households, key)
-            page._select_household(0)
-        self.exercise_fresh_and_stale_legacy_creation(old, shell.meters, select_household)
-        retained = self.retain_legacy_meter_editors(shell.meters)
-        self.choose(shell.household_shell.selector, self.a)
-        self.choose(shell.household_shell.selector, '')
-        self.assert_stale_meter_editors(retained)
         for name, index in indices.items():
             self.assertEqual(index, getattr(shell, '_' + name + '_index'))
             self.assertIs(shell._stack.widget(index), getattr(shell, name).widget)
         for route in ('accounts', 'tariffs', 'meters', 'services', 'history', 'dashboard'):
             self.click(shell.findChild(QPushButton, 'route-' + route))
             self.assertEqual(route, shell.current_route)
-            self.assertIs(shell._stack.currentWidget(), getattr(shell, route if route != 'meters' else 'meters').widget)
+            self.assertIs(shell._stack.currentWidget(), getattr(shell, route).widget)
 
     def test_real_shell_navigation_destinations_scoped_reports_and_locked_month(self):
+        self.now = self.now.replace(month=3)
         shell, dialogs, effects = self.shell()
         for route in ('accounts', 'tariffs', 'meters', 'services', 'history', 'dashboard'):
             self.click(shell.findChild(QPushButton, 'route-' + route))
@@ -356,20 +344,12 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.click(export.findChild(QPushButton, 'export-submit'))
         effects.save_export.assert_not_called()
         dialogs.show_error.assert_called()
-        self.choose(shell.household_shell.selector, '')
-        self.app.processEvents()
         self.choose(shell.household_shell.selector, self.a)
         shell.show_accounts()
         shell.show_tariffs()
         self.assertIn(self.plan.plan_id, self.rendered(shell.tariffs.widget))
 
-    def test_stale_native_legacy_creation_and_retained_dashboard_action(self):
-        self.workflow.select_legacy()
-        old = QtMetering(self.workflow, lambda _r: None)
-        old.refresh()
-        old.supplier_name.setText('Stale supplier')
-        self.addCleanup(old.widget.close)
-        self.workflow.select_household(self.a)
+    def test_stale_retained_dashboard_action(self):
         shell, dialogs, _effects = self.shell()
         action = next(a for c in self.workflow.dashboard().cards for a in c.actions if a.key is ActionKey.SKIP)
         retained = self.find_button(shell.dashboard.widget, action.label)
@@ -379,10 +359,6 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.choose(shell.household_shell.selector, self.b)
         self.click(retained)
         dialogs.show_error.assert_called()
-        self.workflow.select_legacy()
-        self.click(old.create_supplier)
-        self.assertIn('змінився', old.error.text())
-        self.assertNotIn('Stale supplier', [s.name for s in self.workflow.list_suppliers()])
 
     def test_initial_absence_provider_bill_payment_and_stale_financial_forms(self):
         stream = self.workflow.create_stream(self.workflow.context, (MeasurementChannel('main', 'main', 'м³'),))

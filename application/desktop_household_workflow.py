@@ -59,12 +59,6 @@ class DesktopHouseholdWorkflow:
         self.context = context
         return self.context
 
-    def select_legacy(self) -> HouseholdContext:
-        context = HouseholdContext('legacy', None, self.context.selection_generation + 1)
-        self.storage.save_workspace(context)
-        self.context = context
-        return self.context
-
     def require_context(self, context: HouseholdContext) -> str:
         if context != self.context:
             raise HouseholdConflictError('Workspace selection changed; reopen the form')
@@ -275,7 +269,7 @@ class DesktopHouseholdWorkflow:
 
     def _clear_unavailable_household(self, household_id):
         if self.context.household_id == household_id:
-            self.context = HouseholdContext('legacy', None, self.context.selection_generation + 1)
+            self.context = HouseholdContext('neutral', None, self.context.selection_generation + 1)
 
     def create_household(self, context, name, address=None):
         self._check_context(context)

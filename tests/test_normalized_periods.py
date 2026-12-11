@@ -1,14 +1,83 @@
 import tempfile
 import unittest
-from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
 import db
 from adapters.normalized_periods import NormalizedPeriodReader
-from core.period_workflow import CalculationDetailsStatus
-from core.reminders import ReminderKind
+from core.period_workflow import (
+    CalculationDetailsStatus,
+    PeriodBillDetails,
+    validate_period,
+)
 
+
+def insert_source_reading(values):
+    """Insert a synthetic row into the pre-normalized source schema."""
+    columns = ', '.join(values)
+    placeholders = ', '.join('?' for _ in values)
+    with db.get_connection() as conn:
+        conn.execute(f'INSERT INTO readings ({columns}) VALUES ({placeholders})', tuple(values.values()))
+        conn.commit()
+
+
+class SourcePeriodFixtureReader(NormalizedPeriodReader):
+    """Assemble test comparisons from the source tables and retained projections."""
+
+    def get_utilities(self, period):
+        with self.connection_factory() as conn:
+            conn.execute("BEGIN")
+            services = conn.execute("""
+                SELECT s.*, c.calculated, c.billed
+                FROM utility_services s
+                JOIN charges c ON c.service_key = s.key AND c.period = ?
+                ORDER BY s.sort_order
+            """, (period,)).fetchall()
+            accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
+            return tuple(self._project(conn, period, row, accounts) for row in services)
+
+    def get_period_details(self, period):
+        validate_period(period)
+        with self.connection_factory() as conn:
+            conn.execute("BEGIN")
+            accounts = dict(conn.execute("SELECT service_name, account_number FROM accounts"))
+            return self._period_details(conn, period, accounts)
+
+    def list_periods(self):
+        """Return periods with charges, newest first."""
+        with self.connection_factory() as conn:
+            return tuple(row["period"] for row in conn.execute("""
+                SELECT DISTINCT p.period
+                FROM periods p
+                JOIN charges c ON c.period = p.period
+                ORDER BY p.period DESC
+            """))
+
+    def _period_details(self, conn, period, accounts):
+        services = conn.execute("""
+            SELECT s.*, c.calculated, c.billed
+            FROM utility_services s
+            JOIN charges c ON c.service_key = s.key AND c.period = ?
+            ORDER BY s.sort_order
+        """, (period,)).fetchall()
+        if not services:
+            return None
+        utilities = tuple(
+            self._details(conn, period, service, accounts) for service in services
+        )
+        billed_values = [
+            utility.billed for utility in utilities if utility.billed is not None
+        ]
+        return PeriodBillDetails(
+            period=period,
+            utilities=utilities,
+            calculated_total=sum(
+                (utility.calculated or Decimal("0") for utility in utilities),
+                Decimal("0"),
+            ),
+            billed_total=sum(billed_values, Decimal("0")) if billed_values else None,
+        )
 
 def update_account(key, value):
     with db.get_connection() as conn:
@@ -31,7 +100,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         update_account("gas", "G-1")
         update_account("water", "W-1")
         update_account("garbage", "M-1")
-        db.import_legacy_reading({
+        insert_source_reading({
             "period": "2026-06",
             "elec_night_reading": 120,
             "elec_day_reading": 250,
@@ -74,20 +143,20 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         self._temp_dir.cleanup()
 
     def test_normalized_projection_contains_imported_services(self):
-        normalized = NormalizedPeriodReader().get_utilities("2026-06")
+        normalized = SourcePeriodFixtureReader().get_utilities("2026-06")
         self.assertEqual(
             ["electricity", "gas", "gas_dist", "water", "garbage"],
             [utility.key for utility in normalized],
         )
 
     def test_unknown_period_returns_no_utilities(self):
-        self.assertEqual((), NormalizedPeriodReader().get_utilities("2099-01"))
+        self.assertEqual((), SourcePeriodFixtureReader().get_utilities("2099-01"))
         self.assertIsNone(
-            NormalizedPeriodReader().get_utility_details("2099-01", "electricity")
+            SourcePeriodFixtureReader().get_utility_details("2099-01", "electricity")
         )
 
     def test_legacy_charge_details_report_snapshot_as_unavailable(self):
-        details = NormalizedPeriodReader().get_utility_details(
+        details = SourcePeriodFixtureReader().get_utility_details(
             "2026-06", "electricity"
         )
 
@@ -107,139 +176,6 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
         self.assertEqual("259.2", str(details.calculated))
         self.assertEqual("260.1", str(details.billed))
 
-    def test_period_details_collect_utilities_and_totals(self):
-        details = NormalizedPeriodReader().get_period_details("2026-06")
-
-        assert details is not None
-        self.assertEqual("2026-06", details.period)
-        self.assertEqual(
-            ["electricity", "gas", "gas_dist", "water", "garbage"],
-            [utility.service_key for utility in details.utilities],
-        )
-        self.assertEqual("730.36", str(details.calculated_total))
-        self.assertEqual("691.1", str(details.billed_total))
-        self.assertEqual((), details.utilities[0].lines)
-        self.assertEqual(
-            CalculationDetailsStatus.UNAVAILABLE_LEGACY,
-            details.utilities[0].calculation_details,
-        )
-
-    def test_unknown_period_has_no_period_details(self):
-        self.assertIsNone(NormalizedPeriodReader().get_period_details("2099-01"))
-
-    def test_period_history_is_newest_first_and_includes_custom_utilities(self):
-        with db.get_connection() as conn:
-            conn.execute("INSERT INTO periods(period) VALUES ('2026-07')")
-            conn.execute("""
-                INSERT INTO utility_services
-                    (key, title, billing_mode, catalog_mode, account_key,
-                     reading_caption, empty_description, sort_order, active)
-                VALUES ('heating', 'Теплопостачання', 'billed_only',
-                        'billed_only', 'heating', '', 'Сума з платіжки', 5, 1)
-            """)
-            conn.execute("""
-                INSERT INTO charges(period, service_key, calculated, billed, paid, status)
-                VALUES ('2026-07', 'heating', NULL, '945.30', '945.30', 1)
-            """)
-            conn.commit()
-
-        history = NormalizedPeriodReader().list_period_details()
-
-        self.assertEqual(["2026-07", "2026-06"], [item.period for item in history])
-        self.assertEqual(["heating"], [
-            utility.service_key for utility in history[0].utilities
-        ])
-
-    def test_period_list_ignores_empty_period_rows(self):
-        with db.get_connection() as conn:
-            conn.execute("INSERT INTO periods(period) VALUES ('2026-07')")
-            conn.commit()
-
-        self.assertEqual(("2026-06",), NormalizedPeriodReader().list_periods())
-
-    def test_period_history_can_be_limited_to_inclusive_range(self):
-        with db.get_connection() as conn:
-            for period, billed in (("2026-05", "100"), ("2026-07", "120")):
-                conn.execute("INSERT INTO periods(period) VALUES (?)", (period,))
-                conn.execute("""
-                    INSERT INTO charges(period, service_key, calculated, billed, paid, status)
-                    VALUES (?, 'garbage', NULL, ?, '0', 0)
-                """, (period, billed))
-            conn.commit()
-
-        history = NormalizedPeriodReader().list_period_details(
-            "2026-06", "2026-07"
-        )
-
-        self.assertEqual(["2026-07", "2026-06"], [item.period for item in history])
-
-    def test_reminders_use_active_meter_channels(self):
-        with db.get_connection() as conn:
-            conn.execute("""
-                DELETE FROM meter_readings
-                WHERE period = '2026-06' AND channel_id = (
-                    SELECT id FROM meter_channels
-                    WHERE service_key = 'gas' AND key = 'main'
-                )
-            """)
-            conn.commit()
-
-        reminders = NormalizedPeriodReader().get_reminders(
-            datetime(2026, 7, 16)
-        )
-
-        self.assertEqual(
-            [ReminderKind.READINGS_MISSING],
-            [reminder.kind for reminder in reminders],
-        )
-        self.assertIn("Газ", reminders[0].message)
-        self.assertNotIn("Електрика", reminders[0].message)
-
-    def test_payment_reminder_ignores_current_and_future_unpaid_charges(self):
-        with db.get_connection() as conn:
-            conn.execute("UPDATE charges SET status = 1 WHERE period = '2026-06'")
-            conn.execute("INSERT INTO periods(period) VALUES ('2026-07')")
-            conn.execute("""
-                INSERT INTO charges(period, service_key, calculated, billed, paid, status)
-                VALUES ('2026-07', 'garbage', '118.07', NULL, '0', 0)
-            """)
-            conn.commit()
-
-        reminders = NormalizedPeriodReader().get_reminders(
-            datetime(2026, 7, 20)
-        )
-
-        self.assertNotIn(
-            ReminderKind.PAYMENT_DUE,
-            [reminder.kind for reminder in reminders],
-        )
-
-    def test_reading_reader_does_not_own_payment_deadline(self):
-        reader = NormalizedPeriodReader()
-
-        before_deadline = reader.get_reminders(datetime(2026, 7, 14))
-        on_deadline = reader.get_reminders(datetime(2026, 7, 15))
-
-        self.assertNotIn(
-            ReminderKind.PAYMENT_DUE,
-            [reminder.kind for reminder in before_deadline],
-        )
-        self.assertNotIn(
-            ReminderKind.PAYMENT_DUE,
-            [reminder.kind for reminder in on_deadline],
-        )
-
-    def test_january_reading_reminder_uses_previous_december(self):
-        reminders = NormalizedPeriodReader().get_reminders(
-            datetime(2026, 1, 15)
-        )
-
-        readings_reminder = next(
-            reminder for reminder in reminders
-            if reminder.kind is ReminderKind.READINGS_MISSING
-        )
-        self.assertIn("2025-12", readings_reminder.message)
-
     def test_sparse_readings_and_later_account_edits_project_normally(self):
         update_account("gas", "G-NEW")
         with db.get_connection() as conn:
@@ -247,7 +183,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
             conn.execute("DELETE FROM charge_quantities WHERE period = '2026-06'")
             conn.commit()
 
-        normalized = NormalizedPeriodReader().get_utilities("2026-06")
+        normalized = SourcePeriodFixtureReader().get_utilities("2026-06")
         gas = next(item for item in normalized if item.key == "gas")
         self.assertEqual("G-NEW", gas.account_number)
 
@@ -267,7 +203,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
             """)
             conn.commit()
 
-        heating = NormalizedPeriodReader().get_utilities("2026-06")[-1]
+        heating = SourcePeriodFixtureReader().get_utilities("2026-06")[-1]
 
         self.assertEqual("heating", heating.key)
         self.assertEqual("Теплопостачання", heating.title)
@@ -284,7 +220,7 @@ class NormalizedPeriodReaderTests(unittest.TestCase):
             conn.commit()
 
         gas_dist = {
-            item.key: item for item in NormalizedPeriodReader().get_utilities("2026-06")
+            item.key: item for item in SourcePeriodFixtureReader().get_utilities("2026-06")
         }["gas_dist"]
 
         self.assertEqual("Обсяг:", gas_dist.description)

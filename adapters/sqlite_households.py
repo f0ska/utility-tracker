@@ -1058,19 +1058,19 @@ class SQLiteHouseholds:
     def workspace_context(self) -> HouseholdContext:
         with self.transaction() as conn:
             row = conn.execute(
-                'SELECT s.workspace_kind,s.household_id FROM household_workspace_state s '
-                'LEFT JOIN household_archive_status a USING(household_id) '
-                'WHERE s.singleton=1 AND a.household_id IS NULL'
+                'SELECT s.household_id FROM household_workspace_state s '
+                "JOIN metering_households h USING(household_id) "
+                "LEFT JOIN household_archive_status a USING(household_id) "
+                "WHERE s.singleton=1 AND s.workspace_kind='household' AND a.household_id IS NULL"
             ).fetchone()
-            return HouseholdContext('legacy', None, 0) if row is None else HouseholdContext(row[0], row[1], 0)
+            return HouseholdContext('neutral', None, 0) if row is None else HouseholdContext('household', row[0], 0)
 
     def save_workspace(self, context: HouseholdContext) -> None:
-        if context.workspace_kind not in ('legacy', 'household') or ((context.workspace_kind == 'household') != (context.household_id is not None)):
+        if context.household_id is None:
             raise HouseholdError('Invalid workspace')
         with self.transaction(write=True) as conn:
-            if context.household_id is not None:
-                self._require_household_status(conn, context.household_id, archived=False)
-            conn.execute('INSERT INTO household_workspace_state(singleton,workspace_kind,household_id) VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET workspace_kind=excluded.workspace_kind,household_id=excluded.household_id', (context.workspace_kind, context.household_id))
+            self._require_household_status(conn, context.household_id, archived=False)
+            conn.execute('INSERT INTO household_workspace_state(singleton,workspace_kind,household_id) VALUES (1,\'household\',?) ON CONFLICT(singleton) DO UPDATE SET workspace_kind=excluded.workspace_kind,household_id=excluded.household_id', (context.household_id,))
 
     def list_households(self) -> tuple[Household, ...]:
         with self.transaction() as conn:
@@ -1100,7 +1100,7 @@ class SQLiteHouseholds:
     @staticmethod
     def _clear_household_workspace(conn: sqlite3.Connection, household_id: str) -> None:
         conn.execute(
-            "UPDATE household_workspace_state SET workspace_kind='legacy',household_id=NULL WHERE household_id=?",
+            "DELETE FROM household_workspace_state WHERE household_id=?",
             (household_id,),
         )
 

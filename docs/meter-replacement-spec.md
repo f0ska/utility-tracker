@@ -2,44 +2,18 @@
 
 ## Household workspace integration
 
-The household-wide contract in [household integration](household-integration-spec.md)
-extends this meter contract. The legacy adoption/activation APIs and legacy service
-keys described below remain supported only in legacy workspace mode. A selected
-household uses explicit stable instance IDs, owned component bindings and normal
-manual installation or an empty stream for initial absence; it never creates a
-legacy activation. New household onboarding may prepare those explicit openings
-without creating a financial fact. Workspace choice is explicit and persisted.
+[Household integration](household-integration-spec.md) describes explicit service
+instance IDs and owned component bindings. GTK and Qt expose installation, removal
+and read-only episode history through «Лічильники». An absent meter has no episode.
+Household onboarding may save complete manual openings without creating financial facts.
 
 Household Services disables after the final active month and resumes at an explicit
-first active month. A dormant collection gap requires a fresh episode/openings;
-continuously collected shared streams keep their episode. Resume forms project the
-exact required opening stream IDs while retaining all snapshots for freshness checks.
-Payment and submission account assignments remain independent and month-effective;
-changing accounts does not reinstall the meter or move old money. Production mapping,
-migration and legacy removal remain deferred. Both native toolkits exercise these
-paths in their household conformance modules.
+first active month. A dormant collection gap requires a fresh episode and complete
+openings. A continuously collected shared stream keeps its episode. Payment and
+submission account assignments are independent and month-effective.
 
-
-## Status and delivery boundary
-
-Both GTK and Qt expose the shared meter workflow through «Лічильники»: explicit household, supplier and account creation, service-template streams, component bindings, adoption, installation/removal and read-only episode history. Episode-aware monthly saving, prompts, saved details and submission reports are integrated. Verification uses isolated synthetic databases; no production database was inspected or migrated. Production legacy mapping and migration execution remain deferred.
-
-Installation and removal belong to billing months. An integer sequence orders operations within one stream and month; it represents order, not elapsed time. Exact dates, timestamps, removal reasons and verification workflows are not required. Returning a physical meter creates a new accounting episode with fresh opening readings. No persistent physical-device identity or device/register mapping is needed for this increment.
-
-## Current runtime behavior
-
-Services remain on the legacy path until explicit adoption. The integrated runtime preserves these boundaries:
-
-| Domain | Existing implementation and constraint |
-| --- | --- |
-| Accounts | `utility_services` stores payment `account_key`, separate `reading_account_key` and account-number text (`db_migrations.py`); logical settlement keys are already meaningful. |
-| Readings | Unadopted services retain `(period, channel_id)` legacy readings. Adopted services persist episode endpoints and immutable saved calculation provenance. |
-| Consumption | Adopted services sum episode-local quantities before the existing tariff calculation. Unadopted services retain the latest-earlier-reading legacy calculation and its existing missing-input behavior. |
-| Tariffs | Existing effective-date intervals and calendar-day allocation remain owned by `core/period_workflow.py`; monetary rounding remains in `core/billing.py`. |
-| Services | Water supply and wastewater reuse one water channel; electricity has separate day/night channels (`core/service_presets.py`). |
-| Financial history | Saved charge lines retain quantities, rates, amounts and tariff intervals; the account ledger owns payments, skips, adjustments and reversals (ADR-0002). |
-
-Household and supplier identities are implemented in the explicit backend and are not inferred from captions or private runtime data. No production database was inspected or migrated for this increment.
+Installation and removal belong to billing months. A sequence orders operations within
+one stream and month. Returning a physical meter creates a fresh accounting episode.
 
 ## Ownership and identities
 
@@ -100,13 +74,12 @@ Only missing current endpoints of an active meter are current-reading prompts. M
 
 `calculate_utility_period(period, definition, period_input, previous_readings=(), *, metered_quantities=None)` accepts an explicit immutable tuple of `NamedValue` entries keyed by metered tariff component. The tuple must cover exactly all METERED components, with finite nonnegative Decimal values; duplicate, missing, unknown and invalid values reject with `PeriodCalculationError`. Nonempty current or previous readings are ambiguous and reject, even when their values are None. Validation precedes the billed-only return. Omitting the argument preserves legacy behavior; ordinary QUANTITY inputs remain independent.
 
-`SQLiteMetering.calculate_service_period(household_id, month, period_input)` explicitly previews pricing in one read transaction. It resolves persistent component IDs against the active catalog, revalidates household/account/channel/unit ownership and complete bindings, and loads each distinct bound stream once. Components sharing a legacy channel must share one explicit measurement source. Each tariff component is priced once; fixed charges are independent of episode count. Unbound incomplete channels do not prevent complete bound quantities from being priced. Removed episodes retain their monthly contribution; a complete zero remains valid.
+## Historical source-format specification
 
-`IncompleteMeterQuantitiesError`, a `PeriodCalculationError` subtype, exposes immutable `consumptions` with original missing-endpoint diagnostics. No partial subtotal or legacy fallback is returned. Provider-entered billed amounts and payment persistence remain available through existing independent operations.
-
-The frozen `MeteredServiceCalculation` contains `household_id`, `month`, `definition`, `period_input`, `binding`, `streams`, `consumptions`, `metered_quantities` and `calculation`. Streams and consumptions are ordered by stream ID; quantities follow catalog component order. This is an in-memory preview with exact stream revision/history and current catalog/input/binding provenance, not a persisted historical bill or an effective historical financial-ownership assertion. Billed-only calculations return None.
-
-Replacement boundaries do not become tariff effective dates. `_rate_intervals`, `_split_component`, `calculate_bill`, allocation and rounding are unchanged. No synthetic reading snapshots, charge rows, payments or settlement IDs are produced. Construction and pricing neither initialize tables nor migrate data; this preview remains separate from the atomic desktop period-save path described below.
+The sections below describe the previous application's activation and submission
+format, which remains readable through [offline household migration and archive
+recovery](household-migration.md). Commands in this historical record belong to
+the earlier runtime.
 
 ## Remaining migration boundary
 

@@ -5,7 +5,6 @@ import json
 import os
 import unittest
 from dataclasses import replace
-from decimal import Decimal
 from unittest.mock import patch
 
 import gi
@@ -14,12 +13,10 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, Gtk
 
-from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
 from app_gtk import UtilityTrackerApp
 from application.composition import DesktopApplication
 from application.desktop_contract import DataTable
-from core.period_workflow import NamedValue, UtilityPeriodInput
-from tests import gtk_household_conformance, gtk_metering_conformance
+from tests import gtk_household_conformance
 from tests.gtk_layout_polish_conformance import (
     allocate_stack,
     bounds,
@@ -390,14 +387,10 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual([expected_active], [b for b in sidebar if b.has_css_class('sidebar-button-active')])
 
     def test_dashboard_even_and_odd_cards_fit_actual_narrow_and_wide_content(self):
-        fixture = gtk_metering_conformance.GtkMeteringConformanceTests('runTest')
+        fixture = gtk_household_conformance.GtkHouseholdConformanceTests('runTest')
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        self.addCleanup(fixture.tearDown)
-        context = fixture.workflows.context
-        assert context is not None
-        fixture.workflows.create_household(context, 'Synthetic household')
-        app = self.shell(fixture.workflows)
+        app = self.shell(fixture.workflow)
         screen = maximal_dashboard_screen()
         for count in (2, 3):
             with patch.object(app.workflows, 'dashboard', return_value=replace(screen, cards=(screen.cards[0],) * count)):
@@ -435,91 +428,49 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         from core.service_presets import BUILT_IN_PRESETS
         from tests.gtk_form_standardization_conformance import presentation_observations
         from tests.gtk_form_style_conformance import settle
-        from tests.gtk_onboarding_conformance import RecordingWorkflow, removal_button
+        from tests.gtk_onboarding_conformance import removal_button
         from ui.onboarding import GtkInitialConfiguration
 
-        fixture = gtk_metering_conformance.GtkMeteringConformanceTests('runTest')
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        self.addCleanup(fixture.tearDown)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         household = HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(
             Path(directory.name) / 'startup.sqlite', now=datetime(2026, 2, 21)))
-        for variant, workflow in (('legacy', RecordingWorkflow()), ('household', household)):
-            with patch.object(UtilityTrackerApp, 'install_system_icon'):
-                app = UtilityTrackerApp(DesktopApplication(fixture.workflows))
-            app.win = Gtk.Window(title='Synthetic startup widths')
-            self.addCleanup(app.win.destroy)
-            page = GtkInitialConfiguration(workflow, lambda: None, lambda: None)
-            app.win.set_child(page.widget)
-            states = ('presets',) if variant == 'legacy' else ('zero', 'added', 'duplicate', 'removed')
-            for state in states:
-                if state == 'added':
-                    for preset in BUILT_IN_PRESETS.all():
-                        page.add_buttons[preset.key].emit('clicked')
-                elif state == 'duplicate':
-                    page.add_buttons['water'].emit('clicked')
-                    for row in page.rows:
-                        row[5].set_active(True)
-                elif state == 'removed':
-                    removal_button(page.rows[-1][-1]).emit('clicked')
-                for width in (450, 760):
-                    app.win.set_default_size(width, 900)
-                    app.win.present()
-                    settle()
-                    self.assertEqual(width, app.win.get_width(), (variant, state))
-                    self.assertEqual(width, page.widget.get_width(), (variant, state))
-                    nodes = list(descendants(page.widget))
-                    cards = [n for n in nodes if n.has_css_class('main-content-card')]
-                    expected = len(BUILT_IN_PRESETS.all()) if variant == 'legacy' else 1 + len(page.rows)
-                    self.assertEqual(expected, len(cards))
-                    for node in [page.page.header, page.page.body.get_last_child()]:
-                        self.assertFalse(node.has_css_class('main-content-card'))
-                    for card in cards:
-                        x, _, w, _ = bounds(card, app.win)
-                        self.assertGreaterEqual(x, 24)
-                        self.assertLessEqual(x + w, width - 24)
-                    capture(app.win, f'startup-{variant}-{state}-{width}')
-                self.records.extend(presentation_observations(self, app.win))
-            app.win.destroy()
-
-    def test_existing_legacy_history_stays_accessible_without_households(self):
-        legacy = gtk_metering_conformance.GtkMeteringConformanceTests('runTest')
-        legacy.setUp()
-        self.addCleanup(legacy.doCleanups)
-        self.addCleanup(legacy.tearDown)
-        app = self.shell(legacy.workflows)
-        self.assertIsNone(app.household_shell.selector)
-        self.assertTrue(app.dashboard_warning.get_visible())
-        self.assertTrue(app.dashboard.widget.get_visible())
-        self.assertTrue(app.btn_hist.get_sensitive())
-        self.assertFalse(app.btn_services.get_sensitive())
-        self.assertTrue(app.btn_readings.get_sensitive())
-        app.switch_tab('tariffs')
-        self.assertEqual('tariffs', app.stack.get_visible_child_name())
-        app.switch_tab('providers')
-        self.assertEqual('providers', app.stack.get_visible_child_name())
-        self.assertIn('offering', app.providers.controls)
-        self.assertIn('tariff', app.providers.controls)
-        SQLiteNormalizedPeriodWorkflow(legacy.factory, lambda: legacy.now).save(
-            '2026-07', (UtilityPeriodInput('water', (NamedValue('main', Decimal('800')),)),))
-        app.switch_tab('history')
-        self.assertEqual('history', app.stack.get_visible_child_name())
+        window = Gtk.Window(title='Synthetic startup widths')
+        self.addCleanup(window.destroy)
+        page = GtkInitialConfiguration(household, lambda: None, lambda: None)
+        window.set_child(page.widget)
+        states = ('zero', 'added', 'duplicate', 'removed')
+        for state in states:
+            if state == 'added':
+                for preset in BUILT_IN_PRESETS.all():
+                    page.add_buttons[preset.key].emit('clicked')
+            elif state == 'duplicate':
+                page.add_buttons['water'].emit('clicked')
+                for row in page.rows:
+                    row[5].set_active(True)
+            elif state == 'removed':
+                removal_button(page.rows[-1][-1]).emit('clicked')
+            for width in (450, 760):
+                window.set_default_size(width, 900)
+                window.present()
+                settle()
+                self.assertEqual(width, window.get_width(), state)
+                self.assertEqual(width, page.widget.get_width(), state)
+                nodes = list(descendants(page.widget))
+                cards = [n for n in nodes if n.has_css_class('main-content-card')]
+                expected = 1 + len(page.rows)
+                self.assertEqual(expected, len(cards))
+                for node in [page.page.header, page.page.body.get_last_child()]:
+                    self.assertFalse(node.has_css_class('main-content-card'))
+                for card in cards:
+                    x, _, w, _ = bounds(card, window)
+                    self.assertGreaterEqual(x, 24)
+                    self.assertLessEqual(x + w, width - 24)
+                capture(window, f'startup-{state}-{width}')
+            self.records.extend(presentation_observations(self, window))
+        window.destroy()
 
     def test_shell_destinations_visible_leaves_and_card_edges(self):
-        legacy = gtk_metering_conformance.GtkMeteringConformanceTests('runTest')
-        legacy.setUp()
-        self.addCleanup(legacy.doCleanups)
-        self.addCleanup(legacy.tearDown)
-        context = legacy.workflows.context
-        assert context is not None
-        legacy.workflows.create_household(context, 'Synthetic household')
-        app = self.shell(legacy.workflows)
-        self.destinations(app, 'legacy-empty')
-        SQLiteNormalizedPeriodWorkflow(legacy.factory, lambda: legacy.now).save(
-            '2026-07', (UtilityPeriodInput('water', (NamedValue('main', Decimal('800')),)),))
-        self.destinations(app, 'legacy-populated', '2026-07')
         household = gtk_household_conformance.GtkHouseholdConformanceTests('runTest')
         household.setUp()
         self.addCleanup(household.doCleanups)

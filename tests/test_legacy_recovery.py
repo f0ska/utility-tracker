@@ -10,23 +10,15 @@ from adapters.household_ledger import HouseholdLedger
 from adapters.household_metering import HouseholdMetering
 from adapters.household_migration import apply, preview
 from adapters.normalized_periods import NormalizedPeriodReader
-from adapters.normalized_tariff_workflow import SQLiteNormalizedTariffWorkflow
-from adapters.normalized_workflow import SQLiteNormalizedPeriodWorkflow
-from adapters.sqlite_account_ledger import SQLiteAccountLedger
-from adapters.sqlite_accounts import SQLiteAccounts
-from adapters.sqlite_defaults import SQLiteQuantityDefaults
+from adapters.sqlite_account_ledger import read_source_account_ledger
 from adapters.sqlite_metering import SQLiteMetering
-from core.accounts import AccountUpdate
-from core.defaults import QuantityDefaultUpdate
 from core.metering import ChannelValue
-from core.period_workflow import BilledUpdate, UtilityPeriodInput
-from core.tariff_workflow import RateUpdate
 from core.utility_configuration import ProviderCutoff
 from tests.test_household_migration import MigrationFixture
 
 
 class LegacyRecoveryTests(MigrationFixture):
-    def test_recovered_workspace_accepts_legacy_period(self):
+    def test_recovered_database_accepts_source_format_writes(self):
         self.conn.execute("UPDATE metering_activations SET first_month='2027-01'")
         self.conn.commit()
         self.raw = self.mapping()
@@ -38,7 +30,7 @@ class LegacyRecoveryTests(MigrationFixture):
         baseline_families = source_state(self.conn)[1]
         baseline_digests = {name: (len(rows), digest(rows)) for name, (_, rows) in baseline_families.items()}
         baseline_details = NormalizedPeriodReader(self.factory).get_utility_details('2026-06', 'gas')
-        baseline_ledger = SQLiteAccountLedger(self.factory).get('gas')
+        baseline_ledger = read_source_account_ledger(self.conn, 'gas')
         baseline_streams = SQLiteMetering(self.factory).list_streams(self.household)
         manifest = self.manifest()
         apply(self.conn, manifest, preview(self.conn, manifest))
@@ -53,9 +45,9 @@ class LegacyRecoveryTests(MigrationFixture):
         cutoff = ProviderCutoff(provider, None, '2026-10')
         self.store.commit_provider_cutoff(self.store.prepare_provider_cutoff(cutoff))
         original_dump = tuple(self.conn.iterdump())
-        workflow = SQLiteNormalizedPeriodWorkflow(self.factory)
         with self.assertRaisesRegex(sqlite3.IntegrityError, 'Legacy source migrated'):
-            workflow.save('2026-09', (UtilityPeriodInput('gas_dist'),))
+            self.conn.execute("INSERT INTO periods VALUES ('2026-09')")
+        self.conn.rollback()
 
         from adapters.legacy_recovery import recover_legacy_database
 
@@ -71,29 +63,58 @@ class LegacyRecoveryTests(MigrationFixture):
         self.assertEqual(household_after, household_ledger.get('account-gas'))
         restored_factory = db.connection_factory(destination)
         self.assertEqual(baseline_details, NormalizedPeriodReader(restored_factory).get_utility_details('2026-06', 'gas'))
-        self.assertEqual(baseline_ledger, SQLiteAccountLedger(restored_factory).get('gas'))
         self.assertEqual(baseline_streams, SQLiteMetering(restored_factory).list_streams(self.household))
-        restored = SQLiteNormalizedPeriodWorkflow(restored_factory)
-        restored.save('2026-09', (UtilityPeriodInput('gas_dist'),))
-        restored.record_billed('2026-09', (BilledUpdate('gas_dist', Decimal('42')),))
-        SQLiteNormalizedTariffWorkflow(restored_factory).apply((RateUpdate('gas_dist', 'distribution', '2026-10-01', Decimal('4')),))
-        SQLiteAccounts(restored_factory).save((AccountUpdate('gas_dist', 'restored-account'),))
-        SQLiteQuantityDefaults(restored_factory).save((QuantityDefaultUpdate('gas_dist', 'distribution', Decimal('4')),))
-        self.assertEqual(Decimal('4'), SQLiteQuantityDefaults(restored_factory).list()[('gas_dist', 'distribution')])
-        ledger = SQLiteAccountLedger(restored_factory)
-        ledger.append_payment('2026-09', 'gas_dist', Decimal('5'), '2026-09-10')
-        payment = ledger.list_payments('2026-09', 'gas_dist')[-1]
-        ledger.reverse_payment('2026-09', 'gas_dist', payment.id, 'correct')
-        ledger.append_skip('2026-09', 'gas_dist')
-        ledger.reverse_skip('2026-09', 'gas_dist', 'correct')
-        ledger.append_adjustment('gas_dist', '2026-09', Decimal('3'), 'correct')
-        adjustment = ledger.list_adjustments('gas_dist')[-1]
-        ledger.reverse_adjustment('gas_dist', adjustment.id, 'correct')
         self.assertEqual(original_dump, tuple(self.conn.iterdump()))
-        with sqlite3.connect(destination) as conn:
-            self.assertIsNotNone(conn.execute(
-                "SELECT 1 FROM charges WHERE period='2026-09' AND service_key='gas_dist'"
-            ).fetchone())
+        with restored_factory() as conn:
+            self.assertEqual(baseline_ledger, read_source_account_ledger(conn, 'gas'))
+            self.assertEqual(1, conn.execute('PRAGMA foreign_keys').fetchone()[0])
+            self.assertEqual(21, conn.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0])
+            self.assertEqual(2, conn.execute('SELECT version FROM metering_schema_versions').fetchone()[0])
+            self.assertEqual((), tuple(conn.execute('SELECT * FROM household_workspace_state')))
+            component = conn.execute("""
+                SELECT id FROM tariff_components
+                WHERE service_key='gas_dist' AND key='distribution'
+            """).fetchone()[0]
+            conn.execute("INSERT INTO periods VALUES ('2026-09')")
+            conn.execute("""
+                INSERT INTO charges(period,service_key,calculated,billed,paid,status)
+                VALUES ('2026-09','gas_dist','4','42','0',0)
+            """)
+            conn.execute("INSERT INTO tariff_rates VALUES (?,'2026-10-01','4')", (component,))
+            conn.execute("UPDATE accounts SET account_number='restored-account' WHERE service_name='gas_dist'")
+            conn.execute("""
+                INSERT INTO quantity_defaults VALUES (?,'4')
+                ON CONFLICT(component_id) DO UPDATE SET value=excluded.value
+            """, (component,))
+            payment = conn.execute("""
+                INSERT INTO account_payments(account_key, period, amount, paid_date, source_service_key)
+                VALUES ('gas_dist','2026-09','5','2026-09-10','gas_dist') RETURNING id
+            """).fetchone()[0]
+            skip = conn.execute("""
+                INSERT INTO charge_skips(period,service_key) VALUES ('2026-09','gas_dist') RETURNING id
+            """).fetchone()[0]
+            adjustment = conn.execute("""
+                INSERT INTO account_balance_adjustments(account_key,period,amount,reason)
+                VALUES ('gas_dist','2026-09','3','record') RETURNING id
+            """).fetchone()[0]
+            for table, column, identity in (
+                ('account_payment_reversals', 'payment_id', payment),
+                ('charge_skip_reversals', 'skip_id', skip),
+                ('account_balance_adjustment_reversals', 'adjustment_id', adjustment),
+            ):
+                conn.execute(f"INSERT INTO {table}({column},reason) VALUES (?,'correct')", (identity,))
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute(f"UPDATE {table} SET reason='overwrite' WHERE {column}=?", (identity,))
+            self.assertEqual((), tuple(conn.execute('PRAGMA foreign_key_check')))
+            conn.commit()
+
+        details = NormalizedPeriodReader(restored_factory).get_utility_details('2026-09', 'gas_dist')
+        assert details is not None
+        self.assertEqual(Decimal('42'), details.billed)
+        self.assertEqual('restored-account', details.account_number)
+        with restored_factory() as conn:
+            self.assertEqual('4', conn.execute("SELECT value FROM quantity_defaults WHERE component_id=?", (component,)).fetchone()[0])
+            self.assertEqual('4', conn.execute("SELECT value FROM tariff_rates WHERE component_id=? AND effective_from='2026-10-01'", (component,)).fetchone()[0])
 
     def test_invalid_archive_and_existing_destination_are_rejected_without_publication(self):
         from adapters.legacy_recovery import recover_legacy_database
@@ -190,15 +211,40 @@ class LegacyRecoveryTests(MigrationFixture):
 
     def test_activated_meter_endpoint_can_be_submitted(self):
         from adapters.legacy_recovery import recover_legacy_database
-        from core.period_workflow import NamedValue
+        from adapters.metering_provenance import encode_episode
+        from core.period_workflow import (
+            EpisodeChargeProvenance,
+            MeterReadingSnapshot,
+            NamedValue,
+        )
 
         self.conn.execute("DELETE FROM meter_readings WHERE period='2026-07'")
-        from adapters.sqlite_metering import authorized_write
-
-        with authorized_write(self.conn, '2026-07', ('gas',), 'episode_save'):
-            self.conn.execute("DELETE FROM charge_quantities WHERE period='2026-07'")
+        self.conn.execute("INSERT INTO metering_write_scope VALUES ('gas','2026-07','episode_save')")
+        self.conn.execute("DELETE FROM charge_quantities WHERE period='2026-07'")
+        self.conn.execute("DELETE FROM metering_write_scope")
         self.conn.execute("DELETE FROM periods WHERE period='2026-07'")
         self.conn.execute("UPDATE metering_activations SET first_month='2026-05'")
+        self.conn.execute("INSERT INTO metering_reading_months VALUES ('old','2026-05')")
+        self.conn.execute("INSERT INTO metering_episode_values VALUES ('old','real-gas','monthly','2026-05','main','100')")
+        self.conn.execute("UPDATE metering_streams SET revision=revision+1 WHERE stream_id='real-gas'")
+        self.conn.commit()
+        stream = SQLiteMetering(self.factory).load_stream('real-gas')
+        component, channel, title, unit = self.conn.execute("""
+            SELECT t.id, c.id, c.title, c.unit
+            FROM tariff_components t JOIN meter_channels c ON t.channel_id=c.id
+            WHERE t.service_key='gas' AND t.key='usage'
+        """).fetchone()
+        provenance = EpisodeChargeProvenance(
+            self.household, stream.stream, stream.episodes, '2026-05', stream.revision,
+            ((component, 'usage', 'metered', channel, 'main'),),
+            ((channel, 'main', title, unit, 'main'),),
+            (NamedValue('main', Decimal('5.5')),), (NamedValue('usage', Decimal('5.5')),), 'new',
+            (MeterReadingSnapshot('main', title, unit, Decimal('3.5'), None),),
+        )
+        self.conn.execute("""
+            UPDATE metering_charge_provenance SET source_kind='episodes', payload=?
+            WHERE period='2026-06' AND service_key='gas'
+        """, (encode_episode(provenance, '2026-06'),))
         self.conn.commit()
         self.raw = self.mapping()
         manifest = self.manifest()
@@ -207,15 +253,31 @@ class LegacyRecoveryTests(MigrationFixture):
         with patch('database_safety.user_state_dir', return_value=destination.parent / 'state'):
             recover_legacy_database(Path(self.path), destination)
         factory = db.connection_factory(destination)
-        workflow = SQLiteNormalizedPeriodWorkflow(factory, clock=lambda: date(2026, 7, 15))
+        details = NormalizedPeriodReader(factory).get_utility_details('2026-06', 'gas')
+        assert details is not None
+        self.assertEqual(provenance, details.episode_provenance)
+        self.assertEqual(provenance.submission_readings, details.readings)
         with factory() as conn:
-            context = workflow.metering.period_context(conn, '2026-07', workflow.clock)
-        workflow.save('2026-07', (
-            UtilityPeriodInput('gas', readings=(NamedValue('main', Decimal('8')),)),
-        ), expected_metering_context=context)
-        details = NormalizedPeriodReader(factory).get_period_details('2026-07')
-        from presentation.quick_report import build_quick_report
-        self.assertTrue(build_quick_report(details))
+            active_channel = conn.execute("SELECT legacy_channel_id FROM metering_legacy_channels WHERE service_key='gas'").fetchone()[0]
+            self.assertEqual(('real-gas', '2026-05', 'manual'), tuple(conn.execute(
+                "SELECT stream_id,first_month,baseline_source FROM metering_activations"
+            ).fetchone()))
+            conn.execute("INSERT INTO periods VALUES ('2026-07')")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'Activated metering requires episode authority'):
+                conn.execute("INSERT INTO meter_readings VALUES ('2026-07',?,'8')", (active_channel,))
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'Activated metering requires episode authority'):
+                conn.execute("INSERT INTO charges VALUES ('2026-07','gas','1',NULL,'0',0,NULL)")
+            conn.execute("INSERT INTO metering_write_scope VALUES ('gas','2026-07','episode_save')")
+            conn.execute("INSERT INTO charges VALUES ('2026-07','gas','1',NULL,'0',0,NULL)")
+            conn.execute("INSERT INTO metering_reading_months VALUES ('new','2026-07')")
+            conn.execute("INSERT INTO metering_episode_values VALUES ('new','real-gas','monthly','2026-07','main','8')")
+            conn.execute("UPDATE metering_streams SET revision=revision+1 WHERE stream_id='real-gas'")
+            conn.execute("DELETE FROM metering_write_scope")
+            self.assertEqual((), tuple(conn.execute('PRAGMA foreign_key_check')))
+            conn.commit()
+        episode = SQLiteMetering(factory).load_stream('real-gas').episodes[-1]
+        self.assertEqual('2026-07', episode.readings[-1].month)
+        self.assertEqual((ChannelValue('main', Decimal('8')),), episode.readings[-1].values)
 
     def test_archive_corruption_matrix_is_rejected(self):
         import json

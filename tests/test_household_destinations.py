@@ -61,7 +61,7 @@ class HouseholdDestinationTests(HouseholdFixture):
         self.assertEqual(246, workbook['Розрахунки']['E5'].value)
         self.assertEqual(110, workbook['Показники']['F5'].value)
         self.assertEqual(self.a, workbook['Про експорт']['B4'].value)
-        self.assertIn(self.a, artifact.suggested_filename)
+        self.assertEqual(f'Комуналка_експорт_{self.a}_2026-01_to_2026-01.xlsx', artifact.suggested_filename)
         self.assertEqual('87.00 грн', self.reader(self.b).details('2026-01').summary.rows[-1].values[3])
 
     def test_historical_labels_and_submission_account_do_not_follow_assignments(self):

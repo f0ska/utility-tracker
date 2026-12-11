@@ -23,7 +23,7 @@ from core.catalog import (
     TariffRateDefinition,
     UtilityDefinition,
 )
-from core.households import HouseholdError
+from core.households import HouseholdContext, HouseholdError
 from core.period_workflow import (
     CalculationDetailsStatus,
     MeterReadingSnapshot,
@@ -56,7 +56,7 @@ class MigrationHistoryTests(HouseholdFixture):
                 calculated_total=Decimal(0), billed_total=Decimal(9))
             reader = SimpleNamespace(get_period_details=lambda month: period)
             ledger = SimpleNamespace(get=lambda key: settlement)
-            return DesktopReadWorkflow(reader, ledger, None, None).details('2026-01').utilities[0].account_text
+            return DesktopReadWorkflow(reader, ledger, None, None, HouseholdContext('household', self.a, 1)).details('2026-01').utilities[0].account_text
 
         cases = (
             ('shared', 'source-account', 'PAY', 'READ', False, 'Особовий рахунок: PAY'),

@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import warnings
+from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -18,9 +19,9 @@ class OnboardingCleanupWarning(RuntimeWarning):
     """Publication succeeded but its restrictive staging file remains."""
 
 
-class SQLiteInitialConfiguration:
+class _SQLiteConfigurationPublisher:
     def __init__(
-        self, target: str | os.PathLike[str], init_database=db.init_db,
+        self, target: str | os.PathLike[str], init_database,
         after_configuration=None, link=os.link, unlink=os.unlink, chmod=os.chmod,
         now: datetime | None = None,
     ):
@@ -32,7 +33,7 @@ class SQLiteInitialConfiguration:
         self._chmod = chmod
         self._now = now
 
-    def complete(self, selected_keys, accounts, registry):
+    def complete(self, command, registry):
         if os.path.lexists(self.target):
             raise OnboardingPersistenceError("База даних вже існує")
         try:
@@ -49,7 +50,7 @@ class SQLiteInitialConfiguration:
                 self._init_database(staging)
             else:
                 self._init_database(staging, now=self._now)
-            self._configure_staging(staging, selected_keys, accounts, registry)
+            self._configure_staging(staging, command, registry)
             # link is no-clobber and the publication linearization point.
             try:
                 self._link(staging, self.target)
@@ -85,34 +86,17 @@ class SQLiteInitialConfiguration:
                         "Не вдалося прибрати тимчасову базу"
                     ) from cleanup_error
 
-    def _configure_staging(self, staging, selected_keys, accounts, registry):
-        with sqlite3.connect(staging) as conn:
-            conn.execute("PRAGMA foreign_keys = ON")
-            conn.execute("BEGIN IMMEDIATE")
-            completed = conn.execute("SELECT value FROM normalized_state WHERE key = 'initial_configuration'").fetchone()
-            if completed:
-                raise OnboardingPersistenceError("Початкове налаштування вже завершено")
-            keys = set(selected_keys)
-            conn.execute("UPDATE utility_services SET active = 0")
-            conn.executemany("UPDATE utility_services SET active = 1 WHERE key = ?", ((key,) for key in keys))
-            for preset in registry.all():
-                conn.execute("UPDATE utility_services SET account_number = ? WHERE account_key = ?", (accounts.get(preset.account_key, ""), preset.account_key))
-                if preset.key in keys:
-                    conn.execute("INSERT INTO normalized_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (f"preset_version:{preset.key}", str(preset.version)))
-            conn.execute("INSERT INTO normalized_state(key, value) VALUES ('initial_configuration', 'completed')")
-            conn.execute("INSERT INTO normalized_state(key, value) VALUES ('database_origin', 'initial_configuration')")
-            if self._after_configuration is not None:
-                self._after_configuration(conn)
-            conn.commit()
-            integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
-            if integrity != "ok":
-                raise OnboardingPersistenceError("Перевірка цілісності бази не пройшла")
+    def _configure_staging(self, staging, command, registry):
+        raise NotImplementedError
 
 
-class SQLiteHouseholdInitialConfiguration(SQLiteInitialConfiguration):
+class SQLiteHouseholdInitialConfiguration(_SQLiteConfigurationPublisher):
     """Build only explicit household facts before atomic no-clobber publication."""
 
-    def _configure_staging(self, staging, selected_keys, accounts, registry):
+    def __init__(self, target, init_database: Callable[..., None] = partial(db.init_db, desktop=True), **kwargs):
+        super().__init__(target, init_database=init_database, **kwargs)
+
+    def _configure_staging(self, staging, command, registry):
         from decimal import Decimal
         from uuid import uuid4
 
@@ -123,7 +107,6 @@ class SQLiteHouseholdInitialConfiguration(SQLiteInitialConfiguration):
         from core.households import HouseholdContext
         from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 
-        command = selected_keys
         connections = db.connection_factory(staging)
         metering = SQLiteMetering(connections)
         metering.initialize()
@@ -159,16 +142,16 @@ class SQLiteHouseholdInitialConfiguration(SQLiteInitialConfiguration):
                 raise OnboardingPersistenceError('Перевірка цілісності бази не пройшла')
 
 
-class SQLiteCatalogueInitialConfiguration(SQLiteInitialConfiguration):
+class SQLiteCatalogueInitialConfiguration(_SQLiteConfigurationPublisher):
     """Publish an empty catalogue database using the common no-clobber publisher."""
 
     def __init__(self, target, *, now: datetime | None = None, link=os.link):
         super().__init__(target, init_database=partial(db.init_db, catalogue_only=True), now=now, link=link)
 
-    def complete(self, selected_keys=(), accounts=None, registry=None):
-        return super().complete(selected_keys, accounts, registry)
+    def complete(self, command=None, registry=None):
+        return super().complete(command, registry)
 
-    def _configure_staging(self, staging, selected_keys, accounts, registry):
+    def _configure_staging(self, staging, command, registry):
         import db_households
         import db_metering
 

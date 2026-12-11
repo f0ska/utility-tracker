@@ -68,7 +68,7 @@ class QtPeriodForm(QDialog):
         )
         save.setObjectName("period-submit")
         self._save = save
-        if form.context is not None and form.context.workspace_kind == "household":
+        if form.context is not None and form.context.household_id is not None:
             save.setEnabled(form.mode is PeriodFormMode.CREATE)
         cancel = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         cancel.setText("Скасувати")
@@ -103,7 +103,7 @@ class QtPeriodForm(QDialog):
             raise ValueError("Period form contains duplicate field keys")
         if any(
             group.can_edit != any(field.editable for field in group.fields)
-            and not (form.context is not None and form.context.workspace_kind == "household" and not group.fields)
+            and not (form.context is not None and form.context.household_id is not None and not group.fields)
             for group in form.groups
         ):
             raise ValueError("Period form contains inconsistent group editability")

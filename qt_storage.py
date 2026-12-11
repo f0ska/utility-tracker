@@ -160,7 +160,7 @@ def open_packaged_qt_database(
     try:
         try:
             initialization_now = now if now is not None else clock()
-            db.init_db(database, now=initialization_now)
+            db.init_db(database, now=initialization_now, desktop=True)
         except (OSError, sqlite3.Error, RuntimeError) as error:
             raise PackagedDatabaseInitializationError(
                 "Cannot initialize packaged Qt database"

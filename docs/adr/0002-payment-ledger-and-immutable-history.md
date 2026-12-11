@@ -21,9 +21,8 @@ new compensating fact rather than updating or deleting history. The account
 identity on each saved charge is frozen so historical money cannot become detached
 from its obligations. Household service account assignments may change only from an
 explicit calendar month without rewriting saved charges. Each old account retains
-its debt/credit and remains separately payable; no implicit transfer occurs. The
-legacy workspace retains the original post-first-charge account restriction until
-separately authorized migration. See [household ownership](../household-integration-spec.md). A period status is the final
+its debt/credit and remains separately payable without implicit transfer. See
+[household ownership](../household-integration-spec.md). A period status is the final
 oldest-first allocation result; its period balance is explicitly an as-of-time
 value and may therefore predate a later payment that eventually settled it.
 

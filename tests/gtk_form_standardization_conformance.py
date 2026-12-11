@@ -24,11 +24,11 @@ ROUTES = {
     'F01': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_native_period_validation_recovery']),
     'F02': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_native_financial_validation_recovery']),
     'F03': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_account_assignment_old_account_payment_adjustment_reversals', 'test_native_financial_validation_recovery']),
-    'F04': ('gtk_accounts_conformance.GtkAccountsConformanceTests', ['test_save_and_adjustment_callbacks_keep_exact_payloads']),
-    'F05': ('gtk_tariffs_conformance.GtkTariffsConformanceTests', ['test_group_date_reload_and_quantity_editor_use_separate_commands', 'test_edit_opens_transient_modal_and_preserves_mounted_overview', 'test_modal_initial_and_constrained_geometry_for_compact_and_tall_fields']),
-    'F06': ('gtk_metering_conformance.GtkMeteringConformanceTests', ['test_configuration_roles_refresh_and_restart']),
-    'F07': ('gtk_metering_conformance.GtkMeteringConformanceTests', ['test_mixed_candidates_day_night_and_partial_rejection', 'test_clock_conflict_disables_stale_preparation_reopen_is_fresh', 'test_household_selection_and_activated_account_editor_stale_binding']),
-    'F08': ('gtk_onboarding_conformance.GtkInitialConfigurationTests', ['test_realized_household_all_presets_duplicates_and_repeated_validation', 'test_render_order_dependency_and_explicit_uncheck', 'test_legacy_repeated_validation_visible_and_input_retained']),
+    'F04': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_embedded_accounts_tariffs_have_one_scroll_owner_and_transient_editors']),
+    'F05': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_plan_copy_preview_save_only_and_correct_all']),
+    'F06': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_duplicate_service_stream_binding_install_remove_and_history']),
+    'F07': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_meters_opens_pending_final_month_before_separate_gap_installation']),
+    'F08': ('gtk_onboarding_conformance.GtkInitialConfigurationTests', ['test_realized_household_all_presets_duplicates_and_repeated_validation']),
     'F09': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_services_disable_gap_resume_and_shared_stream_continuity', 'test_mixed_resume_controls_submit_only_dormant_stream', 'test_realized_form_routes_geometry_and_dynamic_surfaces']),
     'F10': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_account_assignment_old_account_payment_adjustment_reversals']),
     'F11': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_plan_copy_preview_save_only_and_correct_all', 'test_retained_configuration_and_meter_forms_reject_selection_change']),
@@ -242,12 +242,6 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                     record.setdefault('presentation', []).extend(presentation_observations(self, window))
 
             suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName('tests.' + fixture + '.' + method) for method in methods)
-            if family == 'F05':
-                suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(
-                    __import__('tests.gtk_shell_effects_conformance', fromlist=['GtkTariffModalOutcomeTests']).GtkTariffModalOutcomeTests
-                ))
-                record['routes'] = methods + ['GtkTariffModalOutcomeTests: real SQLite shell outcomes and prompt exits']
-
             result = unittest.TestResult()
             with patch.object(Gtk.Window, 'present', observe), patch.object(Gtk.Window, 'set_default_size', requested_size):
                 suite.run(result)
@@ -275,12 +269,9 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
         from gi.repository import Gdk, GdkX11
         from PIL import Image
 
-        from tests.gtk_accounts_conformance import (
-            RecordingAccountCallbacks,
-            StubAccountWorkflow,
-        )
         from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
         from tests.gtk_form_style_conformance import settle
+        from tests.gtk_household_conformance import GtkHouseholdConformanceTests
         from tests.parity.dashboard_cases import (
             StubDashboardWorkflow,
             maximal_dashboard_screen,
@@ -292,10 +283,9 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
         )
         from tests.parity.period_form_cases import period_form
         from tests.parity.reporting_cases import export_form, quick_report_screen
-        from tests.parity.settings_form_cases import account_form
-        from ui.accounts import GtkAccounts
         from ui.dashboard import GtkDashboard
         from ui.history import GtkHistory
+        from ui.households import GtkHouseholdAccounts
         from ui.period_form import GtkPeriodForm
         from ui.reporting_forms import GtkExportForm, GtkQuickReport
         from ui.styles import install_application_styles
@@ -312,7 +302,10 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                                                   'accent_color', 'accent_bg_color', 'error_color',
                                                   'destructive_color', 'destructive_bg_color')))
         Gtk.StyleContext.add_provider_for_display(display, gray, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
-        accounts = GtkAccounts(StubAccountWorkflow(account_form()), RecordingAccountCallbacks())
+        fixture = GtkHouseholdConformanceTests('runTest')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        accounts = GtkHouseholdAccounts(fixture.workflow, lambda: None)
         dashboard = GtkDashboard(StubDashboardWorkflow(maximal_dashboard_screen()), GtkRecordingDashboardCallbacks())
         history = GtkHistory(StubHistoryWorkflow(maximal_history_screen()), RecordingHistoryCallbacks())
         for adapter in (accounts, dashboard, history):

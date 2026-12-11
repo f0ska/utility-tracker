@@ -1,4 +1,4 @@
-"""Explicit selection never adopts legacy facts; selection survives restart."""
+"""Desktop selection is explicit and source compatibility rows stay unchanged."""
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -6,42 +6,67 @@ from tempfile import TemporaryDirectory
 
 import db
 from application.composition import build_desktop_workflow
-from application.desktop_contract import ConflictError
-from core.households import HouseholdConflictError
+from application.desktop_contract import ConflictError, SubmitExport, ValidationError
 
 
 class HouseholdTransitionTests(unittest.TestCase):
-    def test_explicit_empty_workspace_and_legacy_snapshot_survive_restart(self):
+    def test_missing_old_and_unavailable_selection_require_an_explicit_choice(self):
         with TemporaryDirectory() as directory:
-            target = Path(directory) / 'legacy.sqlite'
-            db.init_db(target, now=datetime(2026, 2, 21))
+            target = Path(directory) / 'source.sqlite'
+            def clock():
+                return datetime(2026, 2, 21)
+
+            db.init_db(target, now=clock())
+
             def build():
-                return build_desktop_workflow(db.connection_factory(target), clock=lambda: datetime(2026, 2, 21))
+                return build_desktop_workflow(database=target, clock=clock)
+
             workflow = build()
-            assert workflow.context is not None
+            self.assertIsNone(workflow.context.household_id)
+            self.assertEqual('Створіть оселю', workflow.dashboard().title)
+            first = workflow.create_household(workflow.context, 'First')
+            self.assertIsNone(build().context.household_id)
+            self.assertEqual('Оберіть оселю', workflow.dashboard().title)
+            second = workflow.create_household(workflow.context, 'Second')
+
             with db.get_connection(target) as conn:
-                tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'household_%' AND name NOT LIKE 'metering_%' AND name NOT LIKE 'sqlite_%'")]
-                def snapshot():
-                    return {table: tuple(tuple(r) for r in conn.execute(f'SELECT * FROM {table} ORDER BY rowid')) for table in tables}
-                before = snapshot()
-                self.assertEqual('legacy', workflow.context.workspace_kind)
-                legacy_form = workflow.period_form('2026-01')
-                created = workflow.create_household(workflow.context, 'Explicit', 'Synthetic')
-                self.assertEqual('legacy', workflow.context.workspace_kind)
-                workflow.select_household(created.household_id)
-                self.assertEqual((), workflow.list_services())
-                self.assertEqual((), workflow.history().periods)
-                self.assertEqual((), workflow.list_accounts())
+                cases = (
+                    ("INSERT INTO household_workspace_state VALUES (1,'legacy',NULL)",),
+                    ("INSERT INTO household_workspace_state VALUES (1,'household',?)", 'missing'),
+                )
+                for statement, *values in cases:
+                    with self.subTest(selection=values):
+                        conn.execute('PRAGMA foreign_keys=OFF')
+                        conn.execute(statement, values)
+                        conn.commit()
+                        before = tuple(conn.iterdump())
+                        workflow = build()
+                        self.assertIsNone(workflow.context.household_id)
+                        self.assertEqual(first.household_id, workflow.list_households()[0].household_id)
+                        for operation in (
+                            workflow.period_form, workflow.history, workflow.export_form,
+                            workflow.metering_screen, lambda: workflow.quick_report('2026-01'),
+                            lambda: workflow.details('2026-01'),
+                            lambda: workflow.build_export(SubmitExport('2026-01', '2026-01', workflow.context)),
+                        ):
+                            with self.assertRaises(ValidationError):
+                                operation()
+                        self.assertEqual(before, tuple(conn.iterdump()))
+                        conn.execute('DELETE FROM household_workspace_state')
+                        conn.commit()
+
+                workflow.select_household(first.household_id)
+                retained = workflow.period_form('2026-01')
+                workflow.select_household(second.household_id)
+                workflow.select_household(first.household_id)
                 with self.assertRaises(ConflictError):
-                    workflow.submit_period(legacy_form.submission({}))
-                restarted = build()
-                assert restarted.context is not None
-                self.assertEqual(created.household_id, restarted.context.household_id)
-                retained = restarted.context
-                restarted.select_legacy()
-                with self.assertRaises(HouseholdConflictError):
-                    restarted.create_household(retained, 'Stale')
-                legacy_restart = build()
-                assert legacy_restart.context is not None
-                self.assertEqual('legacy', legacy_restart.context.workspace_kind)
-                self.assertEqual(before, snapshot())
+                    workflow.submit_period(retained.submission({}))
+                self.assertEqual(first.household_id, build().context.household_id)
+
+                workflow.delete_household(workflow.context, first.household_id, confirmed=True)
+                self.assertIsNone(build().context.household_id)
+                self.assertIsNone(conn.execute('SELECT * FROM household_workspace_state').fetchone())
+                workflow.select_household(second.household_id)
+                workflow.delete_household(workflow.context, second.household_id, confirmed=True)
+                self.assertIsNone(workflow.context.household_id)
+                self.assertEqual('Створіть оселю', build().dashboard().title)

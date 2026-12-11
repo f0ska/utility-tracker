@@ -155,11 +155,7 @@ legacy database from the completed migration archive with an absent destination:
 .venv/bin/python legacy_recovery.py --source /absolute/path/migrated.db --destination /absolute/path/legacy-restored.db
 ```
 
-Keep both files. Start GTK against the recovered database with:
-
-```bash
-.venv/bin/python app_gtk.py --database /absolute/path/legacy-restored.db
-```
+Keep both files. Open the recovered database in the separately kept old application.
 
 The restored legacy facts represent the migration cutover. Later household
 payments, periods, meter changes and explicit household configuration remain in

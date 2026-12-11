@@ -18,7 +18,7 @@ Preset є майбутнім розширенням, не частиною v1.
 New-installation setup explicitly creates a selected household and repeatable named
 preset instances, optional accounts, complete rates and manual meter openings (or
 an absent meter). It creates no periods, charges, payments or monetary opening facts.
-Legacy provisioning remains available for compatibility callers.
+GTK first publishes an empty household catalogue. Qt publishes the first selected household.
 
 **Household workspace and service instance**:
 

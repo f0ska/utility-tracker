@@ -10,7 +10,6 @@ import db_household_migration
 from adapters.household_migration import apply, inventory, preview
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.household_target_rebuild import rebuild
-from adapters.normalized_periods import NormalizedPeriodReader
 from application.composition import build_desktop_workflow
 from core.household_migration import (
     SOURCE_FAMILIES,
@@ -23,6 +22,7 @@ from core.households import HouseholdError
 from core.utility_configuration import ProviderCutoff
 from presentation.quick_report import build_quick_report
 from tests.test_household_migration import MigrationFixture
+from tests.test_normalized_periods import SourcePeriodFixtureReader
 
 
 class MigrationV3Tests(MigrationFixture):
@@ -145,7 +145,7 @@ class MigrationV3Tests(MigrationFixture):
 
         tariff['fixed_rates'] = {month + '-01': '130.58'}
         manifest = self.manifest()
-        source = NormalizedPeriodReader(self.factory)
+        source = SourcePeriodFixtureReader(self.factory)
         original = source.get_period_details(month)
         assert original is not None
         original_detail = next(row for row in original.utilities if row.service_key == 'gas_dist')
@@ -202,7 +202,7 @@ class MigrationV3Tests(MigrationFixture):
 
         manifest = self.manifest()
         month = '2026-06'
-        source = NormalizedPeriodReader(self.factory)
+        source = SourcePeriodFixtureReader(self.factory)
         original_details = source.get_period_details(month)
         assert original_details is not None
         original_gas = next(row for row in source.get_utilities(month) if row.key == 'gas')

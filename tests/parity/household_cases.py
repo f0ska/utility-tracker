@@ -135,21 +135,37 @@ class HouseholdCases(HouseholdFixture):
         self.fill(reversal['fields']['reason'], 'Duplicate')
         self.click(reversal['submit'])
         balance('-123')
-        adjustment = open_form('adjustment')
-        self.fill(adjustment['fields']['amount'], '10')
-        period = self.entry_text(adjustment['fields']['period'])
-        rejected(adjustment, 'reason', '')
-        self.assertEqual('10', self.entry_text(adjustment['fields']['amount']))
-        self.assertEqual(period, self.entry_text(adjustment['fields']['period']))
-        self.assertTrue(adjustment['selected']())
-        self.fill(adjustment['fields']['reason'], 'Opening credit')
-        self.click(adjustment['submit'])
+        accounts = self.make_page('accounts')
+        adjustment_caption = 'Скоригувати баланс (знак суми визначає напрям)'
+
+        def open_account_editor():
+            editor = self.open(accounts, account)
+            self.submit(editor, month='2026-01')
+            return editor
+
+        def rejected_adjustment(editor, caption, reason):
+            self.fill(editor.entries['reason'], reason)
+            before = self.native_facts()
+            self.click(self.find_button(editor.box, caption))
+            self.assertTrue(self.rendered(editor.error))
+            self.assertEqual(reason, self.entry_text(editor.entries['reason']))
+            self.assertEqual(before, self.native_facts())
+
+        adjustment = open_account_editor()
+        self.fill(adjustment.entries['amount'], '10')
+        rejected_adjustment(adjustment, adjustment_caption, '')
+        self.assertEqual('10', self.entry_text(adjustment.entries['amount']))
+        self.assertEqual('2026-01', self.entry_text(adjustment.entries['month']))
+        self.fill(adjustment.entries['reason'], 'Opening credit')
+        self.click(self.find_button(adjustment.box, adjustment_caption))
         balance('-113')
-        reversal = open_form('adjustment_cancel')
-        rejected(reversal, 'reason', '')
+        fact, = self.workflow.account_adjustments(self.workflow.context, account)
+        reversal_caption = f'Скасувати {fact.fact_id}'
+        reversal = open_account_editor()
+        rejected_adjustment(reversal, reversal_caption, '')
         balance('-113')
-        self.fill(reversal['fields']['reason'], 'Correction')
-        self.click(reversal['submit'])
+        self.fill(reversal.entries['reason'], 'Correction')
+        self.click(self.find_button(reversal.box, reversal_caption))
         balance('-123')
         # The retained forms cannot borrow the fresh revision reconstructed during submit.
         payment, billed = open_form('payment'), open_form('billed')
@@ -161,30 +177,21 @@ class HouseholdCases(HouseholdFixture):
         self.click(fresh['submit'])
         rejected(payment, 'amount', '25')
         rejected(billed, 'amount', '130')
-        adjustment = open_form('adjustment')
+        adjustment = open_account_editor()
         self.conn.execute('UPDATE household_accounts SET revision=revision+1 WHERE account_id=?', (account,))
         self.conn.commit()
-        self.fill(adjustment['fields']['amount'], '10')
-        rejected(adjustment, 'reason', 'Opening credit')
-        fresh = open_form('adjustment')
-        self.fill(fresh['fields']['amount'], '10')
-        self.fill(fresh['fields']['reason'], 'Opening credit')
-        self.click(fresh['submit'])
+        self.fill(adjustment.entries['amount'], '10')
+        rejected_adjustment(adjustment, adjustment_caption, 'Opening credit')
+        fresh = open_account_editor()
+        self.fill(fresh.entries['amount'], '10')
+        self.fill(fresh.entries['reason'], 'Opening credit')
+        self.click(self.find_button(fresh.box, adjustment_caption))
         balance('-113')
         fresh = open_form('payment')
         fresh['custom']()
         self.fill(fresh['fields']['amount'], '25')
         self.click(fresh['submit'])
         balance('-88')
-        # Direct account editor has its own real correction controls.
-        page = self.make_page('accounts')
-        editor = self.open(page, account)
-        self.submit(editor, month='2026-01')
-        self.fill(editor.entries['amount'], '10')
-        before = self.native_facts()
-        self.click(self.find_button(editor.box, 'Скоригувати баланс (знак суми визначає напрям)'))
-        self.assertTrue(self.rendered(editor.error))
-        self.assertEqual(before, self.native_facts())
 
     def exercise_retained_history_authority(self, render, dispatch, errors, route):
         from dataclasses import replace
@@ -193,26 +200,21 @@ class HouseholdCases(HouseholdFixture):
         from application.desktop_contract import ActionKey, DesktopActionCommand
         from tests.parity.history_cases import maximal_history_screen
 
-        self.conn.execute("INSERT INTO periods(period) VALUES ('2026-06')")
-        self.conn.execute("INSERT INTO utility_services(key,title,billing_mode,account_key,sort_order) VALUES ('history_fixture','History fixture','billed_only','history_fixture',0)")
-        self.conn.execute("INSERT INTO charges(period,service_key,billed,status) VALUES ('2026-06','history_fixture','12',0)")
-        self.conn.commit()
-        screen = maximal_history_screen()
+        screen = replace(self.workflow.history(), context=None, periods=maximal_history_screen().periods)
         callbacks = Mock()
         control = render(screen, callbacks)
         self.click(control)
         callbacks.open_retained_history_details.assert_called_once_with('2026-06', None)
-        self.workflow.select_legacy()
         context = self.workflow.context
         self.assertIsNotNone(context)
         callbacks.reset_mock()
         callbacks.open_retained_history_details.side_effect = dispatch
-        control = render(replace(screen, context=context), callbacks)
+        control = render(self.workflow.history(), callbacks)
         self.click(control)
-        callbacks.open_retained_history_details.assert_called_once_with('2026-06', context)
+        callbacks.open_retained_history_details.assert_called_once_with('2026-01', context)
         self.assertFalse(errors.called, str(errors.call_args))
+        self.workflow.select_household(self.b)
         self.workflow.select_household(self.a)
-        self.workflow.select_legacy()
         before, retained_route = self.native_facts(), route()
         self.click(control)
         errors.assert_called_once()
@@ -274,57 +276,6 @@ class HouseholdCases(HouseholdFixture):
             self.assertEqual(0, self.conn.execute('SELECT count(*) FROM household_' + table + ' WHERE household_id=?', (household,)).fetchone()[0])
         self.assertEqual(0, self.conn.execute('SELECT count(*) FROM metering_streams WHERE household_id=?', (household,)).fetchone()[0])
 
-    def exercise_fresh_and_stale_legacy_creation(self, old, fresh, select_household):
-        self.assertIsNot(old, fresh)
-        self.fill(fresh.name, 'Roundtrip house')
-        self.click(fresh.create_household)
-        household = next(h.household_id for h in self.workflow.list_households() if h.name == 'Roundtrip house')
-        self.fill(fresh.supplier_name, 'Roundtrip supplier')
-        self.click(fresh.create_supplier)
-        supplier = next(s.supplier_id for s in self.workflow.list_suppliers() if s.name == 'Roundtrip supplier')
-        select_household(fresh, household)
-        self.choose(fresh.suppliers, supplier)
-        self.fill(fresh.account_number, 'roundtrip-123')
-        self.click(fresh.create_account)
-        self.choose(fresh.services, 'water')
-        self.click(fresh.create_stream)
-        self.assertEqual('', self.rendered(fresh.error))
-        from application.desktop_metering_contract import MeteringScreen
-        screen = self.workflow.metering_screen(household)
-        assert isinstance(screen, MeteringScreen)
-        accounts = screen.accounts
-        self.assertEqual(1, len(accounts))
-        self.assertIn('roundtrip-123', accounts[0].label)
-        screen = self.workflow.metering_screen(household)
-        assert isinstance(screen, MeteringScreen)
-        self.assertEqual(1, len(screen.streams))
-        stream = screen.streams[0].snapshot.stream.stream_id
-        form = self.workflow.metering_binding_form(household, 'water')
-        self.workflow.submit_metering_binding(form.submission({c.component_id: (stream, 'main') for c in form.components}, None, None))
-        tables = ('metering_households', 'metering_suppliers', 'metering_supplier_accounts', 'metering_streams')
-        before = {t: tuple(self.conn.execute('SELECT * FROM ' + t)) for t in tables}
-        for control in (old.create_household, old.create_supplier, old.create_account, old.create_stream):
-            self.click(control)
-            self.assertIn('змінився', self.rendered(old.error))
-        self.assertEqual(before, {t: tuple(self.conn.execute('SELECT * FROM ' + t)) for t in tables})
-
-    def retain_legacy_meter_editors(self, page):
-        self.click(page.bind)
-        binding = page.dialogs[-1]
-        self.click(page.adopt_present)
-        preparation = page.dialogs[-1]
-        for entry in preparation.entries.values():
-            self.fill(entry, '12')
-        return binding, preparation
-
-    def assert_stale_meter_editors(self, editors):
-        before = tuple(self.conn.iterdump())
-        for editor in editors:
-            self.click(editor.save)
-            self.assertIn('змінився', self.rendered(editor.error))
-            self.assertFalse(self.control_enabled(editor.save))
-        self.assertEqual(before, tuple(self.conn.iterdump()))
-
     def make_period_dialog(self, form):
         raise NotImplementedError
 
@@ -355,9 +306,8 @@ class HouseholdCases(HouseholdFixture):
         self.click(retained.save)
         self.assertTrue(self.rendered(retained.error))
         self.assertEqual((), self.workflow.list_services())
-        self.choose(shell.selector, '')
-        assert self.workflow.context is not None
-        self.assertEqual('legacy', self.workflow.context.workspace_kind)
+        self.choose(shell.selector, self.a)
+        self.assertEqual(self.a, self.workflow.context.household_id)
 
     def test_duplicate_service_stream_binding_install_remove_and_history(self):
         services = self.make_page('services')

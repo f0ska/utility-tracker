@@ -69,33 +69,40 @@ def default_entry_period(now: datetime | None = None):
 CATALOGUE_DATABASE_ORIGIN = "household_catalogue"
 
 
-def migrate_normalized_schema(conn, now: datetime | None = None, *, catalogue_only=False):
+_CREATE_MIGRATION_VERSIONS = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+
+def migrate_normalized_schema(conn, now: datetime | None = None, *, catalogue_only=False, empty_source_schema=""):
     migration_now = now if now is not None else datetime.now()
     if conn.in_transaction:
         raise RuntimeError("Normalized migration requires a connection without pending changes")
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-            version INTEGER PRIMARY KEY,
-            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    if conn.execute(
+    if not empty_source_schema:
+        conn.execute(_CREATE_MIGRATION_VERSIONS)
+    versions_exist = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
+    ).fetchone()
+    if versions_exist and conn.execute(
         "SELECT 1 FROM schema_migrations WHERE version = ?",
         (NORMALIZED_SCHEMA_VERSION,),
     ).fetchone():
         return
 
-    authoritative = _normalized_storage_is_authoritative(conn)
+    authoritative = bool(versions_exist) and _normalized_storage_is_authoritative(conn)
     try:
-        _create_schema(conn)
+        _create_schema(conn, empty_source_schema)
         _upgrade_schema(conn)
         if catalogue_only:
             conn.execute(
                 "INSERT INTO normalized_state(key,value) VALUES ('database_origin',?) ON CONFLICT(key) DO NOTHING",
                 (CATALOGUE_DATABASE_ORIGIN,),
             )
-        else:
+        elif not empty_source_schema:
             _seed_catalog(conn)
             if not authoritative:
                 _import_legacy_storage_once(conn, migration_now)
@@ -121,9 +128,8 @@ def migrate_normalized_schema(conn, now: datetime | None = None, *, catalogue_on
         raise
 
 
-def _create_schema(conn):
-    conn.executescript("""
-        BEGIN IMMEDIATE;
+def _create_schema(conn, empty_source_schema=""):
+    conn.executescript("BEGIN IMMEDIATE;\n" + _CREATE_MIGRATION_VERSIONS + empty_source_schema + """
         CREATE TABLE IF NOT EXISTS normalized_state (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL

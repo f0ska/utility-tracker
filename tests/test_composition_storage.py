@@ -2,12 +2,10 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock, call, patch
-from zoneinfo import ZoneInfo
+from unittest.mock import Mock, patch
 
 import db
 from application.composition import build_desktop_application, build_desktop_workflow
-from core.households import HouseholdContext
 
 
 class DefaultCompositionStorageTests(unittest.TestCase):
@@ -25,94 +23,46 @@ class DefaultCompositionStorageTests(unittest.TestCase):
             for table in tables
         }
 
-    def test_default_builders_bind_one_selected_database_path(self):
-        selected = Path("selected.sqlite3")
-        factory = object()
-        with patch("application.composition.SQLiteHouseholds.initialize"), patch("application.composition.SQLiteHouseholds.workspace_context", return_value=HouseholdContext("legacy", None, 0)), patch("application.composition.SQLiteMetering.initialize"), patch("db.init_db") as init, patch("db.connection_factory", return_value=factory) as connections:
-            build_desktop_workflow(database=selected)
-            build_desktop_application(database=selected)
-        self.assertEqual(2, init.call_count)
-        self.assertEqual([((selected,), {}), ((selected,), {})], connections.call_args_list)
-
-    def test_each_builder_forwards_one_exact_initialization_clock_sample(self):
-        selected = Path("selected.sqlite3")
-        initialization_now = datetime(2027, 1, 1, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv"))
+    def test_new_desktop_stores_remain_seed_free_after_reopening(self):
         for builder in (build_desktop_workflow, build_desktop_application):
-            with self.subTest(builder=builder.__name__):
-                clock = Mock(return_value=initialization_now)
-                with patch("application.composition.SQLiteHouseholds.initialize"), patch("application.composition.SQLiteHouseholds.workspace_context", return_value=HouseholdContext("legacy", None, 0)), patch("application.composition.SQLiteMetering.initialize"), patch("db.init_db") as init, patch("db.connection_factory", return_value=object()):
-                    builder(database=selected, clock=clock)
-                self.assertEqual([call(selected, now=initialization_now)], init.call_args_list)
-                self.assertEqual(1, clock.call_count)
+            with self.subTest(builder=builder.__name__), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / "desktop.sqlite3"
+                builder(database=target)
+                builder(database=target)
+                with db.get_connection(target) as connection:
+                    for table in ("readings", "tariffs", "accounts", "utility_services", "tariff_rates"):
+                        self.assertEqual(0, connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], table)
+                    self.assertEqual("1", connection.execute(
+                        "SELECT value FROM normalized_state WHERE key='authoritative'"
+                    ).fetchone()[0])
 
-    def test_real_database_initialization_uses_the_supplied_calendar_month(self):
+    def test_interrupted_fresh_schema_can_retry_without_seeding(self):
         with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "desktop.sqlite3"
-            build_desktop_workflow(
-                database=database,
-                clock=lambda: datetime(2026, 7, 22, 12, 0),
-            )
-            with db.get_connection(database) as connection:
-                rates = connection.execute("""
-                    SELECT tc.service_key, tc.key, tr.effective_from
-                    FROM tariff_rates tr
-                    JOIN tariff_components tc ON tc.id = tr.component_id
-                    ORDER BY tc.service_key, tc.key
-                """).fetchall()
-        self.assertEqual(8, len(rates))
-        self.assertEqual(
-            {
-                ("electricity", "day"), ("electricity", "night"),
-                ("gas", "usage"), ("gas_dist", "distribution"),
-                ("water", "supply"), ("water", "drainage"),
-                ("water", "subscription"), ("garbage", "monthly"),
-            },
-            {(rate["service_key"], rate["key"]) for rate in rates},
-        )
-        self.assertEqual({"2026-06-01"}, {rate["effective_from"] for rate in rates})
+            target = Path(directory) / "desktop.sqlite3"
+            with patch("db_migrations._upgrade_schema", side_effect=RuntimeError("injected failure")):
+                with self.assertRaisesRegex(RuntimeError, "injected failure"):
+                    build_desktop_workflow(database=target)
+            with db.get_connection(target) as connection:
+                self.assertEqual({}, self._database_state(connection))
+            build_desktop_workflow(database=target)
+            with db.get_connection(target) as connection:
+                self.assertEqual(0, connection.execute("SELECT COUNT(*) FROM utility_services").fetchone()[0])
 
-    def test_workflow_keeps_using_a_mutable_clock_after_initialization(self):
-        with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "desktop.sqlite3"
-            moments = Mock(side_effect=[
-                datetime(2026, 7, 22, 12, 0), datetime(2026, 8, 2, 12, 0),
-            ])
-            workflow = build_desktop_workflow(
-                database=database, clock=moments,
-            )
-            self.assertEqual("2026-07", workflow.period_form().period)
-            self.assertEqual(2, moments.call_count)
-
-    def test_application_workflow_keeps_using_the_original_clock_after_initialization(self):
+    def test_workflow_uses_the_original_clock_after_initialization(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "desktop.sqlite3"
             clock = Mock(side_effect=[
                 datetime(2026, 7, 22, 12, 0), datetime(2026, 8, 2, 12, 0),
             ])
-            application = build_desktop_application(database=database, clock=clock)
-            self.assertEqual("2026-07", application.workflows.period_form().period)
+            desktop = build_desktop_application(database=database, clock=clock)
+            self.assertEqual("2026-08", desktop.workflows.dashboard().period)
             self.assertEqual(2, clock.call_count)
-
-    def test_kyiv_january_initialization_seeds_the_previous_december(self):
-        with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "desktop.sqlite3"
-            build_desktop_workflow(
-                database=database,
-                clock=lambda: datetime(2027, 1, 1, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv")),
-            )
-            with db.get_connection(database) as connection:
-                periods = {row[0] for row in connection.execute(
-                    "SELECT effective_from FROM tariff_rates"
-                )}
-        self.assertEqual({"2026-12-01"}, periods)
 
     def test_authoritative_database_keeps_its_initial_tariff_period(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "desktop.sqlite3"
-            build_desktop_workflow(
-                database=database,
-                clock=lambda: datetime(2026, 7, 22, 12, 0),
-            )
+            db.init_db(database, now=datetime(2026, 7, 22, 12, 0))
+            build_desktop_workflow(database=database)
             with db.get_connection(database) as connection:
                 before = self._database_state(connection)
             build_desktop_workflow(
@@ -138,7 +88,7 @@ class PackageImportTests(unittest.TestCase):
     def test_both_storage_import_orders(self):
         for script in (
             'import adapters.sqlite_metering; import application.composition',
-            'import application.metering_storage; import adapters.sqlite_metering',
+            'import application.household_storage; import adapters.sqlite_metering',
         ):
             with self.subTest(script=script):
                 self.run_script(script)
@@ -147,16 +97,16 @@ class PackageImportTests(unittest.TestCase):
         self.run_script('''
 import sys
 import application
-import application.metering_storage
+import application.household_storage
 import application.desktop_metering_contract
 import application.desktop_metering_workflow
 assert 'application.composition' not in sys.modules
 expected = {'ActionKey', 'ActionTone', 'DesktopApplication', 'DesktopWorkflow',
 'DesktopBillingWorkflows', 'DesktopPeriodWorkflows', 'DesktopReadWorkflows',
-'DesktopSettingsWorkflows', 'DesktopWorkflows', 'DesktopWorkflowError',
-'RefreshTarget', 'RecalculationRequest', 'ReminderTone', 'RowRole', 'StatusTone',
+'DesktopWorkflows', 'DesktopWorkflowError',
+'RefreshTarget', 'ReminderTone', 'RowRole', 'StatusTone',
 'ValidationError', 'build_desktop_application', 'build_desktop_workflow',
-'CompleteInitialConfiguration', 'OnboardingError', 'OnboardingState', 'OnboardingWorkflow'}
+'OnboardingError'}
 assert set(application.__all__) == expected
 from application import DesktopApplication, build_desktop_application, build_desktop_workflow
 from application import composition

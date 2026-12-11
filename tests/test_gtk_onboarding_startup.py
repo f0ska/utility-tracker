@@ -2,16 +2,14 @@ import ast
 import os
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
-from zoneinfo import ZoneInfo
 
 import db
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from application.composition import build_desktop_application
 from application.gtk_startup import GtkStartupCoordinator
-from application.onboarding import CompleteInitialConfiguration, OnboardingError
+from application.onboarding import OnboardingError
 
 
 class GtkOnboardingStartupTests(unittest.TestCase):
@@ -82,26 +80,6 @@ class GtkOnboardingStartupTests(unittest.TestCase):
             ],
         )
 
-    def test_onboarding_samples_kyiv_clock_once_and_keeps_it_dynamic_for_workflow(self):
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "utility.sqlite"
-            clock = Mock(side_effect=[
-                datetime(2027, 1, 1, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv")),
-                datetime(2027, 1, 2, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv")),
-                datetime(2027, 1, 2, 0, 5, tzinfo=ZoneInfo("Europe/Kyiv")),
-            ])
-            coordinator = GtkStartupCoordinator(
-                target, build_desktop_application, clock=clock,
-            )
-            desktop = coordinator.complete(CompleteInitialConfiguration(("gas",), {}))
-            with db.get_connection(target) as connection:
-                periods = {row[0] for row in connection.execute(
-                    "SELECT effective_from FROM tariff_rates"
-                )}
-            self.assertEqual({"2026-12-01"}, periods)
-            self.assertEqual("2026-12", desktop.workflows.period_form().period)
-        self.assertEqual(3, clock.call_count)
-
     def test_absent_target_defers_build_cancel_keeps_absent_and_completion_rebuilds(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "utility.sqlite"
@@ -114,7 +92,7 @@ class GtkOnboardingStartupTests(unittest.TestCase):
             self.assertFalse(os.path.lexists(target))
             # Merely opening/cancelling the workflow has no persistence effect.
             self.assertFalse(os.path.lexists(target))
-            result = coordinator.complete(CompleteInitialConfiguration(("gas",), {}))
+            result = coordinator.initialize_catalogue()
             self.assertEqual("fresh-desktop", result)
             build.assert_called_once_with(database=target, clock=ANY)
             self.assertTrue(target.is_file())
@@ -138,7 +116,7 @@ class GtkOnboardingStartupTests(unittest.TestCase):
             coordinator = GtkStartupCoordinator(
                 target, build, before_build=lambda: events.append("promote"),
             )
-            coordinator.complete(CompleteInitialConfiguration(("gas",), {}))
+            coordinator.initialize_catalogue()
             self.assertEqual(["promote", "build"], events)
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "utility.sqlite"
@@ -148,7 +126,7 @@ class GtkOnboardingStartupTests(unittest.TestCase):
                 before_build=lambda: (_ for _ in ()).throw(RuntimeError("lock failed")),
             )
             with self.assertRaisesRegex(RuntimeError, "lock failed"):
-                coordinator.complete(CompleteInitialConfiguration(("gas",), {}))
+                coordinator.initialize_catalogue()
             build.assert_not_called()
 
 

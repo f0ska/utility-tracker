@@ -1,5 +1,8 @@
 # Architecture remediation specification
 
+This historical specification records the architecture remediation of the
+previous accounting runtime. For current checks, see the [README](../README.md).
+
 ## Status and boundaries
 
 - Status: proposed implementation specification; writing this document does not authorize implementation or database changes.

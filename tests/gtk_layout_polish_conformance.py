@@ -15,8 +15,6 @@ from gi.repository import Adw, Gdk, GdkX11, Gtk
 from PIL import Image
 
 from app_gtk import UtilityTrackerApp
-from application.composition import DesktopApplication
-from tests import gtk_metering_conformance
 from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
 from tests.gtk_form_style_conformance import settle
 from tests.parity.dashboard_cases import (
@@ -102,55 +100,6 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         Gtk.init()
         install_application_styles(Gdk.Display.get_default())
 
-    def test_real_metering_empty_populated_and_episode_rhythm_in_shell(self):
-        fixture = gtk_metering_conformance.GtkMeteringConformanceTests('runTest')
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        self.addCleanup(fixture.tearDown)
-        context = fixture.workflows.context
-        assert context is not None
-        fixture.workflows.create_household(context, 'Synthetic household')
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(DesktopApplication(fixture.workflows))
-        app.win = Gtk.Window(title='Synthetic metering layout')
-        self.addCleanup(app.win.destroy)
-        app.build_ui()
-        app.stack.set_transition_duration(0)
-        exact_stack_host(app)
-        for variant in ('empty', 'populated', 'absent', 'installed', 'removed'):
-            if variant == 'populated':
-                fixture.setup_controls()
-            elif variant == 'absent':
-                fixture.prepare(fixture.page.adopt_absent, {})
-            elif variant == 'installed':
-                fixture.prepare(fixture.page.install, {'main': '100'})
-            elif variant == 'removed':
-                fixture.prepare(fixture.page.remove, {'main': '105'})
-            app.btn_meters.emit('clicked')
-            if variant == 'populated':
-                app.meters.households.set_selected_key(fixture.page.household_id)
-            for width in (450, 760):
-                allocate_stack(self, app, width)
-                page = app.meters
-                for entry, button in ((page.address, page.create_household),
-                                      (page.supplier_name, page.create_supplier),
-                                      (page.account_number, page.create_account)):
-                    field = entry.get_parent().compute_bounds(app.win)[1]
-                    area = button.get_parent().compute_bounds(app.win)[1]
-                    self.assertEqual(16, round(area.get_y() - field.get_y() - field.get_height()))
-                for row in [n for n in descendants(page.widget) if n.has_css_class('form-field')]:
-                    children = [n for n in descendants(row) if n.get_parent() is row and n.get_visible()]
-                    for first, second in zip(children, children[1:]):
-                        a, b = first.compute_bounds(app.win)[1], second.compute_bounds(app.win)[1]
-                        self.assertEqual(8, round(b.get_y() - a.get_y() - a.get_height()))
-                self.assertEqual(4, sum(n.has_css_class('main-content-card') for n in descendants(page.widget)))
-                if variant != 'empty':
-                    self.assertEqual(fixture.page.streams.get_selected_key(), page.streams.get_selected_key())
-                    self.assertIn('PAY-1', page.accounts.get_text())
-                if variant in ('installed', 'removed'):
-                    self.assertIn('Епізод 1', page.history.get_text())
-                capture(app.win, f'metering-{variant}-{width}')
-
     def test_actual_dashboard_quick_report_focus_has_no_exterior_pixels(self):
         callbacks = GtkRecordingDashboardCallbacks()
         dashboard = GtkDashboard(StubDashboardWorkflow(maximal_dashboard_screen()), callbacks)
@@ -189,15 +138,22 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
             self.assertEqual(('report', '2026-06'), callbacks.calls[-1])
 
     def test_compact_sidebar_banner_and_dropdown_focus_stays_inside_buttons(self):
-        fixture = gtk_metering_conformance.GtkMeteringConformanceTests('runTest')
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        self.addCleanup(fixture.tearDown)
-        context = fixture.workflows.context
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from application.composition import build_desktop_application
+        from core.metering import MeasurementChannel
+
+        directory = self.enterContext(TemporaryDirectory())
+        desktop = build_desktop_application(database=Path(directory) / 'focus.sqlite3')
+        workflows = desktop.workflows
+        context = workflows.context
         assert context is not None
-        fixture.workflows.create_household(context, 'Synthetic household')
+        household = workflows.create_household(context, 'Synthetic household')
+        context = workflows.select_household(household.household_id)
+        workflows.create_named_meter(context, 'Kitchen', (MeasurementChannel('main', 'Main', 'м³'),))
         with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(DesktopApplication(fixture.workflows))
+            app = UtilityTrackerApp(desktop)
         app.win = Gtk.Window(title='Synthetic focus roles', default_width=1200, default_height=900)
         self.addCleanup(app.win.destroy)
         with patch.object(app, 'refresh_log_banner', return_value=False):

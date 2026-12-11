@@ -20,41 +20,36 @@ from application.desktop_contract import (
     ConflictError,
     DesktopWorkflowError,
     ExportArtifact,
-    LegacySubmitTariffs,
     MutationResult,
-    RecalculationRequest,
     RefreshTarget,
-    SubmitAccounts,
-    SubmitBalanceAdjustment,
-    SubmitBalanceAdjustmentCancellation,
     SubmitBilled,
     SubmitExport,
     SubmitPayment,
     SubmitPaymentCancellation,
     SubmitPeriod,
-    SubmitQuantityDefaults,
-    SubmitTariffs,
     ValidationError,
 )
 from application.desktop_interfaces import DesktopWorkflows
-from qt_ui.accounts import QtAccounts
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
 from qt_ui.effects import QtShellEffects
 from qt_ui.history import QtHistory
-from qt_ui.households import QtHouseholdServices, QtHouseholdShell
+from qt_ui.households import (
+    QtHouseholdAccounts,
+    QtHouseholdMeters,
+    QtHouseholdServices,
+    QtHouseholdShell,
+    QtHouseholdTariffs,
+    has_selected_household,
+)
 from qt_ui.ledger_forms import (
-    QtBalanceAdjustmentCancellationForm,
-    QtBalanceAdjustmentForm,
     QtPaymentCancellationForm,
 )
-from qt_ui.metering import QtMetering
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.reporting_forms import QtExportForm, QtQuickReport
 from qt_ui.sidebar_icons import SidebarButton
 from qt_ui.styles import QT_STYLE
-from qt_ui.tariffs import QtRecalculationPrompt, QtTariffs
 
 
 class ShellDialogs(Protocol):
@@ -126,9 +121,9 @@ class QtShell(QMainWindow):
         self.dashboard = QtDashboard(workflows, self)
         self.history = QtHistory(workflows, self)
         self.details = QtDetails(self)
-        self.tariffs = QtTariffs(workflows, self)
-        self.accounts = QtAccounts(workflows, self)
-        self.meters = QtMetering(workflows, lambda result: self._apply_refreshes(result.refresh))
+        self.tariffs = QtHouseholdTariffs(workflows, self._household_accounting_changed)
+        self.accounts = QtHouseholdAccounts(workflows, self._household_accounting_changed)
+        self.meters = QtHouseholdMeters(workflows, self._household_accounting_changed)
         self._meters_index = self._stack.addWidget(self.meters.widget)
         self._dashboard_index = self._stack.addWidget(self.dashboard.widget)
         self._history_index = self._stack.addWidget(self.history.widget)
@@ -139,6 +134,7 @@ class QtShell(QMainWindow):
         self.setCentralWidget(root)
         self.services = QtHouseholdServices(workflows, self._household_changed)
         self._services_index = self._stack.addWidget(self.services.widget)
+        self._update_workspace_actions()
         self._sync_route_icons()
         self.refresh_dashboard()
 
@@ -148,18 +144,24 @@ class QtShell(QMainWindow):
 
     def _household_changed(self):
         self.household_shell.refresh()
-        self.services.refresh()
-        self.accounts.refresh()
-        self.tariffs.refresh()
-        if self.meters._creation_context != getattr(self._workflows, 'context', None):
-            old = self.meters
-            index = self._stack.indexOf(old.widget)
-            self._stack.removeWidget(old.widget)
-            self.meters = QtMetering(self._workflows, lambda result: self._apply_refreshes(result.refresh))
-            self._meters_index = self._stack.insertWidget(index, self.meters.widget)
-        self.meters.refresh()
-        self.history.refresh()
+        self._update_workspace_actions()
+        if has_selected_household(self._workflows):
+            self.services.refresh()
+            self.accounts.refresh()
+            self.tariffs.refresh()
+            self.meters.refresh()
+            self.history.refresh()
         self.show_dashboard()
+
+    def _household_accounting_changed(self):
+        self.refresh_dashboard()
+        self.history.refresh()
+
+    def _update_workspace_actions(self):
+        selected = has_selected_household(self._workflows)
+        for route, button in self._route_buttons.items():
+            button.setEnabled(route == 'dashboard' or selected)
+        self._readings_button.setEnabled(selected)
 
     def show_services(self):
         self.services.refresh()
@@ -181,16 +183,14 @@ class QtShell(QMainWindow):
         title = QLabel("UtilityTracker")
         title.setProperty("role", "sidebar-title")
         layout.addWidget(title)
-        if hasattr(self._workflows, 'list_households'):
-            self.household_shell = QtHouseholdShell(self._workflows, self._household_changed)
-            self.household_shell.refresh()
-            layout.addWidget(self.household_shell.widget)
-            services = SidebarButton("services", "Послуги")
-            self._route_buttons["services"] = services
-            services.setObjectName('route-services')
-            services.clicked.connect(self.show_services)
-            layout.addWidget(services)
-
+        self.household_shell = QtHouseholdShell(self._workflows, self._household_changed)
+        self.household_shell.refresh()
+        layout.addWidget(self.household_shell.widget)
+        services = SidebarButton("services", "Послуги")
+        self._route_buttons["services"] = services
+        services.setObjectName('route-services')
+        services.clicked.connect(self.show_services)
+        layout.addWidget(services)
         dashboard = SidebarButton("dashboard", "Панель")
         self._route_buttons["dashboard"] = dashboard
         dashboard.setObjectName("route-dashboard")
@@ -230,6 +230,7 @@ class QtShell(QMainWindow):
         readings.clicked.connect(
             lambda _checked=False: self.open_period_form()
         )
+        self._readings_button = readings
         layout.addWidget(readings)
         preview = QLabel("Qt preview")
         preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -294,6 +295,8 @@ class QtShell(QMainWindow):
 
     def _validate_retained_context(self, context):
         try:
+            if not has_selected_household(self._workflows):
+                raise ConflictError("Оберіть оселю, щоб продовжити")
             self._workflows.validate_context(context)
         except DesktopWorkflowError as error:
             self._dialogs.show_error(self, "Помилка", str(error))
@@ -405,7 +408,6 @@ class QtShell(QMainWindow):
     def _apply_refreshes(
         self,
         targets: frozenset[RefreshTarget],
-        tariff_refresh=None,
     ) -> None:
         requested = set(targets)
         if RefreshTarget.METERS in requested:
@@ -425,13 +427,6 @@ class QtShell(QMainWindow):
         if RefreshTarget.TARIFFS in requested:
             try:
                 self.tariffs.refresh()
-            except (DesktopWorkflowError, ValueError) as error:
-                self._dialogs.show_error(self, "Помилка", str(error))
-        if tariff_refresh is not None:
-            try:
-                self.tariffs.refresh_editor(
-                    tariff_refresh.account_key, tariff_refresh.effective_date,
-                )
             except (DesktopWorkflowError, ValueError) as error:
                 self._dialogs.show_error(self, "Помилка", str(error))
         if (
@@ -553,17 +548,17 @@ class QtShell(QMainWindow):
                 dialog.focus_custom_amount()
             self._dialogs.show_error(self, "Помилка", str(error))
             return
-        self._apply_refreshes(result.refresh, result.tariff_refresh)
+        self._apply_refreshes(result.refresh)
         dialog.accept()
 
     def skip_payment(self, period: str, service_key: str) -> None:
         self._run_immediate_billing_action(
-            lambda: self._workflows.skip_payment(period, service_key)
+            lambda: self._workflows.skip_payment(period, service_key, self._workflows.context)
         )
 
     def cancel_skip(self, period: str, service_key: str) -> None:
         self._run_immediate_billing_action(
-            lambda: self._workflows.cancel_skip(period, service_key)
+            lambda: self._workflows.cancel_skip(period, service_key, self._workflows.context)
         )
 
     def _run_immediate_billing_action(
@@ -620,164 +615,3 @@ class QtShell(QMainWindow):
 
     def copy_amount(self, amount: Decimal) -> None:
         self._effects.copy(f"{amount:.2f}")
-
-    def submit_tariff_form(self, command: SubmitTariffs | LegacySubmitTariffs) -> None:
-        try:
-            result = self._workflows.submit_tariffs(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                for problem in error.fields:
-                    if self.tariffs.focus_field(problem.field):
-                        break
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        if isinstance(result, RecalculationRequest):
-            self._open_recalculation_prompt(result)
-            return
-        self._dialogs.show_info(self, "Інформація", result.notice)
-        self._apply_refreshes(result.refresh, result.tariff_refresh)
-
-    def submit_quantity_defaults_form(self, command: SubmitQuantityDefaults) -> None:
-        try:
-            result = self._workflows.submit_quantity_defaults(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                for problem in error.fields:
-                    if self.tariffs.focus_field(problem.field):
-                        break
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._dialogs.show_info(self, "Інформація", result.notice)
-        self._apply_refreshes(result.refresh, result.tariff_refresh)
-
-    def report_tariff_error(self, error: DesktopWorkflowError) -> None:
-        self._dialogs.show_error(self, "Помилка", str(error))
-
-    def _open_recalculation_prompt(
-        self,
-        request: RecalculationRequest,
-    ) -> None:
-        dialog = QtRecalculationPrompt(
-            request,
-            lambda recalculate: self._resolve_recalculation(
-                request.token,
-                recalculate,
-            ),
-            lambda: self._workflows.cancel_confirmation(request.token),
-            self,
-        )
-        self._show_dialog(dialog)
-
-    def _resolve_recalculation(
-        self,
-        token: str,
-        recalculate: bool,
-    ) -> bool:
-        try:
-            result = self._workflows.resolve_tariff_recalculation(
-                token,
-                recalculate,
-            )
-        except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return False
-        self._dialogs.show_info(self, "Успішно", result.notice)
-        self._apply_refreshes(result.refresh, result.tariff_refresh)
-        return True
-
-    def submit_account_form(self, command: SubmitAccounts) -> None:
-        try:
-            result = self._workflows.submit_accounts(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                for problem in error.fields:
-                    if self.accounts.focus_field(problem.field):
-                        break
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._dialogs.show_info(self, "Інформація", result.notice)
-        self._apply_refreshes(result.refresh)
-
-    def open_balance_adjustment(self, account_key: str) -> None:
-        try:
-            form = self._workflows.balance_adjustment_form(account_key)
-            dialog: QtBalanceAdjustmentForm
-            dialog = QtBalanceAdjustmentForm(
-                form,
-                lambda command: self._submit_balance_adjustment(
-                    dialog,
-                    command,
-                ),
-                lambda adjustment_id:
-                    self._open_balance_adjustment_cancellation(
-                        dialog,
-                        account_key,
-                        adjustment_id,
-                    ),
-                self,
-            )
-        except (DesktopWorkflowError, ValueError) as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._show_dialog(dialog)
-
-    def _submit_balance_adjustment(
-        self,
-        dialog: QtBalanceAdjustmentForm,
-        command: SubmitBalanceAdjustment,
-    ) -> None:
-        try:
-            result = self._workflows.submit_balance_adjustment(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                for problem in error.fields:
-                    if dialog.focus_field(problem.field):
-                        break
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._dialogs.show_info(self, "Успішно", result.notice)
-        self._apply_refreshes(result.refresh)
-        dialog.accept()
-
-    def _open_balance_adjustment_cancellation(
-        self,
-        parent_dialog: QtBalanceAdjustmentForm,
-        account_key: str,
-        adjustment_id: int | str,
-    ) -> None:
-        try:
-            form = self._workflows.balance_adjustment_form(account_key)
-            dialog: QtBalanceAdjustmentCancellationForm
-            dialog = QtBalanceAdjustmentCancellationForm(
-                form,
-                adjustment_id,
-                lambda command:
-                    self._submit_balance_adjustment_cancellation(
-                        dialog,
-                        parent_dialog,
-                        command,
-                    ),
-                parent_dialog,
-            )
-        except (DesktopWorkflowError, ValueError) as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._show_dialog(dialog)
-
-    def _submit_balance_adjustment_cancellation(
-        self,
-        dialog: QtBalanceAdjustmentCancellationForm,
-        parent_dialog: QtBalanceAdjustmentForm,
-        command: SubmitBalanceAdjustmentCancellation,
-    ) -> None:
-        try:
-            result = self._workflows.cancel_balance_adjustment(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                dialog.focus_reason()
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._dialogs.show_info(self, "Успішно", result.notice)
-        self._apply_refreshes(result.refresh)
-        dialog.accept()
-        parent_dialog.accept()

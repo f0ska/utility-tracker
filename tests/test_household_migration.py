@@ -14,8 +14,7 @@ from adapters.excel_export import build_periods_workbook
 from adapters.household_ledger import HouseholdLedger
 from adapters.household_migration import apply, inventory, preview
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
-from adapters.normalized_periods import NormalizedPeriodReader
-from adapters.sqlite_account_ledger import SQLiteAccountLedger
+from adapters.sqlite_account_ledger import read_source_account_ledger
 from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_metering import SQLiteMetering
 from core.household_migration import (
@@ -33,6 +32,7 @@ from core.metering import (
 from core.period_workflow import UtilityPeriodInput
 from presentation.quick_report import build_quick_report
 from tests import test_normalized_periods
+from tests.test_normalized_periods import SourcePeriodFixtureReader
 
 
 class MigrationFixture(unittest.TestCase):
@@ -266,10 +266,10 @@ class MigrationTests(MigrationFixture):
     def test_full_universe_public_outputs_accounting_restart_and_repeat(self):
         manifest = self.manifest()
         source = inventory(self.conn)
-        before = NormalizedPeriodReader(self.factory)
+        before = SourcePeriodFixtureReader(self.factory)
         details = {m:before.get_period_details(m) for m in before.list_periods()}
         projections = {m:before.get_utilities(m) for m in before.list_periods()}
-        ledger = {a.source_account_key:SQLiteAccountLedger(self.factory).get(a.source_account_key) for a in manifest.accounts}
+        ledger = {a.source_account_key:read_source_account_ledger(self.conn, a.source_account_key) for a in manifest.accounts}
         source_workbook = build_periods_workbook(tuple(d for d in details.values() if d is not None), (), '2026-01', '2026-12')
         real = SQLiteMetering(self.factory).load_stream('real-gas')
         prepared = preview(self.conn,manifest)

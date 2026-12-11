@@ -215,8 +215,6 @@ class MigrationMeteringTests(MigrationFixture):
             snap=meter.load_stream(stream_id)
             with self.assertRaisesRegex(MeteringStorageError,'household'):
                 meter.save_monthly_reading(stream_id,snap.episodes[-1].episode_id,MonthlyReading('2026-09',(ChannelValue('main',Decimal(150)),)),expected_revision=snap.revision)
-            with self.assertRaisesRegex(MeteringStorageError,'household'):
-                meter.load_preparation_facts(self.household,stream_id,lambda:date(2026,9,15))
         with self.assertRaisesRegex(HouseholdError,'cutover'):
             HouseholdMetering._assert_mutable(self.conn,self.household,'stream-water','2026-08')
         transitions=HouseholdMetering(self.store,lambda:date(2026,9,15))

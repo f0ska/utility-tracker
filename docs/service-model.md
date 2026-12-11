@@ -99,10 +99,8 @@ and DTOs for existing screens and historical import. Legacy commands translate
 an offering and type to an explicit catalogue mapping and provider at their
 boundary; missing or ambiguous mappings require configuration; catalogue labels and archive flags
 do not govern canonical service or meter validity. Presets may seed explicit
-plans without permanently owning a service. Legacy-only workspace calculations
-and normalized catalogue APIs retain their existing contracts. The existing UI
-is not redesigned by this model change; canonical commands are available
-independently of UI controls.
+plans without permanently owning a service. The normalized catalogue remains readable by offline history migration.
+Canonical commands are available independently of UI controls.
 
 ## Isolated-copy regeneration
 

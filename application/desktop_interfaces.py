@@ -1,7 +1,6 @@
 from typing import Protocol
 
 from application.desktop_contract import (
-    AccountForm,
     BalanceAdjustmentForm,
     BilledForm,
     DashboardScreen,
@@ -13,15 +12,11 @@ from application.desktop_contract import (
     HistoryReversalForm,
     HistoryScreen,
     HouseholdFinancialForm,
-    LegacySubmitTariffs,
     MutationResult,
     PaymentCancellationForm,
     PaymentForm,
     PeriodForm,
-    QuantityDefaultsForm,
     QuickReportScreen,
-    RecalculationRequest,
-    SubmitAccounts,
     SubmitBalanceAdjustment,
     SubmitBalanceAdjustmentCancellation,
     SubmitBilled,
@@ -30,9 +25,6 @@ from application.desktop_contract import (
     SubmitPayment,
     SubmitPaymentCancellation,
     SubmitPeriod,
-    SubmitQuantityDefaults,
-    SubmitTariffs,
-    TariffForm,
 )
 from application.desktop_household_contract import (
     HouseholdActivityForm,
@@ -47,14 +39,7 @@ from application.desktop_household_contract import (
     SharedRateEdit,
     UtilityCatalogueForm,
 )
-from application.desktop_metering_contract import (
-    HouseholdMeteringScreen,
-    MeteringBindingForm,
-    MeteringScreen,
-    MeterPreparation,
-    SubmitMeteringBinding,
-    SubmitMeteringPreparation,
-)
+from application.desktop_metering_contract import HouseholdMeteringScreen
 from application.household_storage import (
     CatalogServiceCommand,
     CatalogServicePreparation,
@@ -166,58 +151,8 @@ class DesktopBillingWorkflows(Protocol):
     def cancel_skip(self, period: str, service_key: str, context: HouseholdContext | None = None) -> MutationResult: ...
 
 
-class DesktopSettingsWorkflows(Protocol):
-    def cancel_confirmation(self, token: str) -> None: ...
-
-    def tariff_form(
-        self, effective_date: str | None = None, account_key: str | None = None,
-    ) -> TariffForm: ...
-
-    def submit_tariffs(
-        self,
-        command: SubmitTariffs | LegacySubmitTariffs,
-    ) -> MutationResult | RecalculationRequest: ...
-
-    def quantity_defaults_form(self) -> QuantityDefaultsForm: ...
-
-    def submit_quantity_defaults(self, command: SubmitQuantityDefaults) -> MutationResult: ...
-
-    def resolve_tariff_recalculation(
-        self,
-        token: str,
-        recalculate: bool,
-    ) -> MutationResult: ...
-
-    def account_form(self) -> AccountForm: ...
-
-    def submit_accounts(self, command: SubmitAccounts) -> MutationResult: ...
-
-
 class DesktopMeteringWorkflows(Protocol):
-    def metering_screen(self, household_id: str | None = None) -> MeteringScreen | HouseholdMeteringScreen: ...
-    def create_metering_household(self, name: str, address: str = '', context: HouseholdContext | None = None) -> MutationResult: ...
-    def create_metering_supplier(self, name: str, context: HouseholdContext | None = None) -> MutationResult: ...
-    def create_metering_account(self, household_id: str, supplier_id: str, account_number: str, context: HouseholdContext | None = None) -> MutationResult: ...
-    def create_metering_stream(self, household_id: str, service_key: str, context: HouseholdContext | None = None) -> MutationResult: ...
-    def metering_binding_form(self, household_id: str, service_key: str) -> MeteringBindingForm: ...
-    def submit_metering_binding(self, command: SubmitMeteringBinding) -> MutationResult: ...
-    def prepare_adoption(self, household_id: str, stream_id: str, meter_present: bool) -> MeterPreparation: ...
-    def prepare_operation(self, household_id: str, stream_id: str, action: str) -> MeterPreparation: ...
-    def submit_metering_preparation(self, command: SubmitMeteringPreparation) -> MutationResult: ...
-
-
-
-
-class DesktopHouseholdFinanceWorkflows(Protocol):
-    def history_reversal_form(self, context: HouseholdContext, account_id: str, kind: str, fact_id: str) -> HistoryReversalForm: ...
-
-    def financial_form(self, month: str, *, account_id: str | None = None, service_id: str | None = None) -> HouseholdFinancialForm: ...
-    def submit_financial(self, command: SubmitHouseholdFinancial) -> str | None: ...
-    def account_settlement(self, context: HouseholdContext, account_id: str) -> AccountSettlement: ...
-    def account_payments(self, context: HouseholdContext, account_id: str) -> tuple[HouseholdLedgerFact, ...]: ...
-    def account_adjustments(self, context: HouseholdContext, account_id: str) -> tuple[HouseholdLedgerFact, ...]: ...
-
-
+    def metering_screen(self, household_id: str | None = None) -> HouseholdMeteringScreen: ...
 class DesktopHouseholdPlanWorkflows(Protocol):
     def plan_form(self, plan_id: str) -> SharedPlanForm: ...
     def preview_plan(self, form: SharedPlanForm, edits: tuple[SharedRateEdit, ...]) -> SharedPlanPreview: ...
@@ -259,7 +194,6 @@ class DesktopHouseholdWorkflows(Protocol):
     def context(self) -> HouseholdContext | None: ...
     def validate_context(self, context: HouseholdContext | None) -> None: ...
     def select_household(self, household_id: str) -> HouseholdContext: ...
-    def select_legacy(self) -> HouseholdContext: ...
     def enter_household_management(self) -> HouseholdContext: ...
     def list_household_management(self) -> tuple[HouseholdManagementRow, ...]: ...
     def archive_household(self, context: HouseholdContext, household_id: str) -> None: ...
@@ -312,7 +246,6 @@ class DesktopWorkflows(
     DesktopReadWorkflows,
     DesktopPeriodWorkflows,
     DesktopBillingWorkflows,
-    DesktopSettingsWorkflows,
     Protocol,
 ):
     """Complete desktop workflow interface used only at the composition root."""

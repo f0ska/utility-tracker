@@ -60,9 +60,9 @@ from ui.form_style import (
 from ui.metering import KeyDropDown, button, label
 
 
-def household_mode(workflows) -> bool:
+def has_selected_household(workflows) -> bool:
     context = getattr(workflows, 'context', None)
-    return context is not None and context.workspace_kind == 'household'
+    return context is not None and context.household_id is not None
 
 
 def clear(box):
@@ -226,12 +226,10 @@ class GtkHouseholdShell(HouseholdPage):
         self, workflows: DesktopWorkflows, on_success: Callable[[], None],
         *, open_management: Callable[[], None] | None = None,
         open_create: Callable[[], None] | None = None,
-        allow_legacy: bool = True,
     ):
         super().__init__(workflows, on_success, scrollable=False)
         self.open_management = open_management
         self.open_create = open_create
-        self.allow_legacy = allow_legacy
         self.box.add_css_class('household-shell')
         self.box.set_vexpand(False)
         self.box.set_valign(Gtk.Align.START)
@@ -256,19 +254,18 @@ class GtkHouseholdShell(HouseholdPage):
         self.selector = KeyDropDown()
         self.selector.add_css_class('workspace-selector')
         context = self.workflows.context
-        items: list[tuple[object, str]] = [('', 'Попередній облік')] if self.allow_legacy else []
-        items.extend((h.household_id, h.name) for h in self.workflows.list_households())
+        items: list[tuple[object, str]] = [(h.household_id, h.name) for h in self.workflows.list_households()]
         if items:
             items.append((self._SEPARATOR, ''))
         items.append((self.MANAGEMENT, 'Керування оселями'))
         show_prompt = managing and not on_management_page
         if show_prompt:
             items.insert(0, (self._PROMPT, 'Оберіть оселю'))
-        selected = context.household_id or '' if context else ''
+        selected = context.household_id if context else None
         if managing:
             selected = self._PROMPT if show_prompt else self.MANAGEMENT
         self.selector.replace_choices(items, selected)
-        if not self.allow_legacy and selected == '':
+        if selected is None:
             self.selector.set_selected(Gtk.INVALID_LIST_POSITION)
         self._selected = self.selector.get_selected_key()
         factory = Gtk.SignalListItemFactory()
@@ -302,12 +299,12 @@ class GtkHouseholdShell(HouseholdPage):
                 if self.open_management is not None:
                     self.open_management()
                 return
-            if selected:
-                self.workflows.select_household(selected)
-            else:
-                self.workflows.select_legacy()
+            self.workflows.select_household(selected)
         except HouseholdError as error:
-            selector.set_selected_key(self._selected)
+            if self._selected is None:
+                selector.set_selected(Gtk.INVALID_LIST_POSITION)
+            else:
+                selector.set_selected_key(self._selected)
             show_error(self.error, str(error))
             return
         self.on_success()
@@ -422,7 +419,7 @@ class GtkHouseholdServices(HouseholdPage):
 
     def refresh(self):
         self.start('Послуги оселі')
-        if not household_mode(self.workflows):
+        if not has_selected_household(self.workflows):
             self.content.append(label('Оберіть оселю'))
             return
         context = self.workflows.context
@@ -1511,7 +1508,7 @@ class GtkProviders(GtkHouseholdTariffs):
         provider_labels = distinct_labels([(p.supplier_id, p.name) for p in providers])
         plans = self.workflows.list_utility_plans()
         explicit_ids = {p.plan_id for p in plans}
-        legacy_plans = self.workflows.list_plans()
+        preset_plans = self.workflows.list_plans()
         if not providers:
             self.content.append(label('Додайте постачальника, потім вкажіть типи послуг, які він надає.'))
         for provider in providers:
@@ -1523,9 +1520,9 @@ class GtkProviders(GtkHouseholdTariffs):
                 matching = [p for p in plans if p.offering_id == offering.offering_id]
                 names = list(distinct_labels([(p.plan_id, p.name) for p in matching]).values())
                 self.content.append(label(f'{types[offering.service_type_id]}: ' + (', '.join(names) or 'Тарифів ще немає')))
-            legacy = list(distinct_labels([(p.plan_id, p.name) for p in legacy_plans if p.supplier_id == provider.supplier_id and p.plan_id not in explicit_ids]).values())
-            if legacy:
-                self.content.append(label('Тарифи попереднього обліку: ' + ', '.join(legacy)))
+            presets = list(distinct_labels([(p.plan_id, p.name) for p in preset_plans if p.supplier_id == provider.supplier_id and p.plan_id not in explicit_ids]).values())
+            if presets:
+                self.content.append(label('Тарифні плани осель: ' + ', '.join(presets)))
 
     def new(self):
         editor = self.editor('Новий постачальник')

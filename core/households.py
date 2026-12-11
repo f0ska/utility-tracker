@@ -65,12 +65,12 @@ def next_month(month: str) -> str:
 
 @dataclass(frozen=True)
 class HouseholdContext:
-    workspace_kind: Literal['legacy', 'household']
+    workspace_kind: Literal['neutral', 'household']
     household_id: str | None
     selection_generation: int
 
     def __post_init__(self):
-        if self.workspace_kind not in ('legacy', 'household') or self.selection_generation < 0:
+        if self.workspace_kind not in ('neutral', 'household') or self.selection_generation < 0:
             raise HouseholdError('Invalid workspace context')
         if (self.workspace_kind == 'household') != bool(self.household_id):
             raise HouseholdError('Workspace and household identity disagree')

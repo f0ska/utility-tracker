@@ -221,7 +221,7 @@ class PrimaryAccountingTests(unittest.TestCase):
             required = {
                 'Tariffs': ('test_tariff_list_exposes_all_dated_rates_without_opening_editor',),
                 'Period': ('test_empty_month_shell_save_and_stale_dialog',),
-                'Metering': ('test_shell_legacy_roundtrip_fresh_and_stale_creation' if native == 'gtk' else 'test_shell_legacy_roundtrip_fresh_creation_and_stack_indices',),
+                'Metering': ('test_old_persisted_selection_keeps_shell_neutral_until_choice' if native == 'gtk' else 'test_neutral_startup_shell_creation_explicit_selection_and_stack_indices',),
             }
             local = ast.parse((ROOT / ('tests/' + native + '_household_conformance.py')).read_text())
             shared = ast.parse((ROOT / 'tests/parity/household_cases.py').read_text())

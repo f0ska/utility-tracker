@@ -6,7 +6,6 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
-from application.onboarding import OnboardingError, OnboardingState  # noqa: E402
 from core.service_presets import BUILT_IN_PRESETS  # noqa: E402
 from ui.onboarding import GtkInitialConfiguration  # noqa: E402
 
@@ -23,58 +22,10 @@ def removal_button(widget):
     return None
 
 
-class RecordingWorkflow:
-    def __init__(self):
-        self.commands = []
-
-    def state(self):
-        return OnboardingState(BUILT_IN_PRESETS.all())
-
-    def complete(self, command):
-        self.commands.append(command)
-        if not command.selected_keys:
-            raise OnboardingError("Оберіть хоча б одну послугу")
-
-
 class GtkInitialConfigurationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         Gtk.init()
-
-    def build(self):
-        self.workflow = RecordingWorkflow()
-        self.completed = 0
-        self.cancelled = 0
-        return GtkInitialConfiguration(
-            self.workflow,
-            lambda: setattr(self, "completed", self.completed + 1),
-            lambda: setattr(self, "cancelled", self.cancelled + 1),
-        )
-
-    def test_render_order_dependency_and_explicit_uncheck(self):
-        widget = self.build()
-        self.assertEqual(
-            [preset.title for preset in BUILT_IN_PRESETS.all()],
-            [check.get_label() for check in widget._checks.values()],
-        )
-        widget._checks["gas"].set_active(True)
-        self.assertTrue(widget._checks["gas_dist"].get_active())
-        widget._checks["gas_dist"].set_active(False)
-        widget._complete()
-        self.assertEqual(("gas",), self.workflow.commands[-1].selected_keys)
-
-    def test_account_zero_error_and_cancel(self):
-        widget = self.build()
-        widget._complete()
-        self.assertEqual("Оберіть хоча б одну послугу", widget.error.get_text())
-        self.assertEqual(0, self.completed)
-        widget._checks["water"].set_active(True)
-        widget._accounts["water"].set_text(" 42 ")
-        widget._complete()
-        self.assertEqual({"water": " 42 "}, self.workflow.commands[-1].accounts)
-        self.assertEqual(1, self.completed)
-        widget._on_cancel()
-        self.assertEqual(1, self.cancelled)
 
     def test_realized_household_all_presets_duplicates_and_repeated_validation(self):
         import os
@@ -156,28 +107,3 @@ class GtkInitialConfigurationTests(unittest.TestCase):
             assert remove is not None
             remove.emit('clicked')
             self.assertEqual(count - 1, len(page.rows))
-
-    def test_legacy_repeated_validation_visible_and_input_retained(self):
-        import time
-
-        from gi.repository import GLib
-        page = self.build()
-        page._accounts['water'].set_text('Unchanged')
-        window = Gtk.Window()
-        self.addCleanup(window.destroy)
-        window.set_default_size(1024, 700)
-        window.set_child(page.widget)
-        window.present()
-        for _ in range(2):
-            page._complete()
-            for _ in range(15):
-                while GLib.MainContext.default().iteration(False):
-                    pass
-                time.sleep(.005)
-            self.assertIs(window.get_focus(), page.error)
-            self.assertTrue(page.error.get_visible())
-            self.assertTrue(page.error.get_wrap())
-            self.assertTrue(page.error.has_css_class('form-error'))
-            self.assertEqual('Unchanged', page._accounts['water'].get_text())
-        page.error.set_text('')
-        self.assertFalse(page.error.get_visible())

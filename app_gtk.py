@@ -24,7 +24,6 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 from application import (
     DesktopApplication,
     DesktopWorkflowError,
-    RecalculationRequest,
     ValidationError,
     build_desktop_application,
 )
@@ -34,7 +33,6 @@ from application.gtk_startup import GtkStartupCoordinator, run_gtk_application
 from application.onboarding import OnboardingError
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
-from ui.accounts import GtkAccounts
 from ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from ui.dashboard import GtkDashboard
 from ui.dashboard_actions import apply_dashboard_action
@@ -43,20 +41,20 @@ from ui.dialogs import ModalWindow
 from ui.form_style import FormPage, action, actions
 from ui.history import GtkHistory
 from ui.households import (
+    GtkHouseholdAccounts,
     GtkHouseholdManagement,
+    GtkHouseholdMeters,
     GtkHouseholdServices,
     GtkHouseholdShell,
+    GtkHouseholdTariffs,
     GtkProviders,
     HouseholdEditor,
     add_household_editor,
-    household_mode,
+    has_selected_household,
 )
 from ui.ledger_forms import (
-    GtkBalanceAdjustmentCancellationForm,
-    GtkBalanceAdjustmentForm,
     GtkPaymentCancellationForm,
 )
-from ui.metering import GtkMetering
 from ui.period_form import GtkPeriodForm
 from ui.refresh import apply_refreshes
 from ui.reporting_forms import GtkExportForm, GtkQuickReport
@@ -64,7 +62,6 @@ from ui.service_catalogue import GtkCatalogue
 from ui.shell_effects import GtkShellEffects
 from ui.sidebar_icons import sidebar_image
 from ui.styles import install_application_styles
-from ui.tariffs import GtkTariffs
 
 
 class UtilityTrackerApp(Gtk.Application):
@@ -77,7 +74,6 @@ class UtilityTrackerApp(Gtk.Application):
         self._startup = None if desktop is not None else GtkStartupCoordinator(
             database, self._build_desktop,
             before_build=self._promote_writer_lock,
-            household_setup=True,
         )
         self._defer_onboarding = self._startup is not None and self._startup.needs_onboarding
         desktop = None if self._defer_onboarding else (desktop or self._startup.desktop())
@@ -177,12 +173,8 @@ class UtilityTrackerApp(Gtk.Application):
             box.remove(child)
             child = next_child
 
-    def _apply_refreshes(self, targets, tariff_refresh=None):
+    def _apply_refreshes(self, targets):
         apply_refreshes(self, targets)
-        if tariff_refresh is not None:
-            self.tariffs.refresh_editor(
-                tariff_refresh.account_key, tariff_refresh.effective_date,
-            )
 
     def build_ui(self):
         # Main layout: Sidebar + Content Stack
@@ -256,7 +248,6 @@ class UtilityTrackerApp(Gtk.Application):
             self.workflows, self._workspace_changed,
             open_management=lambda: self.switch_tab("household-management"),
             open_create=self._open_household_creation,
-            allow_legacy=not self._catalogue_only,
         )
         sidebar_box.append(self.household_shell.widget)
 
@@ -305,7 +296,7 @@ class UtilityTrackerApp(Gtk.Application):
         self.build_history_view()
         self.build_tariffs_view()
         self.build_accounts_view()
-        self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh),
+        self.meters = GtkHouseholdMeters(self.workflows, self._household_changed,
                                   allow_presets=not self._catalogue_only,
                                   open_final_period=self._open_meter_final_period)
         self.stack.add_named(self.meters.widget, "meters")
@@ -334,10 +325,11 @@ class UtilityTrackerApp(Gtk.Application):
         if self._managing_households:
             return
         self.refresh_dashboard()
-        self.refresh_history()
+        if self._workspace_actions_allowed():
+            self.refresh_history()
 
     def _provider_cutoff_changed(self):
-        if self._workspace_actions_allowed() and household_mode(self.workflows):
+        if self._workspace_actions_allowed():
             self.services.refresh()
             self.refresh_meters()
         self._household_changed()
@@ -379,9 +371,7 @@ class UtilityTrackerApp(Gtk.Application):
         editor.window.present()
 
     def _workspace_actions_allowed(self):
-        return not self._managing_households and (
-            not self._catalogue_only or (self._has_active_households and household_mode(self.workflows))
-        )
+        return not self._managing_households and has_selected_household(self.workflows)
 
     def _update_workspace_actions(self):
         self.btn_dash.set_sensitive(not self._managing_households or not self._has_active_households)
@@ -393,16 +383,13 @@ class UtilityTrackerApp(Gtk.Application):
     def _workspace_changed(self):
         self._managing_households = False
         self.details_period = None
-        self.refresh_history()
-        self.refresh_accounts()
-        self.refresh_tariffs()
-        self.stack.remove(self.meters.widget)
-        self.meters = GtkMetering(self.workflows, lambda result: self._apply_refreshes(result.refresh),
-                                  allow_presets=not self._catalogue_only,
-                                  open_final_period=self._open_meter_final_period)
-        self.stack.add_named(self.meters.widget, "meters")
-        self.refresh_meters()
-        self.services.refresh()
+        self._refresh_household_selector()
+        if self._workspace_actions_allowed():
+            self.refresh_history()
+            self.refresh_accounts()
+            self.refresh_tariffs()
+            self.refresh_meters()
+            self.services.refresh()
         self.switch_tab("dashboard")
 
     def create_log_banner(self):
@@ -648,7 +635,8 @@ class UtilityTrackerApp(Gtk.Application):
         self.stack.add_named(self.history.widget, "history")
 
     def refresh_history(self):
-        self.history.refresh()
+        if self._workspace_actions_allowed():
+            self.history.refresh()
 
     def open_history_details(self, period):
         self.show_details_view(period, origin="history")
@@ -660,133 +648,13 @@ class UtilityTrackerApp(Gtk.Application):
     # TARIFFS VIEW
     # ==========================================
     def build_tariffs_view(self):
-        self.tariffs = GtkTariffs(self.workflows, self)
+        self.tariffs = GtkHouseholdTariffs(self.workflows, self._household_changed)
         self.stack.add_named(self.tariffs.widget, "tariffs")
 
     def refresh_tariffs(self):
-        self.tariffs.refresh()
+        if self._workspace_actions_allowed():
+            self.tariffs.refresh()
 
-    def submit_tariff_form(self, command):
-        editor = self.tariffs.active_editor
-        try:
-            result = self.workflows.submit_tariffs(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                for problem in error.fields:
-                    if self.tariffs.focus_field(problem.field):
-                        break
-            self.show_error_dialog("Помилка", str(error),
-                                   transient_for=editor.window if editor is not None and editor.live else self.win)
-            return
-        if isinstance(result, RecalculationRequest):
-            self.show_recalc_prompt_dialog(result, editor)
-        else:
-            self.tariffs.complete_editor(editor)
-            self.show_info_dialog("Інформація", result.notice)
-            self._apply_refreshes(result.refresh, result.tariff_refresh)
-
-    def submit_quantity_defaults_form(self, command):
-        editor = self.tariffs.active_editor
-        try:
-            result = self.workflows.submit_quantity_defaults(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                for problem in error.fields:
-                    if self.tariffs.focus_field(problem.field):
-                        break
-            self.show_error_dialog("Помилка", str(error),
-                                   transient_for=editor.window if editor is not None and editor.live else self.win)
-            return
-        self.tariffs.complete_editor(editor)
-        self.show_info_dialog("Інформація", result.notice)
-        self._apply_refreshes(result.refresh)
-
-    def report_tariff_error(self, error):
-        editor = self.tariffs.active_editor
-        self.show_error_dialog("Помилка", str(error),
-                                   transient_for=editor.window if editor is not None and editor.live else self.win)
-
-    def show_recalc_prompt_dialog(self, request, editor=None):
-        parent = editor.window if editor is not None and editor.live else self.win
-        dialog = ModalWindow(title=request.title, transient_for=parent, modal=True)
-        dialog.set_default_size(420, -1)
-        
-        content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        box.set_margin_top(20)
-        box.set_margin_bottom(20)
-        box.set_margin_start(20)
-        box.set_margin_end(20)
-        content.append(box)
-        
-        lbl = Gtk.Label(label=request.message)
-        lbl.set_wrap(True)
-        lbl.set_halign(Gtk.Align.START)
-        box.append(lbl)
-        
-        # Left-aligned button container
-        btn_box = actions()
-        
-        btn_yes = Gtk.Button(label=request.recalculate_label)
-        btn_yes.add_css_class("btn-success")
-        
-        btn_no = Gtk.Button(label=request.save_only_label)
-        btn_no.add_css_class("btn-secondary")
-        
-        btn_cancel = Gtk.Button(label="Скасувати")
-        btn_cancel.add_css_class("btn-secondary")
-        
-        btn_yes.set_halign(Gtk.Align.END)
-        btn_box.append(btn_yes)
-        btn_no.set_halign(Gtk.Align.END)
-        btn_box.append(btn_no)
-        btn_cancel.set_halign(Gtk.Align.END)
-        btn_box.append(btn_cancel)
-        box.append(btn_box)
-        
-        terminal = False
-        parent_handler = parent.connect("unrealize", lambda _parent: dialog.destroy())
-
-        def cleanup(_dialog):
-            nonlocal terminal
-            if parent.handler_is_connected(parent_handler):
-                parent.disconnect(parent_handler)
-            if not terminal:
-                terminal = True
-                self.workflows.cancel_confirmation(request.token)
-
-        def resolve(recalculate):
-            nonlocal terminal
-            if terminal:
-                return
-            try:
-                result = self.workflows.resolve_tariff_recalculation(request.token, recalculate)
-            except DesktopWorkflowError as error:
-                terminal = True
-                dialog.destroy()
-                self.show_error_dialog("Помилка", str(error),
-                                       transient_for=editor.window if editor is not None and editor.live else self.win)
-                return
-            terminal = True
-            dialog.destroy()
-            self.tariffs.complete_editor(editor)
-            self.show_info_dialog("Успішно", result.notice)
-            self._apply_refreshes(result.refresh, result.tariff_refresh)
-
-        def cancel(_button):
-            dialog.destroy()
-
-        btn_yes.connect("clicked", lambda _button: resolve(True))
-        btn_no.connect("clicked", lambda _button: resolve(False))
-        btn_cancel.connect("clicked", cancel)
-        dialog.connect("hide", cleanup)
-        dialog.connect("unrealize", cleanup)
-        
-        dialog.present()
-
-    # ==========================================
-    # ACTION DIALOGS & HANDLERS
-    # ==========================================
     def on_register_readings_clicked(self, btn):
         self.show_readings_entry_dialog(None)
 
@@ -911,7 +779,7 @@ class UtilityTrackerApp(Gtk.Application):
 
     def on_skip_clicked(self, period, service):
         try:
-            result = self.workflows.skip_payment(period, service)
+            result = self.workflows.skip_payment(period, service, self.workflows.context)
         except DesktopWorkflowError as error:
             self.show_error_dialog("Помилка", str(error))
             return
@@ -920,7 +788,7 @@ class UtilityTrackerApp(Gtk.Application):
 
     def on_cancel_skip_clicked(self, period, service):
         try:
-            result = self.workflows.cancel_skip(period, service)
+            result = self.workflows.cancel_skip(period, service, self.workflows.context)
         except DesktopWorkflowError as error:
             self.show_error_dialog("Помилка", str(error))
             return
@@ -1053,120 +921,17 @@ class UtilityTrackerApp(Gtk.Application):
     # ACCOUNTS VIEW
     # ==========================================
     def refresh_meters(self):
-        self.meters.refresh()
+        if self._workspace_actions_allowed():
+            self.meters.refresh()
         self._refresh_household_selector()
 
     def build_accounts_view(self):
-        self.accounts = GtkAccounts(self.workflows, self)
+        self.accounts = GtkHouseholdAccounts(self.workflows, self._household_changed)
         self.stack.add_named(self.accounts.widget, "accounts")
 
     def refresh_accounts(self):
-        self.accounts.refresh()
-
-    def submit_account_form(self, command):
-        try:
-            result = self.workflows.submit_accounts(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                for problem in error.fields:
-                    if self.accounts.focus_field(problem.field):
-                        break
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self.show_info_dialog("Успішно", result.notice)
-        self._apply_refreshes(result.refresh)
-
-    def open_balance_adjustment(self, account_key):
-        self.on_adjust_balance_clicked(account_key)
-
-    def on_adjust_balance_clicked(self, account_key):
-        try:
-            form = self.workflows.balance_adjustment_form(account_key)
-        except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-
-        dialog = ModalWindow(
-            title=f"Коригування балансу — {form.account_title}",
-            transient_for=self.win,
-            modal=True,
-        )
-        dialog.set_default_size(460, -1)
-
-        adjustment_form = None
-
-        def submit(command):
-            try:
-                result = self.workflows.submit_balance_adjustment(command)
-            except DesktopWorkflowError as error:
-                if isinstance(error, ValidationError):
-                    for problem in error.fields:
-                        if adjustment_form.focus_field(problem.field):
-                            break
-                self.show_error_dialog("Помилка", str(error))
-                return
-            self.show_info_dialog("Успішно", result.notice)
-            self._apply_refreshes(result.refresh)
-            dialog.destroy()
-
-        adjustment_form = GtkBalanceAdjustmentForm(
-            form,
-            submit,
-            dialog.destroy,
-            lambda adjustment_id:
-                self.on_cancel_balance_adjustment_clicked(
-                    account_key,
-                    adjustment_id,
-                    dialog,
-                ),
-        )
-        dialog.get_content_area().append(adjustment_form.widget)
-        dialog.present()
-
-    def on_cancel_balance_adjustment_clicked(
-        self, account_key, adjustment_id, parent_dialog,
-    ):
-        try:
-            form = self.workflows.balance_adjustment_form(account_key)
-        except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-        if adjustment_id not in {
-            adjustment.id for adjustment in form.adjustments
-        }:
-            self.show_error_dialog(
-                "Помилка",
-                "Коригування вже недоступне",
-            )
-            return
-        dialog = ModalWindow(
-            title="Скасувати коригування балансу",
-            transient_for=parent_dialog,
-            modal=True,
-        )
-
-        cancellation_form = None
-
-        def submit(command):
-            try:
-                result = self.workflows.cancel_balance_adjustment(command)
-            except DesktopWorkflowError as error:
-                if isinstance(error, ValidationError):
-                    cancellation_form.focus_reason()
-                self.show_error_dialog("Помилка", str(error))
-                return
-            self.show_info_dialog("Успішно", result.notice)
-            self._apply_refreshes(result.refresh)
-            dialog.destroy()
-            parent_dialog.destroy()
-
-        cancellation_form = GtkBalanceAdjustmentCancellationForm(
-            form,
-            adjustment_id,
-            submit,
-        )
-        dialog.get_content_area().append(cancellation_form.widget)
-        dialog.present()
+        if self._workspace_actions_allowed():
+            self.accounts.refresh()
 
     def build_details_view(self):
         self.details = GtkDetails(self)

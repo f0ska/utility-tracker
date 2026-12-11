@@ -136,6 +136,7 @@ class ServiceMapping:
     provider_id: str | None = None
     cutover_method: str | None = None
     cutover_plan_id: str | None = None
+    fixed_from_first_saved_month: bool = False
 
 
 @dataclass(frozen=True)
@@ -249,7 +250,7 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict:
 
 
 def parse_manifest(raw: str | dict) -> MigrationManifest:
-    """Validate exact JSON v1 syntax and scalar types; no database access."""
+    """Validate versioned JSON syntax and scalar types; no database access."""
     if isinstance(raw, str):
         try:
             raw = json.loads(raw, object_pairs_hook=_unique_object)
@@ -275,8 +276,11 @@ def parse_manifest(raw: str | dict) -> MigrationManifest:
         items = []
         for value in data[field]:
             keys = set(cls.__dataclass_fields__)
-            if cls is ServiceMapping and data['version'] < 3:
-                keys -= {'catalog_service_id', 'provider_id', 'cutover_method', 'cutover_plan_id'}
+            if cls is ServiceMapping:
+                if data['version'] < 3:
+                    keys -= {'catalog_service_id', 'provider_id', 'cutover_method', 'cutover_plan_id'}
+                if data['version'] < 3 or not isinstance(value, dict) or 'fixed_from_first_saved_month' not in value:
+                    keys.remove('fixed_from_first_saved_month')
             if cls is StreamMapping:
                 keys.remove('historical_episode')
                 if data['version'] < 3:
@@ -299,6 +303,9 @@ def parse_manifest(raw: str | dict) -> MigrationManifest:
                         if episode['baseline_kind'] == 'derived_saved_quantity' and episode['opening_values']:
                             raise MigrationError('Derived baseline requires empty operator openings')
                         row[key] = HistoricalEpisode(**episode)
+                elif key == 'fixed_from_first_saved_month':
+                    if item is not True:
+                        raise MigrationError(f'{field}.{key}: expected literal true')
                 elif key in ('cutover_active', 'meter_present', 'baseline_confirmed'):
                     if type(item) is not bool:
                         raise MigrationError(f'{field}.{key}: expected boolean')
@@ -359,6 +366,8 @@ def serialize_manifest(manifest: MigrationManifest) -> str:
             data.pop(field)
     for row in data['services']:
         row['component_map'] = dict(row['component_map'])
+        if manifest.version < 3 or not row['fixed_from_first_saved_month']:
+            row.pop('fixed_from_first_saved_month')
         if manifest.version < 3:
             for field in ('catalog_service_id', 'provider_id', 'cutover_method', 'cutover_plan_id'):
                 row.pop(field)
@@ -425,6 +434,7 @@ class SourceService:
     components: tuple[SourceComponent, ...]
     channel_ids: tuple[str, ...] = ()
     saved_months: tuple[str, ...] = ()
+    first_saved_charge_month: str | None = None
 
 
 @dataclass(frozen=True)
@@ -605,6 +615,7 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
             if bool(tariff.source_service_keys) == bool(tariff.fixed_rates):
                 reject('tariff-source', tariff.plan_id, 'Declare source mappings or an explicit fixed schedule')
         for service in manifest.services:
+            source_service = next((row for row in source.services if row.service_key == service.source_service_key), None)
             if (service.provider_id, service.catalog_service_id) not in memberships:
                 reject('service-reference', service.service_id, 'Missing provider/service membership')
             historical = tariffs.get(service.plan_id)
@@ -619,11 +630,18 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
             elif cutover is None or (cutover.provider_id, cutover.catalog_service_id) != (service.provider_id, service.catalog_service_id):
                 reject('cutover-plan', service.service_id, 'Cutover tariff must match provider and catalogue service')
             elif service.cutover_method == 'fixed':
-                source_service = next((row for row in source.services if row.service_key == service.source_service_key), None)
                 if source_service and any(c.kind == 'quantity' for c in source_service.components) and not cutover.fixed_rates:
                     reject('cutover-plan', service.service_id, 'Quantity replacement requires an explicit fixed schedule')
                 if cutover.fixed_rates and cutover.fixed_rates[0][0] > manifest.cutover_month + '-01':
                     reject('cutover-plan', service.service_id, 'Fixed schedule must start by cutover')
+            if service.fixed_from_first_saved_month:
+                if (source_service is None or {c.kind for c in source_service.components} != {'quantity'}
+                        or service.cutover_method != 'fixed' or cutover is None or not cutover.fixed_rates):
+                    reject('cutover-plan', service.service_id, 'Historical fixed assignment requires a quantity-only source and an explicit fixed cutover schedule')
+                else:
+                    first_month = source_service.first_saved_charge_month or manifest.cutover_month
+                    if cutover.fixed_rates[0][0] > first_month + '-01':
+                        reject('cutover-plan', service.service_id, 'Fixed schedule must start by the first saved charge month, or by cutover when there are no saved charges')
             if cutover is not None and service.cutover_method in ('fixed', 'metered'):
                 if cutover.fixed_rates:
                     kinds = {'fixed'}
@@ -633,7 +651,7 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
                 valid = kinds == {'fixed'} if service.cutover_method == 'fixed' else 'metered' in kinds and kinds <= {'metered', 'fixed'}
                 if not valid:
                     reject('cutover-plan', service.service_id, 'Cutover tariff components do not match billing method')
-            account = next((row for row in manifest.accounts if row.source_account_key == next((s.account_key for s in source.services if s.service_key == service.source_service_key), None)), None)
+            account = next((row for row in manifest.accounts if source_service is not None and row.source_account_key == source_service.account_key), None)
             if account is not None:
                 declared = supplier_accounts.get(account.supplier_account_id) if account.supplier_account_id is not None else None
                 if declared is None or (declared.household_id, declared.provider_id) != (service.household_id, service.provider_id):

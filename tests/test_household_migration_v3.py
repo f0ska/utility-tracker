@@ -1,7 +1,10 @@
 """Isolated v3 transfer development checks."""
+import hashlib
+import json
 import sqlite3
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 
 import db_household_migration
 from adapters.household_migration import apply, inventory, preview
@@ -9,7 +12,13 @@ from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.household_target_rebuild import rebuild
 from adapters.normalized_periods import NormalizedPeriodReader
 from application.composition import build_desktop_workflow
-from core.household_migration import SOURCE_FAMILIES, MigrationError, parse_manifest
+from core.household_migration import (
+    SOURCE_FAMILIES,
+    MigrationError,
+    mapping_digest,
+    parse_manifest,
+    serialize_manifest,
+)
 from core.households import HouseholdError
 from core.utility_configuration import ProviderCutoff
 from presentation.quick_report import build_quick_report
@@ -84,13 +93,95 @@ class MigrationV3Tests(MigrationFixture):
         return parse_manifest(data)
 
     def test_explicit_entities_and_monthly_cutover(self):
-        manifest = self.v3_manifest()
+        service, _ = self.fixed_distribution_mapping('2026-06-01')
+        for stream in self.raw['streams']:
+            stream['historical_episode'] = None
+        manifest = self.manifest()
+        canonical = json.dumps(self.raw, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        self.assertEqual(canonical, serialize_manifest(manifest))
+        self.assertEqual(manifest, parse_manifest(canonical))
+        self.assertEqual(hashlib.sha256(canonical.encode()).hexdigest(), mapping_digest(manifest))
+        for value in (False, 1, 'true', None):
+            with self.subTest(value=value):
+                service['fixed_from_first_saved_month'] = value
+                with self.assertRaisesRegex(MigrationError, 'expected literal true'):
+                    self.manifest()
+        del service['fixed_from_first_saved_month']
         prepared = preview(self.conn, manifest)
         self.assertEqual((), prepared.diagnostics)
         result = apply(self.conn, manifest, prepared)
         self.assertTrue(result.completed)
         self.assertEqual(len(manifest.catalog_services), self.conn.execute('SELECT count(*) FROM utility_catalog_services').fetchone()[0])
         self.assertEqual(len(manifest.supplier_accounts), self.conn.execute("SELECT count(*) FROM metering_supplier_accounts WHERE supplier_id='v3-provider'").fetchone()[0])
+        assignments, _ = self.store.histories(self.household, service['service_id'])
+        self.assertEqual([('2026-06', service['plan_id']), (manifest.cutover_month, 'fixed-distribution')],
+                         [(row.effective_month, row.plan_id) for row in assignments])
+
+    def fixed_distribution_mapping(self, effective_from):
+        self.v3_manifest()
+        service = next(row for row in self.raw['services'] if row['source_service_key'] == 'gas_dist')
+        service.update(cutover_method='fixed', cutover_plan_id='fixed-distribution')
+        tariff = dict(plan_id='fixed-distribution', provider_id=service['provider_id'],
+                      catalog_service_id=service['catalog_service_id'], name='Fixed distribution',
+                      source_service_keys=[], fixed_rates={effective_from: '130.58'})
+        self.raw['tariffs'].append(tariff)
+        return service, tariff
+
+    def test_fixed_distribution_from_first_saved_month_preserves_saved_charges(self):
+        month = '2026-06'
+        service, tariff = self.fixed_distribution_mapping('2026-07-01')
+        default = self.manifest()
+        service['fixed_from_first_saved_month'] = True
+        manifest = self.manifest()
+        self.assertEqual(manifest, parse_manifest(serialize_manifest(manifest)))
+        self.assertNotEqual(mapping_digest(default), mapping_digest(manifest))
+        before = tuple(self.conn.iterdump())
+        rejected = preview(self.conn, manifest)
+        self.assertIn(('cutover-plan', service['service_id']),
+                      {(d.code, d.location) for d in rejected.diagnostics})
+        with self.assertRaisesRegex(MigrationError, 'Stale or invalid'):
+            apply(self.conn, manifest, rejected)
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+
+        tariff['fixed_rates'] = {month + '-01': '130.58'}
+        manifest = self.manifest()
+        source = NormalizedPeriodReader(self.factory)
+        original = source.get_period_details(month)
+        assert original is not None
+        original_detail = next(row for row in original.utilities if row.service_key == 'gas_dist')
+        original_projection = next(row for row in source.get_utilities(month) if row.key == 'gas_dist')
+        prepared = preview(self.conn, manifest)
+        self.assertEqual((), prepared.diagnostics)
+        self.assertTrue(apply(self.conn, manifest, prepared).completed)
+
+        workflow = build_desktop_workflow(self.factory)
+        workflow.select_household(self.household)
+        assignments, activity = workflow.service_histories(service['service_id'])
+        self.assertEqual([(m, 'fixed-distribution', 'fixed') for m in (month, manifest.cutover_month)],
+                         [(row.effective_month, row.plan_id, row.billing_method) for row in assignments])
+        self.assertEqual([manifest.cutover_month], [row.effective_month for row in activity])
+        resolved = workflow.resolve_service(service['service_id'], manifest.cutover_month)
+        self.assertEqual(assignments[-1], resolved.assignment)
+        plans = {row.plan_id: row for row in self.store.list_service_tariff_plans(
+            service['provider_id'], service['catalog_service_id'],
+        )}
+        fixed_component, = plans['fixed-distribution'].components
+        rate, = fixed_component.rates
+        self.assertEqual((month + '-01', Decimal('130.58')), (rate.effective_from, rate.value))
+
+        target = HouseholdPeriodReader(HouseholdPeriods(self.store), self.household)
+        historical = target.get_period_details(month)
+        assert historical is not None
+        detail = next(row for row in historical.utilities if row.service_key == service['service_id'])
+        self.assertEqual(original_detail.lines, detail.lines)
+        projection = next(row for row in target.get_utilities(month) if row.key == service['service_id'])
+        self.assertEqual(replace(original_projection, key=service['service_id'], account_key='account-gas_dist'),
+                         projection)
+        snapshot = self.conn.execute(
+            'SELECT plan_id,billing_method,assignment_month FROM household_charges WHERE month=? AND service_id=?',
+            (month, service['service_id']),
+        ).fetchone()
+        self.assertEqual((service['plan_id'], 'legacy_quantity', month), tuple(snapshot))
 
     def test_split_gas_accounts_preserve_historical_evidence_and_cutover_links(self):
         self.conn.execute("UPDATE accounts SET account_number='historical-gas-payment' WHERE service_name='gas'")

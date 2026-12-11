@@ -256,6 +256,16 @@ class MigrationContractTests(unittest.TestCase):
 
     def test_v1_and_v2_historical_roundtrip_exact_fields(self):
         data = raw_manifest()
+        for version in (1, 2):
+            with self.subTest(version=version):
+                data['version'] = version
+                manifest = parse_manifest(data)
+                self.assertNotIn('fixed_from_first_saved_month', json.loads(serialize_manifest(manifest))['services'][0])
+                data['services'][0]['fixed_from_first_saved_month'] = True
+                with self.assertRaises(MigrationError):
+                    parse_manifest(data)
+                del data['services'][0]['fixed_from_first_saved_month']
+        data['version'] = 1
         self.assertNotIn('historical_episode', json.loads(serialize_manifest(parse_manifest(data)))['streams'][0])
         data['version'] = 2
         for kind in ('earliest_saved', 'manual', 'derived_saved_quantity'):

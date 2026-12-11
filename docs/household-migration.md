@@ -42,6 +42,18 @@ Rehearsal compares the entire saved preview before applying; changed inputs reje
 A diagnostic must be resolved explicitly before a successful apply. Diagnostic
 previews make no executable target-count claim.
 
+Manifest v3 lets a quantity-only service select `"fixed_from_first_saved_month": true`
+with `cutover_method` set to `"fixed"` and `cutover_plan_id` pointing to an explicit fixed
+schedule for the same provider and catalogue service. The schedule needs a rate effective
+by the first day of the earliest saved charge month. If the service has no saved charges,
+the rate must be effective by the first day of cutover.
+
+The household assignment history shows the configured fixed plan starting in that month.
+Cutover still controls service activity and editability. Saved charges, their original
+tariff and lines, and the source reconciliation records are preserved. Omit the field to
+keep the original assignment history and apply the fixed plan at cutover, even if the
+schedule has an earlier rate. Manifest versions 1 and 2 keep their existing schemas.
+
 For a valid preview, each family's `target_count` is the exact proposed number of
 source-to-target identity records. It counts every service, active component and
 its dated rates, ordinary quantity defaults, mapped charge-associated quantities,

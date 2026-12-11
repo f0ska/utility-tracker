@@ -293,9 +293,9 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
         key = row['key']
         components = tuple(SourceComponent(str(c['id']), c['charge_kind'], c['unit'], None if c['channel_id'] is None else str(c['channel_id']), tuple(sorted((rate['effective_from'], rate['value']) for rate in rowsets['tariff_rates'] if rate['component_id'] == c['id'])), c['title']) for c in rowsets['tariff_components'] if c['service_key'] == key and c['active'])
         ids = tuple(str(c['id']) for c in rowsets['meter_channels'] if c['service_key'] == key)
-        months = {c['period'] for c in rowsets['charges'] if c['service_key'] == key}
-        months.update(c['period'] for c in rowsets['meter_readings'] if str(c['channel_id']) in ids)
-        services.append(SourceService(key, row['account_key'], row['billing_mode'], row['catalog_mode'], components, ids, tuple(sorted(months))))
+        charge_months = {c['period'] for c in rowsets['charges'] if c['service_key'] == key}
+        months = charge_months | {c['period'] for c in rowsets['meter_readings'] if str(c['channel_id']) in ids}
+        services.append(SourceService(key, row['account_key'], row['billing_mode'], row['catalog_mode'], components, ids, tuple(sorted(months)), min(charge_months, default=None)))
     snapshots = []
     for row in rowsets['metering_streams']:
         snap = SQLiteMetering._load(conn, row['stream_id'])
@@ -480,10 +480,15 @@ def _configuration(conn, manifest, source):
         months = [r[0] for r in conn.execute('SELECT period FROM charges WHERE service_key=?', (service.source_service_key,))]
         assignment = min(months + [manifest.cutover_month])
         account = accounts[original['account_key']]
-        if assignment != manifest.cutover_month or manifest.version < 3:
+        historical_fixed = manifest.version == 3 and service.fixed_from_first_saved_month
+        if manifest.version < 3 or (assignment != manifest.cutover_month and not historical_fixed):
             conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id) VALUES (?,?,?,?,?,?)', (service.household_id, service.service_id, assignment, account.account_id, service.submission_supplier_account_id, service.plan_id))
         if manifest.version == 3:
-            conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,provider_id,billing_method) VALUES (?,?,?,?,?,?,?,?)', (service.household_id, service.service_id, manifest.cutover_month, account.account_id, service.submission_supplier_account_id, service.cutover_plan_id, service.provider_id, service.cutover_method))
+            fixed_months = (assignment, manifest.cutover_month) if historical_fixed and assignment != manifest.cutover_month else (manifest.cutover_month,)
+            conn.executemany('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,provider_id,billing_method) VALUES (?,?,?,?,?,?,?,?)', (
+                (service.household_id, service.service_id, month, account.account_id, service.submission_supplier_account_id, service.cutover_plan_id, service.provider_id, service.cutover_method)
+                for month in fixed_months
+            ))
         elif assignment != manifest.cutover_month:
             conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id) VALUES (?,?,?,?,?,?)', (service.household_id, service.service_id, manifest.cutover_month, account.account_id, service.submission_supplier_account_id, service.plan_id))
         conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,0)', (service.household_id, service.service_id, manifest.cutover_month, int(service.cutover_active)))

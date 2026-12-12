@@ -31,8 +31,7 @@ class GtkLegacyRecoveryConformance(MigrationFixture):
                 return {table: tuple(tuple(row) for row in snapshot.execute(f'SELECT * FROM {table}'))
                         for table in source_tables}
             before = facts()
-            with patch.object(UtilityTrackerApp, 'install_system_icon'):
-                app = UtilityTrackerApp(database=destination, standalone=True)
+            app = UtilityTrackerApp(database=destination, standalone=True)
             self.assertTrue(app.get_flags() & Gio.ApplicationFlags.NON_UNIQUE)
             app.win = Gtk.Window()
             self.addCleanup(app.win.destroy)

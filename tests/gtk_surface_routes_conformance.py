@@ -1,22 +1,30 @@
 """Independent live-shell destination and visible content-surface falsifier."""
 # pyright: reportMissingImports=false
 # ruff: noqa: E402
+import ctypes
 import json
 import os
+import sys
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import gi
 
+gi.require_version('Gdk', '4.0')
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Adw, Gdk, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from app_gtk import UtilityTrackerApp
 from application.composition import DesktopApplication
 from application.desktop_contract import DataTable
-from tests import gtk_household_conformance
+from application.gtk_startup import run_gtk_application
+from database_safety import DatabaseWriterLock
+from paths import APP_ID
+from tests import gtk_household_conformance, test_desktop_installer
 from tests.gtk_layout_polish_conformance import (
     allocate_stack,
     bounds,
@@ -36,8 +44,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         self.records = []
 
     def shell(self, workflows):
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(DesktopApplication(workflows))
+        app = UtilityTrackerApp(DesktopApplication(workflows))
         app.win = Gtk.Window(title='Synthetic surface route matrix')
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -504,3 +511,127 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         if directory:
             with open(os.path.join(directory, 'surface-route-runtime-matrix.json'), 'w') as stream:
                 json.dump(self.records, stream, indent=2)
+
+
+class GtkDesktopIconConformanceTests(unittest.TestCase):
+    def test_launcher_uses_the_install_root_without_publishing_to_the_launch_root(self):
+        harness = test_desktop_installer.DesktopInstallerTests()
+        self.addCleanup(harness.doCleanups)
+        result, home = harness._run("gtk", "--icon", "dark", data_root="install root")
+        self.assertEqual(0, result.returncode, result.stderr)
+        shortcut = home / "Desktop" / f"{APP_ID}.desktop"
+        self.assertEqual("dark", self._launch(harness, home, shortcut))
+        self.assertFalse(self._installed_icon(home).exists())
+
+    def test_direct_start_renders_selected_artwork_and_only_bootstraps_a_missing_icon(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            installed = self._installed_icon(home)
+            installed.parent.mkdir(parents=True)
+            generic = installed.with_name("icon.svg")
+            generic.write_bytes(b"left untouched")
+            root = test_desktop_installer.ROOT
+            light = (root / "assets/icon-light.svg").read_bytes()
+            dark = (root / "assets/icon-dark.svg").read_bytes()
+            legacy = (root / "icon.svg").read_bytes()
+            custom = b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#ff00ff"/></svg>'
+            harness = test_desktop_installer.DesktopInstallerTests()
+            for name, artwork in (
+                ("light", None),
+                ("light", legacy),
+                ("light", b"bad icon"),
+                ("light", light),
+                ("dark", dark),
+                ("custom", custom),
+            ):
+                with self.subTest(name=name, artwork=artwork):
+                    if artwork is not None:
+                        installed.write_bytes(artwork)
+                    self.assertEqual(name, self._launch(harness, home))
+                    self.assertEqual(light if artwork is None else artwork, installed.read_bytes())
+                    self.assertEqual(b"left untouched", generic.read_bytes())
+
+    @staticmethod
+    def _installed_icon(home: Path) -> Path:
+        return home / "launch/icons/hicolor/scalable/apps" / f"{APP_ID}.svg"
+
+    @staticmethod
+    def _launch(harness, home: Path, shortcut: Path | None = None) -> str:
+        return harness._launch(home, shortcut, mode="gtk", probe_file=Path(__file__).resolve())
+
+
+def _read_x11_window_icon(xid: int) -> list[int]:
+    """Read the published EWMH property using the X11 connection."""
+    xlib = ctypes.CDLL("libX11.so.6")
+    pointer = ctypes.c_void_p
+    atom = ctypes.c_ulong
+    xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    xlib.XOpenDisplay.restype = pointer
+    xlib.XCloseDisplay.argtypes = [pointer]
+    xlib.XInternAtom.argtypes = [pointer, ctypes.c_char_p, ctypes.c_int]
+    xlib.XInternAtom.restype = atom
+    xlib.XFree.argtypes = [pointer]
+    xlib.XGetWindowProperty.argtypes = [
+        pointer, ctypes.c_ulong, atom, ctypes.c_long, ctypes.c_long, ctypes.c_int, atom,
+        ctypes.POINTER(atom), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+    ]
+    display = xlib.XOpenDisplay(None)
+    if not display:
+        raise RuntimeError("an X11 display is required for the GTK icon test")
+    data = ctypes.POINTER(ctypes.c_ulong)()
+    try:
+        property_atom = xlib.XInternAtom(display, b"_NET_WM_ICON", 0)
+        kind, format_bits, count, unread = atom(), ctypes.c_int(), atom(), atom()
+        result = xlib.XGetWindowProperty(
+            display, xid, property_atom, 0, 65536, 0, 0,
+            ctypes.byref(kind), ctypes.byref(format_bits), ctypes.byref(count),
+            ctypes.byref(unread), ctypes.byref(data),
+        )
+        if result != 0 or format_bits.value != 32 or unread.value:
+            raise RuntimeError("Expected a complete 32-bit _NET_WM_ICON property")
+        return data[:count.value]
+    finally:
+        if data:
+            xlib.XFree(data)
+        xlib.XCloseDisplay(display)
+
+
+if __name__ == "__main__":
+    gi.require_version("GdkX11", "4.0")
+    from gi.repository import GdkX11
+
+    def observed_application(**kwargs):
+        app = UtilityTrackerApp(**kwargs)
+
+        def activated(application):
+            def observe():
+                try:
+                    surface = application.win.get_surface()
+                    Gdk.Display.get_default().sync()
+                    pixels = _read_x11_window_icon(GdkX11.X11Surface.get_xid(surface))
+                    width, height = pixels[:2]
+                    # Sample the background one quarter across and halfway down.
+                    actual = pixels[2 + (height // 2) * width + width // 4] & 0xffffffff
+                    observed = {
+                        0xffffffff: "light",
+                        0xff1e3348: "dark",
+                        0xffff00ff: "custom",
+                    }.get(actual, f"unexpected icon pixel {actual!r}")
+                    output = Path(os.environ["ICON_OBSERVATION"])
+                    temporary = output.with_suffix(".tmp")
+                    temporary.write_text(observed)
+                    temporary.replace(output)
+                finally:
+                    application.quit()
+
+            GLib.idle_add(observe)
+
+        app.connect_after("activate", activated)
+        return app
+
+    with TemporaryDirectory(prefix="utilitytracker-icon-") as directory:
+        database = Path(directory) / "fixture.db"
+        raise SystemExit(run_gtk_application(
+            sys.argv[1:], lambda: database, DatabaseWriterLock, observed_application,
+        ))

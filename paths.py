@@ -128,15 +128,29 @@ def log_path():
     )
 
 
-def icon_source_path():
-    return project_path("icon.svg")
+def light_icon_path() -> Path:
+    return Path(project_path("assets", "icon-light.svg"))
 
 
-def linux_icon_dir():
-    return os.path.join(
-        os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"),
-        "icons",
-        "hicolor",
-        "scalable",
-        "apps",
-    )
+def linux_icon_dir() -> Path:
+    data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not data_home.is_absolute():
+        data_home = Path.home() / ".local/share"
+    return data_home / "icons/hicolor/scalable/apps"
+
+
+def installed_linux_icon_path() -> Path:
+    return linux_icon_dir() / f"{APP_ID}.svg"
+
+
+def resolve_linux_icon(launcher_icon: str | None = None) -> Path:
+    """Select the launcher or locally installed icon, accounting for the old default."""
+    fallback = light_icon_path()
+    candidate = Path(launcher_icon) if launcher_icon is not None else installed_linux_icon_path()
+    try:
+        if candidate.is_absolute() and candidate.is_file():
+            if candidate.read_bytes() != Path(project_path("icon.svg")).read_bytes():
+                return candidate
+    except (OSError, ValueError):
+        pass
+    return fallback

@@ -1,6 +1,7 @@
 import logging
 import os
 import sys
+from tempfile import NamedTemporaryFile
 
 from app_logging import (
     APP_LOGGER_NAME,
@@ -9,7 +10,14 @@ from app_logging import (
     mark_logs_seen,
     setup_logging,
 )
-from paths import APP_ID, icon_source_path, linux_icon_dir, project_path
+from paths import (
+    APP_ID,
+    installed_linux_icon_path,
+    light_icon_path,
+    linux_icon_dir,
+    project_path,
+    resolve_linux_icon,
+)
 
 setup_logging()
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
@@ -70,6 +78,12 @@ class UtilityTrackerApp(Gtk.Application):
         super().__init__(application_id=APP_ID,
                          flags=(Gio.ApplicationFlags.NON_UNIQUE if standalone
                                 else Gio.ApplicationFlags.FLAGS_NONE))
+        self._launcher_icon = None
+        if sys.platform == "linux":
+            self.add_main_option(
+                "icon", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING,
+                "Use the icon supplied by the desktop launcher", "PATH",
+            )
         self._appearance = AppearancePreference()
         self._database = database
         self._writer_lock = writer_lock
@@ -87,50 +101,73 @@ class UtilityTrackerApp(Gtk.Application):
             self.show_success_dialog,
             self.show_error_dialog,
         )
-        self.install_system_icon()
         self._managing_households = False
         self._has_active_households = False
         self.active_tab = "dashboard"
         self.details_period = None
         self.details_origin = "dashboard"
 
-    def install_system_icon(self):
-        if sys.platform != "linux":
-            return
+    def do_handle_local_options(self, options):
+        icon = options.lookup_value("icon", None)
+        self._launcher_icon = icon.get_string() if icon is not None else None
+        return -1
 
+    def install_system_icon(self):
+        target = installed_linux_icon_path()
+        if os.path.lexists(target):
+            return
         try:
-            import shutil
-            dest_dir = linux_icon_dir()
-            os.makedirs(dest_dir, exist_ok=True)
-            
-            src_path = icon_source_path()
-            if os.path.exists(src_path):
-                shutil.copy2(src_path, os.path.join(dest_dir, f"{APP_ID}.svg"))
-                shutil.copy2(src_path, os.path.join(dest_dir, "icon.svg"))
-        except Exception:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=target.parent) as temporary:
+                temporary.write(light_icon_path().read_bytes())
+                temporary.flush()
+                os.fchmod(temporary.fileno(), 0o644)
+                # Publish a complete file only if the installer has not won the race.
+                os.link(temporary.name, target)
+        except FileExistsError:
+            pass
+        except OSError:
             LOGGER.warning("Could not install system icon", exc_info=True)
+
+    def _set_linux_window_icon(self, window):
+        native = window.get_surface()
+        selected = resolve_linux_icon(self._launcher_icon)
+        fallback = light_icon_path()
+        candidates = (selected,) if selected == fallback else (selected, fallback)
+        for path in candidates:
+            try:
+                textures = [
+                    Gdk.Texture.new_for_pixbuf(
+                        GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), size, size, True),
+                    )
+                    for size in (32, 64, 128)
+                ]
+            except GLib.Error:
+                continue
+            native.set_icon_list(textures)
+            return
+        LOGGER.warning("Could not load window icon")
 
     def do_activate(self):
         self.win = Gtk.ApplicationWindow(application=self)
         self.win.set_title("UtilityTracker")
         self.win.set_default_size(1200, 800)
         self.win.set_size_request(1024, 700)
-        
-        # Configure Window Icon for Taskbar/Dock
-        try:
-            icon_theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
-            icon_theme.add_search_path(project_path())
-            icon_theme.add_search_path(linux_icon_dir())
 
-            for icon_name in (APP_ID, "icon"):
-                if icon_theme.has_icon(icon_name):
-                    self.win.set_icon_name(icon_name)
-                    break
-            else:
-                self.win.set_icon_name(APP_ID)
-        except Exception:
-            LOGGER.warning("Could not set window icon", exc_info=True)
-        
+        if sys.platform == "linux":
+            if self._launcher_icon is None:
+                self.install_system_icon()
+            self.win.connect_after("realize", self._set_linux_window_icon)
+        else:
+            try:
+                icon_theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+                icon_theme.add_search_path(project_path())
+                icon_theme.add_search_path(str(linux_icon_dir()))
+                self.win.set_icon_name("icon" if not icon_theme.has_icon(APP_ID)
+                                       and icon_theme.has_icon("icon") else APP_ID)
+            except Exception:
+                LOGGER.warning("Could not set window icon", exc_info=True)
+
         display = self.win.get_display()
         self._appearance.apply(display)
         install_application_styles(display)

@@ -24,7 +24,9 @@ from paths import (
     PackagedDataPathError,
     database_path,
     legacy_database_candidates,
+    light_icon_path,
     packaged_qt_database_path,
+    resolve_linux_icon,
 )
 from qt_packaging import resource_path
 from qt_storage import (
@@ -41,8 +43,18 @@ from qt_ui.onboarding import QtInitialConfiguration
 from qt_ui.shell import QtShell
 
 
-def _application_icon():
-    return QIcon(str(resource_path("icon.svg")))
+def _uses_source_linux_icon() -> bool:
+    return sys.platform == "linux" and not getattr(sys, "frozen", False)
+
+
+def _application_icon(launcher_icon: str | None = None) -> QIcon:
+    if not _uses_source_linux_icon():
+        return QIcon(str(resource_path("icon.svg")))
+    selected = resolve_linux_icon(launcher_icon)
+    icon = QIcon(str(selected))
+    if selected != light_icon_path() and icon.pixmap(64, 64).isNull():
+        return QIcon(str(light_icon_path()))
+    return icon
 
 
 def preview_database_path(
@@ -107,6 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
             "create --database as a verified SQLite backup of SOURCE and exit"
         ),
     )
+    if _uses_source_linux_icon():
+        parser.add_argument("--icon", metavar="PATH", help="use the desktop launcher's icon")
     return parser
 
 
@@ -169,6 +183,7 @@ class _OnboardingRuntimeOwner:
 def main(arguments: list[str] | None = None) -> int:
     parser = build_parser()
     parsed = parser.parse_args(arguments)
+    launcher_icon: str | None = getattr(parsed, "icon", None)
     if parsed.local_database:
         conflicting_modes = []
         if parsed.database is not None:
@@ -233,7 +248,7 @@ def main(arguments: list[str] | None = None) -> int:
         try:
             with DatabaseWriterLock(preview_path):
                 application = create_qt_application([sys.argv[0]])
-                application.setWindowIcon(_application_icon())
+                application.setWindowIcon(_application_icon(launcher_icon))
                 desktop = build_desktop_application(
                     connection_factory(preview_path)
                 )
@@ -244,7 +259,7 @@ def main(arguments: list[str] | None = None) -> int:
             parser.error(str(error))
 
     if parsed.local_database:
-        return _open_local_database_application(local_database_path())
+        return _open_local_database_application(local_database_path(), launcher_icon)
 
     # A missing production entry is deliberately not passed to normal storage
     # initialization: it is the only route that may show first-run setup.
@@ -255,8 +270,8 @@ def main(arguments: list[str] | None = None) -> int:
         # A mocked/non-GUI bootstrap cannot present setup; retain the normal
         # storage error path used by command-level callers.
         if not isinstance(application, QApplication):
-            return _open_existing_packaged_application(application)
-        application.setWindowIcon(_application_icon())
+            return _open_existing_packaged_application(application, launcher_icon)
+        application.setWindowIcon(_application_icon(launcher_icon))
         wizard = None
         runtime_owner = None
 
@@ -285,15 +300,15 @@ def main(arguments: list[str] | None = None) -> int:
         wizard.show()
         return application.exec()
 
-    return _open_existing_packaged_application()
+    return _open_existing_packaged_application(launcher_icon=launcher_icon)
 
 
-def _open_local_database_application(database: Path) -> int:
+def _open_local_database_application(database: Path, launcher_icon: str | None = None) -> int:
     """Run source Qt against GTK storage while holding the shared writer lock."""
     try:
         with DatabaseWriterLock(database) as writer_lock:
             application = create_qt_application([sys.argv[0]])
-            application.setWindowIcon(_application_icon())
+            application.setWindowIcon(_application_icon(launcher_icon))
             if os.path.lexists(database):
                 desktop = build_desktop_application(
                     connection_factory(database), clock=kyiv_clock,
@@ -339,11 +354,11 @@ def _open_local_database_application(database: Path) -> int:
         return 1
 
 
-def _open_existing_packaged_application(application=None) -> int:
+def _open_existing_packaged_application(application=None, launcher_icon: str | None = None) -> int:
     try:
         with open_packaged_qt_database(clock=kyiv_clock) as runtime:
             application = application or create_qt_application([sys.argv[0]])
-            application.setWindowIcon(_application_icon())
+            application.setWindowIcon(_application_icon(launcher_icon))
             desktop = build_desktop_application(
                 runtime.connection_factory, clock=kyiv_clock,
             )

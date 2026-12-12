@@ -84,8 +84,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         return page
 
     def build_test_shell(self):
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -170,8 +169,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             database = Path(directory) / 'initialized.sqlite'
             SQLiteCatalogueInitialConfiguration(database).complete()
             desktop = build_desktop_application(database=database)
-            with patch.object(UtilityTrackerApp, 'install_system_icon'):
-                app = UtilityTrackerApp(desktop=desktop, database=database)
+            app = UtilityTrackerApp(desktop=desktop, database=database)
             app.win = Gtk.Window()
             self.addCleanup(app.win.destroy)
             app.build_ui()
@@ -290,8 +288,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertFalse(app.btn_readings.get_sensitive())
 
     def open_services_from_shell(self):
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -499,8 +496,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         cutoff = ProviderCutoff(provider, 'water', '2026-02')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
 
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(desktop=desktop, database=database)
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -676,8 +672,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         now[0] = datetime(2026, 3, 21)
         workflow.submit_meter(workflow.meter_form(stream, 'remove'), self.values('120'))
         now[0] = datetime(2026, 5, 21)
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(desktop=desktop, database=database)
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -749,8 +744,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             expected_revision=original.revision,
         )
         now[0] = datetime(2026, 4, 21)
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(desktop=desktop, database=database)
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -798,8 +792,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         workflow = desktop.workflows
         now[0] = datetime(2026, 4, 21)
         original, = workflow.list_streams()
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(desktop=desktop, database=database)
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -823,8 +816,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
 
         database, now, desktop, home, other, service, stream, _, second = self.provider_gap_fixture()
         workflow = desktop.workflows
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(desktop=desktop, database=database)
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -1993,8 +1985,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         from ui.ledger_forms import (
             GtkPaymentCancellationForm,
         )
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2037,8 +2028,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
     def test_native_saved_role_report_clipboard(self):
         from unittest.mock import Mock
         household, service, account, plan = self.saved_role_fixture()
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2071,8 +2061,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         observe()
         self.change_saved_role_configuration(household, service, account, plan)
         self.restart_role_workflow(household)
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2083,8 +2072,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         from unittest.mock import Mock
 
         from ui.reporting_forms import GtkQuickReport
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2142,8 +2130,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         from tests.parity.history_cases import StubHistoryWorkflow
         from ui.history import GtkHistory
 
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2161,8 +2148,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
     def test_native_period_validation_recovery(self):
         from ui.period_form import GtkPeriodForm
         self.prepare_native_recovery()
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2176,8 +2162,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.exercise_native_period_recovery(forms[-1], lambda: errors.called, lambda: refreshed.called)
 
     def test_shell_creation_selection_and_stale_service_creation(self):
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2213,8 +2198,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
 
     def test_empty_month_shell_save_and_stale_dialog(self):
         from ui.period_form import GtkPeriodForm
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2251,8 +2235,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.conn.execute("UPDATE household_workspace_state SET workspace_kind='legacy', household_id=NULL")
         self.conn.commit()
         self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: self.now)
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2266,8 +2249,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual(self.a, self.workflow.context.household_id)
 
     def test_sidebar_bundled_symbolic_route_images(self):
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2297,8 +2279,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.store.connection_factory, clock=lambda: datetime(2026, 3, 21),
         )
         workflow.select_household(self.a)
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2337,8 +2318,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
 
     def test_stale_retained_dashboard_action(self):
         from application.desktop_contract import ActionKey
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2397,8 +2377,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
     def observe_native_outputs(self, period):
         from ui.reporting_forms import GtkExportForm, GtkQuickReport
 
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2470,8 +2449,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             exact_stack_host,
         )
 
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window(title='Synthetic single scroll regression')
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2575,8 +2553,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         errors = []
         provider.connect('parsing-error', lambda _p, _section, error: errors.append(str(error)))
         self.assertEqual([], errors)
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window(title='Fixture form matrix')
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2862,8 +2839,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.store.create_service_type(ServiceType('pair-type', 'Pair type', 'volume'))
         provider = self.store.create_supplier('Pair provider')
         other = self.store.create_supplier('Other provider')
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()

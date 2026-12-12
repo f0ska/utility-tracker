@@ -152,8 +152,6 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
         self.assertGreaterEqual(actions.get_margin_top(), 16)
 
     def test_production_export_initial_geometry(self):
-        from unittest.mock import patch
-
         from app_gtk import UtilityTrackerApp
         from application.composition import DesktopApplication
         from tests.gtk_form_standardization_conformance import initial_modal_geometry
@@ -163,8 +161,7 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
         fixture = HouseholdCases()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop=DesktopApplication(fixture.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(fixture.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         before = set(cast(Any, Gtk.Window).get_toplevels())

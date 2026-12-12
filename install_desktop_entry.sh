@@ -4,12 +4,45 @@ set -euo pipefail
 APP_ID="io.github.f0ska.utilitytracker"
 APP_NAME="Комуналка"
 
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "gtk" && "$1" != "qt" ) ]]; then
-    echo "Usage: $0 [gtk|qt]" >&2
+usage() {
+    echo "Usage: $0 [gtk|qt] [--icon light|dark|auto]" >&2
     exit 2
-fi
+}
 
-MODE="${1:-gtk}"
+MODE=""
+ICON_VARIANT=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        gtk|qt)
+            [[ -z "$MODE" ]] || usage
+            MODE="$1"
+            ;;
+        --icon)
+            [[ -z "$ICON_VARIANT" && $# -ge 2 ]] || usage
+            case "$2" in
+                light|dark|auto) ICON_VARIANT="$2" ;;
+                *) usage ;;
+            esac
+            shift
+            ;;
+        *) usage ;;
+    esac
+    shift
+done
+MODE="${MODE:-gtk}"
+ICON_VARIANT="${ICON_VARIANT:-light}"
+
+if [[ "$ICON_VARIANT" == "auto" ]]; then
+    preference="$(timeout --kill-after=1s 3s gdbus call --session --timeout 2 \
+        --dest org.freedesktop.portal.Desktop \
+        --object-path /org/freedesktop/portal/desktop \
+        --method org.freedesktop.portal.Settings.Read \
+        org.freedesktop.appearance color-scheme 2>/dev/null)" || preference=""
+    case "$preference" in
+        '(<uint32 1>,)'|'(<<uint32 1>>,)') ICON_VARIANT="dark" ;;
+        *) ICON_VARIANT="light" ;;
+    esac
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_PATH="${SCRIPT_DIR}/app_gtk.py"
@@ -21,10 +54,15 @@ else
     EXEC_ARGS=""
     CATEGORIES="Utility;GTK;"
 fi
-ICON_SOURCE="${SCRIPT_DIR}/icon.svg"
+ICON_SOURCE="${SCRIPT_DIR}/assets/icon-${ICON_VARIANT}.svg"
 
-APPLICATIONS_DIR="${HOME}/.local/share/applications"
-ICON_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
+DATA_HOME="${XDG_DATA_HOME:-}"
+if [[ "$DATA_HOME" != /* ]]; then
+    DATA_HOME="${HOME}/.local/share"
+fi
+APPLICATIONS_DIR="${DATA_HOME}/applications"
+ICON_THEME_DIR="${DATA_HOME}/icons/hicolor"
+ICON_DIR="${ICON_THEME_DIR}/scalable/apps"
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
 
 if [[ -z "${DESKTOP_DIR}" || ! -d "${DESKTOP_DIR}" ]]; then
@@ -37,15 +75,26 @@ ICON_TARGET="${ICON_DIR}/${APP_ID}.svg"
 
 mkdir -p "${APPLICATIONS_DIR}" "${ICON_DIR}" "${DESKTOP_DIR}"
 
-install -m 0644 "${ICON_SOURCE}" "${ICON_TARGET}"
+ICON_TEMP="$(mktemp "${ICON_DIR}/.${APP_ID}.XXXXXX")"
+trap 'rm -f -- "$ICON_TEMP"' EXIT
+install -m 0644 -- "${ICON_SOURCE}" "${ICON_TEMP}"
+mv -fT -- "${ICON_TEMP}" "${ICON_TARGET}"
+trap - EXIT
+
+# Encode the iconstring before GIO decodes it and expands the standalone %i.
+ICON_VALUE="${ICON_TARGET//\\/\\\\}"
+ICON_VALUE="${ICON_VALUE// /\\s}"
+ICON_VALUE="${ICON_VALUE//$'\n'/\\n}"
+ICON_VALUE="${ICON_VALUE//$'\r'/\\r}"
+ICON_VALUE="${ICON_VALUE//$'\t'/\\t}"
 
 cat > "${DESKTOP_FILE}" <<EOF
 [Desktop Entry]
 Type=Application
 Name=${APP_NAME}
 Comment=Track utility readings, bills, payments, and tariffs
-Exec=python3 "${APP_PATH}"${EXEC_ARGS}
-Icon=${ICON_TARGET}
+Exec=python3 "${APP_PATH}"${EXEC_ARGS} %i
+Icon=${ICON_VALUE}
 Terminal=false
 Categories=${CATEGORIES}
 StartupNotify=true
@@ -61,7 +110,7 @@ if command -v gio >/dev/null 2>&1; then
 fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -q "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
+    gtk-update-icon-cache -q "${ICON_THEME_DIR}" 2>/dev/null || true
 fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then

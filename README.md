@@ -163,10 +163,18 @@ Remaining integration boundaries and unaccepted product options are recorded in
 ```bash
 ./install_desktop_entry.sh
 ./install_desktop_entry.sh qt
+./install_desktop_entry.sh --icon dark
+./install_desktop_entry.sh qt --icon auto
 ```
 
 The default (or explicit `gtk`) installs GTK. `qt` installs source Qt in
-`--local-database` mode; other arguments are rejected before any files change.
+`--local-database` mode.
+
+The installer defaults to the light icon. Use `--icon light` or `--icon dark`
+to choose it explicitly. With `--icon auto`, the installer reads the current
+desktop preference from the XDG Desktop Settings portal and uses light if no
+preference is available. The selected icon stays in place until you rerun the
+installer.
 
 Local databases, spreadsheets, caches, and logs are intentionally ignored by git.
 

@@ -1,8 +1,13 @@
 import os
+import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "install_desktop_entry.sh"
@@ -10,7 +15,7 @@ APP_ID = "io.github.f0ska.utilitytracker"
 
 
 class DesktopInstallerTests(unittest.TestCase):
-    def _run(self, *arguments):
+    def _run(self, *arguments, data_root: str = "", scheme: str | None = None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         home = Path(temporary.name) / "home"
@@ -27,8 +32,17 @@ class DesktopInstallerTests(unittest.TestCase):
             utility = commands / command
             utility.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
             utility.chmod(0o755)
+        if scheme is not None:
+            utility = commands / "gdbus"
+            utility.write_text(
+                "#!/usr/bin/env bash\n"
+                '[[ "$*" == *"org.freedesktop.portal.Settings.Read org.freedesktop.appearance color-scheme" ]] || exit 1\n'
+                + (f"printf '%s\\n' {shlex.quote(scheme)}\n" if scheme else "exit 1\n"),
+            )
+            utility.chmod(0o755)
         environment = os.environ | {
             "HOME": str(home),
+            "XDG_DATA_HOME": str(home / data_root) if data_root else "",
             "PATH": f"{commands}:{os.environ['PATH']}",
         }
         result = subprocess.run(
@@ -57,6 +71,7 @@ class DesktopInstallerTests(unittest.TestCase):
         icon = home / ".local/share/icons/hicolor/scalable/apps" / f"{APP_ID}.svg"
         entry_path = applications / f"{APP_ID}.desktop"
         shortcut_path = home / "Desktop" / f"{APP_ID}.desktop"
+        self.assertEqual((ROOT / "assets/icon-light.svg").read_bytes(), icon.read_bytes())
         entry = entry_path.read_bytes()
         self.assertEqual(entry, shortcut_path.read_bytes())
         executable = ROOT / ("app_qt.py" if mode == "qt" else "app_gtk.py")
@@ -66,7 +81,7 @@ class DesktopInstallerTests(unittest.TestCase):
                 "Type": "Application",
                 "Name": "Комуналка",
                 "Comment": "Track utility readings, bills, payments, and tariffs",
-                "Exec": f'python3 "{executable}"{suffix}',
+                "Exec": f'python3 "{executable}"{suffix} %i',
                 "Icon": str(icon),
                 "Terminal": "false",
                 "Categories": f"Utility;{'Qt' if mode == 'qt' else 'GTK'};",
@@ -89,9 +104,151 @@ class DesktopInstallerTests(unittest.TestCase):
         self._assert_entry(home, "qt")
 
     def test_invalid_or_extra_arguments_fail_before_writes(self):
-        for arguments in (("invalid",), ("qt", "extra")):
+        for arguments in (
+            ("invalid",), ("qt", "extra"), ("qt", "gtk"), ("--icon",),
+            ("--icon", "unknown"), ("--icon", "dark", "--icon", "light"),
+        ):
             with self.subTest(arguments=arguments):
                 result, home = self._run(*arguments)
                 self.assertEqual(2, result.returncode)
                 self.assertIn("Usage:", result.stderr)
                 self.assertFalse((home / ".local").exists())
+
+
+    def test_selects_and_installs_the_requested_artwork(self):
+        for arguments, scheme, expected in (
+            (("--icon", "dark", "qt"), "(<uint32 2>,)", "dark"),
+            (("gtk", "--icon", "light"), "(<uint32 1>,)", "light"),
+            (("--icon", "auto"), "(<uint32 1>,)", "dark"),
+            (("--icon", "auto"), "(<<uint32 1>>,)", "dark"),
+            (("--icon", "auto"), "(<uint32 2>,)", "light"),
+            (("--icon", "auto"), "(<uint32 0>,)", "light"),
+            (("--icon", "auto"), "(<uint32 8>,)", "light"),
+            (("--icon", "auto"), "", "light"),
+        ):
+            with self.subTest(arguments=arguments, scheme=scheme):
+                result, home = self._run(*arguments, data_root="install", scheme=scheme)
+                self.assertEqual(0, result.returncode, result.stderr)
+                data = home / "install"
+                icon = data / "icons/hicolor/scalable/apps" / f"{APP_ID}.svg"
+                menu = data / "applications" / f"{APP_ID}.desktop"
+                shortcut = home / "Desktop" / menu.name
+                self.assertEqual(menu.read_bytes(), shortcut.read_bytes())
+                self.assertEqual(str(icon), self._desktop_fields(menu.read_text())["Icon"])
+                self.assertEqual((ROOT / f"assets/icon-{expected}.svg").read_bytes(), icon.read_bytes())
+
+    def _launch(
+        self, home: Path, desktop_file: Path | None = None,
+        *, mode: str = "qt", probe_file: Path = Path(__file__).resolve(),
+    ) -> str:
+        launch_root = home / "launch"
+        observation = home / "observed"
+        environment = os.environ | {
+            "HOME": str(home),
+            "XDG_DATA_HOME": str(launch_root),
+            "XDG_CONFIG_HOME": str(home / "config"),
+            "XDG_STATE_HOME": str(home / "state"),
+            "XDG_CACHE_HOME": str(home / "cache"),
+            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={home / 'test-session-bus'}",
+            "QT_QPA_PLATFORM": "offscreen",
+            "ICON_OBSERVATION": str(observation),
+            "PYTHONPATH": str(ROOT),
+        }
+        if mode == "gtk":
+            environment["GDK_BACKEND"] = "x11"
+        observation.unlink(missing_ok=True)
+        probe = [sys.executable, str(probe_file), str(ROOT / f"app_{mode}.py")]
+        if mode == "qt":
+            probe.append("--local-database")
+        if desktop_file is None:
+            result = subprocess.run(probe, env=environment, cwd=ROOT, capture_output=True, timeout=15)
+            self.assertEqual(0, result.returncode, result.stderr.decode())
+        else:
+            commands = home / "launch-commands"
+            commands.mkdir(exist_ok=True)
+            shim = commands / "python3"
+            shim.write_text(f'#!/usr/bin/env bash\nexec {shlex.join(probe[:2])} "$@"\n')
+            shim.chmod(0o755)
+            environment["PATH"] = f"{commands}:{os.environ['PATH']}"
+            gio = shutil.which("gio")
+            self.assertIsNotNone(gio, "GIO launcher must be installed")
+            assert gio is not None
+            result = subprocess.run([gio, "launch", str(desktop_file)], cwd=ROOT, env=environment, capture_output=True, timeout=15)
+            self.assertEqual(0, result.returncode, result.stderr.decode())
+            deadline = time.monotonic() + 10
+            while not observation.is_file() and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertTrue(observation.is_file(), f"source {mode} did not publish a rendered icon")
+        return observation.read_text()
+
+    def test_qt_launch_renders_install_root_icon_with_different_launch_root(self):
+        result, home = self._run("qt", "--icon", "dark", data_root=r"install root\icons")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("dark", self._launch(home, home / "Desktop" / f"{APP_ID}.desktop"))
+
+    def test_qt_direct_start_resolves_and_preserves_installed_artwork(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            installed = home / "launch/icons/hicolor/scalable/apps" / f"{APP_ID}.svg"
+            installed.parent.mkdir(parents=True)
+            legacy = (ROOT / "icon.svg").read_bytes()
+            custom = b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#ff00ff"/></svg>'
+            (home / "custom.svg").write_bytes(custom)
+            for name, artwork in (
+                ("light", None),
+                ("light", legacy),
+                ("light", b"not an image"),
+                ("dark", (ROOT / "assets/icon-dark.svg").read_bytes()),
+                ("custom", custom),
+            ):
+                with self.subTest(artwork=artwork):
+                    if artwork is not None:
+                        installed.write_bytes(artwork)
+                    self.assertEqual(name, self._launch(home))
+                    if artwork is None:
+                        self.assertFalse(installed.exists())
+                    else:
+                        self.assertEqual(artwork, installed.read_bytes())
+
+
+if __name__ == "__main__":
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QIcon
+
+    import app_qt
+    import db
+
+    create_application = app_qt.create_qt_application
+
+    def observe_application(argv):
+        application = create_application(argv)
+
+        def observe():
+            actual = application.windowIcon().pixmap(64, 64).toImage()
+            observed = "unknown"
+            for name, path in {
+                "light": ROOT / "assets/icon-light.svg",
+                "dark": ROOT / "assets/icon-dark.svg",
+                "legacy": ROOT / "icon.svg",
+                "custom": Path.home() / "custom.svg",
+            }.items():
+                if actual == QIcon(str(path)).pixmap(64, 64).toImage():
+                    observed = name
+                    break
+            output = Path(os.environ["ICON_OBSERVATION"])
+            temporary = output.with_suffix(".tmp")
+            temporary.write_text(observed)
+            temporary.replace(output)
+            application.quit()
+
+        QTimer.singleShot(0, observe)
+        return application
+
+    with tempfile.TemporaryDirectory(prefix="utilitytracker-icon-") as directory:
+        database = Path(directory) / "fixture.db"
+        db.init_db(database, desktop=True)
+        with (
+            patch.object(app_qt, "database_path", return_value=database),
+            patch.object(app_qt, "create_qt_application", observe_application),
+        ):
+            raise SystemExit(app_qt.main(sys.argv[2:]))

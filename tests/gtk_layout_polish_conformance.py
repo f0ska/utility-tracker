@@ -157,8 +157,7 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         household = workflows.create_household(context, 'Synthetic household')
         context = workflows.select_household(household.household_id)
         workflows.create_named_meter(context, 'Kitchen', (MeasurementChannel('main', 'Main', 'м³'),))
-        with patch.object(UtilityTrackerApp, 'install_system_icon'):
-            app = UtilityTrackerApp(desktop)
+        app = UtilityTrackerApp(desktop)
         app.win = Gtk.Window(title='Synthetic focus roles', default_width=1200, default_height=900)
         self.addCleanup(app.win.destroy)
         with patch.object(app, 'refresh_log_banner', return_value=False):

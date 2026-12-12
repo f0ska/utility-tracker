@@ -141,8 +141,7 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
         fixture = HouseholdCases()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
-        with patch.object(UtilityTrackerApp, "install_system_icon"):
-            app = UtilityTrackerApp(desktop=DesktopApplication(fixture.workflow))
+        app = UtilityTrackerApp(desktop=DesktopApplication(fixture.workflow))
         app.win = self.parent
         self.parent.present()
         display = self.parent.get_display()

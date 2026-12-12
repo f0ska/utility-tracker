@@ -6,9 +6,13 @@ from presentation.sidebar_icons import SIDEBAR_ICON_SIZE, SIDEBAR_ICONS
 
 
 def sidebar_image(route):
-    image = Gtk.Image()
+    image = (Gtk.Image.new_from_icon_name("preferences-system-symbolic")
+             if route == "settings" else Gtk.Image())
     image.set_pixel_size(SIDEBAR_ICON_SIZE)
     image.set_valign(Gtk.Align.CENTER)
+
+    if route == "settings":
+        return image
 
     def rebuild(*_args):
         paintable = Gtk.IconPaintable.new_for_file(

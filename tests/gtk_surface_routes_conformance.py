@@ -341,7 +341,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         names = {model.get_item(i).get_name() for i in range(model.get_n_items())}
         self.assertEqual({
             'dashboard', 'history', 'accounts', 'meters', 'services',
-            'catalogue', 'details', 'household-management',
+            'catalogue', 'details', 'household-management', 'settings',
         }, names)
         sidebar = [n for n in descendants(app.win) if isinstance(n, Gtk.Button) and n.has_css_class('sidebar-button')]
         reached = set()

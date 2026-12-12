@@ -23,6 +23,16 @@ def user_data_dir():
     return os.path.join(base, APP_DIR_NAME)
 
 
+def user_config_dir() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME", "")
+        if not Path(base).is_absolute():
+            base = os.path.expanduser("~/.config")
+    return Path(base) / APP_DIR_NAME
+
+
 def user_state_dir():
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")

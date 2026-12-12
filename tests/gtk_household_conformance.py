@@ -14,8 +14,10 @@ from unittest.mock import patch
 
 import gi
 
+gi.require_version('Adw', '1')
+gi.require_version('Gdk', '4.0')
 gi.require_version('Gtk', '4.0')
-from gi.repository import GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from adapters.sqlite_households import SQLiteHouseholds
@@ -44,6 +46,7 @@ from core.utility_configuration import (
 )
 from db import connection_factory
 from tests.parity import household_cases
+from ui.form_style import FormFeedback
 from ui.households import (
     GtkHouseholdAccounts,
     GtkHouseholdMeters,
@@ -234,6 +237,13 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertIsNotNone(selected_item)
             self.assertEqual('Оберіть оселю', selected_item.get_string())
             self.assertFalse(app.btn_services.get_sensitive())
+            self.assertFalse(app.btn_readings.get_sensitive())
+            self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
+            self.assertEqual('household-management', app.stack.get_visible_child_name())
+
+            self.click(app.btn_settings)
+            self.assertEqual('settings', app.stack.get_visible_child_name())
+            self.assertEqual('Оберіть оселю', self.shell_selector(app).get_selected_item().get_string())
             self.assertFalse(app.btn_readings.get_sensitive())
             self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
             self.assertEqual('household-management', app.stack.get_visible_child_name())
@@ -1369,11 +1379,27 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             services = self.periods.editor(self.a, month).services
             self.assertEqual(active, any(item.service.service_id == service.service_id for item in services))
 
+    @staticmethod
+    def theme_selector(app):
+        for widget in descendants(app.stack.get_visible_child()):
+            if isinstance(widget, Gtk.Label) and widget.get_text() == 'Тема':
+                selector = widget.get_mnemonic_widget()
+                assert isinstance(selector, Gtk.DropDown)
+                return selector
+        raise AssertionError('Theme selector is missing')
+
     def test_missing_database_opens_catalogue_before_first_household(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / 'first.sqlite'
             def build(*, database, clock):
                 return build_desktop_application(database=database, clock=lambda: datetime(2026, 2, 21))
+            config = Path(directory) / 'config'
+            self.enterContext(patch.dict('os.environ', {'XDG_CONFIG_HOME': str(config)}))
+            manager = Adw.StyleManager.get_for_display(Gdk.Display.get_default())
+            self.addCleanup(manager.set_color_scheme, manager.get_color_scheme())
+            parent_manager = cast(Adw.StyleManager, getattr(Adw.StyleManager, 'get_default')())
+            self.addCleanup(parent_manager.set_color_scheme, parent_manager.get_color_scheme())
+            parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
             with (patch.object(UtilityTrackerApp, 'install_system_icon'),
                   patch.object(UtilityTrackerApp, '_build_desktop', side_effect=build)):
                 app = UtilityTrackerApp(database=database, standalone=True)
@@ -1387,6 +1413,62 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertEqual((), workflows.list_catalog_services())
             self.assertEqual((), workflows.list_suppliers())
             self.assertEqual((), workflows.list_service_tariff_plans())
+            self.assertTrue(app.btn_settings.get_sensitive())
+            self.click(app.btn_settings)
+            self.assertEqual('settings', app.stack.get_visible_child_name())
+            self.assertFalse(app.btn_readings.get_sensitive())
+            selector = self.theme_selector(app)
+            system_scheme = getattr(Adw.ColorScheme, 'DEFAULT')
+            self.assertEqual(system_scheme, manager.get_color_scheme())
+            self.assertEqual('Авто (як у системі)', selector.get_selected_item().get_string())
+            heading = next(widget for widget in descendants(app.stack.get_visible_child())
+                           if isinstance(widget, Gtk.Label) and widget.get_text() == 'Налаштування')
+            self.assertTrue(manager.get_dark())
+            self.assertEqual('rgb(96,165,250)', heading.get_style_context().get_color().to_string())
+            selector.set_selected(1)
+            self.assertEqual(Adw.ColorScheme.FORCE_LIGHT, manager.get_color_scheme())
+            self.assertFalse(manager.get_dark())
+            self.assertEqual('rgb(37,99,235)', heading.get_style_context().get_color().to_string())
+            selector.set_selected(2)
+            self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())
+            self.assertTrue(manager.get_dark())
+            self.assertEqual('rgb(96,165,250)', heading.get_style_context().get_color().to_string())
+
+            # Reject publication after the replacement contents have been written.
+            with patch('ui.appearance.os.replace', side_effect=PermissionError):
+                selector.set_selected(1)
+            self.assertEqual('Темна', selector.get_selected_item().get_string())
+            self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())
+            alert = next(widget for widget in descendants(app.stack.get_visible_child())
+                         if isinstance(widget, FormFeedback) and widget.get_visible())
+            self.assertIn('Не вдалося зберегти тему', alert.get_text())
+
+            # Reset the shared test display to ensure the next app loads its scheme from disk.
+            manager.set_color_scheme(system_scheme)
+            with patch.object(UtilityTrackerApp, 'install_system_icon'):
+                reopened = UtilityTrackerApp(
+                    database=Path(directory) / 'other.sqlite', standalone=True,
+                )
+                reopened.set_application_id(f'{app.get_application_id()}.ThemeReloadTest')
+                reopened.register(None)
+                reopened.activate()
+            self.addCleanup(reopened.win.destroy)
+            self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())
+            self.click(reopened.btn_settings)
+            reopened_selector = self.theme_selector(reopened)
+            self.assertEqual('Темна', reopened_selector.get_selected_item().get_string())
+            parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+            reopened_selector.set_selected(0)
+            self.assertEqual('Авто (як у системі)', reopened_selector.get_selected_item().get_string())
+            self.assertEqual(system_scheme, manager.get_color_scheme())
+            reopened_heading = next(widget for widget in descendants(reopened.stack.get_visible_child())
+                                    if isinstance(widget, Gtk.Label) and widget.get_text() == 'Налаштування')
+            self.assertFalse(manager.get_dark())
+            self.assertEqual('rgb(37,99,235)', reopened_heading.get_style_context().get_color().to_string())
+            parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+            self.assertTrue(manager.get_dark())
+            self.assertEqual('rgb(96,165,250)', reopened_heading.get_style_context().get_color().to_string())
+            reopened.win.destroy()
             self.click(app.btn_catalogue)
             catalogue = app.catalogue
             catalogue.widget.set_current_page(1)

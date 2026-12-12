@@ -33,6 +33,7 @@ from application.gtk_startup import GtkStartupCoordinator, run_gtk_application
 from application.onboarding import OnboardingError
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import database_path
+from ui.appearance import AppearancePreference, GtkAppearanceSettings
 from ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from ui.dashboard import GtkDashboard
 from ui.dashboard_actions import apply_dashboard_action
@@ -67,6 +68,7 @@ class UtilityTrackerApp(Gtk.Application):
         super().__init__(application_id=APP_ID,
                          flags=(Gio.ApplicationFlags.NON_UNIQUE if standalone
                                 else Gio.ApplicationFlags.FLAGS_NONE))
+        self._appearance = AppearancePreference()
         self._database = database
         self._writer_lock = writer_lock
         self._startup = None if desktop is not None else GtkStartupCoordinator(
@@ -127,8 +129,9 @@ class UtilityTrackerApp(Gtk.Application):
         except Exception:
             LOGGER.warning("Could not set window icon", exc_info=True)
         
-        # Load CSS
-        install_application_styles(Gdk.Display.get_default())
+        display = self.win.get_display()
+        self._appearance.apply(display)
+        install_application_styles(display)
 
         if self._defer_onboarding:
             self._open_catalogue_database()
@@ -201,8 +204,7 @@ class UtilityTrackerApp(Gtk.Application):
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             box.set_halign(Gtk.Align.START)
             
-            img = sidebar_image(route)
-            box.append(img)
+            box.append(sidebar_image(route))
             
             lbl = Gtk.Label(label=text_label)
             box.append(lbl)
@@ -233,6 +235,9 @@ class UtilityTrackerApp(Gtk.Application):
         self.btn_catalogue = create_sidebar_btn("tariffs", "Послуги й тарифи")
         self.btn_catalogue.connect("clicked", lambda _button: self.switch_tab("catalogue"))
         sidebar_box.append(self.btn_catalogue)
+        self.btn_settings = create_sidebar_btn("settings", "Налаштування")
+        self.btn_settings.connect("clicked", lambda _button: self.switch_tab("settings"))
+        sidebar_box.append(self.btn_settings)
         self.household_shell = GtkHouseholdShell(
             self.workflows, self._workspace_changed,
             open_management=lambda: self.switch_tab("household-management"),
@@ -299,6 +304,8 @@ class UtilityTrackerApp(Gtk.Application):
             on_shared_plan_changed=self._household_changed,
         )
         self.stack.add_named(self.catalogue.widget, "catalogue")
+        settings = GtkAppearanceSettings(self._appearance, self.win.get_display())
+        self.stack.add_named(settings.widget, "settings")
         self.household_management = GtkHouseholdManagement(
             self.workflows, self._refresh_household_selector, open_final_period=self._open_archive_final_period,
         )
@@ -450,7 +457,7 @@ class UtilityTrackerApp(Gtk.Application):
     def switch_tab(self, tab_name, *, preserve_history=False):
         if tab_name == "dashboard" and not self.btn_dash.get_sensitive():
             return
-        if tab_name not in ("household-management", "dashboard", "catalogue") and not self._workspace_actions_allowed():
+        if tab_name not in ("household-management", "dashboard", "catalogue", "settings") and not self._workspace_actions_allowed():
             return
         if tab_name == "services" and not self.btn_services.get_sensitive():
             return
@@ -470,7 +477,12 @@ class UtilityTrackerApp(Gtk.Application):
         
         self.btn_services.remove_css_class("sidebar-button-active")
         self.btn_catalogue.remove_css_class("sidebar-button-active")
-        if tab_name == "catalogue":
+        self.btn_settings.remove_css_class("sidebar-button-active")
+        if tab_name == "settings":
+            self.btn_settings.add_css_class("sidebar-button-active")
+            if self._managing_households:
+                self._refresh_household_selector()
+        elif tab_name == "catalogue":
             self.btn_catalogue.add_css_class("sidebar-button-active")
             self.catalogue.refresh()
             if self._managing_households:
@@ -921,7 +933,8 @@ class UtilityTrackerApp(Gtk.Application):
         self.active_tab = "details"
         self.stack.set_visible_child_name("details")
         for button in (self.btn_dash, self.btn_hist,
-                       self.btn_accs, self.btn_meters, self.btn_services, self.btn_catalogue):
+                       self.btn_accs, self.btn_meters, self.btn_services, self.btn_catalogue,
+                       self.btn_settings):
             button.remove_css_class("sidebar-button-active")
         self.btn_hist.add_css_class("sidebar-button-active")
 

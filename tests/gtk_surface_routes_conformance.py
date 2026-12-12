@@ -122,9 +122,9 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 card = area.get_parent().get_parent()
                 ax, ay, aw, ah = bounds(area, app.win)
                 cx, cy, cw, ch = bounds(card, app.win)
-                self.assertEqual(25, round(ax - cx))
-                self.assertLessEqual(round(ax + aw), round(cx + cw - 25))
-                self.assertLessEqual(round(ay + ah), round(cy + ch - 25))
+                self.assertEqual(21, round(ax - cx))
+                self.assertLessEqual(round(ax + aw), round(cx + cw - 21))
+                self.assertLessEqual(round(ay + ah), round(cy + ch - 21))
                 for x, y, w, h in rects:
                     self.assertGreaterEqual(x, 0)
                     self.assertGreaterEqual(y, 0)
@@ -139,7 +139,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             x, y, w, h = map(round, bounds(row.title, app.win))
             if 0 <= y and y + h <= image.height:
                 colors = set(image.crop((x, y, x + w, y + h)).getdata())
-                self.assertTrue({(37, 99, 235), (96, 165, 250)} & colors, (variant, route, row.title.get_text()))
+                self.assertTrue({(41, 53, 67), (225, 230, 237)} & colors, (variant, route, row.title.get_text()))
         if details:
             tables = [node for node in nodes if node.get_mapped() and node.has_css_class('details-grid')]
             self.assertTrue(tables, (variant, route))
@@ -162,6 +162,9 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual(1, notebook.get_style_context().get_border().left)
         geometry = []
         edges = []
+        standard_edges = []
+        dark = Adw.StyleManager.get_for_display(app.win.get_display()).get_dark()
+        selection_surface = (40, 59, 80) if dark else (231, 237, 244)
         for card in cards:
             ok, rect = card.compute_bounds(app.win)
             self.assertTrue(ok)
@@ -173,8 +176,8 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             self.assertIsNotNone(child)
             assert child is not None
             inner = child.compute_bounds(app.win)[1]
-            self.assertEqual(25, round(inner.get_x() - rect.get_x()), (variant, route))
-            self.assertEqual(25, round(inner.get_y() - rect.get_y()), (variant, route))
+            self.assertEqual(21, round(inner.get_x() - rect.get_x()), (variant, route))
+            self.assertEqual(21, round(inner.get_y() - rect.get_y()), (variant, route))
             x, y, w, h = map(round, (rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()))
             geometry.append([x, y, w, h])
             if x >= 0 and y >= 0 and x + w <= image.width and y + h <= image.height:
@@ -185,6 +188,10 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 corner = image.getpixel((x + 1, y + 1))
                 self.assertNotEqual(border, corner, (variant, route))
                 edges.append([border, surface])
+                if card.has_css_class('selection-total'):
+                    self.assertEqual(selection_surface, surface, (variant, route))
+                else:
+                    standard_edges.append([border, surface])
         # Direct vertical card siblings have one common 24 px boundary.
         for first, second in zip(cards, cards[1:]):
             if first.get_parent() is second.get_parent():
@@ -201,8 +208,8 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 if following is not None and following.has_css_class('main-content-card'):
                     a, b = bounds(row, app.win), bounds(following, app.win)
                     self.assertEqual(24, round(b[1] - a[1] - a[3]), (variant, route, width))
-        if edges:
-            self.assertEqual([edges[0]] * len(edges), edges, (variant, route))
+        if standard_edges:
+            self.assertEqual([standard_edges[0]] * len(standard_edges), standard_edges, (variant, route))
         self.records.append(dict(variant=variant, route=route, width=width, allocations=allocations, leaves=leaves, headings=headings, excluded=excluded, cards=geometry, edges=edges))
 
     @staticmethod
@@ -400,7 +407,9 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                     area = next(n for n in descendants(app.dashboard.widget) if n.has_css_class('dashboard-cards'))
                     cards = [n for n in descendants(area) if n.has_css_class('dashboard-card')]
                     rects = [bounds(card, area) for card in cards]
-                    if width == 450:
+                    pair_minimum = 2 * max(card.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                                           for card in cards) + 24
+                    if area.get_width() < pair_minimum:
                         self.assertTrue(all(rect[0] == 0 and rect[2] == area.get_width() for rect in rects))
                     else:
                         self.assertEqual(rects[0][1], rects[1][1])

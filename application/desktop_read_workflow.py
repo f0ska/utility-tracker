@@ -391,7 +391,7 @@ def _history_account(utilities, settlement):
     if settlement.status is SettlementStatus.SETTLED:
         return HistoryServiceSummary(title, f"{settlement.amount:.2f} грн", StatusTone.PAID)
     if settlement.status is SettlementStatus.COVERED_BY_CREDIT:
-        return HistoryServiceSummary(title, "Покрито переплатою", StatusTone.PAID)
+        return HistoryServiceSummary(title, "Покрито переплатою", StatusTone.PAID, covered_by_credit=True)
     if settlement.status is SettlementStatus.SKIPPED:
         return HistoryServiceSummary(title, "Пропущено", StatusTone.PREPAID)
     if settlement.status is SettlementStatus.NO_OBLIGATION:

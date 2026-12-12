@@ -11,7 +11,7 @@ from application.desktop_contract import (
     PaymentCancellationForm,
     SubmitPaymentCancellation,
 )
-from ui.form_style import FormPage, entry_row
+from ui.form_style import FormPage, action_button, entry_row
 
 
 class GtkPaymentCancellationForm:
@@ -53,18 +53,11 @@ class GtkPaymentCancellationForm:
         self._reason = entry_row(self._fields, "Причина скасування")
 
         buttons = self._page.add_actions()
-        confirm = Gtk.Button(label="Скасувати оплату")
-        confirm.add_css_class("destructive-action")
-        confirm.add_css_class("btn-warning")
-        confirm.add_css_class("form-native-action")
-        confirm.connect("clicked", self._submit)
-        close = Gtk.Button(label="Назад")
-        close.add_css_class("btn-secondary")
-        close.add_css_class("form-native-action")
+        close = action_button("Назад")
         close.connect("clicked", lambda _button: on_cancel())
-        close.set_halign(Gtk.Align.END)
         buttons.append(close)
-        confirm.set_halign(Gtk.Align.END)
+        confirm = action_button("Скасувати оплату", "btn-warning")
+        confirm.connect("clicked", self._submit)
         buttons.append(confirm)
 
     @property

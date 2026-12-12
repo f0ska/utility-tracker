@@ -1487,6 +1487,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual('Рахунок покрито переплатою', card.status_label)
         history = next(p for p in workflow.history().periods if p.period == '2026-02')
         self.assertEqual('Покрито переплатою', history.services[0].status_text)
+        self.assertTrue(history.services[0].covered_by_credit)
         self.assertEqual(Decimal('47.06'), workflow.account_settlement(account.account_id).periods[0].amount)
         workflow.submit_billed(workflow.billed_form('2026-02', service.service_id).submission('0'))
         card = workflow.dashboard().cards[0]
@@ -1538,6 +1539,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             self.assertEqual('Рахунок покрито переплатою', card.status_label)
             self.assertIsNone(card.account_balance_display)
             self.assertEqual(StatusTone.PAID, history.services[0].tone)
+            self.assertTrue(history.services[0].covered_by_credit)
             self.assertEqual({ActionKey.BILLED}, {a.key for a in card.actions})
             self.assertEqual(Decimal('123'), card.amounts[0].value)
             for action in card.actions:

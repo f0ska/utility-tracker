@@ -57,6 +57,9 @@ def maximal_history_screen() -> HistoryScreen:
             tone,
         )
         for tone in StatusTone
+    ) + (
+        HistoryServiceSummary("Послуга <кредит>", "Покрито переплатою", StatusTone.PAID,
+                              covered_by_credit=True),
     )
     return HistoryScreen(
         title="Історія платежів",

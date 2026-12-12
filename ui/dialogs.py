@@ -6,6 +6,7 @@ class ModalWindow(Gtk.Window):
 
     def __init__(self, title, transient_for=None, modal=True):
         super().__init__(title=title, transient_for=transient_for, modal=modal)
+        self.add_css_class("app-modal")
         self.set_destroy_with_parent(True)
 
         self._content_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

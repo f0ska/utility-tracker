@@ -5,10 +5,9 @@ from collections.abc import Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
 
 from application.desktop_contract import PeriodForm, PeriodFormMode, SubmitPeriod
-from ui.form_style import FormPage, entry_row
+from ui.form_style import FormPage, action_button, entry_row
 
 
 class GtkPeriodForm:
@@ -50,25 +49,14 @@ class GtkPeriodForm:
                 self._append_field(field)
 
         buttons = self._page.add_actions()
-        save = Gtk.Button(label="Зберегти")
-        self._save = save
-        if form.context is not None and form.context.household_id is not None:
-            save.set_sensitive(form.mode is PeriodFormMode.CREATE)
-        save.add_css_class("btn-primary")
-        save.add_css_class("form-native-action")
-        save.add_css_class("suggested-action")
-        save.connect("clicked", self._submit)
-        cancel = Gtk.Button(label="Скасувати")
-        cancel.add_css_class("btn-secondary")
-        cancel.add_css_class("form-native-action")
-        cancel.connect(
-            "clicked",
-            lambda _button: self._on_cancel(),
-        )
-        cancel.set_halign(Gtk.Align.END)
+        cancel = action_button("Скасувати")
+        cancel.connect("clicked", lambda _button: self._on_cancel())
         buttons.append(cancel)
-        save.set_halign(Gtk.Align.END)
-        buttons.append(save)
+        self._save = action_button("Зберегти", "btn-primary")
+        if form.context is not None and form.context.household_id is not None:
+            self._save.set_sensitive(form.mode is PeriodFormMode.CREATE)
+        self._save.connect("clicked", self._submit)
+        buttons.append(self._save)
 
     @property
     def widget(self):

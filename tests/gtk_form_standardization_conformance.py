@@ -75,7 +75,7 @@ def presentation_observations(case, window):
                     case.assertLessEqual(x + w, window.get_width())
                     if 0 <= y and y + h <= image.height:
                         colors = set(image.crop((x, y, x + w, y + h)).getdata())
-                        case.assertTrue({(37, 99, 235), (96, 165, 250)} & colors)
+                        case.assertTrue({(41, 53, 67), (225, 230, 237)} & colors)
                 cards = [node for node in nodes if node.has_css_class('main-content-card')]
                 for card in cards:
                     x, y, w, h = map(round, bounds(card, window))
@@ -84,7 +84,7 @@ def presentation_observations(case, window):
                         child = child.get_next_sibling()
                     case.assertIsNotNone(child)
                     cx, cy, _, _ = bounds(child, window)
-                    case.assertEqual((25, 25), (round(cx - x), round(cy - y)))
+                    case.assertEqual((21, 21), (round(cx - x), round(cy - y)))
                     if 0 <= y and y + h <= image.height:
                         case.assertNotEqual(image.getpixel((x + w // 2, y)), image.getpixel((x + w // 2, y + 10)))
                 native = [node for node in nodes if isinstance(node, Gtk.ListBox)]
@@ -348,7 +348,7 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                                 corner = image.getpixel((x, y))
                                 self.assertNotEqual(interior, corner, (name, button.get_label()))
                                 if button.has_css_class('btn-primary') and button.get_sensitive():
-                                    self.assertEqual((37, 99, 235), interior, (name, button.get_label()))
+                                    self.assertEqual((82, 118, 155) if scheme == Adw.ColorScheme.FORCE_LIGHT else (70, 103, 137), interior, (name, button.get_label()))
                             self.assertGreater(observed, 0, name)
                             capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
                             if capture:

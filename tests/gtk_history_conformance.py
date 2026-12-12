@@ -25,7 +25,9 @@ from tests.parity.history_cases import (
     empty_history_screen,
     maximal_history_screen,
 )
+from ui.form_style import Adw
 from ui.history import GtkHistory
+from ui.styles import install_application_styles
 
 
 def descendants(widget):
@@ -223,6 +225,54 @@ class GtkHistoryConformanceTests(unittest.TestCase):
                         self.assertGreaterEqual(title.get_width(), title.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
                     else:
                         self.assertGreater(title.get_layout().get_line_count(), 1)
+
+    def test_inline_summary_colors_repaint_on_the_same_labels(self):
+        display = self.window.get_display()
+        manager = Adw.StyleManager.get_for_display(display)
+        original = manager.get_color_scheme()
+        install_application_styles(display)
+        cases = {
+            "paid": ("#293543", "#E1E6ED"),
+            "prepaid": ("#89652F", "#E9CC96"),
+            "warning": ("#89652F", "#E9CC96"),
+            "unpaid": ("#943F46", "#F0B4B8"),
+            "neutral": ("#4B5563", "#CFD6DF"),
+            "кредит": ("#38634D", "#A7D7BB"),
+        }
+        try:
+            manager.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+            self._present_in_shell(1000)
+            summaries = {item.get_text().split("<", 1)[1].split(">", 1)[0]: item
+                         for item in labels(self.history.widget) if item.get_text().startswith("Послуга <")}
+            self.assertEqual(set(cases), set(summaries))
+            lines = {item: item.get_layout().get_line_count() for item in summaries.values()}
+            for index, scheme, ink in (
+                (0, Adw.ColorScheme.FORCE_LIGHT, "#293543"),
+                (1, Adw.ColorScheme.FORCE_DARK, "#E1E6ED"),
+            ):
+                manager.set_color_scheme(scheme)
+                self.assertEqual(lines, {item: item.get_layout().get_line_count() for item in summaries.values()})
+                for key, item in summaries.items():
+                    self.assertTrue(item.get_mapped())
+                    self.assertEqual(Pango.WrapMode.WORD_CHAR, item.get_wrap_mode())
+                    layout = item.get_layout()
+                    attrs = layout.get_attributes()
+                    self.assertIsNotNone(attrs)
+                    iterator = attrs.get_iterator()
+                    title_color = iterator.get(Pango.AttrType.FOREGROUND)
+                    self.assertEqual(ink.lower(), self._foreground_hex(title_color))
+                    value_start = len(item.get_text().split(": ", 1)[0].encode()) + 2
+                    while iterator.range()[1] <= value_start:
+                        self.assertTrue(iterator.next())
+                    value_color = iterator.get(Pango.AttrType.FOREGROUND)
+                    self.assertEqual(cases[key][index].lower(), self._foreground_hex(value_color))
+        finally:
+            manager.set_color_scheme(original)
+
+    @staticmethod
+    def _foreground_hex(attribute):
+        color = attribute.as_color().color
+        return f"#{color.red >> 8:02x}{color.green >> 8:02x}{color.blue >> 8:02x}"
 
     def test_maximal_screen_renders_periods_summaries_and_styles(self):
         text = {label.get_text() for label in labels(self.history.widget)}

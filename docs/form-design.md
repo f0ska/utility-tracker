@@ -12,21 +12,16 @@ This document does not select a Qt widget library or require a QML migration.
   24 px section spacing. Modal forms use 20 px outer margins and the same rhythm.
 - A field row owns its caption, control and optional hint, with 8 px internal gaps
   and 16 px between rows. A section stack adds no second gap at that boundary.
-- Existing cards contain substantive sections, records or summaries: 24 px padding,
-  24 px between cards, a 1 px subtle border and 20 px corners on the theme base
-  surface, with a shared subtle shadow. These paint and geometry tokens stay the
-  same at every width and in existing modal cards, in light/dark and backdrop.
-  Page headings, descriptions, alerts, empty-page messages and standalone
-  toolbars/footer actions stay in the open page flow. Modal containment is unchanged.
-  Details tables and associated tab content retain standalone table presentation;
-  their grids use a 1 px border, 12 px corners and 8 px padding, without a card.
-  Table cells fill adjacent rectangles without row/column gaps: a flat pale-blue
-  header band and continuous row rules share 10 px vertical and 14 px horizontal
-  cell padding. Text aligns left and numeric values right; long text wraps.
+- Existing cards contain substantive sections, records or summaries and retain
+  24 px spacing between cards. Page headings, descriptions, alerts, empty-page
+  messages and standalone toolbars/footer actions stay in the open page flow.
+  Details tables and associated tab content retain standalone table presentation.
+  Table cells fill adjacent rectangles without row or column gaps. Text aligns
+  left and numeric values right. Long text wraps.
 - Dashboard cards use two equal columns when two measured card minimum widths plus
   the 24 px gap fit; otherwise they form one full-width column. The last odd card
   remains centered at the common column width in the two-column layout.
-- Page and form headings use blue left-aligned text with optional commands at the
+- Page and form headings use left-aligned text with optional commands at the
   right of the same row, vertically centered. Details Back is a right-side command.
   An absent, empty or fully hidden command area reserves no widget width or gap.
   Empty form titles reserve no visible heading. When space is tight,
@@ -73,23 +68,34 @@ GTK requires libadwaita >= 1.2 and the `gir1.2-adw-1` system package. GTK owns n
 composition. Application CSS owns semantic action colors, geometry and feedback
 presentation across pages and dialogs.
 
-Application action buttons share role-specific colors and the same 20 px rounding,
-20 px content height, 8 by 16 px padding and 1 px border across pages and dialogs.
-Blue identifies primary actions; red, amber and green identify danger, warning
-and success. Application semantic colors remain recognizable in light and dark
-schemes and inactive windows. Ordinary entries, dropdown buttons, workspace selectors
-and secondary actions share neutral surface/text/border colors and a 38 px minimum
-outer height (20 px content, 8 px vertical padding, 1 px border). Light controls use
-#e5e5e5 surfaces and #2e2e2e text; dark controls use #454545 and #f5f5f5.
-Hover, active and disabled states retain a shared palette. Button keyboard focus
-uses a visible in-bounds surface tint without an outline or outer shadow; keyboard
-focusability and activation remain available. Entry editing focus retains its blue
-outline. Entries retain their rectangular shape and native editing;
-workspace selectors retain their pill shape. Wrapped actions may grow. Compact copy,
-sidebar, icon and banner controls retain their distinct functional geometry.
+GTK takes its light and dark palette from the v8 design system. Standard
+actions use 8 px corners with 9 px vertical and 14 px horizontal padding.
+Primary actions use a solid fill. Secondary, success, warning and danger actions
+use their soft fills. Hover, pressed and disabled treatments share the semantic
+palette. Keyboard focus stays visible within action bounds. Wrapped actions may
+grow. Compact copy, sidebar, icon and banner controls retain their distinct
+functional geometry.
 
-GTK `heading_row` owns the shared 18 px bold blue title role and optional inline
-commands; descriptions remain below it. `content_card` owns existing card surfaces.
-`FormSection` native descendants do not add a second painted surface; modal open
-sections retain their existing containment. Details limits its synchronous
-scroll-to-focus guard to exact notebook focus on the current viewport.
+Ordinary entries, dropdowns and component count spinners share input paint and
+focus styling, with 6 px corners and 9 px vertical and 12 px horizontal padding
+for standard controls. The workspace selector and compact controls retain their
+distinct geometry. Native check and radio selections use the primary accent.
+The tariff editors share `component_count_spinner` and own the associated field
+labels and component updates. Wrapped form feedback uses the danger alert role.
+
+GTK `heading_row` owns the shared 19 px page title and optional inline commands.
+Card and section headings use 18 px. Descriptions remain below the page title.
+`content_card` uses a raised surface, a 1 px
+border, 12 px corners and 20 px padding across light, dark and inactive windows.
+Native section descendants share the card surface. Modal open sections retain
+their existing containment. Details uses a neutral raised header and cell
+padding of 11 px vertically and 10 px horizontally. Its synchronous
+scroll-to-focus guard applies to exact notebook focus on the current viewport.
+
+## Qt visual guidance
+
+Cards use 24 px padding, a 1 px subtle border, 20 px corners and a subtle shadow
+on the theme base surface, including modal cards and inactive windows. Page and
+form headings use blue text. Details grids use a 1 px border, 12 px corners and
+8 px padding, with a pale-blue header band, continuous row rules and cell
+padding of 10 px vertically and 14 px horizontally.

@@ -129,7 +129,12 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
                 for point in ((x + width // 2, y - offset), (x + width // 2, y + height + offset),
                               (x - offset, y + height // 2), (x + width + offset, y + height // 2)):
                     self.assertEqual(normal.getpixel(point), focused.getpixel(point), point)
-            self.assertNotEqual(normal.getpixel((x + width // 2, y + 5)), focused.getpixel((x + width // 2, y + 5)))
+            accent = (82, 118, 155) if scheme == Adw.ColorScheme.FORCE_LIGHT else (139, 174, 208)
+            inset = [focused.getpixel((x + width // 2, y + dy)) for dy in range(5)]
+            self.assertTrue(any(all(abs(a - b) <= 2 for a, b in zip(pixel, accent))
+                                for pixel in inset), (accent, inset))
+            self.assertNotEqual(normal.crop((x, y, x + width, y + height)).tobytes(),
+                                focused.crop((x, y, x + width, y + height)).tobytes())
             before = len(callbacks.calls)
             self.assertTrue(report.activate())
             settle()
@@ -209,7 +214,7 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
                           (x - offset, y + height // 2), (x + width + offset, y + height // 2)):
                 self.assertTrue(0 <= point[0] < normal.width and 0 <= point[1] < normal.height, (role, geometry, point))
                 self.assertEqual(normal.getpixel(point), focused.getpixel(point), (role, point))
-        inset = (x + 3, y + 3, x + width - 3, y + height - 3)
+        inset = (x, y, x + width, y + height)
         self.assertNotEqual(normal.crop(inset).tobytes(), focused.crop(inset).tobytes(), role)
         button.set_state_flags(Gtk.StateFlags.NORMAL, True)
 
@@ -252,6 +257,11 @@ class GtkPresentationConsistencyPixels(unittest.TestCase):
                         notebook.set_current_page(index)
                         settle()
                         picture = capture(window, f'consistent-table-{int(scheme)}-{width}-{index}')
+                        tab_label = notebook.get_tab_label(notebook.get_nth_page(index))
+                        tx, ty, tw, th = map(round, bounds(tab_label.get_parent(), window))
+                        accent = (82, 118, 155) if scheme == Adw.ColorScheme.FORCE_LIGHT else (139, 174, 208)
+                        self.assertIn(accent, [picture.getpixel((tx + tw // 2, py))
+                                               for py in range(ty + th - 4, ty + th)])
                         for table in [n for n in descendants(notebook.get_nth_page(index)) if isinstance(n, Gtk.Grid)]:
                             headers = sorted([n for n in descendants(table) if n.has_css_class('details-grid-header')], key=lambda n: bounds(n, window)[0])
                             for left, right in zip(headers, headers[1:]):
@@ -262,7 +272,8 @@ class GtkPresentationConsistencyPixels(unittest.TestCase):
                                 if 0 <= ay + 2 < picture.height:
                                     samples = [picture.getpixel((x, ay + 2)) for x in (bx - 2, bx - 1, bx, bx + 1)]
                                     self.assertEqual([samples[0]] * 4, samples)
-                                    self.assertNotEqual(samples[0], picture.getpixel((ax + 2, ay - 2)))
+                                    expected = (237, 240, 243) if scheme == Adw.ColorScheme.FORCE_LIGHT else (48, 57, 68)
+                                    self.assertEqual(expected, samples[0])
                             cells = [n for n in descendants(table) if isinstance(n, Gtk.Label) and not n.has_css_class('details-grid-header')]
                             if index == 0 and headers and headers[0].get_text() == wrapped_table.headers[0]:
                                 for row in range(3):
@@ -332,12 +343,13 @@ class GtkPresentationConsistencyPixels(unittest.TestCase):
                                 x, y, w, h = map(round, bounds(card, window))
                                 child = card.get_first_child()
                                 cx, cy, _, _ = bounds(child, window)
-                                self.assertEqual((25, 25), (round(cx - x), round(cy - y)))
+                                self.assertEqual((21, 21), (round(cx - x), round(cy - y)))
                                 if y + h > picture.height:
                                     continue
                                 # Compare straight edge, surface and rounded corner paint.
                                 observed = tuple(picture.getpixel((x + dx, y + dy)) for dx, dy in ((w // 2, 0), (w // 2, 8), (0, 0), (2, 2), (10, 1)))
-                                self.assertNotEqual(observed[0], observed[1])
+                                expected = ((221, 226, 232), (255, 255, 255)) if scheme == Adw.ColorScheme.FORCE_LIGHT else ((59, 70, 83), (37, 45, 56))
+                                self.assertEqual(expected, observed[:2])
                                 self.assertNotEqual(observed[0], observed[2])
                                 if reference is None:
                                     reference = observed

@@ -14,7 +14,7 @@ from application.desktop_contract import (
     SubmitPayment,
 )
 from core.payments import PaymentAmountChoice
-from ui.form_style import FormPage, actions, entry_row
+from ui.form_style import FormPage, action_button, actions, entry_row
 
 
 def _buttons(
@@ -25,19 +25,12 @@ def _buttons(
     primary_sensitive=True,
 ):
     buttons = actions()
-    primary = Gtk.Button(label=primary_label)
-    primary.add_css_class("btn-primary")
-    primary.add_css_class("form-native-action")
-    primary.add_css_class("suggested-action")
+    cancel = action_button("Скасувати")
+    cancel.connect("clicked", lambda _button: on_cancel())
+    buttons.append(cancel)
+    primary = action_button(primary_label, "btn-primary")
     primary.set_sensitive(primary_sensitive)
     primary.connect("clicked", on_primary)
-    cancel = Gtk.Button(label="Скасувати")
-    cancel.add_css_class("btn-secondary")
-    cancel.add_css_class("form-native-action")
-    cancel.connect("clicked", lambda _button: on_cancel())
-    cancel.set_halign(Gtk.Align.END)
-    buttons.append(cancel)
-    primary.set_halign(Gtk.Align.END)
     buttons.append(primary)
     return buttons
 

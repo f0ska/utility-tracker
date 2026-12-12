@@ -19,7 +19,9 @@ import gi
 
 gi.require_version('Gtk', '4.0')
 gi.require_version('Gdk', '4.0')
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+gi.require_version('GdkPixbuf', '2.0')
+gi.require_version('Adw', '1')
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
 from application import (
     DesktopApplication,
@@ -39,7 +41,7 @@ from ui.dashboard import GtkDashboard
 from ui.dashboard_actions import apply_dashboard_action
 from ui.details import GtkDetails
 from ui.dialogs import ModalWindow
-from ui.form_style import FormPage, action, actions
+from ui.form_style import FormPage, acknowledgement_body, action
 from ui.history import GtkHistory
 from ui.households import (
     GtkHouseholdAccounts,
@@ -82,7 +84,7 @@ class UtilityTrackerApp(Gtk.Application):
             raise TypeError("desktop must be a DesktopApplication")
         self.workflows = desktop.workflows if desktop is not None else None
         self.effects = GtkShellEffects(
-            self.show_info_dialog,
+            self.show_success_dialog,
             self.show_error_dialog,
         )
         self.install_system_icon()
@@ -177,6 +179,53 @@ class UtilityTrackerApp(Gtk.Application):
     def _apply_refreshes(self, targets):
         apply_refreshes(self, targets)
 
+    @staticmethod
+    def _sidebar_brand():
+        logo_width = 168
+        brand = Gtk.Stack()
+        holder = Adw.Clamp(child=brand, maximum_size=logo_width, tightening_threshold=logo_width)
+        holder.set_margin_top(9)
+        holder.set_margin_bottom(22)
+        fallback = Gtk.Label(label="UtilityTracker")
+        fallback.add_css_class("title")
+        picture = Gtk.Picture()
+        picture.set_alternative_text("UtilityTracker")
+        picture.set_can_shrink(False)
+        brand.add_child(fallback)
+        brand.add_child(picture)
+
+        manager = None
+        theme_handler = None
+
+        def update(style, *_args):
+            name = "logo-dark.svg" if style.get_dark() else "logo-light.svg"
+            try:
+                pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    project_path("assets", name), logo_width, -1, True,
+                )
+            except GLib.Error:
+                picture.set_paintable(None)
+                brand.set_visible_child(fallback)
+            else:
+                picture.set_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
+                brand.set_visible_child(picture)
+
+        def mapped(widget):
+            nonlocal manager, theme_handler
+            manager = Adw.StyleManager.get_for_display(widget.get_display())
+            update(manager)
+            theme_handler = manager.connect("notify::dark", update)
+
+        def unmapped(_widget):
+            nonlocal manager, theme_handler
+            if manager is not None:
+                manager.disconnect(theme_handler)
+                manager = theme_handler = None
+
+        brand.connect("map", mapped)
+        brand.connect("unmap", unmapped)
+        return holder
+
     def build_ui(self):
         # Main layout: Sidebar + Content Stack
         main_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -188,14 +237,8 @@ class UtilityTrackerApp(Gtk.Application):
         sidebar_box.set_size_request(224, -1)
         main_box.append(sidebar_box)
         
-        # Brand Title inside the sidebar
-        title_label = Gtk.Label(label="UtilityTracker")
-        title_label.add_css_class("title")
-        title_label.set_margin_top(16)
-        title_label.set_margin_bottom(16)
-        title_label.set_halign(Gtk.Align.CENTER)
-        sidebar_box.append(title_label)
-        
+        sidebar_box.append(self._sidebar_brand())
+
         # Helper to create sidebar button with symbolic icon
         def create_sidebar_btn(route, text_label):
             btn = Gtk.Button()
@@ -763,7 +806,7 @@ class UtilityTrackerApp(Gtk.Application):
         except DesktopWorkflowError as error:
             self.show_error_dialog("Помилка", str(error))
             return
-        self.show_info_dialog("Успішно", result.notice)
+        self.show_success_dialog("Успішно", result.notice)
         self._apply_refreshes(result.refresh)
 
     def on_cancel_skip_clicked(self, period, service):
@@ -772,7 +815,7 @@ class UtilityTrackerApp(Gtk.Application):
         except DesktopWorkflowError as error:
             self.show_error_dialog("Помилка", str(error))
             return
-        self.show_info_dialog("Успішно", result.notice)
+        self.show_success_dialog("Успішно", result.notice)
         self._apply_refreshes(result.refresh)
 
     def on_cancel_payment_clicked(self, period, service):
@@ -799,7 +842,7 @@ class UtilityTrackerApp(Gtk.Application):
                     cancellation_form.focus_reason()
                 self.show_error_dialog("Помилка", str(error))
                 return
-            self.show_info_dialog("Успішно", result.notice)
+            self.show_success_dialog("Успішно", result.notice)
             self._apply_refreshes(result.refresh)
             dialog.destroy()
 
@@ -840,61 +883,19 @@ class UtilityTrackerApp(Gtk.Application):
     # UTILITY DIALOGS
     # ==========================================
     def show_info_dialog(self, title, msg):
-        dialog = ModalWindow(title=title, transient_for=self.win, modal=True)
-        content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        box.set_margin_start(20)
-        box.set_margin_end(20)
-        box.set_margin_top(20)
-        box.set_margin_bottom(20)
-        content.append(box)
-        
-        lbl = Gtk.Label(label=msg)
-        lbl.set_wrap(True)
-        lbl.set_halign(Gtk.Align.START)
-        box.append(lbl)
-        
-        btn_box = actions()
-        
-        btn_ok = Gtk.Button(label="OK")
-        btn_ok.add_css_class("btn-secondary")
-        btn_ok.connect("clicked", lambda x: dialog.destroy())
-        btn_ok.set_halign(Gtk.Align.END)
-        btn_box.append(btn_ok)
-        box.append(btn_box)
-        
-        dialog.present()
+        self._show_acknowledgement(title, msg, "info", self.win)
+
+    def show_success_dialog(self, title, msg):
+        self._show_acknowledgement(title, msg, "success", self.win)
 
     def show_error_dialog(self, title, msg, transient_for=None):
         LOGGER.error("%s: %s", title, msg)
         self.refresh_log_banner()
-        dialog = ModalWindow(
-            title=title,
-            transient_for=transient_for or self.win,
-            modal=True,
-        )
-        content = dialog.get_content_area()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        box.set_margin_start(20)
-        box.set_margin_end(20)
-        box.set_margin_top(20)
-        box.set_margin_bottom(20)
-        content.append(box)
-        
-        lbl = Gtk.Label(label=f"❌ {msg}")
-        lbl.set_wrap(True)
-        lbl.set_halign(Gtk.Align.START)
-        box.append(lbl)
-        
-        btn_box = actions()
-        
-        btn_ok = Gtk.Button(label="OK")
-        btn_ok.add_css_class("btn-secondary")
-        btn_ok.connect("clicked", lambda x: dialog.destroy())
-        btn_ok.set_halign(Gtk.Align.END)
-        btn_box.append(btn_ok)
-        box.append(btn_box)
-        
+        self._show_acknowledgement(title, f"❌ {msg}", "danger", transient_for or self.win)
+
+    def _show_acknowledgement(self, title, message, role, parent):
+        dialog = ModalWindow(title=title, transient_for=parent, modal=True)
+        dialog.get_content_area().append(acknowledgement_body(message, role, dialog.destroy))
         dialog.present()
 
     # ==========================================

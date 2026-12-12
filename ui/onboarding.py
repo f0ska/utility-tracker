@@ -5,7 +5,15 @@ from application.onboarding import (
     CompleteHouseholdConfiguration,
     HouseholdInitialService,
 )
-from ui.form_style import FormPage, actions, entry_row, feedback, section, show_error
+from ui.form_style import (
+    FormPage,
+    action_button,
+    actions,
+    entry_row,
+    feedback,
+    section,
+    show_error,
+)
 
 
 def _wrap_check_caption(check):
@@ -48,28 +56,16 @@ class GtkInitialConfiguration:
         preset_actions = actions()
         presets.append(preset_actions)
         for preset in state.presets:
-            button = Gtk.Button(label=f'Додати: {preset.title}')
-            button.add_css_class('btn-secondary')
-            button.add_css_class("form-native-action")
-            button.set_halign(Gtk.Align.END)
+            button = action_button(f'Додати: {preset.title}')
             button.connect('clicked', lambda _b, p=preset: self._add_household_service(p))
             self.add_buttons[preset.key] = button
             preset_actions.append(button)
-        self.cancel = Gtk.Button(label='Скасувати')
-        self.cancel.add_css_class('btn-secondary')
-        self.cancel.add_css_class("form-native-action")
-        self.cancel.set_halign(Gtk.Align.END)
-        self.cancel.connect('clicked', lambda *_: self._on_cancel())
-        self.complete = Gtk.Button(label='Створити оселю')
-        self.complete.add_css_class('btn-primary')
-        self.complete.add_css_class("form-native-action")
-        self.complete.add_css_class('suggested-action')
-        self.complete.set_halign(Gtk.Align.END)
-        self.complete.connect('clicked', self._complete_household)
         self.actions = self.page.add_actions()
-        self.cancel.set_halign(Gtk.Align.END)
+        self.cancel = action_button('Скасувати')
+        self.cancel.connect('clicked', lambda *_: self._on_cancel())
         self.actions.append(self.cancel)
-        self.complete.set_halign(Gtk.Align.END)
+        self.complete = action_button('Створити оселю', 'btn-primary')
+        self.complete.connect('clicked', self._complete_household)
         self.actions.append(self.complete)
 
     def _add_household_service(self, preset):
@@ -92,11 +88,7 @@ class GtkInitialConfiguration:
             present.connect('toggled', lambda check, field=entry.get_parent(): field.set_visible(check.get_active()))
         row = (preset.key, title, account, rates, openings, present, box)
         self.rows.append(row)
-        remove = Gtk.Button(label='Прибрати цю послугу')
-        remove.add_css_class('btn-danger')
-        remove.add_css_class("form-native-action")
-        remove.add_css_class('destructive-action')
-        remove.set_halign(Gtk.Align.END)
+        remove = action_button('Прибрати цю послугу', 'btn-danger')
         remove.connect('clicked', lambda *_: (self.rows.remove(row), self._household_box.remove(box)))
         remove_actions = actions()
         box.append(remove_actions)

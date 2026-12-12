@@ -48,6 +48,7 @@ from ui.form_style import (
     actions,
     choice,
     choice_row,
+    component_count_spinner,
     entry_row,
     feedback,
     field_row,
@@ -1198,13 +1199,7 @@ class CatalogueEditors:
         offering = editor.choice('offering', 'Постачальник і тип послуги', [(o.offering_id, f'{providers[o.provider_id]} · {types[o.service_type_id].title}') for o in offerings])
         name = editor.entry('name', 'Назва тарифу')
         effective = editor.entry('date', 'Ставки діють з РРРР-ММ-ДД', date.today().isoformat())
-        count = Gtk.SpinButton.new_with_range(1, 5, 1)
-        scroll_guard = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
-        scroll_guard.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        scroll_guard.connect('scroll', lambda *_args: True)
-        count.add_controller(scroll_guard)
-        count.set_numeric(True)
-        count.set_value(1)
+        count = component_count_spinner()
         field_row(editor.box, 'Кількість окремо оцінених складових', count)
         body = section()
         editor.box.append(body)

@@ -360,6 +360,7 @@ class HistoryServiceSummary:
     title: str
     status_text: str
     tone: StatusTone
+    covered_by_credit: bool = False
 
 
 @dataclass(frozen=True)

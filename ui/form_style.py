@@ -268,6 +268,18 @@ def field_row(group, title, control, *, help_text=None):
     return box
 
 
+def component_count_spinner():
+    """Create the native tariff component count control."""
+    control = Gtk.SpinButton.new_with_range(1, 5, 1)
+    control.set_numeric(True)
+    control.set_value(1)
+    guard = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+    guard.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    guard.connect('scroll', lambda *_args: True)
+    control.add_controller(guard)
+    return control
+
+
 def entry_row(group, title, initial: object='', *, editable=True, help_text=None, lock_reason=None, show_hint=True):
     row = Gtk.Entry()
     row.add_css_class('form-entry')
@@ -453,7 +465,7 @@ def choice(control, empty_text):
     return box
 
 
-def action(box, text, callback, style='btn-secondary'):
+def action_button(text, style='btn-secondary'):
     control = Gtk.Button(label=text)
     control.add_css_class(style)
     control.add_css_class("form-native-action")
@@ -462,6 +474,11 @@ def action(box, text, callback, style='btn-secondary'):
     elif style in ('btn-danger', 'btn-warning'):
         control.add_css_class('destructive-action')
     control.set_halign(Gtk.Align.END)
+    return control
+
+
+def action(box, text, callback, style='btn-secondary'):
+    control = action_button(text, style)
     control.get_child().set_wrap(True)
     control.connect('clicked', lambda _button: callback())
     if isinstance(box, Adw.PreferencesGroup):
@@ -469,3 +486,20 @@ def action(box, text, callback, style='btn-secondary'):
     else:
         box.append(control)
     return control
+
+
+def acknowledgement_body(message, role, dismiss):
+    """Build the message and dismissal action for a shell acknowledgement."""
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    body.set_margin_start(20)
+    body.set_margin_end(20)
+    body.set_margin_top(20)
+    body.set_margin_bottom(20)
+    label = Gtk.Label(label=message, wrap=True)
+    label.set_halign(Gtk.Align.START)
+    label.add_css_class(f'alert-{role}')
+    body.append(label)
+    footer = actions()
+    body.append(footer)
+    action(footer, 'OK', dismiss)
+    return body

@@ -5,13 +5,27 @@ import gi
 
 from core.households import HouseholdContext
 
+gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Graphene, Gsk, Gtk, Pango
+from gi.repository import Adw, GLib, Graphene, Gsk, Gtk, Pango
 
-from application.desktop_contract import ActionKey, HistoryFilter, HistoryScreen
+from application.desktop_contract import (
+    ActionKey,
+    HistoryFilter,
+    HistoryScreen,
+    HistoryServiceSummary,
+    StatusTone,
+)
 from ui.form_style import actions as action_area
 from ui.form_style import card_header, content_card, heading_row
-from ui.styles import HISTORY_TONE_COLORS
+from ui.styles import palette_for
+
+_STATUS_INK = {
+    StatusTone.NEUTRAL: "secondary_ink",
+    StatusTone.PREPAID: "warning_ink",
+    StatusTone.UNPAID: "danger_ink",
+    StatusTone.WARNING: "warning_ink",
+}
 
 
 class _SummaryLayout(Gtk.LayoutManager):
@@ -179,6 +193,9 @@ class GtkHistory:
         self._workflows = workflows
         self._callbacks = callbacks
         self._page = 0
+        self._summary_labels: list[tuple[Gtk.Label, HistoryServiceSummary]] = []
+        self._style_manager = None
+        self._theme_handler = None
 
         self._root = Gtk.ScrolledWindow()
         self._root.set_policy(
@@ -191,10 +208,43 @@ class GtkHistory:
         )
         self._box.add_css_class("dashboard-container")
         self._root.set_child(self._box)
+        self._root.connect("notify::root", self._on_root_changed)
 
     @property
     def widget(self):
         return self._root
+
+    def _on_root_changed(self, _widget, _property):
+        if self._style_manager is not None and self._theme_handler is not None:
+            self._style_manager.disconnect(self._theme_handler)  # type: ignore[reportAttributeAccessIssue]
+            self._style_manager = self._theme_handler = None
+        if self._root.get_root() is not None:
+            self._style_manager = Adw.StyleManager.get_for_display(self._root.get_display())
+            self._theme_handler = self._style_manager.connect("notify::dark", self._repaint_summaries)
+            self._repaint_summaries()
+
+    def _palette(self):
+        manager = self._style_manager or Adw.StyleManager.get_for_display(self._root.get_display())
+        return palette_for(manager.get_dark())
+
+    def _repaint_summaries(self, *_args):
+        palette = self._palette()
+        for label, summary in self._summary_labels:
+            self._paint_summary(label, summary, palette)
+
+    @staticmethod
+    def _paint_summary(label, summary, palette):
+        title_text = GLib.markup_escape_text(summary.title)
+        status_text = GLib.markup_escape_text(summary.status_text)
+        if summary.tone is StatusTone.PAID:
+            value_role = "success_ink" if summary.covered_by_credit else "ink"
+        else:
+            value_role = _STATUS_INK[summary.tone]
+        label.set_markup(
+            f"<span size='small' foreground='{palette['ink']}'>"
+            f"<b>{title_text}:</b> <span foreground='{palette[value_role]}'>"
+            f"{status_text}</span></span>"
+        )
 
     def refresh(self, filters=None):
         context = getattr(self._workflows, 'context', None)
@@ -209,6 +259,7 @@ class GtkHistory:
         self._validate_screen(screen)
         page_count = max(1, (len(screen.periods) + 11) // 12)
         self._page = min(self._page, page_count - 1)
+        self._summary_labels.clear()
         self._clear_container(self._box)
 
         title = Gtk.Label(label=screen.title)
@@ -245,11 +296,13 @@ class GtkHistory:
             pager = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             pager.set_halign(Gtk.Align.CENTER)
             previous = Gtk.Button(label="Попередня")
+            previous.add_css_class("btn-secondary")
             previous.set_sensitive(self._page > 0)
             previous.connect("clicked", self._change_page, -1)
             pager.append(previous)
             pager.append(Gtk.Label(label=f"Сторінка {self._page + 1} з {page_count}"))
             next_button = Gtk.Button(label="Наступна")
+            next_button.add_css_class("btn-secondary")
             next_button.set_sensitive(self._page + 1 < page_count)
             next_button.connect("clicked", self._change_page, 1)
             pager.append(next_button)
@@ -288,6 +341,7 @@ class GtkHistory:
         summaries.set_halign(Gtk.Align.FILL)
         summaries.set_margin_top(4)
         card.append(_PeriodBody(summaries, actions))
+        palette = self._palette()
         for summary in model.services:
             label = Gtk.Label()
             label.set_halign(Gtk.Align.FILL)
@@ -298,13 +352,8 @@ class GtkHistory:
             label.set_max_width_chars(24)
             label.set_width_chars(1)
             label.set_hexpand(True)
-            title_text = GLib.markup_escape_text(summary.title)
-            status_text = GLib.markup_escape_text(summary.status_text)
-            color = HISTORY_TONE_COLORS[summary.tone.value]
-            label.set_markup(
-                f"<span size='small' foreground='{color}'>"
-                f"<b>{title_text}:</b> {status_text}</span>"
-            )
+            self._paint_summary(label, summary, palette)
+            self._summary_labels.append((label, summary))
             summaries.append(label)
 
         self._box.append(card)

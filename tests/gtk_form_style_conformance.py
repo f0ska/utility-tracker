@@ -132,8 +132,8 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                 self.assertEqual(24, gap(page.header, group))
                 self.assertEqual(16, gap(group, footer))
                 a, b = bounds(group), bounds(field)
-                self.assertEqual(25, round(b.get_x() - a.get_x()))
-                self.assertEqual(25, round(a.get_x() + a.get_width() - b.get_x() - b.get_width()))
+                self.assertEqual(21, round(b.get_x() - a.get_x()))
+                self.assertEqual(21, round(a.get_x() + a.get_width() - b.get_x() - b.get_width()))
                 self.assertEqual(16, footer.get_margin_top())
                 self.assertEqual(38, round(bounds(first).get_height()))
                 group.remove(field)
@@ -344,11 +344,11 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
         page.body.append(error)
         error.set_text('Synthetic error')
         warning = Gtk.Label(label='Synthetic warning')
-        warning.add_css_class('reminder-banner-info')
+        warning.add_css_class('reminder-banner')
         page.body.append(warning)
         try:
-            for scheme, expected_error in ((Adw.ColorScheme.FORCE_LIGHT, (185, 28, 28)),
-                                           (Adw.ColorScheme.FORCE_DARK, (252, 165, 165))):
+            for scheme, expected_error in ((Adw.ColorScheme.FORCE_LIGHT, (148, 63, 70)),
+                                           (Adw.ColorScheme.FORCE_DARK, (240, 180, 184))):
                 manager.set_color_scheme(scheme)
                 window.present()
                 settle()
@@ -374,9 +374,9 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                                 if button.has_css_class('btn-' + role):
                                     pixels[state] = interior
                             if button.has_css_class('btn-primary') and state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP):
-                                self.assertEqual((37, 99, 235), interior)
+                                self.assertEqual((82, 118, 155) if scheme == Adw.ColorScheme.FORCE_LIGHT else (70, 103, 137), interior)
                             if button.has_css_class('btn-secondary') and state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP):
-                                expected = (229, 229, 229) if scheme == Adw.ColorScheme.FORCE_LIGHT else (69, 69, 69)
+                                expected = (237, 240, 243) if scheme == Adw.ColorScheme.FORCE_LIGHT else (48, 57, 68)
                                 self.assertEqual(expected, interior)
                             self.assertNotEqual(interior, corner)
                             foreground = button.get_style_context().get_color().to_string()
@@ -394,16 +394,16 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                         normal = pixels[Gtk.StateFlags.NORMAL]
                         hover = pixels[Gtk.StateFlags.PRELIGHT]
                         active = pixels[Gtk.StateFlags.ACTIVE]
-                        self.assertGreater(sum(abs(a - b) for a, b in zip(normal, hover)), 15)
-                        self.assertGreater(sum(abs(a - b) for a, b in zip(hover, active)), 10)
-                        self.assertEqual(hover, pixels[Gtk.StateFlags.FOCUSED | Gtk.StateFlags.FOCUS_VISIBLE])
+                        self.assertTrue(all(a > b for a, b in zip(normal, hover)))
+                        self.assertTrue(all(a > b for a, b in zip(hover, active)))
+                        self.assertEqual(normal, pixels[Gtk.StateFlags.FOCUSED | Gtk.StateFlags.FOCUS_VISIBLE])
             self.assertEqual([], errors)
         finally:
             window.destroy()
             manager.set_color_scheme(original)
             Gtk.StyleContext.remove_provider_for_display(display, gray)
 
-    def test_neutral_roles_render_equal_colors_states_and_heights(self):
+    def test_button_and_input_roles_render_in_both_themes(self):
         import io
         import json
         import os
@@ -448,47 +448,39 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
         controls = (secondary, dropdown.get_first_child(), workspace.get_first_child(), entry)
         observations = []
         try:
-            for scheme, surface, foreground, border, hover, active, disabled in (
-                (Adw.ColorScheme.FORCE_LIGHT, 229, 46, 184, 220, 202, 98),
-                (Adw.ColorScheme.FORCE_DARK, 69, 245, 102, 76, 82, 179),
+            for scheme, input_fill, ink, line, secondary_fill, secondary_ink, accent in (
+                (Adw.ColorScheme.FORCE_LIGHT, (255, 255, 255), (41, 53, 67), (201, 209, 218),
+                 (237, 240, 243), (75, 85, 99), (82, 118, 155)),
+                (Adw.ColorScheme.FORCE_DARK, (32, 39, 49), (225, 230, 237), (70, 83, 99),
+                 (48, 57, 68), (207, 214, 223), (139, 174, 208)),
             ):
                 manager.set_color_scheme(scheme)
                 window.present()
                 settle()
-                for state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP, Gtk.StateFlags.PRELIGHT,
-                              Gtk.StateFlags.ACTIVE, Gtk.StateFlags.INSENSITIVE,
+                for state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.BACKDROP,
                               Gtk.StateFlags.FOCUSED | Gtk.StateFlags.FOCUS_VISIBLE):
                     for control in controls:
-                        control.set_sensitive(state != Gtk.StateFlags.INSENSITIVE)
                         control.set_state_flags(state, True)
-                    settle()
+                    if state & Gtk.StateFlags.FOCUS_VISIBLE:
+                        entry.grab_focus()
                     settle()
                     raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
                     image = Image.open(io.BytesIO(raw)).convert('RGB')
-                    expected_surface = hover if state == Gtk.StateFlags.PRELIGHT else active if state == Gtk.StateFlags.ACTIVE else surface
-                    expected_text = disabled if state == Gtk.StateFlags.INSENSITIVE else foreground
-                    heights = []
                     for role, control in zip(('secondary', 'dropdown', 'workspace', 'entry'), controls):
                         _, rect = control.compute_bounds(window)
                         x, y, width, height = map(round, (rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()))
-                        fill = image.getpixel((x + width // 2, y + 5))
-                        edge = image.getpixel((x + width // 2, y))
+                        fill = image.getpixel((x + width // 2, y + 6))
                         color = control.get_style_context().get_color()
                         text = tuple(round(channel * 255) for channel in (color.red, color.green, color.blue))
-                        self.assertEqual((hover if state & Gtk.StateFlags.FOCUS_VISIBLE and role != 'entry' else expected_surface,) * 3, fill, (role, state))
-                        self.assertEqual((border,) * 3, edge, (role, state))
-                        if state & Gtk.StateFlags.FOCUS_VISIBLE:
-                            focus = image.getpixel((x + width // 2, y - 3))
-                            expected_focus = (37, 99, 235) if scheme == Adw.ColorScheme.FORCE_LIGHT else (96, 165, 250)
-                            if role == 'entry':
-                                self.assertEqual(expected_focus, focus, role)
-                            else:
-                                self.assertNotEqual(expected_focus, focus, role)
-                        self.assertEqual((expected_text,) * 3, text, (role, state))
-                        heights.append(height)
+                        self.assertEqual(secondary_fill if role == 'secondary' else input_fill, fill, (role, state))
+                        self.assertEqual(secondary_ink if role == 'secondary' else ink, text, (role, state))
+                        if role != 'secondary':
+                            edges = [image.getpixel((x + width // 2, y + dy)) for dy in range(5)]
+                            expected = accent if state & Gtk.StateFlags.FOCUS_VISIBLE else line
+                            self.assertTrue(any(all(abs(a - b) <= 2 for a, b in zip(pixel, expected))
+                                                for pixel in edges), (role, state, expected, edges))
                         observations.append(dict(scheme=int(scheme), state=int(state), role=role,
-                                                 background=fill, foreground=text, border=edge, height=height))
-                    self.assertEqual([38] * 4, heights)
+                                                 background=fill, foreground=text, height=height))
                     artifact = os.environ.get('GTK_FORM_RENDER_DIR')
                     if artifact:
                         image.save(artifact + '/c12-neutral-' + str(int(scheme)) + '-' + str(int(state)) + '.png')

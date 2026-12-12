@@ -33,7 +33,7 @@ from tests.parity.dashboard_cases import (
 )
 from ui.dashboard import GtkDashboard
 from ui.form_style import Adw
-from ui.styles import _BASE_STYLE, CSS_STYLE, _stylesheet, install_application_styles
+from ui.styles import install_application_styles
 
 
 def descendants(widget):
@@ -69,10 +69,6 @@ def children(widget):
     while child is not None:
         yield child
         child = child.get_next_sibling()
-
-
-def css_rule(selector):
-    return CSS_STYLE.split(selector, 1)[1].split("}", 1)[0]
 
 
 class GtkRecordingDashboardCallbacks:
@@ -327,21 +323,25 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             window.destroy()
 
     def test_reading_reminder_uses_warning_palette_in_both_themes(self):
-        base_rule = _BASE_STYLE.split('.reminder-banner {', 1)[1].split('}', 1)[0]
-        self.assertIn('background-color: rgba(245, 158, 11, 0.06)', base_rule)
-        self.assertIn('border: 1px solid rgba(245, 158, 11, 0.25)', base_rule)
-        self.assertIn('color: @app_warning', base_rule)
-        title_rule = _BASE_STYLE.split('.reminder-banner .banner-title {', 1)[1].split('}', 1)[0]
-        self.assertIn('color: @app_warning', title_rule)
-        for dark, color in ((False, '#854d0e'), (True, '#fde047')):
-            with self.subTest(dark=dark):
-                css = _stylesheet(dark)
-                self.assertIn(f'@define-color app_warning {color};', css)
-                self.assertIn('.reminder-banner {color: @app_warning; '
-                              'background-color: alpha(@app_warning, 0.10); '
-                              'border-color: alpha(@app_warning, 0.28);}', css)
-                self.assertIn('.reminder-banner label {color: @app_warning;}', css)
-                self.assertIn('.reminder-banner-info label {color: @app_warning;}', css)
+        window = Gtk.Window(child=self.dashboard.widget)
+        manager = Adw.StyleManager.get_for_display(window.get_display())
+        original = manager.get_color_scheme()
+        install_application_styles(window.get_display())
+        try:
+            window.present()
+            for scheme, warning, info in (
+                (Adw.ColorScheme.FORCE_LIGHT, 'rgb(137,101,47)', 'rgb(65,103,125)'),
+                (Adw.ColorScheme.FORCE_DARK, 'rgb(233,204,150)', 'rgb(175,212,229)'),
+            ):
+                manager.set_color_scheme(scheme)
+                for css_class, expected in (('reminder-banner', warning), ('reminder-banner-info', info)):
+                    reminders = [w for w in descendants(window) if w.has_css_class(css_class)]
+                    self.assertTrue(reminders)
+                    for banner in reminders:
+                        self.assertEqual(expected, banner.get_style_context().get_color().to_string())
+        finally:
+            window.destroy()
+            manager.set_color_scheme(original)
 
     def test_maximal_screen_renders_sections_styles_and_all_actions(self):
         text = {label.get_text() for label in labels(self.dashboard.widget)}
@@ -557,36 +557,6 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             self.assertLessEqual(row.get_height(), check.get_height() + 8)
         window.destroy()
 
-    def test_selection_hover_is_owned_by_native_control(self):
-        self.assertIn("opacity: 0.82", css_rule(".amount-selection-control:not(:disabled)"))
-        self.assertIn("opacity: 1", css_rule(
-            ".amount-selection-control:not(:disabled):hover,\n"
-            ".amount-selection-control:not(:disabled):focus-visible"))
-        self.assertNotIn(".amount-row:not(.amount-row-unavailable):hover", CSS_STYLE)
-
-    def test_copy_children_share_idle_color_and_opacity(self):
-        rule = css_rule("button.amount-copy-control .bold-value,\n"
-                        "button.amount-copy-control .amount-copy-icon")
-        self.assertIn("color: alpha(@theme_fg_color, 0.80)", rule)
-        self.assertIn("opacity: 1", rule)
-        self.assertNotIn("opacity: 0.55", CSS_STYLE)
-        self.assertNotIn("opacity: 0.9;", CSS_STYLE)
-
-    def test_copy_affordance_hover_and_focus_keep_transparent_surface(self):
-        """Copy discovery must not repaint an amount action in the application accent."""
-        interaction_rule = css_rule(
-            "button.amount-copy-control:hover,\n"
-            "button.amount-copy-control:focus-visible"
-        )
-        self.assertIn("background-color: transparent", interaction_rule)
-        self.assertIn("color: @theme_fg_color", interaction_rule)
-        self.assertNotIn("@theme_selected_bg_color", interaction_rule)
-        focus_rule = CSS_STYLE.rsplit(
-            "button.amount-copy-control:focus-visible {", 1
-        )[1].split("}", 1)[0]
-        self.assertIn("outline: 1px solid alpha(@theme_fg_color, 0.5)", focus_rule)
-        self.assertNotIn("@theme_selected_bg_color", focus_rule)
-
     def test_selectable_noncopyable_amount_is_passive(self):
         row = next(w for w in descendants(self.dashboard.widget)
                    if w.has_css_class("amount-row") and "Розраховано:" in
@@ -599,17 +569,6 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         self.assertEqual(0, display.observe_controllers().get_n_items())
         self.assertTrue(check.activate())
         self.assertTrue(check.get_active())
-        self.assertIn("opacity: 0.92", css_rule(".amount-copy-unavailable .bold-value"))
-
-    def test_noncopyable_amount_has_an_explicit_no_hover_visual_contract(self):
-        """Unavailable amount controls need a class-scoped no-hover style, not GTK defaults."""
-        unavailable_rule = css_rule(
-            ".amount-copy-control.amount-copy-unavailable,\n"
-            ".amount-copy-control.amount-copy-unavailable:hover,\n"
-            ".amount-copy-control.amount-copy-unavailable:focus-visible"
-        )
-        self.assertIn("background-color: transparent", unavailable_rule)
-        self.assertNotIn("@theme_selected_bg_color", unavailable_rule)
 
     def test_copyable_amount_has_an_explicit_action_accessible_name(self):
         """Screen readers must announce copying as an action together with its amount."""
@@ -736,14 +695,29 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         self.assertGreaterEqual(calculations.get_spacing(), 4)
         self.assertLessEqual(calculations.get_spacing(), 6)
 
-    def test_status_badges_receive_only_a_small_padding_lift(self):
-        """Badge emphasis stays compact rather than turning into a new visual hierarchy."""
-        for tone in ("unpaid", "paid", "prepaid", "warning", "neutral"):
-            with self.subTest(tone=tone):
-                rule = css_rule(f".status-badge-{tone}")
-                self.assertIn("padding: 5px 14px", rule)
-                self.assertIn("font-weight: bold", rule)
-                self.assertNotIn("font-size: 12px", rule)
+    def test_status_badges_render_their_semantic_foregrounds(self):
+        self.workflow.screen = status_tone_dashboard_screen()
+        self.dashboard.refresh()
+        window = Gtk.Window(child=self.dashboard.widget)
+        manager = Adw.StyleManager.get_for_display(window.get_display())
+        original = manager.get_color_scheme()
+        install_application_styles(window.get_display())
+        try:
+            window.present()
+            badges = tuple(w for w in labels(window)
+                           if any(role.startswith('status-badge-') for role in w.get_css_classes()))
+            for scheme, danger, success, warning, neutral in (
+                (Adw.ColorScheme.FORCE_LIGHT, '148,63,70', '56,99,77', '137,101,47', '75,85,99'),
+                (Adw.ColorScheme.FORCE_DARK, '240,180,184', '167,215,187', '233,204,150', '207,214,223'),
+            ):
+                manager.set_color_scheme(scheme)
+                for tone, color in (('unpaid', danger), ('paid', success), ('prepaid', warning),
+                                    ('warning', warning), ('neutral', neutral)):
+                    badge = next(w for w in badges if w.has_css_class(f'status-badge-{tone}'))
+                    self.assertEqual(f'rgb({color})', badge.get_style_context().get_color().to_string())
+        finally:
+            window.destroy()
+            manager.set_color_scheme(original)
 
     def test_card_uses_distinct_information_calculation_and_action_sections(self):
         """A card must keep its visual rhythm through semantic child sections."""

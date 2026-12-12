@@ -1389,6 +1389,9 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         raise AssertionError('Theme selector is missing')
 
     def test_missing_database_opens_catalogue_before_first_household(self):
+        from tests.gtk_form_style_conformance import settle
+        from tests.gtk_layout_polish_conformance import bounds, capture
+
         with TemporaryDirectory() as directory:
             database = Path(directory) / 'first.sqlite'
             def build(*, database, clock):
@@ -1423,16 +1426,33 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertEqual('Авто (як у системі)', selector.get_selected_item().get_string())
             heading = next(widget for widget in descendants(app.stack.get_visible_child())
                            if isinstance(widget, Gtk.Label) and widget.get_text() == 'Налаштування')
+            settle()
+            brand, = (widget for widget in descendants(app.win)
+                      if isinstance(widget, Gtk.Picture) and widget.get_mapped())
+            self.assertEqual('UtilityTracker', brand.get_alternative_text())
+
+            def assert_brand_ink(expected, previous):
+                settle()
+                x, y, w, h = map(round, bounds(brand, app.win))
+                pixels = set(capture(app.win, 'sidebar-brand').crop((x, y, x + w, y + h)).getdata())
+                self.assertIn(expected, pixels)
+                self.assertNotIn(previous, pixels)
+
+            light_ink = (30, 51, 72)
+            dark_ink = (248, 249, 251)
+            assert_brand_ink(dark_ink, light_ink)
             self.assertTrue(manager.get_dark())
-            self.assertEqual('rgb(96,165,250)', heading.get_style_context().get_color().to_string())
+            self.assertEqual('rgb(225,230,237)', heading.get_style_context().get_color().to_string())
             selector.set_selected(1)
             self.assertEqual(Adw.ColorScheme.FORCE_LIGHT, manager.get_color_scheme())
             self.assertFalse(manager.get_dark())
-            self.assertEqual('rgb(37,99,235)', heading.get_style_context().get_color().to_string())
+            assert_brand_ink(light_ink, dark_ink)
+            self.assertEqual('rgb(41,53,67)', heading.get_style_context().get_color().to_string())
             selector.set_selected(2)
             self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())
             self.assertTrue(manager.get_dark())
-            self.assertEqual('rgb(96,165,250)', heading.get_style_context().get_color().to_string())
+            assert_brand_ink(dark_ink, light_ink)
+            self.assertEqual('rgb(225,230,237)', heading.get_style_context().get_color().to_string())
 
             # Reject publication after the replacement contents have been written.
             with patch('ui.appearance.os.replace', side_effect=PermissionError):
@@ -1464,10 +1484,10 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             reopened_heading = next(widget for widget in descendants(reopened.stack.get_visible_child())
                                     if isinstance(widget, Gtk.Label) and widget.get_text() == 'Налаштування')
             self.assertFalse(manager.get_dark())
-            self.assertEqual('rgb(37,99,235)', reopened_heading.get_style_context().get_color().to_string())
+            self.assertEqual('rgb(41,53,67)', reopened_heading.get_style_context().get_color().to_string())
             parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
             self.assertTrue(manager.get_dark())
-            self.assertEqual('rgb(96,165,250)', reopened_heading.get_style_context().get_color().to_string())
+            self.assertEqual('rgb(225,230,237)', reopened_heading.get_style_context().get_color().to_string())
             reopened.win.destroy()
             self.click(app.btn_catalogue)
             catalogue = app.catalogue
@@ -1990,7 +2010,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             for constructor in (GtkBilledForm, GtkPaymentForm, GtkPaymentCancellationForm):
                 stack.enter_context(patch('app_gtk.' + constructor.__name__, side_effect=capture(constructor)))
             errors = stack.enter_context(patch.object(app, 'show_error_dialog'))
-            stack.enter_context(patch.object(app, 'show_info_dialog'))
+            stack.enter_context(patch.object(app, 'show_success_dialog'))
             def open_form(kind):
                 if kind == 'payment':
                     app.on_pay_clicked('2026-01', service)

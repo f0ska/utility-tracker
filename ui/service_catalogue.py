@@ -26,6 +26,7 @@ from ui.form_style import (
     action,
     actions,
     choice_row,
+    component_count_spinner,
     entry_row,
     field_row,
     section,
@@ -509,13 +510,7 @@ class GtkCatalogue:
         provider = self._choice(editor.box, 'Постачальник', [], empty='До послуги ще не додано постачальників.')
         name = editor.entry('name', 'Назва тарифу')
         effective = editor.entry('date', 'Дата застосування (РРРР-ММ-ДД)', self.today().isoformat())
-        count = Gtk.SpinButton.new_with_range(1, 5, 1)
-        guard = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
-        guard.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        guard.connect('scroll', lambda *_args: True)
-        count.add_controller(guard)
-        count.set_numeric(True)
-        count.set_value(1)
+        count = component_count_spinner()
         field_row(editor.box, 'Кількість складових', count)
         component_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         editor.box.append(component_box)

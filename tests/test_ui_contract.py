@@ -3,7 +3,6 @@ import unittest
 from application import ActionKey, RefreshTarget
 from ui.dashboard_actions import apply_dashboard_action
 from ui.refresh import apply_refreshes
-from ui.styles import HISTORY_TONE_COLORS
 
 
 class RecordingRefreshHost:
@@ -53,11 +52,6 @@ class RecordingDashboardActionHost:
 
 
 class GtkPresentationContractTests(unittest.TestCase):
-    def test_history_adapter_maps_every_workflow_tone(self):
-        self.assertTrue({
-            "paid", "prepaid", "unpaid", "warning", "neutral",
-        }.issubset(HISTORY_TONE_COLORS))
-
     def test_refresh_router_applies_every_requested_target_in_stable_order(self):
         host = RecordingRefreshHost(active_tab="details", details_period="2026-06")
 

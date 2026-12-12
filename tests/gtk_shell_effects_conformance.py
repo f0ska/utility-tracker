@@ -7,7 +7,7 @@ from inspect import getsource
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import gi
 
@@ -127,6 +127,74 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
             lambda title, message: self.successes.append((title, message)),
             lambda title, message: self.errors.append((title, message)),
         )
+
+    def test_native_acknowledgements_follow_shell_outcomes(self):
+        from gi.repository import Adw
+
+        import app_gtk as app_module
+        from application.composition import DesktopApplication
+        from tests.gtk_form_style_conformance import settle
+        from tests.gtk_layout_polish_conformance import bounds, capture, descendants
+        from tests.parity.household_cases import HouseholdCases
+        from ui.styles import install_application_styles
+
+        fixture = HouseholdCases()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        with patch.object(UtilityTrackerApp, "install_system_icon"):
+            app = UtilityTrackerApp(desktop=DesktopApplication(fixture.workflow))
+        app.win = self.parent
+        self.parent.present()
+        display = self.parent.get_display()
+        install_application_styles(display)
+        manager = Adw.StyleManager.get_for_display(display)
+        self.addCleanup(manager.set_color_scheme, manager.get_color_scheme())
+
+        exported = self.directory / "report.xlsx"
+        artifact = ExportArtifact(RecordingWorkbook(), "report.xlsx")
+        chooser = RecordingFileDialog(selected=SelectedFile(str(exported)))
+        log = str(self.directory / "app.log")
+
+        def open_log():
+            with (patch("app_gtk.get_log_path", return_value=log),
+                  patch("app_gtk.Gio.AppInfo.launch_default_for_uri", side_effect=OSError)):
+                app.on_open_log_clicked(None)
+
+        def export():
+            with patch.object(app.effects, "_new_file_dialog", return_value=chooser):
+                app.effects.save_export(self.parent, artifact)
+
+        def error():
+            with self.assertLogs(app_module.APP_LOGGER_NAME, level="ERROR"):
+                app.show_error_dialog("Помилка", "Некоректні дані", transient_for=self.parent)
+
+        for scheme, fills in (
+            (Adw.ColorScheme.FORCE_LIGHT, ((231, 240, 245), (231, 241, 235), (247, 233, 234))),
+            (Adw.ColorScheme.FORCE_DARK, ((40, 61, 73), (37, 61, 50), (72, 45, 52))),
+        ):
+            manager.set_color_scheme(scheme)
+            for (open_dialog, title, message), fill in zip((
+                (open_log, "Журнал", f"Файл журналу:\n{log}"),
+                (export, "Успішно", f"Звіт успішно експортовано в файл:\n{exported}"),
+                (error, "Помилка", "❌ Некоректні дані"),
+            ), fills):
+                with self.subTest(scheme=scheme, title=title):
+                    previous = set(cast(Any, Gtk.Window).get_toplevels())
+                    open_dialog()
+                    dialog, = set(cast(Any, Gtk.Window).get_toplevels()) - previous
+                    self.addCleanup(dialog.destroy)
+                    settle()
+                    self.assertEqual(title, dialog.get_title())
+                    self.assertIs(self.parent, dialog.get_transient_for())
+                    widgets = list(descendants(dialog))
+                    label, = (widget for widget in widgets
+                              if isinstance(widget, Gtk.Label) and widget.get_text() == message)
+                    self.assertTrue(label.get_wrap())
+                    x, y, _, height = map(round, bounds(label, dialog))
+                    self.assertEqual(fill, capture(dialog, f"acknowledgement-{title}").getpixel((x + 3, y + height // 2)))
+                    ok, = (widget for widget in widgets if isinstance(widget, Gtk.Button) and widget.get_label() == "OK")
+                    ok.emit("clicked")
+                    self.assertFalse(dialog.get_visible())
 
     def test_main_window_declares_desktop_default_and_hard_minimum(self):
         """The GTK shell supports a 1024×700 desktop client, preferring 1200×800."""

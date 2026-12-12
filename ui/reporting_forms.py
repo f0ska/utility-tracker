@@ -12,7 +12,14 @@ from application.desktop_contract import (
     QuickReportScreen,
     SubmitExport,
 )
-from ui.form_style import FormPage, card_header, choice_row, content_card, heading_row
+from ui.form_style import (
+    FormPage,
+    action_button,
+    card_header,
+    choice_row,
+    content_card,
+    heading_row,
+)
 from ui.widgets import create_string_dropdown
 
 
@@ -146,18 +153,11 @@ class GtkExportForm:
         self._root.append(format_label)
 
         buttons = self._page.add_actions()
-        export = Gtk.Button(label=form.export_label)
-        export.add_css_class("btn-primary")
-        export.add_css_class("form-native-action")
-        export.add_css_class("suggested-action")
-        export.connect("clicked", self._submit)
-        cancel = Gtk.Button(label="Скасувати")
-        cancel.add_css_class("btn-secondary")
-        cancel.add_css_class("form-native-action")
+        cancel = action_button("Скасувати")
         cancel.connect("clicked", lambda _button: on_cancel())
-        cancel.set_halign(Gtk.Align.END)
         buttons.append(cancel)
-        export.set_halign(Gtk.Align.END)
+        export = action_button(form.export_label, "btn-primary")
+        export.connect("clicked", self._submit)
         buttons.append(export)
 
     @property

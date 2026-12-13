@@ -9,14 +9,14 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("GdkX11", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     PaymentCancellationForm,
+)
+from gtk_ui.ledger_forms import (
+    GtkPaymentCancellationForm,
 )
 from tests.parity.ledger_form_cases import (
     payment_cancellation_form,
-)
-from ui.ledger_forms import (
-    GtkPaymentCancellationForm,
 )
 
 

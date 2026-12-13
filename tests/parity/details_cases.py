@@ -1,4 +1,4 @@
-from application.desktop_contract import (
+from application.desktop.contract import (
     DataRow,
     DataTable,
     DetailsScreen,

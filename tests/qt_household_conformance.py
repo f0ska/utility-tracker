@@ -11,17 +11,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import ActionKey
+from application.desktop.contract import ActionKey
 from core.metering import MeasurementChannel
 from core.payments import PaymentAmountChoice
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
-from qt_ui.households import (
-    QtHouseholdAccounts,
-    QtHouseholdMeters,
-    QtHouseholdServices,
-    QtHouseholdShell,
-    QtHouseholdTariffs,
-)
+from qt_ui.households.accounts import QtHouseholdAccounts
+from qt_ui.households.meters import QtHouseholdMeters
+from qt_ui.households.services import QtHouseholdServices
+from qt_ui.households.tariffs import QtHouseholdTariffs
+from qt_ui.households.workspace import QtHouseholdShell
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.shell import QtShell
 from tests.parity import household_cases

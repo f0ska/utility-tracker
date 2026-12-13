@@ -11,8 +11,9 @@ import db_households
 import db_metering
 from adapters.household_metering import HouseholdMetering
 from adapters.household_periods import HouseholdPeriods
-from adapters.sqlite_households import SQLiteHouseholds, charge_write_scope
-from application.desktop_household_workflow import DesktopHouseholdWorkflow
+from adapters.sqlite_households import SQLiteHouseholds
+from adapters.sqlite_households.saved_state import charge_write_scope
+from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from application.household_storage import HouseholdStreamInput
 from core.catalog import TariffRateDefinition
 from core.households import HouseholdConflictError, HouseholdError
@@ -88,7 +89,7 @@ class HouseholdFixture(unittest.TestCase):
 
     def change_saved_role_configuration(self, household, service, account, plan):
         from adapters.household_tariffs import HouseholdTariffs
-        from application.desktop_household_contract import SharedRateEdit
+        from application.desktop.household_contract import SharedRateEdit
         from core.households import HouseholdContext
         replacement = self.store.create_account(household, 'Future account')
         self.store.assign_service(household, service.service_id, '2026-03', replacement.account_id, plan.plan_id, expected_revision=service.revision)

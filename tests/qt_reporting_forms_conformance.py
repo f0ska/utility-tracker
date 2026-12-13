@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
 
-from application.desktop_contract import QuickReportScreen
+from application.desktop.contract import QuickReportScreen
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.reporting_forms import QtExportForm, QtQuickReport
 from tests.parity.reporting_cases import export_form, quick_report_screen

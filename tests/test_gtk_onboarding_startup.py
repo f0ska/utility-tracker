@@ -8,8 +8,8 @@ from unittest.mock import ANY, Mock, patch
 import db
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from application.composition import build_desktop_application
-from application.gtk_startup import GtkStartupCoordinator
 from application.onboarding import OnboardingError
+from gtk_ui.startup import GtkStartupCoordinator
 
 
 class GtkOnboardingStartupTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class GtkOnboardingStartupTests(unittest.TestCase):
                 raise FileExistsError
             def provisioning(path, *, now):
                 return SQLiteCatalogueInitialConfiguration(path, now=now, link=collide)
-            with patch("application.gtk_startup.SQLiteCatalogueInitialConfiguration", side_effect=provisioning):
+            with patch("gtk_ui.startup.SQLiteCatalogueInitialConfiguration", side_effect=provisioning):
                 with self.assertRaisesRegex(OnboardingError, "База даних вже існує"):
                     coordinator.initialize_catalogue()
             self.assertEqual(b"competing data", target.read_bytes())
@@ -54,7 +54,7 @@ class GtkOnboardingStartupTests(unittest.TestCase):
                         self.assertEqual(0, connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
 
     def test_production_desktop_wrapper_accepts_and_forwards_coordinator_clock(self):
-        source = (Path(__file__).resolve().parents[1] / "app_gtk.py").read_text(encoding="utf-8")
+        source = (Path(__file__).resolve().parents[1] / "gtk_ui" / "application.py").read_text(encoding="utf-8")
         module = ast.parse(source)
         application = next(
             node for node in module.body
@@ -132,7 +132,7 @@ class GtkOnboardingStartupTests(unittest.TestCase):
 
 class GtkArgumentTests(unittest.TestCase):
     def test_default_and_gtk_arguments_are_preserved(self):
-        from application.gtk_startup import prepare_gtk_arguments
+        from gtk_ui.startup import prepare_gtk_arguments
 
         default = Mock(return_value='default.db')
         self.assertEqual(('default.db', False, ['app', '--gapplication-service']),
@@ -142,7 +142,7 @@ class GtkArgumentTests(unittest.TestCase):
     def test_explicit_path_is_resolved_and_removed_from_gtk_arguments(self):
         import sqlite3
 
-        from application.gtk_startup import prepare_gtk_arguments
+        from gtk_ui.startup import prepare_gtk_arguments
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'db.sqlite'
@@ -162,7 +162,7 @@ class GtkArgumentTests(unittest.TestCase):
     def test_selected_path_reaches_lock_and_application(self):
         import sqlite3
 
-        from application.gtk_startup import run_gtk_application
+        from gtk_ui.startup import run_gtk_application
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'db.sqlite'

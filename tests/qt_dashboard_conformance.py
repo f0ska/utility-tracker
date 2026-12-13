@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import ActionKey
+from application.desktop.contract import ActionKey
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.dashboard import QtDashboard
 from tests.parity.dashboard_cases import (

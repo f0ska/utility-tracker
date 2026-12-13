@@ -86,7 +86,7 @@ class HouseholdOnboardingTests(unittest.TestCase):
 
     def test_gtk_coordinator_new_mode_rebuilds_selected_household_after_publication(self):
         from application.composition import build_desktop_application
-        from application.gtk_startup import GtkStartupCoordinator
+        from gtk_ui.startup import GtkStartupCoordinator
 
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'new.sqlite'

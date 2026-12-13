@@ -17,25 +17,22 @@ import gi
 gi.require_version('Adw', '1')
 gi.require_version('Gdk', '4.0')
 gi.require_version('Gtk', '4.0')
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Gtk
 
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
-from adapters.sqlite_households import SQLiteHouseholds
-from adapters.sqlite_metering import SQLiteMetering
-from app_gtk import UtilityTrackerApp
 from application.composition import (
     DesktopApplication,
     build_desktop_application,
     build_desktop_workflow,
 )
-from application.desktop_interfaces import DesktopWorkflows
+from application.desktop.interfaces import DesktopWorkflows
 from application.household_storage import (
     CatalogServiceCommand,
     ServiceChange,
     ServiceSetup,
 )
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.metering import MeasurementChannel, MonthlyReading
+from core.metering import MeasurementChannel
 from core.utility_configuration import (
     CatalogService,
     MeasurementBinding,
@@ -44,34 +41,16 @@ from core.utility_configuration import (
     ServiceTariffPlan,
     TariffMeasurementRole,
 )
-from db import connection_factory
+from gtk_ui.application import UtilityTrackerApp
+from gtk_ui.households.accounts import GtkHouseholdAccounts
+from gtk_ui.households.meters import GtkHouseholdMeters
+from gtk_ui.households.services import GtkHouseholdServices
+from gtk_ui.households.workspace import GtkHouseholdShell
+from tests.gtk_household_controls import GtkHouseholdControls, descendants
 from tests.parity import household_cases
-from ui.form_style import FormFeedback
-from ui.households import (
-    GtkHouseholdAccounts,
-    GtkHouseholdMeters,
-    GtkHouseholdServices,
-    GtkHouseholdShell,
-)
 
 
-def descendants(widget):
-    child = widget.get_first_child()
-    while child is not None:
-        yield child
-        yield from descendants(child)
-        child = child.get_next_sibling()
-
-
-class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
-    @classmethod
-    def setUpClass(cls):
-        Gtk.init()
-
-    @staticmethod
-    def drain():
-        while GLib.MainContext.default().iteration(False):
-            pass
+class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.HouseholdCases):
 
     def make_page(self, kind):
         if kind == 'tariffs':
@@ -90,25 +69,6 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         app.build_ui()
         return app
 
-    @staticmethod
-    def catalogue_button(root, caption):
-        return next(w for w in descendants(root) if isinstance(w, Gtk.Button) and w.get_label() == caption)
-
-    def open_catalogue_editor(self, catalogue, root, caption):
-        editors = []
-        create_editor = catalogue._editor
-
-        def capture(*args):
-            editor = create_editor(*args)
-            editors.append(editor)
-            return editor
-
-        with patch.object(catalogue, '_editor', side_effect=capture):
-            self.click(self.catalogue_button(root, caption))
-        editor, = editors
-        self.addCleanup(editor.window.destroy)
-        return editor
-
     def open_shared_plans(self, app):
         self.click(app.btn_catalogue)
         app.catalogue.widget.set_current_page(2)
@@ -122,7 +82,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         if key == 'new':
             root, caption = page.widget, 'Новий план'
         else:
-            from ui.form_style import FormSection
+            from gtk_ui.form_style import FormSection
             plan = next(item for item in self.workflow.list_plans() if item.plan_id == key)
             root = next(group for group in descendants(page.widget) if isinstance(group, FormSection)
                         and any(isinstance(item, Gtk.Label) and item.get_text() == plan.name
@@ -131,27 +91,6 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         editor = self.open_catalogue_editor(page.catalogue, root, caption)
         page.dialogs.append(editor)
         return editor
-
-    def assert_single_catalogue_route(self, app):
-        sidebar = app.btn_catalogue.get_parent()
-        titles = [widget.get_text() for widget in descendants(sidebar) if isinstance(widget, Gtk.Label)]
-        self.assertEqual(1, titles.count('Послуги й тарифи'))
-        self.assertNotIn('Тарифи', titles)
-        self.assertNotIn('Постачальники', titles)
-        self.assertIsNone(app.stack.get_child_by_name('tariffs'))
-        self.assertIsNone(app.stack.get_child_by_name('providers'))
-
-    @staticmethod
-    def workspace(workflows):
-        context = workflows.context
-        assert context is not None
-        return context
-
-    @staticmethod
-    def shell_selector(app):
-        selector = app.household_shell.selector
-        assert selector is not None
-        return selector
 
     def test_preset_meter_controls_with_canonical_records(self):
         canonical = self.canonical_fixed_service()
@@ -459,7 +398,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
                             for widget in descendants(empty_switch.box)))
 
     def test_archive_opens_late_final_readings_for_exact_household_and_month(self):
-        from ui.period_form import GtkPeriodForm
+        from gtk_ui.period_form import GtkPeriodForm
 
         directory = self.enterContext(TemporaryDirectory())
         database = Path(directory) / 'archive.sqlite'
@@ -561,7 +500,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             forms.append(form)
             return form
 
-        with patch('app_gtk.GtkPeriodForm', side_effect=capture):
+        with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture):
             self.click(self.find_button(editor.box, 'Відкрити показники за 2026-02'))
         self.assertEqual(home.household_id, self.workspace(workflow).household_id)
         self.assertEqual(home.household_id, self.shell_selector(app).get_selected_key())
@@ -580,348 +519,6 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         archive, final_charges, _ = persisted()
         self.assertEqual(((home.household_id,),), archive)
         self.assertEqual(charges, final_charges)
-
-    def provider_gap_fixture(self, *, late=False, cutoff_month='2026-02', replacement_month='2026-03'):
-        database = Path(self.enterContext(TemporaryDirectory())) / 'gap.sqlite'
-        now = [datetime(2026, 1, 21)]
-        desktop = build_desktop_application(database=database, clock=lambda: now[0])
-        workflow = desktop.workflows
-        home = workflow.create_household(self.workspace(workflow), 'Оселя', None)
-        other = workflow.create_household(self.workspace(workflow), 'Інша оселя', None)
-        context = workflow.select_household(home.household_id)
-        first = workflow.create_provider('Альфа').supplier_id
-        second = workflow.create_provider('Бета').supplier_id
-        workflow.save_catalog_service_with_providers(CatalogServiceCommand(CatalogService('water', 'Вода')),
-                                                     (first, second), ())
-        accounts = {}
-        for provider, key in ((first, 'old'), (second, 'new')):
-            personal = workflow.create_supplier_account(context, provider, key)
-            accounts[key] = workflow.create_account(context, key, personal.supplier_account_id).account_id
-            workflow.create_service_tariff_plan(ServiceTariffPlan(
-                key, provider, 'water', key,
-                (TariffComponentDefinition('volume', 'Обсяг', ChargeKind.METERED, 'м³', 'water',
-                                           (TariffRateDefinition('2026-01-01', Decimal('2')),)),),
-                (TariffMeasurementRole('water', 'Обсяг', 'м³'),),
-            ))
-        stream = workflow.create_stream(context, (MeasurementChannel('main', 'main', 'м³'),)).stream.stream_id
-        source = MeterCapability(stream, 'main', 'м³')
-        service = workflow.commit_service(workflow.prepare_service(ServiceSetup(
-            home.household_id, first, accounts['old'], 'metered', '2026-01', 'water', plan_id='old',
-            bindings=(MeasurementBinding('new', 'volume', 'water', '2026-01', (source,)),),
-        )))
-        workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
-        cutoff = ProviderCutoff(first, 'water', cutoff_month)
-        if not late:
-            workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
-        storage = SQLiteHouseholds(connection_factory(database), desktop_clock=lambda: now[0])
-        storage.commit_service(storage.prepare_service(ServiceChange(
-            home.household_id, service.service_id, second, accounts['new'], 'metered', replacement_month, 'new',
-            bindings=(MeasurementBinding(service.service_id, 'volume', 'water', replacement_month, (source,)),),
-        )))
-        return database, now, desktop, home, other, service, stream, first, second
-
-    def save_native_absent_bill(self, workflow, month, service_id):
-        from ui.billing_forms import GtkBilledForm
-        from ui.period_form import GtkPeriodForm
-
-        saved = []
-        period = GtkPeriodForm(workflow.period_form(month), lambda command: saved.append(workflow.submit_period(command)), lambda: None)
-        self.assertEqual({}, period._entries)
-        self.click(period._save)
-        self.assertEqual(1, len(saved), self.rendered(period.widget))
-        billed = GtkBilledForm(workflow.billed_form(month, service_id), workflow.submit_billed, lambda: None)
-        self.fill(billed._entry, '42')
-        self.click(self.find_button(billed.widget, 'Зберегти'))
-
-    def test_native_provider_switch_bills_absence_after_dormant_closure(self):
-        database, now, desktop, home, _, service, stream, first, second = self.provider_gap_fixture(late=True)
-        workflow = desktop.workflows
-        original, = workflow.list_streams()
-        SQLiteMetering(connection_factory(database)).save_monthly_reading(
-            stream, original.episodes[0].episode_id, MonthlyReading('2026-01', self.values('110')),
-            expected_revision=original.revision,
-        )
-        cutoff = ProviderCutoff(first, 'water', '2026-02')
-        workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
-        closed, = workflow.list_streams()
-        self.assertEqual(self.values('110'), closed.episodes[0].closing_values)
-        now[0] = datetime(2026, 4, 21)
-        self.save_native_absent_bill(workflow, '2026-03', service.service_id)
-        with closing(connect(database)) as reopened:
-            self.assertEqual((second, None, '42'), reopened.execute(
-                'SELECT provider_id,calculated,billed FROM household_charges WHERE household_id=? AND month=?',
-                (home.household_id, '2026-03'),
-            ).fetchone())
-            self.assertEqual(('2026-01', '2026-01'), reopened.execute(
-                'SELECT last_active_month,dormant_after_month FROM household_stream_collection WHERE stream_id=?', (stream,),
-            ).fetchone())
-        self.assertEqual((closed,), workflow.list_streams())
-        workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('300'))
-        reopened_stream, = workflow.list_streams()
-        old, fresh = reopened_stream.episodes
-        self.assertEqual(closed.episodes[0], old)
-        self.assertEqual(('2026-04', self.values('300')), (fresh.opening.month, fresh.opening_values))
-
-    def test_native_absent_bill_preserves_earlier_closed_final_reading(self):
-        from ui.period_form import GtkPeriodForm
-
-        database, now, desktop, home, _, service, stream, _, second = self.provider_gap_fixture(
-            cutoff_month='2026-03', replacement_month='2026-04',
-        )
-        workflow = desktop.workflows
-        now[0] = datetime(2026, 3, 21)
-        workflow.submit_meter(workflow.meter_form(stream, 'remove'), self.values('120'))
-        now[0] = datetime(2026, 5, 21)
-        app = UtilityTrackerApp(desktop=desktop, database=database)
-        app.win = Gtk.Window()
-        self.addCleanup(app.win.destroy)
-        app.build_ui()
-
-        def shortcuts():
-            return [widget for widget in descendants(app.meters.widget)
-                    if isinstance(widget, Gtk.Button) and widget.get_visible()
-                    and widget.get_label() == 'Відкрити показники за 2026-02']
-
-        app.refresh_meters()
-        self.assertEqual(1, len(shortcuts()))
-        self.save_native_absent_bill(workflow, '2026-04', service.service_id)
-        app.refresh_meters()
-        self.assertEqual(1, len(shortcuts()))
-        forms = []
-
-        def capture(*args):
-            period = GtkPeriodForm(*args)
-            forms.append(period)
-            return period
-
-        with patch('app_gtk.GtkPeriodForm', side_effect=capture):
-            self.click(shortcuts()[0])
-        period, = forms
-        self.assertEqual('2026-02', period._period_entry.get_text())
-        self.assertEqual([f'stream.{stream}.2026-01.main'], list(period._entries))
-        self.fill(next(iter(period._entries.values())), '110')
-        self.click(period._save)
-        with closing(connect(database)) as reopened:
-            final, absent = reopened.execute(
-                'SELECT month,calculated,billed FROM household_charges WHERE household_id=? AND service_id=? ORDER BY month',
-                (home.household_id, service.service_id),
-            ).fetchall()
-            self.assertEqual(('2026-02', Decimal('20'), None), (final[0], Decimal(final[1]), final[2]))
-            self.assertEqual(('2026-04', None, '42'), absent)
-            self.assertEqual((second,), reopened.execute(
-                'SELECT provider_id FROM household_charges WHERE household_id=? AND month=?',
-                (home.household_id, '2026-04'),
-            ).fetchone())
-        self.assertEqual(self.values('120'), workflow.list_streams()[0].episodes[0].closing_values)
-        self.assertEqual([], shortcuts())
-
-    def confirm_late_water_cutoff(self, app):
-        self.click(app.btn_catalogue)
-        app.catalogue.widget.set_current_page(1)
-        provider_tab = app.catalogue.pages['providers']
-        actions = [widget for widget in descendants(provider_tab)
-                   if isinstance(widget, Gtk.Button) and widget.get_label() == 'Припинити пропозицію «Вода»']
-        self.assertEqual(2, len(actions))
-        self.click(actions[0])
-        dialog = next(w for w in getattr(Gtk.Window, 'list_toplevels')() if w.get_title() == 'Припинити пропозицію')
-        self.addCleanup(dialog.destroy)
-        caption = next(w for w in descendants(dialog) if isinstance(w, Gtk.Label)
-                       and w.get_text() == 'Перший місяць без послуги (РРРР-ММ)')
-        self.fill(caption.get_mnemonic_widget(), '2026-02')
-        self.click(self.find_button(dialog, 'Перевірити'))
-        self.assertIn('Оселя · Вода · з 2026-02', self.rendered(dialog))
-        self.click(self.find_button(dialog, 'Підтвердити припинення'))
-
-    def test_native_late_cutoff_bills_closed_final_month_with_successor(self):
-        from ui.period_form import GtkPeriodForm
-
-        database, now, desktop, home, _, service, stream, first, _ = self.provider_gap_fixture(late=True)
-        workflow = desktop.workflows
-        original, = workflow.list_streams()
-        meters = SQLiteMetering(connection_factory(database))
-        meters.save_monthly_reading(
-            stream, original.episodes[0].episode_id, MonthlyReading('2026-01', self.values('110')),
-            expected_revision=original.revision,
-        )
-        now[0] = datetime(2026, 4, 21)
-        app = UtilityTrackerApp(desktop=desktop, database=database)
-        app.win = Gtk.Window()
-        self.addCleanup(app.win.destroy)
-        app.build_ui()
-        self.confirm_late_water_cutoff(app)
-        self.assertEqual((ProviderCutoff(first, 'water', '2026-02'),), workflow.list_provider_cutoffs())
-        app.refresh_meters()
-
-        def shortcuts():
-            return [widget for widget in descendants(app.meters.widget)
-                    if isinstance(widget, Gtk.Button) and widget.get_visible()
-                    and widget.get_label() == 'Відкрити показники за 2026-01']
-
-        self.assertEqual(1, len(shortcuts()))
-        workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('300'))
-        before, = workflow.list_streams()
-        closed, successor = before.episodes
-        self.assertEqual(self.values('110'), closed.closing_values)
-        self.assertEqual('2026-03', successor.opening.month)
-        app.refresh_meters()
-        self.assertEqual(1, len(shortcuts()))
-        forms = []
-
-        def capture(*args):
-            form = GtkPeriodForm(*args)
-            forms.append(form)
-            return form
-
-        with patch('app_gtk.GtkPeriodForm', side_effect=capture):
-            self.click(shortcuts()[0])
-        period, = forms
-        self.assertEqual('2026-01', period._period_entry.get_text())
-        self.assertEqual({}, period._entries)
-        self.click(period._save)
-        with closing(connect(database)) as reopened:
-            row, = reopened.execute(
-                'SELECT service_id,calculated FROM household_charges WHERE household_id=? AND month=?',
-                (home.household_id, '2026-01'),
-            ).fetchall()
-        self.assertEqual((service.service_id, Decimal('20')), (row[0], Decimal(row[1])))
-        self.assertEqual(before, meters.load_stream(stream))
-        self.assertEqual([], shortcuts())
-
-    def test_native_late_cutoff_keeps_exact_unsaved_final_month_available(self):
-        database, now, desktop, home, _, service, stream, first, _ = self.provider_gap_fixture(late=True)
-        workflow = desktop.workflows
-        now[0] = datetime(2026, 4, 21)
-        original, = workflow.list_streams()
-        app = UtilityTrackerApp(desktop=desktop, database=database)
-        app.win = Gtk.Window()
-        self.addCleanup(app.win.destroy)
-        app.build_ui()
-        self.confirm_late_water_cutoff(app)
-        self.assertEqual((ProviderCutoff(first, 'water', '2026-02'),), workflow.list_provider_cutoffs())
-        self.assertEqual((original,), workflow.list_streams())
-        app.refresh_meters()
-        self.assertTrue(any(isinstance(widget, Gtk.Button) and widget.get_visible()
-                            and widget.get_label() == 'Відкрити показники за 2026-01'
-                            for widget in descendants(app.meters.widget)))
-        with closing(connect(database)) as reopened:
-            self.assertEqual([], reopened.execute(
-                'SELECT * FROM household_charges WHERE household_id=? AND service_id=?', (home.household_id, service.service_id),
-            ).fetchall())
-            self.assertEqual([], reopened.execute(
-                "SELECT closing_month FROM metering_episodes WHERE stream_id=? AND closing_month IS NOT NULL", (stream,),
-            ).fetchall())
-
-    def test_meters_opens_pending_final_month_before_separate_gap_installation(self):
-        from ui.period_form import GtkPeriodForm
-
-        database, now, desktop, home, other, service, stream, _, second = self.provider_gap_fixture()
-        workflow = desktop.workflows
-        app = UtilityTrackerApp(desktop=desktop, database=database)
-        app.win = Gtk.Window()
-        self.addCleanup(app.win.destroy)
-        app.build_ui()
-        app.refresh_meters()
-        caption = 'Відкрити показники за 2026-01'
-
-        def shortcuts():
-            return [widget for widget in descendants(app.meters.widget)
-                    if isinstance(widget, Gtk.Button) and widget.get_visible() and widget.get_label() == caption]
-
-        def persisted():
-            with closing(connect(database)) as reopened:
-                return tuple(tuple(reopened.execute(query)) for query in (
-                    'SELECT * FROM household_archive_status',
-                    'SELECT month,service_id FROM household_charges ORDER BY month,service_id',
-                    'SELECT * FROM metering_episode_values ORDER BY rowid',
-                    'SELECT * FROM metering_episodes ORDER BY rowid',
-                ))
-
-        self.assertEqual([], shortcuts())
-        now[0] = datetime(2026, 2, 21)
-        app.refresh_meters()
-        february_shortcuts = len(shortcuts())
-        now[0] = datetime(2026, 3, 21)
-        app.refresh_meters()
-        self.assertEqual(second, workflow.resolve_service(service.service_id, '2026-03').assignment.provider_id)
-        self.assertEqual('2026-02', workflow.period_form().period)
-        self.assertFalse(app.meters.controls['install'].get_sensitive())
-        self.assertEqual(1, len(shortcuts()), 'Active replacement must preserve the exact January Meters action')
-        self.assertEqual(1, february_shortcuts)
-        context = self.workspace(workflow)
-        independent = workflow.create_stream(context, (MeasurementChannel('main', 'main', 'м³'),)).stream.stream_id
-        account = workflow.resolve_service(service.service_id, '2026-03').assignment.account_id
-        workflow.commit_service(workflow.prepare_service(ServiceSetup(
-            home.household_id, second, account, 'metered', '2026-03', 'water',
-            title='Окремий облік', plan_id='new',
-            bindings=(MeasurementBinding('new', 'volume', 'water', '2026-03',
-                                         (MeterCapability(independent, 'main', 'м³'),)),),
-        )))
-        workflow.submit_meter(workflow.meter_form(independent, 'install'), self.values('200'))
-        before = persisted()
-        now[0] = datetime(2026, 4, 21)
-        app.refresh_dashboard()
-        dashboard = self.rendered(app.dashboard.widget)
-        self.assertIn('Окремий облік: потрібні показники за 2026-03', dashboard)
-        with self.subTest(surface='dashboard'):
-            self.assertNotIn('Вода: потрібні показники', dashboard)
-        with self.subTest(surface='ordinary form'), patch.object(app, 'show_error_dialog') as error:
-            with patch('app_gtk.GtkPeriodForm', wraps=GtkPeriodForm) as ordinary_form:
-                self.click(app.btn_readings)
-            self.assertEqual(0, ordinary_form.call_count)
-            self.assertIn('2026-01', error.call_args.args[1])
-            self.assertIn('«Лічильники»', error.call_args.args[1])
-        self.assertEqual(before, persisted())
-        app.refresh_meters()
-        page = app.meters
-        self.click(page.controls['remove'])
-        self.assertIn('2026-01', page.error.get_text())
-        self.assertIn('показники', page.error.get_text())
-        self.assertEqual(before, persisted())
-        stale, = shortcuts()
-        forms = []
-
-        def capture(*args):
-            form = GtkPeriodForm(*args)
-            forms.append(form)
-            return form
-
-        with patch('app_gtk.GtkPeriodForm', side_effect=capture):
-            self.choose(self.shell_selector(app), other.household_id)
-            self.choose(self.shell_selector(app), home.household_id)
-            self.click(stale)
-            self.assertEqual([], forms)
-            self.assertEqual(before, persisted())
-            current, = shortcuts()
-            now[0] = datetime(2026, 1, 21)
-            self.click(current)
-            self.assertEqual([], forms)
-            self.assertEqual(before, persisted())
-            now[0] = datetime(2026, 4, 21)
-            self.click(current)
-        period, = forms
-        self.assertEqual('2026-01', period._period_entry.get_text())
-        self.assertEqual(before, persisted())
-        self.assertEqual([f'stream.{stream}.2026-01.main'], list(period._entries))
-        self.fill(next(iter(period._entries.values())), '110')
-        self.click(period._save)
-        archive, charges, _, _ = persisted()
-        self.assertEqual((), archive)
-        self.assertEqual((('2026-01', service.service_id),), charges)
-        reopened = build_desktop_workflow(database=database, clock=lambda: now[0])
-        reopened.select_household(home.household_id)
-        episode, = next(item.episodes for item in reopened.list_streams() if item.stream.stream_id == stream)
-        self.assertEqual('2026-01', episode.closing.month if episode.closing else None)
-        self.assertEqual(self.values('110'), episode.closing_values)
-        self.assertEqual([], shortcuts())
-        page = app.meters
-        self.pages.append(page)
-        install = self.open(page, 'install')
-        self.assertIn('Місяць операції: 2026-03', self.rendered(install.box))
-        self.fill(install.entries['main'], '300')
-        self.click(install.save)
-        _, replacement = next(item.episodes for item in reopened.list_streams() if item.stream.stream_id == stream)
-        self.assertEqual('2026-03', replacement.opening.month)
-        self.assertEqual(self.values('300'), replacement.opening_values)
 
     def test_native_catalogue_setup_keeps_default_provider_during_month_edits(self):
         workflow = self.workflow
@@ -1371,602 +968,8 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             services = self.periods.editor(self.a, month).services
             self.assertEqual(active, any(item.service.service_id == service.service_id for item in services))
 
-    @staticmethod
-    def theme_selector(app):
-        for widget in descendants(app.stack.get_visible_child()):
-            if isinstance(widget, Gtk.Label) and widget.get_text() == 'Тема':
-                selector = widget.get_mnemonic_widget()
-                assert isinstance(selector, Gtk.DropDown)
-                return selector
-        raise AssertionError('Theme selector is missing')
-
-    def test_missing_database_opens_catalogue_before_first_household(self):
-        from tests.gtk_form_style_conformance import settle
-        from tests.gtk_layout_polish_conformance import bounds, capture
-
-        with TemporaryDirectory() as directory:
-            database = Path(directory) / 'first.sqlite'
-            def build(*, database, clock):
-                return build_desktop_application(database=database, clock=lambda: datetime(2026, 2, 21))
-            config = Path(directory) / 'config'
-            self.enterContext(patch.dict('os.environ', {'XDG_CONFIG_HOME': str(config)}))
-            manager = Adw.StyleManager.get_for_display(Gdk.Display.get_default())
-            self.addCleanup(manager.set_color_scheme, manager.get_color_scheme())
-            parent_manager = cast(Adw.StyleManager, getattr(Adw.StyleManager, 'get_default')())
-            self.addCleanup(parent_manager.set_color_scheme, parent_manager.get_color_scheme())
-            parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
-            with (patch.object(UtilityTrackerApp, 'install_system_icon'),
-                  patch.object(UtilityTrackerApp, '_build_desktop', side_effect=build)):
-                app = UtilityTrackerApp(database=database, standalone=True)
-                app.register(None)
-                app.activate()
-            self.addCleanup(app.win.destroy)
-            self.assertTrue(database.is_file())
-            workflows = app.workflows
-            assert workflows is not None
-            self.assertEqual((), workflows.list_households())
-            self.assertEqual((), workflows.list_catalog_services())
-            self.assertEqual((), workflows.list_suppliers())
-            self.assertEqual((), workflows.list_service_tariff_plans())
-            self.assertTrue(app.btn_settings.get_sensitive())
-            self.click(app.btn_settings)
-            self.assertEqual('settings', app.stack.get_visible_child_name())
-            self.assertFalse(app.btn_readings.get_sensitive())
-            selector = self.theme_selector(app)
-            system_scheme = getattr(Adw.ColorScheme, 'DEFAULT')
-            self.assertEqual(system_scheme, manager.get_color_scheme())
-            self.assertEqual('Авто (як у системі)', selector.get_selected_item().get_string())
-            heading = next(widget for widget in descendants(app.stack.get_visible_child())
-                           if isinstance(widget, Gtk.Label) and widget.get_text() == 'Налаштування')
-            settle()
-            brand, = (widget for widget in descendants(app.win)
-                      if isinstance(widget, Gtk.Picture) and widget.get_mapped())
-            self.assertEqual('UtilityTracker', brand.get_alternative_text())
-
-            def assert_brand_ink(expected, previous):
-                settle()
-                x, y, w, h = map(round, bounds(brand, app.win))
-                pixels = set(capture(app.win, 'sidebar-brand').crop((x, y, x + w, y + h)).getdata())
-                self.assertIn(expected, pixels)
-                self.assertNotIn(previous, pixels)
-
-            light_ink = (30, 51, 72)
-            dark_ink = (248, 249, 251)
-            assert_brand_ink(dark_ink, light_ink)
-            self.assertTrue(manager.get_dark())
-            self.assertEqual('rgb(225,230,237)', heading.get_style_context().get_color().to_string())
-            selector.set_selected(1)
-            self.assertEqual(Adw.ColorScheme.FORCE_LIGHT, manager.get_color_scheme())
-            self.assertFalse(manager.get_dark())
-            assert_brand_ink(light_ink, dark_ink)
-            self.assertEqual('rgb(41,53,67)', heading.get_style_context().get_color().to_string())
-            selector.set_selected(2)
-            self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())
-            self.assertTrue(manager.get_dark())
-            assert_brand_ink(dark_ink, light_ink)
-            self.assertEqual('rgb(225,230,237)', heading.get_style_context().get_color().to_string())
-
-            # Reject publication after the replacement contents have been written.
-            with patch('ui.appearance.os.replace', side_effect=PermissionError):
-                selector.set_selected(1)
-            self.assertEqual('Темна', selector.get_selected_item().get_string())
-            self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())
-            alert = next(widget for widget in descendants(app.stack.get_visible_child())
-                         if isinstance(widget, FormFeedback) and widget.get_visible())
-            self.assertIn('Не вдалося зберегти тему', alert.get_text())
-
-            # Reset the shared test display to ensure the next app loads its scheme from disk.
-            manager.set_color_scheme(system_scheme)
-            with patch.object(UtilityTrackerApp, 'install_system_icon'):
-                reopened = UtilityTrackerApp(
-                    database=Path(directory) / 'other.sqlite', standalone=True,
-                )
-                reopened.set_application_id(f'{app.get_application_id()}.ThemeReloadTest')
-                reopened.register(None)
-                reopened.activate()
-            self.addCleanup(reopened.win.destroy)
-            self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())
-            self.click(reopened.btn_settings)
-            reopened_selector = self.theme_selector(reopened)
-            self.assertEqual('Темна', reopened_selector.get_selected_item().get_string())
-            parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
-            reopened_selector.set_selected(0)
-            self.assertEqual('Авто (як у системі)', reopened_selector.get_selected_item().get_string())
-            self.assertEqual(system_scheme, manager.get_color_scheme())
-            reopened_heading = next(widget for widget in descendants(reopened.stack.get_visible_child())
-                                    if isinstance(widget, Gtk.Label) and widget.get_text() == 'Налаштування')
-            self.assertFalse(manager.get_dark())
-            self.assertEqual('rgb(41,53,67)', reopened_heading.get_style_context().get_color().to_string())
-            parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
-            self.assertTrue(manager.get_dark())
-            self.assertEqual('rgb(225,230,237)', reopened_heading.get_style_context().get_color().to_string())
-            reopened.win.destroy()
-            self.click(app.btn_catalogue)
-            catalogue = app.catalogue
-            catalogue.widget.set_current_page(1)
-            provider_page = catalogue.pages['providers']
-            forbidden = {'Додати постачальника', 'Додати тип послуги постачальника', 'Новий тариф постачальника'}
-            self.assertFalse(forbidden & {w.get_label() for w in descendants(provider_page)
-                                          if isinstance(w, Gtk.Button)})
-            catalogue.widget.set_current_page(0)
-            service_editor = self.open_catalogue_editor(catalogue, catalogue.pages['services'], 'Додати послугу')
-            name = next(w.get_mnemonic_widget() for w in descendants(service_editor.window)
-                        if isinstance(w, Gtk.Label) and w.get_text() == 'Назва нового постачальника')
-            name.set_text('Провайдер')
-            self.click(self.catalogue_button(service_editor.window, 'Додати'))
-            self.assertEqual((), workflows.list_suppliers())
-            self.submit(service_editor, title='Інтернет')
-            service, = workflows.list_catalog_services()
-            provider, = workflows.list_suppliers()
-            catalogue.widget.set_current_page(1)
-            rename = self.open_catalogue_editor(catalogue, provider_page, 'Редагувати назву')
-            self.assertEqual('Провайдер', rename.text('name'))
-            self.submit(rename, name='Мережа')
-            self.assertEqual((replace(provider, name='Мережа'),), workflows.list_suppliers())
-            self.assertEqual(provider.supplier_id, workflows.list_provider_services()[0].provider_id)
-            self.assertIn('Мережа', self.rendered(provider_page))
-            tariff = ServiceTariffPlan(
-                'internet-tariff', provider.supplier_id, service.catalog_service_id, 'Домашній інтернет',
-                (TariffComponentDefinition('monthly', 'Абонплата', ChargeKind.FIXED, '', None,
-                                           (TariffRateDefinition('2026-01-01', Decimal('250')),)),),
-            )
-            workflows.create_service_tariff_plan(tariff)
-            self.click(app.btn_catalogue)
-            self.assertEqual('catalogue', app.stack.get_visible_child_name())
-            self.assertFalse(app.btn_readings.get_sensitive())
-            self.assert_single_catalogue_route(app)
-            self.assertEqual(Gtk.Align.FILL, app.household_shell.controls['new'].get_halign())
-            self.click(app.household_shell.controls['new'])
-            editor = app.household_management.dialogs[-1]
-            self.addCleanup(editor.window.destroy)
-            editor.entries['address'].set_text('Збережена адреса')
-            self.click(editor.save)
-            self.assertTrue(editor.error.get_visible())
-            self.assertEqual('Збережена адреса', editor.entries['address'].get_text())
-            editor.entries['name'].set_text('Перша оселя')
-            self.click(editor.save)
-            household, = workflows.list_households()
-            self.assertEqual(('Перша оселя', 'Збережена адреса'), (household.name, household.address))
-            self.assertEqual(household.household_id, self.shell_selector(app).get_selected_key())
-            self.assertFalse(editor.window.get_visible())
-            self.assertEqual((), workflows.list_services())
-            self.assertEqual((tariff,), workflows.list_service_tariff_plans())
-            self.click(app.btn_catalogue)
-            app.catalogue.widget.set_current_page(2)
-            self.assertIn('Абонплата: 250 грн/місяць', self.rendered(app.catalogue.pages['tariffs']))
-            tariff_page = catalogue.pages['tariffs']
-            self.assertNotIn('Спільні тарифні плани', {w.get_label() for w in descendants(tariff_page)
-                                                      if isinstance(w, Gtk.Button)})
-            self.click(self.catalogue_button(tariff_page, 'Відкрити тариф'))
-            dated = self.open_catalogue_editor(catalogue, tariff_page, 'Змінити тариф')
-            self.submit(dated, date='2026-03-01', monthly='255')
-            saved, = workflows.list_service_tariff_plans()
-            self.assertEqual(Decimal('255'), saved.components[0].rates[-1].value)
-
-            self.exercise_catalogue_subscription_and_meter(app, database, provider.supplier_id, service.catalog_service_id)
-
-    def test_first_household_from_empty_database_to_readings_and_payment(self):
-        from ui.form_style import FormSection
-
-        database = Path(self.enterContext(TemporaryDirectory())) / 'first-billing.sqlite'
-        now = datetime(2026, 2, 21)
-        month = '2026-02'
-        self.assertFalse(database.exists())
-
-        def build(*, database, clock):
-            return build_desktop_application(database=database, clock=lambda: now)
-
-        with (patch.object(UtilityTrackerApp, 'install_system_icon'),
-              patch.object(UtilityTrackerApp, '_build_desktop', side_effect=build)):
-            app = UtilityTrackerApp(database=database, standalone=True)
-            app.set_application_id(f'{app.get_application_id()}.FirstBillingTest')
-            app.register(None)
-            app.activate()
-        self.addCleanup(app.win.destroy)
-        workflow = app.workflows
-        assert workflow is not None
-        self.assertTrue(database.is_file())
-        self.assertEqual((), workflow.list_households())
-        self.assertEqual((), workflow.list_catalog_services())
-        self.assertEqual((), workflow.list_suppliers())
-        self.assertEqual((), workflow.list_service_tariff_plans())
-
-        def labelled(root, kind, caption):
-            matches = [widget for widget in descendants(root)
-                       if isinstance(widget, kind) and widget.get_label() == caption]
-            self.assertEqual(1, len(matches), f'Expected one {kind.__name__} labelled {caption!r}')
-            return matches[0]
-
-        def button(root, caption):
-            return labelled(root, Gtk.Button, caption)
-
-        def field(root, caption):
-            return labelled(root, Gtk.Label, caption).get_mnemonic_widget()
-
-        def dialog(title):
-            windows = [window for window in getattr(Gtk.Window, 'list_toplevels')()
-                       if window.get_transient_for() == app.win and window.get_visible() and window.get_title() == title]
-            self.assertEqual(1, len(windows), f'Expected dialog {title!r}')
-            return windows[0]
-
-        def save_dialog(window, caption):
-            self.click(button(window, caption))
-            self.assertFalse(window.get_visible(), self.rendered(window))
-
-        self.click(app.household_shell.controls['new'])
-        home_editor = dialog('Нова оселя')
-        self.fill(field(home_editor, 'Назва оселі'), 'Перша оселя')
-        save_dialog(home_editor, 'Додати оселю')
-        home, = workflow.list_households()
-        self.assertEqual('Перша оселя', home.name)
-        self.assertEqual(home.household_id, self.shell_selector(app).get_selected_key())
-
-        catalogue_cases = (
-            ('Вода', 'Водоканал', 'Вода за водомірами', 'metered', (
-                ('Холодна вода', 'м³', '12.50'), ('Гаряча вода', 'м³', '35.00'),
-            )),
-            ('Електрика', 'Енергопостачальник', 'Три зони', 'metered', (
-                ('День', 'кВт·год', '4.32'), ('Ніч', 'кВт·год', '2.16'), ('Пік', 'кВт·год', '6.48'),
-            )),
-            ('Інтернет', 'Інтернет-провайдер', 'Домашній інтернет', 'fixed', (
-                ('Абонплата', '', '250.00'),
-            )),
-            ('Опалення', 'Теплопостачальник', None, 'monthly_amount', ()),
-        )
-        self.click(app.btn_catalogue)
-        catalogue_page = app.catalogue.pages['services']
-        for title, provider, tariff, _, components in catalogue_cases:
-            self.click(button(catalogue_page, 'Додати послугу'))
-            service_dialog = dialog('Нова послуга')
-            self.fill(field(service_dialog, 'Назва послуги'), title)
-            self.fill(field(service_dialog, 'Назва нового постачальника'), provider)
-            self.click(button(service_dialog, 'Додати'))
-            save_dialog(service_dialog, 'Створити послугу')
-            if tariff is not None:
-                self.click(button(catalogue_page, 'Новий тариф'))
-                tariff_dialog = dialog('Новий тариф')
-                self.fill(field(tariff_dialog, 'Назва тарифу'), tariff)
-                self.fill(field(tariff_dialog, 'Дата застосування (РРРР-ММ-ДД)'), f'{month}-01')
-                field(tariff_dialog, 'Кількість складових').set_value(len(components))
-                for index, (component, unit, price) in enumerate(components, 1):
-                    row = next(widget for widget in descendants(tariff_dialog)
-                               if isinstance(widget, FormSection) and widget.get_title() == f'Складова {index}')
-                    self.fill(field(row, 'Назва складової'), component)
-                    if unit:
-                        self.choose(field(row, 'Спосіб розрахунку'), 'metered')
-                        self.fill(field(row, 'Одиниця вимірювання'), unit)
-                        self.fill(field(row, 'Назва регістра'), component)
-                    self.fill(field(row, 'Ціна, грн за одиницю' if unit else 'Ціна, грн/місяць'), price)
-                save_dialog(tariff_dialog, 'Створити тариф')
-                app.catalogue.widget.set_current_page(0)
-                self.drain()
-            self.click(button(catalogue_page, 'Назад до послуг'))
-
-        catalogue_ids = {service.title: service.catalog_service_id for service in workflow.list_catalog_services()}
-        provider_ids = {provider.name: provider.supplier_id for provider in workflow.list_suppliers()}
-        tariff_ids = {plan.name: plan.plan_id for plan in workflow.list_service_tariff_plans()}
-        self.assertEqual({'Вода', 'Електрика', 'Інтернет', 'Опалення'}, set(catalogue_ids))
-        self.assertEqual({case[1] for case in catalogue_cases}, set(provider_ids))
-        self.assertEqual({'Вода за водомірами', 'Три зони', 'Домашній інтернет'}, set(tariff_ids))
-
-        self.click(app.btn_accs)
-        accounts = app.accounts
-        for index, (title, provider, _, _, _) in enumerate(catalogue_cases, 1):
-            personal = self.open(accounts, 'supplier_account')
-            self.choose(personal.choices['supplier'], provider_ids[provider])
-            self.submit(personal, number=f'TEST-{index}')
-            personal_id = next(account.supplier_account_id for account in workflow.list_supplier_accounts()
-                               if account.account_number == f'TEST-{index}')
-            account = self.open(accounts, 'account')
-            self.choose(account.choices['supplier_account'], personal_id)
-            self.submit(account, title=f'Рахунок · {title}')
-        account_ids = {account.title: account.account_id for account in workflow.list_accounts()}
-
-        registers = (
-            ('Холодний водомір', 'м³', (('Холодна вода', '100', '103'),)),
-            ('Гарячий водомір', 'м³', (('Гаряча вода', '200', '202'),)),
-            ('Тризонний лічильник', 'кВт·год', (('День', '300', '310'), ('Ніч', '400', '404'), ('Пік', '500', '503'))),
-        )
-        self.click(app.btn_meters)
-        meters = app.meters
-        sources = {}
-        for name, unit, channels in registers:
-            meter = self.open(meters, 'named')
-            for index, (name_of_register, _, _) in enumerate(channels, 1):
-                if index > 1:
-                    self.click(button(meter.window, 'Додати регістр'))
-                self.fill(meter.entries['register', index], name_of_register)
-                self.fill(meter.entries['unit', index], unit)
-            self.submit(meter, name=name)
-            stream_id = next(record.snapshot.stream.stream_id for record in workflow.list_meters() if record.name == name)
-            for index, (name_of_register, _, _) in enumerate(channels, 1):
-                sources[name_of_register] = (stream_id, str(index))
-
-        self.click(app.btn_services)
-        for title, provider, tariff, method, components in catalogue_cases:
-            connection = self.open(app.services, 'new')
-            self.fill(connection.entries['month'], month)
-            self.choose(connection.choices['service'], catalogue_ids[title])
-            self.choose(connection.choices['provider'], provider_ids[provider])
-            self.choose(connection.choices['method'], method)
-            self.choose(connection.choices['account'], account_ids[f'Рахунок · {title}'])
-            if tariff is not None:
-                self.choose(connection.choices['plan'], tariff_ids[tariff])
-            if method == 'metered':
-                for index, (name_of_register, _, _) in enumerate(components, 1):
-                    self.choose(connection.choices['source', str(index)], sources[name_of_register])
-            self.submit(connection)
-        self.assertEqual(set(catalogue_ids), {service.title for service in workflow.list_services()})
-
-        self.click(app.btn_meters)
-        for _, _, channels in registers:
-            self.choose(meters.streams, sources[channels[0][0]][0])
-            install = self.open(meters, 'install')
-            for index, (_, opening, _) in enumerate(channels, 1):
-                self.fill(install.entries[str(index)], opening)
-            self.submit(install)
-
-        now = datetime(2026, 3, 21)
-        self.click(app.btn_readings)
-        readings = dialog('Зареєструвати показники')
-        self.assertEqual(month, field(readings, 'Період (РРРР-ММ):').get_text())
-        for _, unit, channels in registers:
-            for name_of_register, _, reading in channels:
-                self.fill(field(readings, f'{name_of_register} ({unit}):'), reading)
-        self.fill(field(readings, 'Сума від постачальника (грн):'), '410.75')
-        save_dialog(readings, 'Зберегти')
-
-        expected_totals = {
-            'Вода': ('metered', Decimal('107.50'), None),
-            'Електрика': ('metered', Decimal('71.28'), None),
-            'Інтернет': ('fixed', Decimal('250.00'), None),
-            'Опалення': ('monthly_amount', None, Decimal('410.75')),
-        }
-        with closing(connect(database)) as reopened:
-            self.assertEqual({sources[role]: Decimal(reading) for _, _, channels in registers
-                              for role, _, reading in channels},
-                             {(stream, channel): Decimal(value) for stream, channel, value in reopened.execute(
-                                 "SELECT stream_id,channel_id,value FROM metering_episode_values WHERE month=? AND kind='monthly'",
-                                 (month,),
-                             )})
-            self.assertEqual(expected_totals, {
-                title: (method, Decimal(calculated) if calculated is not None else None,
-                        Decimal(billed) if billed is not None else None)
-                for title, method, calculated, billed in reopened.execute(
-                    'SELECT title,billing_method,calculated,billed FROM household_charges WHERE household_id=? AND month=?',
-                    (home.household_id, month),
-                )
-            })
-            self.assertEqual({
-                'Холодна вода': (Decimal('3'), Decimal('37.50')),
-                'Гаряча вода': (Decimal('2'), Decimal('70.00')),
-                'День': (Decimal('10'), Decimal('43.20')),
-                'Ніч': (Decimal('4'), Decimal('8.64')),
-                'Пік': (Decimal('3'), Decimal('19.44')),
-                'Абонплата': (None, Decimal('250.00')),
-            }, {title: (Decimal(quantity) if quantity is not None else None, Decimal(amount))
-                for title, quantity, amount in reopened.execute(
-                    'SELECT title,quantity,amount FROM household_charge_lines WHERE household_id=? AND month=?',
-                    (home.household_id, month),
-                )})
-
-        self.click(app.btn_dash)
-        for title in expected_totals:
-            card = next(widget for widget in descendants(app.dashboard.widget)
-                        if widget.has_css_class('dashboard-card') and title in self.rendered(widget).splitlines())
-            self.click(button(card, 'Сплатити'))
-            save_dialog(dialog(f'Сплатити — {title}'), 'Підтвердити оплату')
-
-        with closing(connect(database)) as reopened:
-            payments = reopened.execute('''SELECT h.title,p.account_id,p.amount,p.source_month,p.paid_date
-                FROM household_payments p JOIN household_charges h
-                  ON h.household_id=p.household_id AND h.month=p.source_month AND h.service_id=p.source_service_id
-                WHERE p.household_id=?''', (home.household_id,)).fetchall()
-        self.assertCountEqual([
-            (title, account_ids[f'Рахунок · {title}'], amount, month, '2026-03-21')
-            for title, amount in (('Вода', Decimal('107.50')), ('Електрика', Decimal('71.28')),
-                                  ('Інтернет', Decimal('250.00')), ('Опалення', Decimal('410.75')))
-        ], [(title, account, Decimal(amount), source, paid) for title, account, amount, source, paid in payments])
-        for account in account_ids.values():
-            self.assertEqual(Decimal('0'), workflow.account_settlement(account).balance)
-
-    def exercise_catalogue_subscription_and_meter(self, app, database, provider, internet_id):
-        workflows = app.workflows
-        context = self.workspace(workflows)
-        alternate = workflows.create_provider('Інший постачальник').supplier_id
-        workflows.save_catalog_service_with_providers(
-            CatalogServiceCommand(CatalogService('water', 'Вода')), (provider, alternate), (),
-        )
-        plan = ServiceTariffPlan(
-            'water-tariff', provider, 'water', 'Вода за показниками',
-            (TariffComponentDefinition('volume', 'Обсяг', ChargeKind.METERED, 'м³', 'volume',
-                                       (TariffRateDefinition('2026-02-01', Decimal('2')),)),),
-            (TariffMeasurementRole('volume', 'Обсяг', 'м³'),),
-        )
-        workflows.create_service_tariff_plan(plan)
-        personal = workflows.create_supplier_account(context, provider, 'H-101')
-        account = workflows.create_account(context, 'Оплата H-101', personal.supplier_account_id)
-        other_personal = workflows.create_supplier_account(context, alternate, 'H-202')
-        other_account = workflows.create_account(context, 'Оплата H-202', other_personal.supplier_account_id)
-
-        def facts():
-            with closing(connect(database)) as conn:
-                return tuple(line for line in conn.iterdump() if 'household_workspace_state' not in line)
-
-        def open_editor(page, key):
-            editor = self.open(page, key)
-            self.addCleanup(editor.window.destroy)
-            return editor
-
-        self.click(app.btn_meters)
-        meters = app.meters
-        before = facts()
-        cancelled = open_editor(meters, 'named')
-        self.fill(cancelled.entries['name'], 'Скасований')
-        cancelled.window.destroy()
-        self.assertEqual(before, facts())
-
-        identities = []
-        for _ in range(2):
-            meter = open_editor(meters, 'named')
-            self.fill(meter.entries['name'], 'Водомір')
-            self.fill(meter.entries[('unit', 1)], 'м³')
-            self.click(meter.save)
-            self.assertFalse(meter.window.get_visible())
-            identities.append(meters.streams.get_selected_key())
-        self.assertEqual(2, len(set(identities)))
-        self.assertEqual({'Водомір'}, {meter.name for meter in workflows.list_meters()})
-        self.assertTrue(all(not meter.snapshot.episodes for meter in workflows.list_meters()))
-        self.assertEqual((), workflows.list_services())
-
-        def selected_caption(control):
-            return control.get_model().get_string(control.get_selected())
-
-        captions = {}
-        for identity in identities:
-            self.choose(meters.streams, identity)
-            captions[identity] = selected_caption(meters.streams)
-        self.assertEqual(2, len(set(captions.values())))
-        self.assertTrue(all('Водомір' in caption for caption in captions.values()))
-
-        self.click(app.btn_services)
-        before = facts()
-        cancelled = open_editor(app.services, 'new')
-        self.choose(cancelled.choices['service'], 'water')
-        cancelled.window.destroy()
-        self.assertEqual(before, facts())
-
-        editor = open_editor(app.services, 'new')
-        self.choose(editor.choices['service'], 'water')
-        self.choose(editor.choices['provider'], alternate)
-        self.assertFalse(editor.choices['plan'].set_selected_key(plan.plan_id))
-        self.assertFalse(editor.choices['account'].set_selected_key(account.account_id))
-        self.choose(editor.choices['provider'], provider)
-        self.assertFalse(editor.choices['account'].set_selected_key(other_account.account_id))
-        self.choose(editor.choices['submission'], other_personal.supplier_account_id)
-        self.choose(editor.choices['account'], account.account_id)
-        self.choose(editor.choices['plan'], plan.plan_id)
-        source_key = ('source', 'volume')
-        self.fill(editor.entries['month'], '2026-02')
-        self.click(editor.save)
-        self.assertTrue(editor.error.get_visible())
-        self.assertEqual(before, facts())
-        for identity, caption in captions.items():
-            self.choose(editor.choices[source_key], (identity, '1'))
-            self.assertIn(caption, selected_caption(editor.choices[source_key]))
-        self.choose(editor.choices['method'], 'fixed')
-        self.assertFalse(editor.choices['plan'].set_selected_key(plan.plan_id))
-        self.assertNotIn(source_key, editor.choices)
-        self.choose(editor.choices['method'], 'metered')
-        self.assertEqual('', editor.choices[source_key].get_selected_key())
-        self.choose(editor.choices[source_key], (identities[1], '1'))
-        self.fill(editor.entries['month'], '2026-13')
-        self.click(editor.save)
-        self.assertTrue(editor.error.get_visible())
-        self.assertEqual(before, facts())
-        self.fill(editor.entries['month'], '2026-03')
-        self.click(editor.save)
-        self.assertIn('поточний', editor.error.get_text())
-        self.assertEqual('2026-03', editor.text('month'))
-        self.assertEqual(before, facts())
-        self.fill(editor.entries['month'], '2026-02')
-        self.click(editor.save)
-        self.assertFalse(editor.window.get_visible())
-        subscription, = workflows.list_services()
-        resolved = workflows.resolve_service(subscription.service_id, '2026-02')
-        self.assertEqual(account.account_id, resolved.assignment.account_id)
-        self.assertEqual(plan.plan_id, resolved.assignment.plan_id)
-        self.assertEqual(other_personal.supplier_account_id, resolved.assignment.submission_supplier_account_id)
-        bindings = resolved.measurement_bindings
-        assert bindings is not None
-        self.assertEqual((identities[1], '1'), (bindings[0].sources[0].stream_id, bindings[0].sources[0].channel_id))
-        self.assertEqual('services', app.stack.get_visible_child_name())
-        self.assertIn('Вода', self.rendered(app.services.widget))
-        self.assertEqual(2, len(workflows.list_meters()))
-        self.assertTrue(all(not meter.snapshot.episodes for meter in workflows.list_meters()))
-
-        monthly = open_editor(app.services, 'new')
-        self.choose(monthly.choices['service'], internet_id)
-        self.assertFalse(monthly.choices['provider'].set_selected_key(alternate))
-        self.choose(monthly.choices['provider'], provider)
-        self.choose(monthly.choices['method'], 'monthly_amount')
-        self.assertIsNone(monthly.choices['plan'].get_selected_key())
-        self.fill(monthly.entries['month'], '2026-02')
-        self.click(monthly.save)
-        internet = next(service for service in workflows.list_services() if service.catalog_service_id == internet_id)
-        internet_assignment = workflows.resolve_service(internet.service_id, '2026-02').assignment
-        self.assertIsNone(internet_assignment.plan_id)
-        self.assertIsNone(internet_assignment.submission_supplier_account_id)
-        self.assertIn('Інтернет', self.rendered(app.services.widget))
-
-        self.click(app.btn_meters)
-        meters = app.meters
-        self.choose(meters.streams, identities[1])
-        install = open_editor(meters, 'install')
-        self.assertIn(captions[identities[1]], self.rendered(install.box))
-        self.assertIn('2026-02', self.rendered(install.box))
-        self.fill(install.entries['1'], '10')
-        self.click(install.save)
-        by_id = {s.stream.stream_id: s for s in workflows.list_streams()}
-        self.assertEqual((), by_id[identities[0]].episodes)
-        self.assertEqual(Decimal('10'), by_id[identities[1]].episodes[0].opening_values[0].value)
-        self.assertIn('Основний (м³): 10', self.rendered(meters.history))
-
-        retained_meter = open_editor(meters, 'named')
-        self.fill(retained_meter.entries['name'], 'Прострочений')
-        self.fill(retained_meter.entries[('unit', 1)], 'м³')
-        self.click(app.btn_services)
-        retained = open_editor(app.services, 'new')
-        self.choose(retained.choices['service'], internet_id)
-        self.choose(retained.choices['method'], 'monthly_amount')
-        self.fill(retained.entries['month'], '2026-03')
-        other = workflows.create_household(context, 'Друга оселя').household_id
-        app._refresh_household_selector()
-        self.choose(self.shell_selector(app), other)
-        self.choose(self.shell_selector(app), context.household_id)
-        before = facts()
-        for editor in (retained_meter, retained):
-            self.click(editor.save)
-            self.assertTrue(editor.error.get_visible())
-            self.assertEqual(before, facts())
-
-    def close_pages(self):
-        for page in self.pages:
-            for editor in page.dialogs:
-                editor.window.destroy()
-        self.drain()
-
-    def click(self, control):
-        self.assertTrue(control.get_sensitive())
-        control.emit('clicked')
-        self.drain()
-        for page in self.pages:
-            for owner in [page] + page.dialogs:
-                if owner.error.get_text():
-                    self.assertTrue(owner.error.get_visible())
-                    self.assertTrue(owner.error.get_wrap())
-                    self.assertTrue(owner.error.has_css_class('form-error'))
-
-    def choose(self, control, key):
-        self.assertTrue(control.set_selected_key(key))
-        self.drain()
-
-    def fill(self, entry, value):
-        entry.set_text(value)
-
-    def rendered(self, widget):
-        if isinstance(widget, Gtk.Label):
-            return widget.get_text()
-        return '\n'.join(w.get_text() for w in descendants(widget) if isinstance(w, Gtk.Label))
-
-    def find_button(self, widget, caption):
-        root = widget.get_root()
-        if isinstance(root, Gtk.Window):
-            widget = root
-        return next(w for w in descendants(widget) if isinstance(w, Gtk.Button) and w.get_label() == caption)
-
     def make_period_dialog(self, form):
-        from ui.period_form import GtkPeriodForm
+        from gtk_ui.period_form import GtkPeriodForm
         def submit(command):
             self.workflow.submit_period(command)
         return GtkPeriodForm(form, submit, lambda: None)
@@ -1981,8 +984,8 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         from contextlib import ExitStack
 
         from core.payments import PaymentAmountChoice
-        from ui.billing_forms import GtkBilledForm, GtkPaymentForm
-        from ui.ledger_forms import (
+        from gtk_ui.billing_forms import GtkBilledForm, GtkPaymentForm
+        from gtk_ui.ledger_forms import (
             GtkPaymentCancellationForm,
         )
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
@@ -1999,7 +1002,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             return create
         with ExitStack() as stack:
             for constructor in (GtkBilledForm, GtkPaymentForm, GtkPaymentCancellationForm):
-                stack.enter_context(patch('app_gtk.' + constructor.__name__, side_effect=capture(constructor)))
+                stack.enter_context(patch('gtk_ui.actions.' + constructor.__name__, side_effect=capture(constructor)))
             errors = stack.enter_context(patch.object(app, 'show_error_dialog'))
             stack.enter_context(patch.object(app, 'show_success_dialog'))
             def open_form(kind):
@@ -2043,13 +1046,13 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             for literal in ('Ніч', 'День', '100', '250', '50.00'):
                 self.assertIn(literal, text)
             self.assertNotIn('999', text)
-            from ui.reporting_forms import GtkQuickReport
+            from gtk_ui.reporting_forms import GtkQuickReport
             reports = []
             def capture(*args):
                 report = GtkQuickReport(*args)
                 reports.append(report)
                 return report
-            with patch('app_gtk.GtkQuickReport', side_effect=capture):
+            with patch('gtk_ui.actions.GtkQuickReport', side_effect=capture):
                 app.show_report_modal('2026-01')
             report = reports[-1]
             window = report.widget.get_root()
@@ -2071,7 +1074,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
     def test_native_retained_navigation_and_clipboard(self):
         from unittest.mock import Mock
 
-        from ui.reporting_forms import GtkQuickReport
+        from gtk_ui.reporting_forms import GtkQuickReport
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
@@ -2090,7 +1093,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             report = GtkQuickReport(*args)
             reports.append(report)
             return report
-        with patch('app_gtk.GtkQuickReport', side_effect=capture), patch.object(app, 'show_error_dialog') as errors:
+        with patch('gtk_ui.actions.GtkQuickReport', side_effect=capture), patch.object(app, 'show_error_dialog') as errors:
             app.show_report_modal('2026-01')
             copy = next(b for b in descendants(reports[-1].widget) if isinstance(b, Gtk.Button))
             self.click(copy)
@@ -2127,8 +1130,8 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
                 window.destroy()
 
     def test_native_retained_history_authority(self):
+        from gtk_ui.history import GtkHistory
         from tests.parity.history_cases import StubHistoryWorkflow
-        from ui.history import GtkHistory
 
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
@@ -2146,7 +1149,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.assertIn('123.00', self.rendered(app.details.widget))
 
     def test_native_period_validation_recovery(self):
-        from ui.period_form import GtkPeriodForm
+        from gtk_ui.period_form import GtkPeriodForm
         self.prepare_native_recovery()
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
@@ -2157,7 +1160,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             form = GtkPeriodForm(*args)
             forms.append(form)
             return form
-        with patch('app_gtk.GtkPeriodForm', side_effect=capture), patch.object(app, 'show_error_dialog') as errors, patch.object(app, '_apply_refreshes', wraps=app._apply_refreshes) as refreshed:
+        with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture), patch.object(app, 'show_error_dialog') as errors, patch.object(app, '_apply_refreshes', wraps=app._apply_refreshes) as refreshed:
             app.show_readings_entry_dialog('2026-02')
             self.exercise_native_period_recovery(forms[-1], lambda: errors.called, lambda: refreshed.called)
 
@@ -2197,7 +1200,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual(self.a, self.workflow.context.household_id)
 
     def test_empty_month_shell_save_and_stale_dialog(self):
-        from ui.period_form import GtkPeriodForm
+        from gtk_ui.period_form import GtkPeriodForm
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
@@ -2212,7 +1215,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             form = GtkPeriodForm(*args)
             forms.append(form)
             return form
-        with patch('app_gtk.GtkPeriodForm', side_effect=capture):
+        with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture):
             app.show_readings_entry_dialog('2026-02')
             self.assertEqual({}, forms[-1]._entries)
             self.click(forms[-1]._save)
@@ -2294,10 +1297,10 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertIn('0.00 грн', self.rendered(app.history.widget))
         app.show_details_view('2026-01')
         self.assertIn('123.00', self.rendered(app.details.widget))
-        from ui.period_form import GtkPeriodForm
+        from gtk_ui.period_form import GtkPeriodForm
         locked = GtkPeriodForm(workflow.period_form('2026-01'), lambda _c: self.fail('Locked fields submitted'), lambda: None)
         self.assertFalse(locked._save.get_sensitive())
-        from ui.reporting_forms import GtkExportForm, GtkQuickReport
+        from gtk_ui.reporting_forms import GtkExportForm, GtkQuickReport
         copied = []
         report = GtkQuickReport(workflow.quick_report('2026-01'), copied.append)
         copy = next(w for w in descendants(report.widget) if isinstance(w, Gtk.Button))
@@ -2317,7 +1320,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertNotIn('123.00', self.rendered(app.details.widget))
 
     def test_stale_retained_dashboard_action(self):
-        from application.desktop_contract import ActionKey
+        from application.desktop.contract import ActionKey
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
@@ -2333,7 +1336,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
     def test_initial_absence_provider_bill_payment_and_stale_financial_forms(self):
         from core.metering import MeasurementChannel
         from core.payments import PaymentAmountChoice
-        from ui.billing_forms import GtkBilledForm, GtkPaymentForm
+        from gtk_ui.billing_forms import GtkBilledForm, GtkPaymentForm
         context = self.workflow.context
         stream = self.workflow.create_stream(context, (MeasurementChannel('main', 'main', 'м³'),))
         identity = stream.stream.stream_id
@@ -2342,7 +1345,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.choose(meters.streams, identity)
         self.click(meters.controls['absent'])
         self.assertIn('Лічильника немає', self.rendered(meters.state))
-        from ui.period_form import GtkPeriodForm
+        from gtk_ui.period_form import GtkPeriodForm
         form = self.workflow.period_form('2026-02')
         def submit_period(command):
             self.workflow.submit_period(command)
@@ -2367,7 +1370,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual((), next(s for s in self.workflow.list_streams() if s.stream.stream_id == identity).episodes)
 
     def make_onboarding(self, workflow, on_complete, on_cancel):
-        from ui.onboarding import GtkInitialConfiguration
+        from gtk_ui.onboarding import GtkInitialConfiguration
         return GtkInitialConfiguration(workflow, on_complete, on_cancel)
 
     def set_checked(self, control):
@@ -2375,7 +1378,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.drain()
 
     def observe_native_outputs(self, period):
-        from ui.reporting_forms import GtkExportForm, GtkQuickReport
+        from gtk_ui.reporting_forms import GtkExportForm, GtkQuickReport
 
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
@@ -2398,7 +1401,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         """Exercise HouseholdPage.add through the real meter binding loader."""
         import time
 
-        from ui.styles import install_application_styles
+        from gtk_ui.styles import install_application_styles
 
         page = self.make_page('meters')
         window = Gtk.Window(title='Fixture page validation')
@@ -2500,9 +1503,9 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             editor.window.destroy()
 
     def test_hidden_open_feedback_has_one_header_card_gap(self):
+        from gtk_ui.form_style import content_card, show_error
+        from gtk_ui.households.page import HouseholdPage
         from tests.gtk_form_style_conformance import settle
-        from ui.form_style import content_card, show_error
-        from ui.households import HouseholdPage
         for width in (450, 760):
             page = HouseholdPage(cast(DesktopWorkflows, self.workflow), lambda: None)
             page.start('Оселя')
@@ -2548,7 +1551,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
 
         from gi.repository import Gdk, GdkX11, Graphene
 
-        from ui.styles import install_application_styles
+        from gtk_ui.styles import install_application_styles
         provider = install_application_styles(Gdk.Display.get_default())
         errors = []
         provider.connect('parsing-error', lambda _p, _section, error: errors.append(str(error)))
@@ -2755,7 +1758,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual(5, count.get_value_as_int())
         count.set_value(1)
         def visible(widget):
-            from ui.form_style import FormSection
+            from gtk_ui.form_style import FormSection
             return widget.get_ancestor(FormSection).get_visible()
         def enabled():
             return editor.save.get_sensitive()

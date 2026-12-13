@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     ExportForm,
     QuickReportScreen,
     SubmitExport,

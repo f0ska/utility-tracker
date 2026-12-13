@@ -56,7 +56,7 @@ The basedpyright check has no diagnostic baseline, so every diagnostic fails
 the check. The repository remains in `standard` mode while strict checking is
 enabled for the already-clean core modules listed in `pyproject.toml`.
 The composition root exposes typed desktop capability contracts from
-`application.desktop_interfaces`; the concrete `DesktopWorkflow` satisfies
+`application.desktop.interfaces`; the concrete `DesktopWorkflow` satisfies
 their composite interface structurally. Screen adapters keep narrower local
 interfaces in both GTK and Qt.
 Ruff enforces Python correctness checks and consistently organized imports.

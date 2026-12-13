@@ -5,8 +5,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 from secrets import token_urlsafe
 
-from adapters.sqlite_households import SQLiteHouseholds, charge_write_scope
-from application.desktop_household_contract import SharedPlanPreview, SharedRateEdit
+from adapters.sqlite_households import SQLiteHouseholds
+from adapters.sqlite_households.plans import read_plan
+from adapters.sqlite_households.saved_state import charge_write_scope
+from application.desktop.household_contract import SharedPlanPreview, SharedRateEdit
 from core.catalog import (
     ChargeKind,
     TariffComponentDefinition,
@@ -115,7 +117,7 @@ class HouseholdTariffs:
         with self.households.transaction() as conn:
             if context.household_id is not None and not conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (context.household_id,)).fetchone():
                 raise HouseholdError('Unknown household')
-            plan = self.households._plan(conn, plan_id)
+            plan = read_plan(conn, plan_id)
             if plan.revision != expected_revision:
                 raise HouseholdConflictError('Plan revision changed')
             proposed = self._proposed(plan, edits)
@@ -137,7 +139,7 @@ class HouseholdTariffs:
         if context != preview.context or self._month() != preview.trusted_month or type(correct_all) is not bool:
             raise HouseholdConflictError('Selection or trusted month changed')
         with self.households.transaction(write=True) as conn:
-            if self._month() != preview.trusted_month or self.households._plan(conn, plan.plan_id) != plan or self._population(conn, plan.plan_id) != population or self._eligible(conn, proposed, preview.trusted_month) != preview.eligible:
+            if self._month() != preview.trusted_month or read_plan(conn, plan.plan_id) != plan or self._population(conn, plan.plan_id) != population or self._eligible(conn, proposed, preview.trusted_month) != preview.eligible:
                 raise HouseholdConflictError('Shared plan or affected population changed')
             for edit in edits:
                 conn.execute('INSERT INTO household_plan_rates VALUES (?,?,?,?) ON CONFLICT(plan_id,component_key,effective_from) DO UPDATE SET value=excluded.value', (plan.plan_id, edit.component_key, edit.effective_from, None if edit.value is None else str(edit.value)))

@@ -11,7 +11,7 @@ from adapters.household_metering import HouseholdMetering
 from adapters.household_periods import HouseholdPeriods
 from adapters.sqlite_households import SQLiteHouseholds
 from application.composition import build_desktop_workflow
-from application.desktop_household_contract import SharedRateEdit
+from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
     HouseholdStreamInput,
     ServiceChange,
@@ -293,11 +293,11 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
                     (MeasurementBinding(second.service_id, 'cold', 'cold', '2026-02', (MeterCapability('hot', 'main', 'м³'),)),))
         expected = self.store.prepare_utility(command)
         before = self.rows()
-        from adapters.sqlite_households import close_dormant_stream
+        from adapters.sqlite_households.collection import close_dormant_stream
         def failed(*args):
             close_dormant_stream(*args)
             raise RuntimeError('after close')
-        with patch('adapters.sqlite_households.close_dormant_stream', side_effect=failed):
+        with patch('adapters.sqlite_households.collection.close_dormant_stream', side_effect=failed):
             with self.assertRaisesRegex(RuntimeError, 'after close'):
                 self.store.commit_utility(expected)
         self.assertEqual(before, self.rows())

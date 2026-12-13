@@ -1,0 +1,384 @@
+"""Own GTK shell routes, workspace selection transitions and refresh order."""
+import logging
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gio, GLib
+
+from app_logging import APP_LOGGER_NAME, get_log_path, get_log_status, mark_logs_seen
+from application import DesktopWorkflowError
+from application.desktop.contract import ActionKey, ConflictError
+from gtk_ui.actions import (
+    GtkShellActions,
+    show_acknowledgement,
+    show_household_creation,
+)
+from gtk_ui.dashboard_actions import apply_dashboard_action
+from gtk_ui.households.page import has_selected_household
+from gtk_ui.refresh import apply_refreshes
+from gtk_ui.shell_effects import GtkShellEffects
+
+LOGGER = logging.getLogger(APP_LOGGER_NAME)
+
+
+class GtkShellNavigation:
+    def _initialize_shell_navigation(self):
+        self.effects = GtkShellEffects(
+            self.show_success_dialog,
+            self.show_error_dialog,
+        )
+        self._managing_households = False
+        self._has_active_households = False
+        self.active_tab = "dashboard"
+        self.details_period = None
+        self.details_origin = "dashboard"
+        self._actions = GtkShellActions(
+            parent=lambda: self.win,
+            workflows=lambda: self.workflows,
+            effects=lambda: self.effects,
+            refresh=lambda targets: self._apply_refreshes(targets),
+            refresh_meters=lambda: self.refresh_meters(),
+            validate_context=lambda context: self._validate_retained_context(context),
+            show_success=lambda title, message: self.show_success_dialog(title, message),
+            show_error=lambda *args, **kwargs: self.show_error_dialog(*args, **kwargs),
+        )
+
+    def _start_shell_navigation(self):
+        self._refresh_household_selector()
+        self.refresh_dashboard()
+        self.refresh_log_banner()
+        GLib.timeout_add_seconds(3, self.refresh_log_banner)
+
+    def _apply_refreshes(self, targets):
+        apply_refreshes(self, targets)
+
+    def _household_changed(self):
+        if self._managing_households:
+            return
+        self.refresh_dashboard()
+        if self._workspace_actions_allowed():
+            self.refresh_history()
+
+    def _provider_cutoff_changed(self):
+        if self._workspace_actions_allowed():
+            self.services.refresh()
+            self.refresh_meters()
+        self._household_changed()
+
+    def _open_archive_final_period(self, household_id, period):
+        self.workflows.select_household(household_id)
+        self._workspace_changed()
+        self._open_meter_final_period(period)
+
+    def _open_meter_final_period(self, period):
+        self.show_readings_entry_dialog(period, require_editable=True)
+
+    def _refresh_household_selector(self):
+        self._has_active_households = bool(self.workflows.list_households())
+        self._update_workspace_actions()
+        self.household_shell.refresh(
+            managing=self._managing_households,
+            on_management_page=self.active_tab == "household-management",
+        )
+
+    def _open_household_creation(self):
+        if self._managing_households:
+            self.switch_tab("household-management")
+        context = self.workflows.context
+
+        def create(name, address):
+            household = self.workflows.create_household(context, name, address.strip() or None)
+            if not self._managing_households:
+                self.workflows.select_household(household.household_id)
+
+        def created():
+            if self._managing_households:
+                self.household_management.changed()
+            else:
+                self._workspace_changed()
+
+        show_household_creation(self.win, create, created, self.household_management.dialogs)
+
+    def _workspace_actions_allowed(self):
+        return not self._managing_households and has_selected_household(self.workflows)
+
+    def _update_workspace_actions(self):
+        self.btn_dash.set_sensitive(not self._managing_households or not self._has_active_households)
+        enabled = self._workspace_actions_allowed()
+        for control in (self.btn_hist, self.btn_accs, self.btn_meters, self.btn_readings):
+            control.set_sensitive(enabled)
+        self.btn_services.set_sensitive(enabled and self._has_active_households)
+
+    def _workspace_changed(self):
+        self._managing_households = False
+        self.details_period = None
+        self._refresh_household_selector()
+        if self._workspace_actions_allowed():
+            self.refresh_history()
+            self.refresh_accounts()
+            self.refresh_meters()
+            self.services.refresh()
+        self.switch_tab("dashboard")
+
+    def refresh_log_banner(self):
+        if not hasattr(self, "log_banner"):
+            return True
+
+        status = get_log_status()
+        unseen_count = status["unseen_count"]
+        self.log_banner.set_visible(unseen_count > 0)
+
+        if unseen_count > 0:
+            errors = status["error_count"]
+            log_type = "помилки" if errors else "попередження"
+            self.log_banner_label.set_text(
+                f"Є нові {log_type} в журналі: {unseen_count}. Останній запис: {status['last_message']}"
+            )
+
+        return True
+
+    def on_open_log_clicked(self, btn):
+        log_path = get_log_path()
+        try:
+            Gio.AppInfo.launch_default_for_uri(
+                GLib.filename_to_uri(log_path, None),
+                None,
+            )
+        except Exception:
+            self.show_info_dialog("Журнал", f"Файл журналу:\n{log_path}")
+
+    def on_hide_log_banner_clicked(self, btn):
+        mark_logs_seen()
+        self.refresh_log_banner()
+
+    def switch_tab(self, tab_name, *, preserve_history=False):
+        if tab_name == "dashboard" and not self.btn_dash.get_sensitive():
+            return
+        if tab_name not in ("household-management", "dashboard", "catalogue", "settings") and not self._workspace_actions_allowed():
+            return
+        if tab_name == "services" and not self.btn_services.get_sensitive():
+            return
+        if tab_name == "household-management" and not self._managing_households:
+            self.workflows.enter_household_management()
+            self._managing_households = True
+            self.details_period = None
+            self._update_workspace_actions()
+        self.active_tab = tab_name
+        self.stack.set_visible_child_name(tab_name)
+
+        # Update sidebar styling
+        self.btn_dash.remove_css_class("sidebar-button-active")
+        self.btn_hist.remove_css_class("sidebar-button-active")
+        self.btn_accs.remove_css_class("sidebar-button-active")
+        self.btn_meters.remove_css_class("sidebar-button-active")
+
+        self.btn_services.remove_css_class("sidebar-button-active")
+        self.btn_catalogue.remove_css_class("sidebar-button-active")
+        self.btn_settings.remove_css_class("sidebar-button-active")
+        if tab_name == "settings":
+            self.btn_settings.add_css_class("sidebar-button-active")
+            if self._managing_households:
+                self._refresh_household_selector()
+        elif tab_name == "catalogue":
+            self.btn_catalogue.add_css_class("sidebar-button-active")
+            self.catalogue.refresh()
+            if self._managing_households:
+                self._refresh_household_selector()
+        elif tab_name == "household-management":
+            self.household_management.refresh()
+            self._refresh_household_selector()
+        elif tab_name == "services":
+            self.btn_services.add_css_class("sidebar-button-active")
+            self.services.refresh()
+        elif tab_name == "meters":
+            self.btn_meters.add_css_class("sidebar-button-active")
+            self.refresh_meters()
+        elif tab_name == "dashboard":
+            self.btn_dash.add_css_class("sidebar-button-active")
+            self.refresh_dashboard()
+            if self._managing_households:
+                self._refresh_household_selector()
+        elif tab_name == "history":
+            self.btn_hist.add_css_class("sidebar-button-active")
+            if preserve_history:
+                self.refresh_history()
+            else:
+                from application.desktop.contract import HistoryFilter
+                self.history.refresh(HistoryFilter())
+        elif tab_name == "accounts":
+            self.btn_accs.add_css_class("sidebar-button-active")
+            self.refresh_accounts()
+
+    def refresh_dashboard(self):
+        show_accounting = self._workspace_actions_allowed()
+        self.dashboard_warning.set_label(
+            "Оберіть оселю, щоб продовжити." if self._has_active_households
+            else "Осель не знайдено. Додайте оселю, щоб почати."
+        )
+        self.dashboard_warning.set_visible(not self._has_active_households or not show_accounting)
+        self.dashboard.widget.set_visible(show_accounting)
+        if show_accounting:
+            self.dashboard.refresh()
+
+    def copy_amount(self, amount):
+        self.effects.copy(f"{amount:.2f}")
+
+    def open_quick_report(self, period):
+        self.show_report_modal(period)
+
+    def _validate_retained_context(self, context):
+        try:
+            if not self._workspace_actions_allowed():
+                raise ConflictError("Оберіть оселю, щоб продовжити")
+            self.workflows.validate_context(context)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return False
+        return True
+
+    def open_retained_dashboard_details(self, period, context):
+        if self._validate_retained_context(context):
+            self.open_dashboard_details(period)
+
+    def open_provider_followup(self, context, notice, *, switch):
+        if not self._validate_retained_context(context):
+            return
+        try:
+            self.services.open_provider_followup(context, notice, switch=switch)
+        except ValueError as error:
+            self.show_error_dialog("Помилка", str(error))
+
+    def open_retained_history_details(self, period, context):
+        if self._validate_retained_context(context):
+            self.open_history_details(period)
+
+    def open_retained_quick_report(self, period, context):
+        if self._validate_retained_context(context):
+            self.open_quick_report(period)
+
+    def open_retained_history_export(self, context):
+        if self._validate_retained_context(context):
+            self.open_history_export()
+
+    def copy_retained_amount(self, amount, context):
+        if not self._validate_retained_context(context):
+            return False
+        try:
+            self.copy_amount(amount)
+        except Exception:
+            self.show_error_dialog("Помилка", "Не вдалося скопіювати суму")
+            return False
+        return True
+
+    def open_dashboard_details(self, period):
+        self.show_details_view(period, origin="dashboard")
+
+    def perform_retained_dashboard_action(self, command):
+        try:
+            if not self._workspace_actions_allowed():
+                raise ConflictError("Оберіть оселю, щоб продовжити")
+            if command.context != self.workflows.context:
+                raise ConflictError("Робочий простір змінився; відкрийте форму знову")
+            if command.action in (ActionKey.SKIP, ActionKey.CANCEL_SKIP):
+                result = self.workflows.execute_action(command)
+                self._apply_refreshes(result.refresh)
+                return
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        apply_dashboard_action(self, command.action, command.period, command.service_key)
+
+    def perform_dashboard_action(self, key, period, service_key):
+        if self._workspace_actions_allowed():
+            apply_dashboard_action(self, key, period, service_key)
+
+    def refresh_history(self):
+        if self._workspace_actions_allowed():
+            self.history.refresh()
+
+    def open_history_details(self, period):
+        self.show_details_view(period, origin="history")
+
+    def open_history_export(self):
+        self.on_export_clicked(None)
+
+    def refresh_tariffs(self):
+        self.catalogue.refresh()
+
+    def on_register_readings_clicked(self, btn):
+        self.show_readings_entry_dialog(None)
+
+    def on_edit_reading_clicked(self, period):
+        self.show_readings_entry_dialog(period)
+
+    def show_info_dialog(self, title, msg):
+        show_acknowledgement(title, msg, "info", self.win)
+
+    def show_success_dialog(self, title, msg):
+        show_acknowledgement(title, msg, "success", self.win)
+
+    def show_error_dialog(self, title, msg, transient_for=None):
+        LOGGER.error("%s: %s", title, msg)
+        self.refresh_log_banner()
+        show_acknowledgement(title, f"❌ {msg}", "danger", transient_for or self.win)
+
+    def refresh_meters(self):
+        if self._workspace_actions_allowed():
+            self.meters.refresh()
+        self._refresh_household_selector()
+
+    def refresh_accounts(self):
+        if self._workspace_actions_allowed():
+            self.accounts.refresh()
+
+    def show_details_view(self, period, origin="dashboard"):
+        if not self._workspace_actions_allowed():
+            return
+        try:
+            screen = self.workflows.details(period)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            self.switch_tab(origin)
+            return
+
+        self.details.show(screen)
+        self.details_period = screen.period
+        self.details_origin = origin
+        self.active_tab = "details"
+        self.stack.set_visible_child_name("details")
+        for button in (self.btn_dash, self.btn_hist,
+                       self.btn_accs, self.btn_meters, self.btn_services, self.btn_catalogue,
+                       self.btn_settings):
+            button.remove_css_class("sidebar-button-active")
+        self.btn_hist.add_css_class("sidebar-button-active")
+
+    def close_details(self):
+        self.switch_tab(self.details_origin, preserve_history=True)
+
+    def show_readings_entry_dialog(self, period=None, *, require_editable=False):
+        if self._workspace_actions_allowed():
+            self._actions.show_readings_entry_dialog(period, require_editable=require_editable)
+
+    def on_enter_billed_clicked(self, period, service):
+        self._actions.on_enter_billed_clicked(period, service)
+
+    def on_pay_clicked(self, period, service):
+        self._actions.on_pay_clicked(period, service)
+
+    def on_skip_clicked(self, period, service):
+        self._actions.on_skip_clicked(period, service)
+
+    def on_cancel_skip_clicked(self, period, service):
+        self._actions.on_cancel_skip_clicked(period, service)
+
+    def on_cancel_payment_clicked(self, period, service):
+        self._actions.on_cancel_payment_clicked(period, service)
+
+    def show_report_modal(self, period):
+        if self._workspace_actions_allowed():
+            self._actions.show_report_modal(period)
+
+    def on_export_clicked(self, btn):
+        if self._workspace_actions_allowed():
+            self._actions.export()

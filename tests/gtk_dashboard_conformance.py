@@ -11,7 +11,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     ActionKey,
     ActionTone,
     DashboardAccountSummary,
@@ -23,6 +23,9 @@ from application.desktop_contract import (
     DesktopActionCommand,
 )
 from core.households import HouseholdContext
+from gtk_ui.dashboard import GtkDashboard
+from gtk_ui.form_style import Adw
+from gtk_ui.styles import install_application_styles
 from tests.parity.dashboard_cases import (
     EXPECTED_DASHBOARD_ACTION_CALLS,
     RecordingDashboardCallbacks,
@@ -31,9 +34,6 @@ from tests.parity.dashboard_cases import (
     maximal_dashboard_screen,
     status_tone_dashboard_screen,
 )
-from ui.dashboard import GtkDashboard
-from ui.form_style import Adw
-from ui.styles import install_application_styles
 
 
 def descendants(widget):
@@ -126,7 +126,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         self.dashboard.refresh()
 
     def test_real_household_fixed_credit_card(self):
-        from application.desktop_contract import SubmitHouseholdFinancial
+        from application.desktop.contract import SubmitHouseholdFinancial
         from core.catalog import TariffRateDefinition
         from core.period_workflow import UtilityPeriodInput
         from tests.test_household_desktop import HouseholdDesktopTests
@@ -212,8 +212,8 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         icon = next(w for w in descendants(first) if isinstance(w, Gtk.Image))
         checks = [w for w in descendants(self.dashboard.widget) if isinstance(w, Gtk.CheckButton)]
         initial_checks = [w.get_active() for w in checks]
-        with patch("ui.dashboard.GLib.timeout_add", side_effect=schedule), patch(
-            "ui.dashboard.GLib.source_remove", side_effect=cancel
+        with patch("gtk_ui.dashboard.GLib.timeout_add", side_effect=schedule), patch(
+            "gtk_ui.dashboard.GLib.source_remove", side_effect=cancel
         ), patch.object(first, "update_property", wraps=first.update_property) as accessible:
             first.emit("clicked")
             self.assertTrue(first.has_css_class("amount-copied"))
@@ -303,8 +303,8 @@ class GtkDashboardConformanceTests(unittest.TestCase):
                 self.assertEqual((1, 1), (value.get_opacity(), icon.get_opacity()))
                 self.assertNotEqual(active[0], idle[0])
                 self.assertEqual(active[2], idle[2])
-                with patch("ui.dashboard.GLib.timeout_add", return_value=999), patch(
-                    "ui.dashboard.GLib.source_remove"
+                with patch("gtk_ui.dashboard.GLib.timeout_add", return_value=999), patch(
+                    "gtk_ui.dashboard.GLib.source_remove"
                 ):
                     control.emit("clicked")
                     success = state()

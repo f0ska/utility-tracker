@@ -324,7 +324,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
     def test_all_production_python_sources_do_not_import_the_gtk_entrypoint(self):
         """Static imports are covered; dynamic imports remain a runtime boundary."""
         package_roots = (
-            "adapters", "application", "core", "presentation", "ui", "qt_ui",
+            "adapters", "application", "core", "presentation", "gtk_ui", "qt_ui",
             "qt_delivery",
         )
         closure = set(ROOT.glob("*.py"))

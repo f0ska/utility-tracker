@@ -6,11 +6,11 @@ from adapters.household_metering import HouseholdMetering
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.household_tariffs import HouseholdTariffs
 from adapters.sqlite_households import SQLiteHouseholds
-from application.desktop_billing_workflow import DesktopHouseholdBillingWorkflow
-from application.desktop_household_workflow import DesktopHouseholdWorkflow, kyiv_clock
-from application.desktop_interfaces import DesktopWorkflows
-from application.desktop_settings_workflow import DesktopHouseholdSettingsWorkflow
-from application.desktop_workflow import DesktopWorkflow
+from application.desktop.billing_workflow import DesktopHouseholdBillingWorkflow
+from application.desktop.household_workflow import DesktopHouseholdWorkflow, kyiv_clock
+from application.desktop.interfaces import DesktopWorkflows
+from application.desktop.settings_workflow import DesktopHouseholdSettingsWorkflow
+from application.desktop.workflow import DesktopWorkflow
 
 
 @dataclass(frozen=True)

@@ -154,7 +154,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.assertEqual(self.periods.read(self.a, '2026-01'), final)
 
     def test_retained_resume_stream_revision_and_workspace_reject(self):
-        from application.desktop_household_workflow import DesktopHouseholdWorkflow
+        from application.desktop.household_workflow import DesktopHouseholdWorkflow
         self.install(self.a, 'a')
         disabled = self.disconnect()
         self.save(self.a, '2026-01', '110')

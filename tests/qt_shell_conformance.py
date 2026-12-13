@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     ActionKey,
     ConflictError,
     FieldProblem,
@@ -179,7 +179,7 @@ class QtShellConformanceTests(unittest.TestCase):
 
         from PySide6.QtGui import QColor, QIcon, QPalette
 
-        from application.desktop_contract import DesktopWorkflowError
+        from application.desktop.contract import DesktopWorkflowError
         from tests.qt_household_conformance import QtHouseholdConformanceTests
         fixture = QtHouseholdConformanceTests('runTest')
         fixture.setUp()

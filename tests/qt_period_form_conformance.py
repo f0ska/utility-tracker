@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QGroupBox, QLabel, QLineEdit, QPushButton
 
-from application.desktop_contract import PeriodForm, PeriodFormMode, UtilityFieldGroup
+from application.desktop.contract import PeriodForm, PeriodFormMode, UtilityFieldGroup
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.period_form import QtPeriodForm
 from tests.parity.period_form_cases import period_form

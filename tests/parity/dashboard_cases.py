@@ -1,7 +1,7 @@
 from dataclasses import replace
 from decimal import Decimal
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     ActionKey,
     ActionTone,
     DashboardAction,

@@ -197,7 +197,7 @@ class HouseholdCases(HouseholdFixture):
         from dataclasses import replace
         from unittest.mock import Mock
 
-        from application.desktop_contract import ActionKey, DesktopActionCommand
+        from application.desktop.contract import ActionKey, DesktopActionCommand
         from tests.parity.history_cases import maximal_history_screen
 
         screen = replace(self.workflow.history(), context=None, periods=maximal_history_screen().periods)

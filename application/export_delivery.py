@@ -2,7 +2,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from application.desktop_contract import ExportArtifact
+from application.desktop.contract import ExportArtifact
 
 
 def normalize_xlsx_path(destination: str) -> str:

@@ -16,17 +16,18 @@ include = [
     "paths.py",
     "app_qt.py",
     "qt_ui",
-    "ui/form_style.py",
-    "ui/billing_forms.py",
-    "ui/dashboard.py",
-    "ui/dashboard_actions.py",
-    "ui/details.py",
-    "ui/history.py",
-    "ui/ledger_forms.py",
-    "ui/period_form.py",
-    "ui/refresh.py",
-    "ui/reporting_forms.py",
-    "ui/shell_effects.py",
+    "gtk_ui/form_style.py",
+    "gtk_ui/billing_forms.py",
+    "gtk_ui/dashboard.py",
+    "gtk_ui/dashboard_actions.py",
+    "gtk_ui/details.py",
+    "gtk_ui/history.py",
+    "gtk_ui/ledger_forms.py",
+    "gtk_ui/period_form.py",
+    "gtk_ui/refresh.py",
+    "gtk_ui/reporting_forms.py",
+    "gtk_ui/shell_effects.py",
+    "gtk_ui/startup.py",
     "tests/parity",
     "tests/qt_bootstrap_conformance.py",
     "tests/qt_dashboard_conformance.py",
@@ -35,15 +36,19 @@ include = [
 ]
 exclude = [
     "app_gtk.py",
-    "ui/dialogs.py",
-    "ui/formatting.py",
-    "ui/styles.py",
-    "ui/widgets.py",
+    "gtk_ui/actions.py",
+    "gtk_ui/application.py",
+    "gtk_ui/navigation.py",
+    "gtk_ui/shell.py",
+    "gtk_ui/dialogs.py",
+    "gtk_ui/formatting.py",
+    "gtk_ui/styles.py",
+    "gtk_ui/widgets.py",
 ]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 strict = [
-    "application/desktop_interfaces.py",
+    "application/desktop/interfaces.py",
     "core/account_ledger.py",
     "core/billing.py",
     "core/catalog.py",
@@ -73,24 +78,27 @@ known-first-party = [
     "db_migrations",
     "paths",
     "presentation",
-    "ui",
+    "gtk_ui",
 ]
 
 [tool.ruff.lint.per-file-ignores]
 # GTK must be version-selected before importing gi.repository and UI modules.
 "app_gtk.py" = ["E402"]
+"gtk_ui/application.py" = ["E402"]
+"gtk_ui/navigation.py" = ["E402"]
+"gtk_ui/shell.py" = ["E402"]
 # This compatibility facade intentionally re-exports the desktop contract.
-"application/desktop_workflow.py" = ["F403", "F405"]
+"application/desktop/workflow.py" = ["F403", "F405"]
 # GTK must be version-selected before importing gi.repository.
-"ui/form_style.py" = ["E402"]
-"ui/billing_forms.py" = ["E402"]
-"ui/dashboard.py" = ["E402"]
-"ui/details.py" = ["E402"]
-"ui/history.py" = ["E402"]
-"ui/ledger_forms.py" = ["E402"]
-"ui/period_form.py" = ["E402"]
-"ui/reporting_forms.py" = ["E402"]
-"ui/shell_effects.py" = ["E402"]
+"gtk_ui/form_style.py" = ["E402"]
+"gtk_ui/billing_forms.py" = ["E402"]
+"gtk_ui/dashboard.py" = ["E402"]
+"gtk_ui/details.py" = ["E402"]
+"gtk_ui/history.py" = ["E402"]
+"gtk_ui/ledger_forms.py" = ["E402"]
+"gtk_ui/period_form.py" = ["E402"]
+"gtk_ui/reporting_forms.py" = ["E402"]
+"gtk_ui/shell_effects.py" = ["E402"]
 # GTK must be version-selected before importing gi.repository in the test.
 "tests/gtk_billing_forms_conformance.py" = ["E402"]
 "tests/gtk_dashboard_conformance.py" = ["E402"]
@@ -102,7 +110,7 @@ known-first-party = [
 "tests/gtk_shell_effects_conformance.py" = ["E402"]
 
 [tool.importlinter]
-root_packages = ["core", "application", "adapters", "presentation", "ui", "qt_ui"]
+root_packages = ["core", "application", "adapters", "presentation", "gtk_ui", "qt_ui"]
 include_external_packages = true
 exclude_type_checking_imports = false
 
@@ -112,7 +120,7 @@ name = "Metering application is persistence independent"
 type = "forbidden"
 as_packages = true
 allow_indirect_imports = false
-source_modules = ["application.desktop_metering_contract", "application.desktop_metering_workflow"]
+source_modules = ["application.desktop.metering_contract", "application.desktop.metering_workflow"]
 forbidden_modules = ["adapters", "db", "db_metering", "sqlite3"]
 
 [[tool.importlinter.contracts]]
@@ -122,7 +130,7 @@ type = "forbidden"
 as_packages = true
 allow_indirect_imports = false
 source_modules = ["core.metering_records"]
-forbidden_modules = ["application", "adapters", "db", "db_metering", "ui", "qt_ui", "gi", "PySide6", "sqlite3"]
+forbidden_modules = ["application", "adapters", "db", "db_metering", "gtk_ui", "qt_ui", "gi", "PySide6", "sqlite3"]
 
 [[tool.importlinter.contracts]]
 id = "catalog-reader-independence"
@@ -139,5 +147,5 @@ name = "Household application remains persistence and toolkit independent"
 type = "forbidden"
 as_packages = true
 allow_indirect_imports = false
-source_modules = ["application.household_storage", "application.desktop_household_contract", "application.desktop_household_workflow", "application.desktop_workflow", "application.desktop_billing_workflow", "application.desktop_settings_workflow", "application.desktop_period_workflow", "application.desktop_read_workflow"]
-forbidden_modules = ["adapters", "db", "db_households", "db_metering", "sqlite3", "ui", "qt_ui", "gi", "PySide6"]
+source_modules = ["application.household_storage", "application.desktop.household_contract", "application.desktop.household_workflow", "application.desktop.workflow", "application.desktop.billing_workflow", "application.desktop.settings_workflow", "application.desktop.period_workflow", "application.desktop.read_workflow"]
+forbidden_modules = ["adapters", "db", "db_households", "db_metering", "sqlite3", "gtk_ui", "qt_ui", "gi", "PySide6"]

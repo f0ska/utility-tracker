@@ -8,7 +8,7 @@ from decimal import Decimal
 import db_households
 import db_metering
 from adapters.sqlite_households import SQLiteHouseholds
-from application.desktop_household_workflow import DesktopHouseholdWorkflow
+from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from core.catalog import TariffRateDefinition
 from core.households import (
     HouseholdComponentBinding,
@@ -86,7 +86,7 @@ class HouseholdConfigurationTests(unittest.TestCase):
         self.assertTrue(custom_type.archived)
         self.assertEqual(before, tuple(self.conn.iterdump()))
         from application.composition import build_desktop_workflow
-        from application.desktop_metering_contract import (
+        from application.desktop.metering_contract import (
             HouseholdMeteringScreen,
             HouseholdMeterService,
         )

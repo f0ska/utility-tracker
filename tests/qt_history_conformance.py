@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     ActionKey,
     ActionTone,
     HistoryAction,

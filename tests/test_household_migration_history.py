@@ -13,8 +13,8 @@ from adapters.household_migration_history import (
     imported_details,
 )
 from adapters.household_periods import HouseholdPeriodReader
-from adapters.sqlite_households import charge_write_scope
-from application.desktop_read_workflow import DesktopReadWorkflow
+from adapters.sqlite_households.saved_state import charge_write_scope
+from application.desktop.read_workflow import DesktopReadWorkflow
 from application.household_storage import HouseholdBillDetails
 from core.catalog import (
     ChargeKind,

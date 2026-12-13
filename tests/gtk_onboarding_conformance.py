@@ -7,7 +7,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
 from core.service_presets import BUILT_IN_PRESETS  # noqa: E402
-from ui.onboarding import GtkInitialConfiguration  # noqa: E402
+from gtk_ui.onboarding import GtkInitialConfiguration  # noqa: E402
 
 
 def removal_button(widget):
@@ -39,7 +39,7 @@ class GtkInitialConfigurationTests(unittest.TestCase):
 
         from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
         from application.onboarding import HouseholdOnboardingWorkflow
-        from ui.styles import install_application_styles
+        from gtk_ui.styles import install_application_styles
         install_application_styles(Gdk.Display.get_default())
         def frames():
             for _ in range(12):

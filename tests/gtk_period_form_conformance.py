@@ -8,14 +8,14 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     DecimalField,
     PeriodForm,
     PeriodFormMode,
     UtilityFieldGroup,
 )
+from gtk_ui.period_form import GtkPeriodForm
 from tests.parity.period_form_cases import period_form
-from ui.period_form import GtkPeriodForm
 
 
 def descendants(widget):

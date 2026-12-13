@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     BilledForm,
     DecimalField,
     PaymentChoiceOption,

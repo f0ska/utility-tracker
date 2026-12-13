@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 import db
 from application.composition import build_desktop_workflow
-from application.desktop_contract import ConflictError, SubmitExport, ValidationError
+from application.desktop.contract import ConflictError, SubmitExport, ValidationError
 
 
 class HouseholdTransitionTests(unittest.TestCase):

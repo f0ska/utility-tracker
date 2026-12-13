@@ -17,6 +17,7 @@ RETIRED_MODULES = {
     'adapters.sqlite_accounts', 'adapters.sqlite_catalog', 'adapters.sqlite_defaults', 'adapters.tariff_settings',
     'application.metering_storage', 'core.accounts', 'core.defaults', 'core.period_editor',
     'core.tariff_settings', 'core.tariff_workflow', 'ui.accounts', 'ui.tariffs',
+    'gtk_ui.accounts', 'gtk_ui.tariffs',
     'qt_ui.accounts', 'qt_ui.metering', 'qt_ui.tariffs',
 }
 RETIRED_SYMBOLS = {
@@ -84,25 +85,25 @@ class Guard(importlib.abc.MetaPathFinder):
             raise AssertionError('persistence import: ' + fullname)
 sys.meta_path.insert(0, Guard())
 import core.metering_records
-import application.desktop_metering_contract
-import application.desktop_metering_workflow
-import application.desktop_household_workflow
+import application.desktop.metering_contract
+import application.desktop.metering_workflow
+import application.desktop.household_workflow
 import application.household_storage
-import application.desktop_workflow
+import application.desktop.workflow
 assert 'application.composition' not in sys.modules
 '''
         result = subprocess.run([sys.executable, '-c', script], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_neutral_source_import_ownership(self):
-        neutral = ('application.desktop_metering_contract', 'application.desktop_metering_workflow', 'application.household_storage', 'application.desktop_household_contract', 'application.desktop_household_workflow', 'application.desktop_workflow', 'application.desktop_billing_workflow', 'application.desktop_settings_workflow', 'application.desktop_period_workflow', 'application.desktop_read_workflow')
+        neutral = ('application.desktop.metering_contract', 'application.desktop.metering_workflow', 'application.household_storage', 'application.desktop.household_contract', 'application.desktop.household_workflow', 'application.desktop.workflow', 'application.desktop.billing_workflow', 'application.desktop.settings_workflow', 'application.desktop.period_workflow', 'application.desktop.read_workflow')
         for module in neutral:
             path, tree = self.sources[module]
             for node, target, _ in imports(module, path, tree):
                 self.assertNotIn(target.split('.')[0], {'adapters', 'db', 'db_metering'}, (module, node.lineno, target))
         path, tree = self.sources['core.metering_records']
         for _, target, _ in imports('core.metering_records', path, tree):
-            self.assertNotIn(target.split('.')[0], {'adapters', 'application', 'db', 'db_metering', 'ui', 'qt_ui'})
+            self.assertNotIn(target.split('.')[0], {'adapters', 'application', 'db', 'db_metering', 'ui', 'gtk_ui', 'qt_ui'})
         path, tree = self.sources['adapters.sqlite_catalog_reader']
         for _, target, _ in imports('adapters.sqlite_catalog_reader', path, tree):
             self.assertTrue(target.startswith('core.') or target in sys.stdlib_module_names, target)

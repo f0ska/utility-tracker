@@ -10,11 +10,17 @@ from adapters.provider_availability import (
     ended_canonical_stream,
     terminal_month_before_write,
 )
-from adapters.sqlite_households import (
-    SQLiteHouseholds,
-    charge_write_scope,
+from adapters.sqlite_households import SQLiteHouseholds
+from adapters.sqlite_households.collection import (
+    assert_monthly_endpoint_mutable,
     period_episodes,
+    period_services,
+    requires_legacy_installation,
+    requires_resumption_opening,
 )
+from adapters.sqlite_households.records import require_household_status
+from adapters.sqlite_households.resolution import read_quantity_defaults
+from adapters.sqlite_households.saved_state import charge_write_scope
 from application.household_storage import (
     HouseholdChargeSnapshot,
     HouseholdPeriodEditor,
@@ -54,7 +60,7 @@ class HouseholdPeriods:
     def _resolved(conn: sqlite3.Connection, household_id: str, month: str) -> tuple[ResolvedService, ...]:
         if not conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (household_id,)).fetchone():
             raise HouseholdError('Unknown household')
-        return SQLiteHouseholds._period_services(conn, household_id, month)
+        return period_services(conn, household_id, month)
 
     def _editor(self, conn: sqlite3.Connection, household_id: str, month: str) -> HouseholdPeriodEditor:
         validate_month(month)
@@ -69,7 +75,7 @@ class HouseholdPeriods:
             service_id = service.service.service_id
             keys = {c.key for c in service.plan.components if c.kind == ChargeKind.QUANTITY} if service.plan else set()
             if unsaved:
-                _, values = self.households._quantity_defaults(conn, household_id, service_id)
+                _, values = read_quantity_defaults(conn, household_id, service_id)
             else:
                 values = tuple(NamedValue(r[0], Decimal(r[1])) for r in conn.execute('SELECT component_key,value FROM household_charge_inputs WHERE household_id=? AND month=? AND service_id=? ORDER BY component_key', (household_id, month, service_id)))
             quantities.append(HouseholdServiceQuantities(service_id, tuple(v for v in values if v.key in keys)))
@@ -112,7 +118,7 @@ class HouseholdPeriods:
 
     def save(self, expected: HouseholdPeriodEditor, inputs: tuple[UtilityPeriodInput, ...], readings: tuple[HouseholdStreamInput, ...] = ()) -> HouseholdPeriodSnapshot:
         with self.households.transaction(write=True) as conn:
-            self.households._require_household_status(conn, expected.household_id, archived=False)
+            require_household_status(conn, expected.household_id, archived=False)
             fresh = self._editor(conn, expected.household_id, expected.month)
             if fresh != expected:
                 raise HouseholdConflictError('Month configuration or readings changed')
@@ -146,16 +152,16 @@ class HouseholdPeriods:
                     raise HouseholdError('Inactive stream endpoint')
                 if {v.channel_id for v in endpoint.values} != {c.channel_id for c in snapshot.stream.channels}:
                     raise HouseholdError('Complete endpoint required')
-                self.households._assert_monthly_endpoint_mutable(conn, snapshot, endpoint.episode_id, reading_month, endpoint.values)
+                assert_monthly_endpoint_mutable(conn, snapshot, endpoint.episode_id, reading_month, endpoint.values)
                 self.metering.meters._save_monthly_reading(conn, endpoint.stream_id, endpoint.episode_id, MonthlyReading(reading_month, endpoint.values), self.metering.owned(conn, household, endpoint.stream_id).revision)
             snapshots = {key: self.metering.owned(conn, household, key) for key in streams}
             consumptions = {}
             for stream_id, snapshot in snapshots.items():
                 opened = participating.get(stream_id)
                 if opened is None:
-                    if self.households._requires_legacy_installation(stream_id, fresh.services):
+                    if requires_legacy_installation(stream_id, fresh.services):
                         raise HouseholdError('Stream requires a confirmed installation or resumption opening')
-                    if self.households._requires_resumption_opening(conn, snapshot, month, fresh.services):
+                    if requires_resumption_opening(conn, snapshot, month, fresh.services):
                         raise HouseholdError('Stream requires a confirmed resumption opening')
                 else:
                     terminal = terminal_month_before_write(conn, snapshot, month, opened.episode_id)

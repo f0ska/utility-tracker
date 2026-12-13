@@ -48,7 +48,7 @@ This document does not select a Qt widget library or require a QML migration.
 
 ## Native GTK implementation
 
-`ui.form_style.FormPage` composes `Adw.Clamp`, `Adw.PreferencesGroup` and
+`gtk_ui.form_style.FormPage` composes `Adw.Clamp`, `Adw.PreferencesGroup` and
 ordinary `Gtk.Entry` controls with separate persistent labels inside the existing
 GTK shell. `entry_row` returns the actual entry; callers use its raw `get_text`/`set_text` contract and retain field keys.
 `choice_row` hosts the existing native dropdown without changing its model or keys.

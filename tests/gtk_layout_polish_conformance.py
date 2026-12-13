@@ -14,15 +14,15 @@ gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, GdkX11, Gtk
 from PIL import Image
 
-from app_gtk import UtilityTrackerApp
+from gtk_ui.application import UtilityTrackerApp
+from gtk_ui.dashboard import GtkDashboard
+from gtk_ui.styles import install_application_styles
 from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
 from tests.gtk_form_style_conformance import settle
 from tests.parity.dashboard_cases import (
     StubDashboardWorkflow,
     maximal_dashboard_screen,
 )
-from ui.dashboard import GtkDashboard
-from ui.styles import install_application_styles
 
 
 def descendants(node):
@@ -221,12 +221,12 @@ class GtkPresentationConsistencyPixels(unittest.TestCase):
     def test_table_header_and_row_rules_are_contiguous_at_all_widths(self):
         from dataclasses import replace
 
-        from application.desktop_contract import DataRow, DataTable, RowRole
+        from application.desktop.contract import DataRow, DataTable, RowRole
+        from gtk_ui.details import GtkDetails
         from tests.parity.details_cases import (
             RecordingDetailsCallbacks,
             maximal_details_screen,
         )
-        from ui.details import GtkDetails
 
         Gtk.init()
         install_application_styles(Gdk.Display.get_default())
@@ -298,9 +298,9 @@ class GtkPresentationConsistencyPixels(unittest.TestCase):
                     window.destroy()
 
     def test_card_paint_matches_native_sections_and_report_at_every_width(self):
+        from gtk_ui.form_style import FormPage, content_card, entry_row
+        from gtk_ui.reporting_forms import GtkQuickReport
         from tests.parity.reporting_cases import quick_report_screen
-        from ui.form_style import FormPage, content_card, entry_row
-        from ui.reporting_forms import GtkQuickReport
 
         Gtk.init()
         install_application_styles(Gdk.Display.get_default())

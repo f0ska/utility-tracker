@@ -13,11 +13,11 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import GLib, Gtk
 
 from application.composition import build_desktop_application
-from application.desktop_household_contract import SharedRateEdit
+from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import CatalogServiceCommand
 from core.utility_configuration import CatalogService, ProviderCutoff
-from ui.metering import KeyDropDown
-from ui.service_catalogue import GtkCatalogue
+from gtk_ui.controls import KeyDropDown
+from gtk_ui.service_catalogue import GtkCatalogue
 
 
 def descendants(root):

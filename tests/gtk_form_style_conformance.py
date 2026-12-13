@@ -9,8 +9,15 @@ import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk
 
-from ui.form_style import FormPage, action, choice_row, entry_row, feedback, show_error
-from ui.metering import KeyDropDown
+from gtk_ui.controls import KeyDropDown
+from gtk_ui.form_style import (
+    FormPage,
+    action,
+    choice_row,
+    entry_row,
+    feedback,
+    show_error,
+)
 
 
 def settle():
@@ -88,8 +95,8 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                     window.destroy()
 
     def test_field_card_and_action_allocated_rhythm(self):
-        from ui.form_style import actions
-        from ui.styles import install_application_styles
+        from gtk_ui.form_style import actions
+        from gtk_ui.styles import install_application_styles
         for width in (450, 760):
             page = FormPage('Shared cards')
             group = page.add_section('Fields', 'Section description')
@@ -143,7 +150,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                 window.destroy()
 
     def test_inline_heading_commands_wrap_beside_long_title(self):
-        from ui.form_style import actions, heading_row
+        from gtk_ui.form_style import actions, heading_row
         for width in (402, 712):
             title = Gtk.Label(label='Рахунки оселі, включно з попередніми')
             commands = actions()
@@ -177,7 +184,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                 window.destroy()
 
     def test_inline_existing_and_later_buttons_fill_slots_in_both_directions(self):
-        from ui.form_style import actions, heading_row
+        from gtk_ui.form_style import actions, heading_row
         for commands_first in (False,):
             for direction in (Gtk.TextDirection.LTR, Gtk.TextDirection.RTL):
                 commands = actions()
@@ -217,7 +224,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                     window.destroy()
 
     def test_inline_short_commands_do_not_reserve_unused_slot_budget(self):
-        from ui.form_style import actions, heading_row
+        from gtk_ui.form_style import actions, heading_row
         for commands_first in (False,):
             for direction in (Gtk.TextDirection.LTR, Gtk.TextDirection.RTL):
                 commands = actions()
@@ -261,7 +268,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
             window.destroy()
 
     def test_dynamic_layout_visibility_removal_rtl_and_wrapping(self):
-        from ui.form_style import actions
+        from gtk_ui.form_style import actions
         footer = actions()
         first = action(footer, 'Cancel', lambda: None)
         second = action(footer, 'Save', lambda: None, 'btn-primary')
@@ -310,7 +317,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
         from gi.repository import Adw, Gdk, GdkX11
         from PIL import Image
 
-        from ui.styles import install_application_styles
+        from gtk_ui.styles import install_application_styles
         display = Gdk.Display.get_default()
         provider = install_application_styles(display)
         self.assertIs(provider, install_application_styles(display))
@@ -412,7 +419,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
         from gi.repository import Adw, Gdk, GdkX11
         from PIL import Image
 
-        from ui.styles import install_application_styles
+        from gtk_ui.styles import install_application_styles
 
         display = Gdk.Display.get_default()
         install_application_styles(display)
@@ -502,7 +509,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
             footer = page.add_actions()
             cancel = action(footer, 'Скасувати', lambda: None)
             save = action(footer, 'Зберегти', lambda: None, 'btn-primary')
-            from ui.dialogs import ModalWindow
+            from gtk_ui.dialogs import ModalWindow
             window = ModalWindow('Перевірка розміру')
             window.set_default_size(450, -1)
             try:
@@ -532,7 +539,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
     def test_feedback_repeated_reveal_focus_and_lifecycle(self):
         from gi.repository import Gdk
 
-        from ui.styles import install_application_styles
+        from gtk_ui.styles import install_application_styles
         install_application_styles(Gdk.Display.get_default())
         page = FormPage('Перевірка')
         error = feedback()
@@ -588,7 +595,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
 
 class GtkSharedHeadingRegressionTests(unittest.TestCase):
     def test_absent_hidden_added_and_removed_actions_have_no_empty_gap(self):
-        from ui.form_style import actions, heading_row
+        from gtk_ui.form_style import actions, heading_row
         for commands in (None, actions()):
             title = Gtk.Label(label='Synthetic title')
             row = heading_row(title, commands)

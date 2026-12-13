@@ -12,13 +12,13 @@ if TYPE_CHECKING:
     )
 
 
-from application.desktop_interfaces import (
+from application.desktop.interfaces import (
     DesktopBillingWorkflows,
     DesktopPeriodWorkflows,
     DesktopReadWorkflows,
     DesktopWorkflows,
 )
-from application.desktop_workflow import (
+from application.desktop.workflow import (
     ActionKey,
     ActionTone,
     DesktopWorkflow,

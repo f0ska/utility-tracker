@@ -7,13 +7,13 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     PaymentChoiceOption,
     PaymentForm,
 )
 from core.payments import PaymentAmountChoice
+from gtk_ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from tests.parity.billing_form_cases import billed_form, payment_form
-from ui.billing_forms import GtkBilledForm, GtkPaymentForm
 
 
 def descendants(widget):

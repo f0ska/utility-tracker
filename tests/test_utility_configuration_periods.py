@@ -16,8 +16,12 @@ from adapters.household_ledger import HouseholdLedger
 from adapters.household_metering import HouseholdMetering
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.household_tariffs import HouseholdTariffs
-from adapters.sqlite_households import SQLiteHouseholds, stream_collecting
-from application.desktop_household_contract import SharedRateEdit
+from adapters.sqlite_households import SQLiteHouseholds
+from adapters.sqlite_households.collection import (
+    assert_stream_mutable,
+    stream_collecting,
+)
+from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
     CatalogServiceCommand,
     HouseholdStreamInput,
@@ -241,7 +245,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.assertEqual(self.periods.editor(self.h, '2026-03').streams[0].episodes, ())
         with self.store.transaction() as conn:
             with self.assertRaisesRegex(HouseholdError, 'immutable'):
-                self.meters._assert_mutable(conn, self.h, 'cold', '2026-01')
+                assert_stream_mutable(conn, self.h, 'cold', '2026-01')
         self.assertEqual(self.periods.read(self.h, '2026-01'), saved)
         details = HouseholdPeriodReader(self.periods, self.h).get_period_details('2026-01')
         assert details is not None
@@ -288,7 +292,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.conn.commit()
         with self.store.transaction() as conn:
             with self.assertRaisesRegex(HouseholdError, 'immutable'):
-                self.meters._assert_mutable(conn, self.h, 'unused', '2026-02')
+                assert_stream_mutable(conn, self.h, 'unused', '2026-02')
         self.assertEqual(self.periods.read(self.h, '2026-02'), saved)
 
     def test_dated_source_boundary_is_last_active_event_and_stales_preparation(self):
@@ -388,7 +392,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
                 self.assertEqual(list(conn.execute('PRAGMA foreign_key_check')), [])
 
     def test_public_workflow_resolution_inactive_archive_and_read_only(self):
-        from application.desktop_household_workflow import DesktopHouseholdWorkflow
+        from application.desktop.household_workflow import DesktopHouseholdWorkflow
         workflow = DesktopHouseholdWorkflow(self.store, self.periods, self.meters)
         workflow.select_household(self.h)
         before = self.snapshot()

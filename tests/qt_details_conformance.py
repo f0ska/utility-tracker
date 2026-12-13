@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
 )
 
-from application.desktop_contract import RowRole
+from application.desktop.contract import RowRole
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.details import QtDetails
 from tests.parity.details_cases import (

@@ -7,7 +7,7 @@ from openpyxl import Workbook
 from adapters.excel_export import build_periods_workbook
 from adapters.household_ledger import HouseholdLedger
 from adapters.household_periods import HouseholdPeriodReader
-from application.desktop_read_workflow import DesktopReadWorkflow
+from application.desktop.read_workflow import DesktopReadWorkflow
 from core.households import HouseholdContext
 from tests.test_household_periods import HouseholdFixture
 

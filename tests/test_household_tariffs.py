@@ -5,9 +5,9 @@ from decimal import Decimal
 
 from adapters.household_ledger import HouseholdLedger
 from adapters.household_tariffs import HouseholdTariffs
-from application.desktop_household_contract import SharedRateEdit
-from application.desktop_household_workflow import DesktopHouseholdWorkflow
-from application.desktop_settings_workflow import DesktopHouseholdSettingsWorkflow
+from application.desktop.household_contract import SharedRateEdit
+from application.desktop.household_workflow import DesktopHouseholdWorkflow
+from application.desktop.settings_workflow import DesktopHouseholdSettingsWorkflow
 from core.households import HouseholdConflictError, HouseholdError
 from core.service_presets import BUILT_IN_PRESETS
 from tests.test_household_periods import HouseholdFixture

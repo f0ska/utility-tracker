@@ -52,7 +52,7 @@ historical compatibility and fixed examples before implementation.
 
 Quick Report emits saved submitted endpoints; billing commands address one
 period/service (`presentation/quick_report.py`,
-`application/desktop_billing_workflow.py`). Two UX candidates remain: show previous
+`application/desktop/billing_workflow.py`). Two UX candidates remain: show previous
 and current readings together for comparison with supplier replies, and pay selected
 charges together.
 

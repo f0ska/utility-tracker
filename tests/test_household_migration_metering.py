@@ -8,6 +8,7 @@ from decimal import Decimal
 from adapters.household_metering import HouseholdMetering
 from adapters.household_migration import apply, inventory, preview
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
+from adapters.sqlite_households.collection import assert_stream_mutable
 from adapters.sqlite_metering import SQLiteMetering
 from application.household_storage import HouseholdStreamInput
 from core.household_migration import MigrationError, historical_import, parse_manifest
@@ -168,7 +169,7 @@ class MigrationMeteringTests(MigrationFixture):
 
     def test_historical_tariff_correction_uses_saved_legacy_authority(self):
         from adapters.household_tariffs import HouseholdTariffs
-        from application.desktop_household_contract import SharedRateEdit
+        from application.desktop.household_contract import SharedRateEdit
         from core.households import HouseholdContext
         self.history()
         manifest=self.manifest()
@@ -216,7 +217,7 @@ class MigrationMeteringTests(MigrationFixture):
             with self.assertRaisesRegex(MeteringStorageError,'household'):
                 meter.save_monthly_reading(stream_id,snap.episodes[-1].episode_id,MonthlyReading('2026-09',(ChannelValue('main',Decimal(150)),)),expected_revision=snap.revision)
         with self.assertRaisesRegex(HouseholdError,'cutover'):
-            HouseholdMetering._assert_mutable(self.conn,self.household,'stream-water','2026-08')
+            assert_stream_mutable(self.conn,self.household,'stream-water','2026-08')
         transitions=HouseholdMetering(self.store,lambda:date(2026,9,15))
         removal=transitions.prepare(self.household,'stream-water','remove')
         transitions.commit(removal,(ChannelValue('main',Decimal(130)),))

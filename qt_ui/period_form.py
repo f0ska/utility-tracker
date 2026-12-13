@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import PeriodForm, PeriodFormMode, SubmitPeriod
+from application.desktop.contract import PeriodForm, PeriodFormMode, SubmitPeriod
 
 
 class QtPeriodForm(QDialog):

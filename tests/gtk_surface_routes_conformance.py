@@ -18,11 +18,12 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, GLib, Gtk
 
-from app_gtk import UtilityTrackerApp
 from application.composition import DesktopApplication
-from application.desktop_contract import DataTable
-from application.gtk_startup import run_gtk_application
+from application.desktop.contract import DataTable
 from database_safety import DatabaseWriterLock
+from gtk_ui.application import UtilityTrackerApp
+from gtk_ui.startup import run_gtk_application
+from gtk_ui.styles import install_application_styles
 from paths import APP_ID
 from tests import gtk_household_conformance, test_desktop_installer
 from tests.gtk_layout_polish_conformance import (
@@ -34,7 +35,6 @@ from tests.gtk_layout_polish_conformance import (
 )
 from tests.parity.dashboard_cases import maximal_dashboard_screen
 from tests.parity.details_cases import maximal_details_screen
-from ui.styles import install_application_styles
 
 
 class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
@@ -442,10 +442,10 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
         from application.onboarding import HouseholdOnboardingWorkflow
         from core.service_presets import BUILT_IN_PRESETS
+        from gtk_ui.onboarding import GtkInitialConfiguration
         from tests.gtk_form_standardization_conformance import presentation_observations
         from tests.gtk_form_style_conformance import settle
         from tests.gtk_onboarding_conformance import removal_button
-        from ui.onboarding import GtkInitialConfiguration
 
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)

@@ -8,9 +8,9 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import QuickReportScreen
+from application.desktop.contract import QuickReportScreen
+from gtk_ui.reporting_forms import GtkExportForm, GtkQuickReport
 from tests.parity.reporting_cases import export_form, quick_report_screen
-from ui.reporting_forms import GtkExportForm, GtkQuickReport
 
 
 def descendants(widget):
@@ -152,8 +152,8 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
         self.assertGreaterEqual(actions.get_margin_top(), 16)
 
     def test_production_export_initial_geometry(self):
-        from app_gtk import UtilityTrackerApp
         from application.composition import DesktopApplication
+        from gtk_ui.application import UtilityTrackerApp
         from tests.gtk_form_standardization_conformance import initial_modal_geometry
         from tests.gtk_form_style_conformance import settle
         from tests.parity.household_cases import HouseholdCases

@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QWidget
 
-from application.desktop_contract import ExportArtifact
+from application.desktop.contract import ExportArtifact
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.effects import QtShellEffects
 

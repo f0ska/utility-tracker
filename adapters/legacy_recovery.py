@@ -12,24 +12,33 @@ import db
 import db_households
 import db_metering
 import paths
-from adapters import household_migration as migration
+from adapters.household_migration.encoding import encode_json
+from adapters.household_migration.rows import (
+    quote_identifier,
+    read_rows,
+    schema_version,
+    table_payload,
+)
+from adapters.household_migration.schema import supported_upgraded_services_schema
+from adapters.household_migration.source_inventory import inventory
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.provider_availability import list_cutoffs
 from adapters.sqlite_account_ledger import read_source_account_ledger
 from adapters.sqlite_metering import SQLiteMetering
-from core.household_migration import (
+from core.household_migration.encoding import (
+    canonical_digest,
+    canonical_value,
+    unique_json_object,
+)
+from core.household_migration.families import (
     MIGRATION_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
-    MigrationError,
-    _schema_equal,
-    _unique_object,
-    canonical_digest,
-    canonical_value,
     family_disposition,
-    mapping_digest,
-    parse_manifest,
 )
+from core.household_migration.manifest import mapping_digest, parse_manifest
+from core.household_migration.records import MigrationError
+from core.household_migration.schema import schema_equal
 from database_safety import DatabaseWriterLock
 
 
@@ -65,7 +74,7 @@ def _sequence(raw):
         if not isinstance(value, list) or len(value) != 2 or value[0] != 'sequence' or not isinstance(value[1], list):
             raise ValueError('invalid sequence')
         decoded = tuple(_decode(item) for item in value[1])
-        if migration._json(canonical_value(decoded)) != raw:
+        if encode_json(canonical_value(decoded)) != raw:
             raise ValueError('noncanonical sequence')
         return decoded
     except (TypeError, ValueError, json.JSONDecodeError) as error:
@@ -75,8 +84,8 @@ def _sequence(raw):
 def _facts(conn):
     result = []
     for name in sorted(SOURCE_FAMILIES):
-        pk, rows = migration._rows(conn, name)
-        result.append((name, pk, migration._table_payload(rows)))
+        pk, rows = read_rows(conn, name)
+        result.append((name, pk, table_payload(rows)))
     return tuple(result)
 
 
@@ -86,14 +95,14 @@ def _recover(source, destination, target_lock):
         original.row_factory = sqlite3.Row
         original.execute('PRAGMA foreign_keys=ON')
         original.execute('BEGIN')
-        source_inventory = migration.inventory(original)
+        source_inventory = inventory(original)
         supported = dict(source_inventory.supported_schema)
-        upgraded = migration._supported_upgraded_services_schema()
+        upgraded = supported_upgraded_services_schema()
         service_table = next(table for table in source_inventory.tables if table.name == 'utility_services')
-        if _schema_equal(service_table.schema, upgraded):
+        if schema_equal(service_table.schema, upgraded):
             supported['utility_services'] = upgraded
         for table in source_inventory.tables:
-            if not _schema_equal(table.schema, supported[table.name]):
+            if not schema_equal(table.schema, supported[table.name]):
                 raise MigrationError('Unsupported schema: ' + table.name)
         if ((source_inventory.normalized_version, source_inventory.metering_version) != (21, 2)
                 or source_inventory.household_version not in (1, 2)
@@ -104,7 +113,7 @@ def _recover(source, destination, target_lock):
             raise MigrationError('Expected exactly one completed migration')
         run = runs[0]
         try:
-            result = json.loads(run['reconciliation'], object_pairs_hook=_unique_object)
+            result = json.loads(run['reconciliation'], object_pairs_hook=unique_json_object)
             manifest = parse_manifest(result['manifest'])
             if (manifest.migration_id != run['migration_id'] or manifest.source_digest != run['source_digest']
                     or manifest.cutover_month != run['cutover_month'] or manifest.version != run['manifest_version']
@@ -158,13 +167,13 @@ def _recover(source, destination, target_lock):
                         expected = tuple(payload[columns.index(col)] for col in pk) if pk else (index,)
                         if canonical_value(identity) != canonical_value(expected):
                             raise MigrationError('Archive primary key mismatch: ' + name)
-                        recovered.execute('INSERT INTO ' + migration._quote(name) + ' VALUES (' + ','.join('?' for _ in columns) + ')', payload)
-                    _, loaded = migration._rows(recovered, name)
+                        recovered.execute('INSERT INTO ' + quote_identifier(name) + ' VALUES (' + ','.join('?' for _ in columns) + ')', payload)
+                    _, loaded = read_rows(recovered, name)
                     entry = families[name]
-                    if entry['source_count'] != len(rows) or entry['retained_count'] != len(rows) or entry['source_digest'] != canonical_digest(migration._table_payload(loaded)):
+                    if entry['source_count'] != len(rows) or entry['retained_count'] != len(rows) or entry['source_digest'] != canonical_digest(table_payload(loaded)):
                         raise MigrationError('Archive family digest mismatch: ' + name)
-                if (migration._version(recovered, 'metering_schema_versions') != 2
-                        or migration._version(recovered, 'household_schema_versions') != source_inventory.household_version
+                if (schema_version(recovered, 'metering_schema_versions') != 2
+                        or schema_version(recovered, 'household_schema_versions') != source_inventory.household_version
                         or max((r[0] for r in recovered.execute('SELECT version FROM schema_migrations')), default=0) != 21
                         or dict(recovered.execute('SELECT key,value FROM normalized_state')).get('authoritative') != '1'):
                     raise MigrationError('Unsupported archived versions or authority')

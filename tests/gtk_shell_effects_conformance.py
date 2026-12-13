@@ -14,11 +14,11 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from app_gtk import UtilityTrackerApp
-from application.desktop_contract import (
+from application.desktop.contract import (
     ExportArtifact,
 )
-from ui.shell_effects import GtkShellEffects
+from gtk_ui.application import UtilityTrackerApp
+from gtk_ui.shell_effects import GtkShellEffects
 
 
 class RecordingClipboard:
@@ -131,12 +131,12 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
     def test_native_acknowledgements_follow_shell_outcomes(self):
         from gi.repository import Adw
 
-        import app_gtk as app_module
+        from app_logging import APP_LOGGER_NAME
         from application.composition import DesktopApplication
+        from gtk_ui.styles import install_application_styles
         from tests.gtk_form_style_conformance import settle
         from tests.gtk_layout_polish_conformance import bounds, capture, descendants
         from tests.parity.household_cases import HouseholdCases
-        from ui.styles import install_application_styles
 
         fixture = HouseholdCases()
         fixture.setUp()
@@ -155,8 +155,8 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
         log = str(self.directory / "app.log")
 
         def open_log():
-            with (patch("app_gtk.get_log_path", return_value=log),
-                  patch("app_gtk.Gio.AppInfo.launch_default_for_uri", side_effect=OSError)):
+            with (patch("gtk_ui.navigation.get_log_path", return_value=log),
+                  patch("gtk_ui.navigation.Gio.AppInfo.launch_default_for_uri", side_effect=OSError)):
                 app.on_open_log_clicked(None)
 
         def export():
@@ -164,7 +164,7 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
                 app.effects.save_export(self.parent, artifact)
 
         def error():
-            with self.assertLogs(app_module.APP_LOGGER_NAME, level="ERROR"):
+            with self.assertLogs(APP_LOGGER_NAME, level="ERROR"):
                 app.show_error_dialog("Помилка", "Некоректні дані", transient_for=self.parent)
 
         for scheme, fills in (

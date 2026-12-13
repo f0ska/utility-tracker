@@ -232,13 +232,13 @@ class MigrationTests(MigrationFixture):
 
     def test_invalid_preview_has_diagnostics_without_executable_target_claim(self):
         self.raw['services'] = self.raw['services'][:-1]
-        with patch('adapters.household_migration._proposed_target_counts', side_effect=AssertionError('Invalid mapping must not predict')):
+        with patch('adapters.household_migration.preparation._proposed_target_counts', side_effect=AssertionError('Invalid mapping must not predict')):
             prepared = preview(self.conn, self.manifest())
         self.assertTrue(prepared.diagnostics)
         self.assertTrue(all(row.target_count == 0 for row in prepared.inventory))
 
     def test_reconciliation_rejects_missing_and_excess_identity_counts(self):
-        import adapters.household_migration as migration
+        from adapters.household_migration import transfer
         for account in self.raw['accounts']:
             if account['source_account_key'] == 'unused-account':
                 account['household_id'] = 'empty'
@@ -247,7 +247,7 @@ class MigrationTests(MigrationFixture):
         self.raw['source_digest'] = inventory(self.conn).source_digest
         manifest = self.manifest()
         prepared = preview(self.conn, manifest)
-        record = migration._record_key
+        record = transfer._record_key
         for excess in (False, True):
             def record_incomplete(conn, mapping, table, row, target, identity):
                 # Keep the other identity for this same source period: the old
@@ -258,7 +258,7 @@ class MigrationTests(MigrationFixture):
             def corrupt(phase):
                 if excess and phase == 'during_reconciliation':
                     self.conn.execute("INSERT INTO household_migration_keys VALUES (?,?,?,?,?)", (manifest.migration_id, 'accounts', 'unexpected', 'household_accounts', 'unexpected'))
-            with self.subTest(excess=excess), patch.object(migration, '_record_key', side_effect=record_incomplete), self.assertRaisesRegex(MigrationError, 'identity count mismatch'):
+            with self.subTest(excess=excess), patch.object(transfer, '_record_key', side_effect=record_incomplete), self.assertRaisesRegex(MigrationError, 'identity count mismatch'):
                 apply(self.conn, manifest, prepared, failure_injector=corrupt)
             self.assertEqual(0, self.conn.execute('SELECT count(*) FROM household_migration_runs').fetchone()[0])
             self.assertEqual(0, self.conn.execute('SELECT count(*) FROM household_migration_keys').fetchone()[0])

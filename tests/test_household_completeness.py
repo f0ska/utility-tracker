@@ -9,13 +9,13 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 from application.composition import build_desktop_workflow
-from application.desktop_contract import ConflictError
+from application.desktop.contract import ConflictError
 from tests.test_household_periods import HouseholdFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-RUNTIME_DIRECTORIES = ('core', 'adapters', 'application', 'presentation', 'ui', 'qt_ui')
+RUNTIME_DIRECTORIES = ('core', 'adapters', 'application', 'presentation', 'gtk_ui', 'qt_ui')
 DISPOSITIONS = {'integrated', 'retained-legacy', 'generic-non-target'}
 
 
@@ -101,7 +101,7 @@ class PrimaryAccountingTests(unittest.TestCase):
         rows = accounting_rows(spec, 'RUNTIME ACCOUNTING')
         paths = runtime_paths()
         validate_accounting(paths, rows)
-        populations = (lambda p: p.startswith('ui/') or p == 'app_gtk.py', lambda p: p.startswith('qt_ui/') or p == 'app_qt.py', lambda p: not (p.startswith(('ui/', 'qt_ui/')) or p in {'app_gtk.py', 'app_qt.py'}))
+        populations = (lambda p: p.startswith('gtk_ui/') or p == 'app_gtk.py', lambda p: p.startswith('qt_ui/') or p == 'app_qt.py', lambda p: not (p.startswith(('gtk_ui/', 'qt_ui/')) or p in {'app_gtk.py', 'app_qt.py'}))
         for population in populations:
             with self.subTest(population=population):
                 self.assertEqual({p for p in paths if population(p)}, {r[0] for r in rows if population(r[0])})
@@ -146,7 +146,7 @@ class PrimaryAccountingTests(unittest.TestCase):
     def test_new_removed_duplicate_and_stale_inventory_rows_fail_closed(self):
         rows = [('core/example.py', 'generic-non-target', 'Formatting only', 'core/example.py:1')]
         validate_accounting({'core/example.py'}, rows)
-        for actual, documented in (({'core/example.py', 'ui/new.py'}, rows), (set(), rows), ({'core/example.py'}, rows * 2), ({'core/example.py'}, [('stale.py', *rows[0][1:])])):
+        for actual, documented in (({'core/example.py', 'gtk_ui/new.py'}, rows), (set(), rows), ({'core/example.py'}, rows * 2), ({'core/example.py'}, [('stale.py', *rows[0][1:])])):
             with self.subTest(actual=actual, documented=documented), self.assertRaises(AssertionError):
                 validate_accounting(actual, documented)
         for row in (('x', 'unknown', 'reason', 'x:1'), ('x', 'integrated', 'reason', 'x:1'), ('x', 'generic-non-target', '', 'x:1'), ('x', 'generic-non-target', 'reason', '')):
@@ -177,7 +177,10 @@ class PrimaryAccountingTests(unittest.TestCase):
         spec = (ROOT / 'docs/household-integration-spec.md').read_text()
         table = spec.split('<!-- DESTINATION EVIDENCE START -->')[1].split('<!-- DESTINATION EVIDENCE END -->')[0]
         for toolkit, native in (('GTK', 'gtk'), ('Qt', 'qt')):
-            trees = [ast.parse((ROOT / path).read_text()) for path in ('tests/' + native + '_household_conformance.py', 'tests/parity/household_cases.py')]
+            primary = ROOT / 'tests' / f'{native}_household_conformance.py'
+            groups = sorted(primary.parent.glob(f'{native}_household_*_conformance.py'))
+            shared = primary.parent / 'parity' / 'household_cases.py'
+            trees = [ast.parse(path.read_text()) for path in (primary, *groups, shared)]
             methods = {node.name for tree in trees for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
             rows = {line.split('|')[2].strip(): line for line in table.splitlines() if line.startswith('| ' + toolkit + ' |')}
             for line in rows.values():
@@ -195,7 +198,7 @@ class PrimaryAccountingTests(unittest.TestCase):
 
     def test_every_protocol_and_facade_method_has_one_tracked_disposition(self):
         methods = set()
-        for path in ('application/desktop_interfaces.py', 'application/desktop_workflow.py'):
+        for path in ('application/desktop/interfaces.py', 'application/desktop/workflow.py'):
             tree = ast.parse((ROOT / path).read_text())
             for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
                 methods.update(n.name for n in cls.body if isinstance(n, ast.FunctionDef) and not n.name.startswith('_') and n.name != 'context')

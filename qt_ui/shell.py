@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     ActionKey,
     ConflictError,
     DesktopWorkflowError,
@@ -29,20 +29,18 @@ from application.desktop_contract import (
     SubmitPeriod,
     ValidationError,
 )
-from application.desktop_interfaces import DesktopWorkflows
+from application.desktop.interfaces import DesktopWorkflows
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
 from qt_ui.effects import QtShellEffects
 from qt_ui.history import QtHistory
-from qt_ui.households import (
-    QtHouseholdAccounts,
-    QtHouseholdMeters,
-    QtHouseholdServices,
-    QtHouseholdShell,
-    QtHouseholdTariffs,
-    has_selected_household,
-)
+from qt_ui.households.accounts import QtHouseholdAccounts
+from qt_ui.households.meters import QtHouseholdMeters
+from qt_ui.households.page import has_selected_household
+from qt_ui.households.services import QtHouseholdServices
+from qt_ui.households.tariffs import QtHouseholdTariffs
+from qt_ui.households.workspace import QtHouseholdShell
 from qt_ui.ledger_forms import (
     QtPaymentCancellationForm,
 )

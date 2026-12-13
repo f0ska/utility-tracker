@@ -2,7 +2,7 @@ from typing import Protocol
 
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
-from application.desktop_contract import ExportArtifact
+from application.desktop.contract import ExportArtifact
 from application.export_delivery import (
     normalize_xlsx_path,
     save_export_atomically,

@@ -9,17 +9,17 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     DataRow,
     DataTable,
     DetailsScreen,
     UtilityDetailsTab,
 )
+from gtk_ui.details import GtkDetails
 from tests.parity.details_cases import (
     RecordingDetailsCallbacks,
     maximal_details_screen,
 )
-from ui.details import GtkDetails
 
 
 def descendants(widget):
@@ -214,8 +214,8 @@ class GtkDetailsConformanceTests(unittest.TestCase):
                 self.assertLessEqual(bounds.get_x() + bounds.get_width(), main.get_width())
 
     def test_scoped_notebook_insets_and_distinct_section_titles(self):
+        from gtk_ui.styles import install_application_styles
         from tests.gtk_form_style_conformance import settle
-        from ui.styles import install_application_styles
         install_application_styles(self.window.get_display())
         notebook = next(n for n in descendants(self.details.widget) if isinstance(n, Gtk.Notebook))
         for width in (450, 1200):

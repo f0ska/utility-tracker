@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from application.desktop_contract import ActionKey, HistoryScreen
+from application.desktop.contract import ActionKey, HistoryScreen
 from core.households import HouseholdContext
 
 

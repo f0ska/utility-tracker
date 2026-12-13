@@ -8,7 +8,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango
 
-from application.desktop_contract import (
+from application.desktop.contract import (
     ActionKey,
     ActionTone,
     HistoryAction,
@@ -19,15 +19,15 @@ from application.desktop_contract import (
     StatusTone,
 )
 from core.households import HouseholdContext
+from gtk_ui.form_style import Adw
+from gtk_ui.history import GtkHistory
+from gtk_ui.styles import install_application_styles
 from tests.parity.history_cases import (
     RecordingHistoryCallbacks,
     StubHistoryWorkflow,
     empty_history_screen,
     maximal_history_screen,
 )
-from ui.form_style import Adw
-from ui.history import GtkHistory
-from ui.styles import install_application_styles
 
 
 def descendants(widget):
@@ -184,8 +184,8 @@ class GtkHistoryConformanceTests(unittest.TestCase):
     def test_month_title_uses_available_natural_width(self):
         from dataclasses import replace
 
+        from gtk_ui.styles import install_application_styles
         from tests.gtk_form_style_conformance import settle
-        from ui.styles import install_application_styles
         install_application_styles(self.window.get_display())
         screen = maximal_history_screen()
         for text in ('Вересень 2026', 'Надзвичайно довга повна назва звітного місяця ' * 8):
@@ -362,8 +362,8 @@ class GtkHistoryConformanceTests(unittest.TestCase):
             if widget.has_css_class("history-summaries-grid")
         ]
         self.assertTrue(summary_grids)
+        from gtk_ui.styles import install_application_styles
         from tests.gtk_form_style_conformance import settle
-        from ui.styles import install_application_styles
         install_application_styles(self.window.get_display())
         self._present_in_shell(1024)
         settle()
@@ -443,8 +443,8 @@ class GtkHistoryConformanceTests(unittest.TestCase):
         return rects
 
     def test_desktop_fifth_summary_occupies_third_column(self):
+        from gtk_ui.styles import install_application_styles
         from tests.gtk_form_style_conformance import settle
-        from ui.styles import install_application_styles
         install_application_styles(self.window.get_display())
         area = self._ordinary_summaries()
         for width in (760, 1200, 450):
@@ -472,8 +472,8 @@ class GtkHistoryConformanceTests(unittest.TestCase):
                 self.assertGreater(rects[4][0], rects[1][0])
 
     def test_period_body_threshold_rtl_empty_actions_and_wrapping(self):
+        from gtk_ui.styles import install_application_styles
         from tests.gtk_form_style_conformance import settle
-        from ui.styles import install_application_styles
         install_application_styles(self.window.get_display())
         for long in (False, True):
             area = self._ordinary_summaries(long=long)
@@ -500,8 +500,8 @@ class GtkHistoryConformanceTests(unittest.TestCase):
             self.assertEqual(area.measure(Gtk.Orientation.VERTICAL, width)[1], body.measure(Gtk.Orientation.VERTICAL, width)[1])
 
     def test_summary_variants_thresholds_rtl_visibility_and_identity(self):
+        from gtk_ui.styles import install_application_styles
         from tests.gtk_form_style_conformance import settle
-        from ui.styles import install_application_styles
         install_application_styles(self.window.get_display())
         self._present_in_shell(1400)
         settle()

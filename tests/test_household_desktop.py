@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from adapters.sqlite_households import SQLiteHouseholds
 from application.composition import build_desktop_workflow
-from application.desktop_contract import (
+from application.desktop.contract import (
     ActionKey,
     ConflictError,
     DesktopActionCommand,
@@ -17,7 +17,7 @@ from application.desktop_contract import (
     SubmitHouseholdFinancial,
     ValidationError,
 )
-from application.desktop_household_contract import SharedRateEdit
+from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
     CatalogServiceCommand,
     ServiceChange,
@@ -208,7 +208,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         def frozen_now(tz=None):
             return instant.replace(tzinfo=None) if tz is None else instant.astimezone(tz)
 
-        with patch('application.desktop_household_workflow.datetime') as clock_datetime:
+        with patch('application.desktop.household_workflow.datetime') as clock_datetime:
             clock_datetime.now.side_effect = frozen_now
             workflow = build_desktop_workflow(self.store.connection_factory)
             provider = self.catalogue_service_fixture(workflow, 'monthly_amount')
@@ -239,7 +239,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(other.account_id, workflow.resolve_service(service, '2026-03').assignment.account_id)
 
     def test_saved_empty_period_blocks_interactive_setup_and_reactivation(self):
-        from application.desktop_household_workflow import DesktopHouseholdWorkflow
+        from application.desktop.household_workflow import DesktopHouseholdWorkflow
 
         def now():
             return datetime(2026, 3, 21)
@@ -300,7 +300,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(saved, self.periods.read(self.a, '2026-03'))
 
     def test_reactivation_keeps_saved_period_excluded_by_activity_or_provider(self):
-        from application.desktop_household_workflow import DesktopHouseholdWorkflow
+        from application.desktop.household_workflow import DesktopHouseholdWorkflow
 
         def now():
             return datetime(2026, 4, 21)
@@ -1399,7 +1399,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.submit_period(form.submission({field.key: '1000' for field in group.fields}))
 
     def test_saved_empty_month_history_survives_restart_and_date_filters(self):
-        from application.desktop_contract import HistoryFilter
+        from application.desktop.contract import HistoryFilter
         household = self.store.create_household('Empty history').household_id
         workflow = self.build()
         workflow.select_household(household)
@@ -1423,7 +1423,7 @@ class HouseholdDesktopTests(HouseholdFixture):
                 self.assertEqual(current.history().periods, current.history(filters).periods)
 
     def test_saved_empty_month_is_excluded_by_each_identity_filter(self):
-        from application.desktop_contract import HistoryFilter
+        from application.desktop.contract import HistoryFilter
         self.install(self.a, 'a')
         self.save(self.a, '2026-01', '110')
         workflow = self.build()
@@ -1676,7 +1676,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(before, self.facts())
 
     def test_history_intersection_archived_unknown_and_shared_account_literal_facts(self):
-        from application.desktop_contract import HistoryFilter
+        from application.desktop.contract import HistoryFilter
         workflow = self.prepared()
         account, provider, other, service = history_filter_fixture(self, workflow)
         before = self.facts()
@@ -1707,7 +1707,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(before, self.facts())
 
     def test_history_all_facts_filters_and_exact_reversal_are_read_only(self):
-        from application.desktop_contract import HistoryFilter
+        from application.desktop.contract import HistoryFilter
         workflow = self.prepared()
         account = self.accounts[self.a].account_id
         form = workflow.financial_form('2025-12', account_id=account)
@@ -1737,7 +1737,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(before, self.facts())
 
     def test_financial_blank_custom_and_stale_revision_cross_desktop_seam(self):
-        from application.desktop_contract import ValidationError
+        from application.desktop.contract import ValidationError
         workflow = self.prepared()
         service = self.services[self.a].service_id
         payment = workflow.payment_form('2026-01', service)
@@ -1753,7 +1753,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(before, self.facts())
 
     def test_financial_field_rejections_preserve_complete_facts(self):
-        from application.desktop_contract import ValidationError
+        from application.desktop.contract import ValidationError
         workflow = self.prepared()
         service, account = self.services[self.a].service_id, self.accounts[self.a].account_id
         payment = workflow.payment_form('2026-01', service)
@@ -1798,7 +1798,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         from unittest.mock import patch
 
         from adapters.household_ledger import HouseholdLedger
-        from application.desktop_contract import ValidationError
+        from application.desktop.contract import ValidationError
         workflow = self.prepared()
         service, account = self.services[self.a].service_id, self.accounts[self.a].account_id
         payment = workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '25')
@@ -1828,7 +1828,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(before, self.facts())
 
     def test_direct_financial_action_population_uses_desktop_errors(self):
-        from application.desktop_contract import ValidationError
+        from application.desktop.contract import ValidationError
         workflow = self.prepared()
         account, service = self.accounts[self.a].account_id, self.services[self.a].service_id
         form = workflow.financial_form('2026-01', account_id=account)
@@ -1867,7 +1867,7 @@ class HouseholdDesktopTests(HouseholdFixture):
 
         from adapters.household_ledger import HouseholdLedger
         from adapters.household_periods import HouseholdPeriodReader
-        from application.desktop_contract import FieldProblem, ValidationError
+        from application.desktop.contract import FieldProblem, ValidationError
         workflow = self.prepared()
         service, account = self.services[self.a].service_id, self.accounts[self.a].account_id
         workflow.submit_payment(workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '25'))
@@ -1920,7 +1920,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(before, self.facts())
 
     def test_decreasing_endpoint_crosses_desktop_error_seam_and_recovers(self):
-        from application.desktop_contract import ValidationError
+        from application.desktop.contract import ValidationError
 
         self.install(self.a, 'a')
         workflow = self.build()
@@ -1937,7 +1937,7 @@ class HouseholdDesktopTests(HouseholdFixture):
     def test_period_domain_errors_during_build_rebuild_and_submit(self):
         from unittest.mock import patch
 
-        from application.desktop_contract import ValidationError
+        from application.desktop.contract import ValidationError
         from core.period_workflow import PeriodCalculationError
         self.install(self.a, 'a')
         workflow = self.build()
@@ -2109,7 +2109,7 @@ class HouseholdDesktopTests(HouseholdFixture):
 
 
     def test_metering_screen_is_scoped_to_selected_household(self):
-        from application.desktop_metering_contract import HouseholdMeteringScreen
+        from application.desktop.metering_contract import HouseholdMeteringScreen
         workflow = self.prepared()
         before = self.facts()
         screen = workflow.metering_screen()
@@ -2145,8 +2145,8 @@ class HouseholdDesktopTests(HouseholdFixture):
     def test_public_facade_and_protocol_accounting_matches_accepted_families(self):
         from inspect import getmro
 
-        from application.desktop_interfaces import DesktopWorkflows
-        from application.desktop_workflow import DesktopWorkflow
+        from application.desktop.interfaces import DesktopWorkflows
+        from application.desktop.workflow import DesktopWorkflow
         expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider rename_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
         expected.update("""prepare_catalog_service commit_catalog_service list_catalog_services prepare_provider_service commit_provider_service list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
         expected.update(('save_catalog_service_with_providers', 'create_named_meter'))

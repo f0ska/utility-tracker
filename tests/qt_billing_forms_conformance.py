@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QLineEdit, QPushButton, QRadioButton
 
-from application.desktop_contract import PaymentChoiceOption, PaymentForm
+from application.desktop.contract import PaymentChoiceOption, PaymentForm
 from core.payments import PaymentAmountChoice
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.bootstrap import create_qt_application

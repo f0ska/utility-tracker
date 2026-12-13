@@ -27,7 +27,7 @@ ROUTES = {
     'F04': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_embedded_accounts_tariffs_have_one_scroll_owner_and_transient_editors']),
     'F05': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_plan_copy_preview_save_only_and_correct_all']),
     'F06': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_duplicate_service_stream_binding_install_remove_and_history']),
-    'F07': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_meters_opens_pending_final_month_before_separate_gap_installation']),
+    'F07': ('gtk_household_provider_gap_conformance.GtkHouseholdProviderGapTests', ['test_meters_opens_pending_final_month_before_separate_gap_installation']),
     'F08': ('gtk_onboarding_conformance.GtkInitialConfigurationTests', ['test_realized_household_all_presets_duplicates_and_repeated_validation']),
     'F09': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_services_disable_gap_resume_and_shared_stream_continuity', 'test_mixed_resume_controls_submit_only_dormant_stream', 'test_realized_form_routes_geometry_and_dynamic_surfaces']),
     'F10': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_account_assignment_old_account_payment_adjustment_reversals']),
@@ -109,7 +109,7 @@ def initial_modal_geometry(case, window):
                if isinstance(node, Gtk.ScrolledWindow) and node.has_css_class('feature-form')]
     if not scrolls:
         return []
-    from ui.dialogs import ModalWindow
+    from gtk_ui.dialogs import ModalWindow
     automatic = isinstance(window, ModalWindow) and window.get_default_size() not in ((620, 500), (600, 500))
     records = []
     for scroll in scrolls:
@@ -181,7 +181,7 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
             def observe(window):
                 from gi.repository import Gdk
 
-                from ui.styles import install_application_styles
+                from gtk_ui.styles import install_application_styles
                 install_application_styles(Gdk.Display.get_default())
                 original_present(window)
                 for _ in range(35):
@@ -270,6 +270,12 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
         from gi.repository import Gdk, GdkX11
         from PIL import Image
 
+        from gtk_ui.dashboard import GtkDashboard
+        from gtk_ui.history import GtkHistory
+        from gtk_ui.households.accounts import GtkHouseholdAccounts
+        from gtk_ui.period_form import GtkPeriodForm
+        from gtk_ui.reporting_forms import GtkExportForm, GtkQuickReport
+        from gtk_ui.styles import install_application_styles
         from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
         from tests.gtk_form_style_conformance import settle
         from tests.gtk_household_conformance import GtkHouseholdConformanceTests
@@ -284,12 +290,6 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
         )
         from tests.parity.period_form_cases import period_form
         from tests.parity.reporting_cases import export_form, quick_report_screen
-        from ui.dashboard import GtkDashboard
-        from ui.history import GtkHistory
-        from ui.households import GtkHouseholdAccounts
-        from ui.period_form import GtkPeriodForm
-        from ui.reporting_forms import GtkExportForm, GtkQuickReport
-        from ui.styles import install_application_styles
 
         Gtk.init()
         Adw.init()
@@ -379,9 +379,9 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
 
         from gi.repository import GdkX11
 
+        from gtk_ui.billing_forms import GtkBilledForm
+        from gtk_ui.households.page import HouseholdEditor
         from tests.parity.billing_form_cases import billed_form
-        from ui.billing_forms import GtkBilledForm
-        from ui.households import HouseholdEditor
 
         Gtk.init()
         for width in (450, 760):

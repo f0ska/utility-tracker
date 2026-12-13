@@ -1,4 +1,4 @@
-from application.desktop_contract import ExportForm, QuickReportScreen
+from application.desktop.contract import ExportForm, QuickReportScreen
 from presentation.quick_report import QuickReportCard, QuickReportItem
 
 

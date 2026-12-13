@@ -1,8 +1,8 @@
 import unittest
 
 from application import ActionKey, RefreshTarget
-from ui.dashboard_actions import apply_dashboard_action
-from ui.refresh import apply_refreshes
+from gtk_ui.dashboard_actions import apply_dashboard_action
+from gtk_ui.refresh import apply_refreshes
 
 
 class RecordingRefreshHost:

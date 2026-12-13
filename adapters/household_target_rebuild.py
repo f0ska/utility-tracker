@@ -55,24 +55,19 @@ def rebuild(conn, *, failure_injector=None):
     import db_household_migration
     import db_households
     import db_utility_configuration
-    from adapters.household_migration import (
-        _quote,
-        _rows,
-        _schema,
-        _select_supported_schema,
-    )
-    from core.household_migration import (
+    from adapters.household_migration.rows import quote_identifier, read_rows
+    from adapters.household_migration.schema import read_schema, select_supported_schema
+    from core.household_migration.encoding import canonical_digest
+    from core.household_migration.families import (
         METADATA_FAMILIES,
         MIGRATION_FAMILIES,
         PROVIDER_AVAILABILITY_FAMILIES,
         SOURCE_FAMILIES,
         TARGET_FAMILIES,
         UTILITY_CONFIGURATION_FAMILIES,
-        MigrationError,
-        TableInventory,
-        _schema_equal,
-        canonical_digest,
     )
+    from core.household_migration.records import MigrationError, TableInventory
+    from core.household_migration.schema import schema_equal
 
     if conn.in_transaction:
         raise MigrationError('Rebuild requires no pending transaction')
@@ -82,7 +77,7 @@ def rebuild(conn, *, failure_injector=None):
     if versions == (1,):
         derived = set(OLD_DERIVED_SCHEMA_DIGESTS)
         for name, digest in OLD_DERIVED_SCHEMA_DIGESTS.items():
-            if name not in names or canonical_digest(astuple(_schema(conn, name))) != digest:
+            if name not in names or canonical_digest(astuple(read_schema(conn, name))) != digest:
                 raise MigrationError('Unsupported old derived schema: ' + name)
     elif versions == (2,):
         derived = set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES) | set(UTILITY_CONFIGURATION_FAMILIES) | {'household_schema_versions', 'household_write_scope'}
@@ -98,32 +93,32 @@ def rebuild(conn, *, failure_injector=None):
     archive = {db_households.HOUSEHOLD_ARCHIVE_TABLE} & names
     if names != source | derived | archive:
         raise MigrationError('Unsupported table population for rebuild')
-    tables = tuple(TableInventory(name, (), 0, '', _schema(conn, name)) for name in names)
-    supported = dict(_select_supported_schema(tables))
+    tables = tuple(TableInventory(name, (), 0, '', read_schema(conn, name)) for name in names)
+    supported = dict(select_supported_schema(tables))
     for name in source | archive:
-        if not _schema_equal(_schema(conn, name), supported[name]):
+        if not schema_equal(read_schema(conn, name), supported[name]):
             raise MigrationError('Unsupported source schema: ' + name)
     if versions == (2,):
         for name in derived:
-            if not _schema_equal(_schema(conn, name), supported[name]):
+            if not schema_equal(read_schema(conn, name), supported[name]):
                 raise MigrationError('Unsupported derived schema: ' + name)
     if conn.execute('SELECT 1 FROM household_write_scope').fetchone() or conn.execute('SELECT 1 FROM metering_write_scope').fetchone():
         raise MigrationError('Active write scope prevents rebuild')
     preserve = (source - set(METADATA_FAMILIES)) | archive
-    before = {name: _rows(conn, name)[1] for name in preserve}
+    before = {name: read_rows(conn, name)[1] for name in preserve}
     try:
         conn.execute('BEGIN IMMEDIATE')
         for table in db_household_migration.FROZEN_SOURCE_TABLES:
             for operation in ('insert', 'update', 'delete'):
-                conn.execute(f'DROP TRIGGER {_quote(f"household_migration_freeze_{table}_{operation}")}')
+                conn.execute(f'DROP TRIGGER {quote_identifier(f"household_migration_freeze_{table}_{operation}")}')
         remaining = set(derived)
         while remaining:
-            referenced = {r[2] for child in remaining for r in conn.execute(f'PRAGMA foreign_key_list({_quote(child)})') if r[2] in remaining and r[2] != child}
+            referenced = {r[2] for child in remaining for r in conn.execute(f'PRAGMA foreign_key_list({quote_identifier(child)})') if r[2] in remaining and r[2] != child}
             leaves = remaining - referenced
             if not leaves:
                 raise MigrationError('Cyclic derived schema prevents rebuild')
             for table in sorted(leaves):
-                conn.execute(f'DROP TABLE {_quote(table)}')
+                conn.execute(f'DROP TABLE {quote_identifier(table)}')
                 remaining.remove(table)
                 inject('after_drop')
         for name, definition in db_households._TABLES.items():
@@ -135,7 +130,7 @@ def rebuild(conn, *, failure_injector=None):
         db_household_migration.initialize(conn)
         db_utility_configuration.initialize(conn)
         inject('before_reconciliation')
-        if any(_rows(conn, name)[1] != rows for name, rows in before.items()):
+        if any(read_rows(conn, name)[1] != rows for name, rows in before.items()):
             raise MigrationError('Rebuild changed retained source rows')
         if conn.execute('PRAGMA foreign_key_check').fetchone() is not None:
             raise MigrationError('Rebuild foreign key check failed')

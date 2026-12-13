@@ -98,8 +98,8 @@ class PackageImportTests(unittest.TestCase):
 import sys
 import application
 import application.household_storage
-import application.desktop_metering_contract
-import application.desktop_metering_workflow
+import application.desktop.metering_contract
+import application.desktop.metering_workflow
 assert 'application.composition' not in sys.modules
 expected = {'ActionKey', 'ActionTone', 'DesktopApplication', 'DesktopWorkflow',
 'DesktopBillingWorkflows', 'DesktopPeriodWorkflows', 'DesktopReadWorkflows',

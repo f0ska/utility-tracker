@@ -2,9 +2,9 @@
 from decimal import Decimal
 
 from adapters.household_ledger import HouseholdLedger
-from application.desktop_billing_workflow import DesktopHouseholdBillingWorkflow
-from application.desktop_contract import SubmitHouseholdFinancial
-from application.desktop_household_workflow import DesktopHouseholdWorkflow
+from application.desktop.billing_workflow import DesktopHouseholdBillingWorkflow
+from application.desktop.contract import SubmitHouseholdFinancial
+from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from core.households import HouseholdError
 from tests.test_household_periods import HouseholdFixture
 
@@ -86,7 +86,7 @@ class HouseholdLedgerTests(HouseholdFixture):
         self.assertEqual(self.counts(), before)
 
     def test_retained_context_revision_and_account_only_commands(self):
-        from application.desktop_contract import ConflictError
+        from application.desktop.contract import ConflictError
         selection = DesktopHouseholdWorkflow(self.store)
         selection.select_household(self.a)
         workflow = DesktopHouseholdBillingWorkflow(selection, lambda h: HouseholdLedger(self.store, h))

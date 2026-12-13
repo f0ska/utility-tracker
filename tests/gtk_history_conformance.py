@@ -462,7 +462,8 @@ class GtkHistoryConformanceTests(unittest.TestCase):
                 self.assertEqual(actual[0][1], actual[4][1])
             rects = self._assert_summary_geometry(area, expected)
             if expected == 3:
-                self.assertEqual(3, expected)
+                right_edge = max(x + width for x, _, width, _ in rects)
+                self.assertLessEqual(area.get_width() - right_edge, 2)
                 self.assertEqual(rects[0][1], rects[1][1])
                 self.assertEqual(rects[2][1], rects[3][1])
                 self.assertEqual(rects[0][0], rects[2][0])

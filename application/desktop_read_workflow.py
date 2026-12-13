@@ -156,7 +156,7 @@ class DesktopReadWorkflow:
                                          base.actions if base else (), self.context, month_charges, month_facts,
                                          'Деталі містять повний збережений період' if base else 'Немає збереженого періоду; доступні лише фінансові факти'))
         return HistoryScreen('Історія платежів та показників', tuple(periods), None if periods else 'Історія порожня.',
-                             'Експорт повного діапазону', self.context, HistoryFilter(),
+                             'Експорт', self.context, HistoryFilter(),
                              accounts=_account_summaries(snapshot))
 
     def details(self, period):

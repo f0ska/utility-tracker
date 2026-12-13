@@ -354,6 +354,8 @@ class GtkDashboard:
         actions.set_margin_top(0)
         actions.add_css_class("dashboard-actions-section")
         card.append(actions)
+        menu_items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        popover = Gtk.Popover(child=menu_items, halign=Gtk.Align.END)
         for action in model.actions:
             if action.key not in {
                 ActionKey.BILLED,
@@ -366,15 +368,38 @@ class GtkDashboard:
                     f"Unsupported dashboard action: {action.key!r}"
                 )
             button = Gtk.Button(label=action.label)
-            button.add_css_class(f"btn-{action.tone.value}")
+            if action.key is ActionKey.PAY:
+                button.add_css_class("btn-primary")
+                actions.append(button)
+            elif action.key is ActionKey.BILLED:
+                button.add_css_class("btn-secondary")
+                actions.append(button)
+            else:
+                button.add_css_class("flat")
+                button.get_child().set_xalign(0)
+                menu_items.append(button)
             button.connect(
                 "clicked",
-                lambda _button, retained=action, service=model.service_key:
-                    self._perform_action(retained, period, service),
+                self._activate_card_action,
+                action,
+                period,
+                model.service_key,
             )
-            actions.append(button)
+
+        if menu_items.get_first_child() is not None:
+            menu = Gtk.MenuButton(child=Gtk.Label(label="⋯"), popover=popover)
+            menu.add_css_class("dashboard-overflow")
+            menu.set_tooltip_text("Дії картки")
+            menu.update_property([Gtk.AccessibleProperty.LABEL], ["Дії картки"])
+            actions.append(menu)
 
         cards.append(card)
+
+    def _activate_card_action(self, button, action, period, service):
+        popover = button.get_ancestor(Gtk.Popover)
+        if popover is not None:
+            popover.popdown()
+        self._perform_action(action, period, service)
 
     def _append_amount(self, card, model, context):
         amount = model.value

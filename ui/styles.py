@@ -312,8 +312,36 @@ dropdown popover listview row:selected {
     color: @app_primary_ink;
 }
 
-dropdown popover listview row:selected label {
+dropdown:not(.workspace-selector) popover listview row:selected label {
     font-weight: 600;
+}
+
+.workspace-selector popover listview row:not(.activatable):hover {
+    background: transparent;
+    color: @app_ink;
+}
+
+.dashboard-overflow > button {
+    background: @app_card_menu;
+    color: @app_primary_ink;
+    border: 0;
+    border-radius: 8px;
+    box-shadow: none;
+    min-width: 40px;
+    min-height: 20px;
+    padding: 9px 0;
+    font-size: 20px;
+    font-weight: bold;
+}
+
+.dashboard-overflow > button:hover,
+.dashboard-overflow > button:checked {
+    background: @app_primary_soft;
+}
+
+.dashboard-overflow > button:focus-visible {
+    outline: 2px solid @app_accent;
+    outline-offset: -3px;
 }
 
 .bold-value {
@@ -430,6 +458,8 @@ button.amount-copy-control:focus-visible {
 
 def _stylesheet(dark=False):
     css = ''.join(f'@define-color app_{key} {value};\n' for key, value in palette_for(dark).items())
+    card_menu = 'primary_soft' if dark else 'secondary_soft'
+    css += f'@define-color app_card_menu @app_{card_menu};\n'
     css += _BASE_STYLE
     alerts = {
         'warning': '.alert-warning, .reminder-banner, .log-banner',

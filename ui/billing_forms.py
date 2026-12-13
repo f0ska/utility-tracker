@@ -113,12 +113,9 @@ class GtkPaymentForm:
                 "Payment form must have one available selected choice"
             )
 
-        self._page = FormPage("Оплата", modal=True)
+        self._page = FormPage("Виберіть суму для оплати", modal=True)
         self._root = self._page.body
-        options_group = self._page.add_section("Виберіть суму для оплати")
-        title = Gtk.Label(label="Виберіть суму для оплати:")
-        title.add_css_class("card-title")
-        self._root.append(title)
+        options_group = self._page.add_section()
 
         first = None
         for option in form.options:
@@ -137,7 +134,8 @@ class GtkPaymentForm:
             options_group.add(button)
             self._option_buttons[option.choice] = button
 
-        self._custom_entry = entry_row(self._page.add_section(), 'Власна сума (грн)',
+        self._custom_group = self._page.add_section()
+        self._custom_entry = entry_row(self._custom_group, 'Власна сума (грн)',
                                        form.custom_amount.initial,
                                        lock_reason=form.custom_amount.lock_reason)
         self._sync_custom_entry()
@@ -166,6 +164,7 @@ class GtkPaymentForm:
 
     def _sync_custom_entry(self):
         selected = self._selected_option()
+        self._custom_group.set_visible(selected.enables_custom_amount)
         self._custom_entry.set_sensitive(
             selected.enables_custom_amount
             and self._form.custom_amount.editable

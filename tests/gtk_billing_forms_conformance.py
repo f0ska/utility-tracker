@@ -159,9 +159,11 @@ class GtkPaymentFormConformanceTests(unittest.TestCase):
         self.assertFalse(options[0].get_sensitive())
         self.assertTrue(options[1].get_active())
         self.assertFalse(custom.get_sensitive())
+        self.assertFalse(custom.get_mapped())
 
         options[3].set_active(True)
         self.assertTrue(custom.get_sensitive())
+        self.assertTrue(custom.get_mapped())
         self.assertFalse(options[1].get_active())
 
     def test_custom_payment_submission_and_focus_keep_raw_value(self):

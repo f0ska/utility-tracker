@@ -206,7 +206,8 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                         self.assertLessEqual(row.get_width(), window.get_width(), family)
                 for node in nodes:
                     if node.has_css_class('form-actions'):
-                        buttons = [child for child in descendants(node) if isinstance(child, Gtk.Button)]
+                        buttons = [child for child in descendants(node)
+                                   if isinstance(child, (Gtk.Button, Gtk.MenuButton))]
                         record['actions'] += len(buttons)
                         record['action_order'].append([button.get_label() for button in buttons])
                         for button in buttons:
@@ -327,6 +328,12 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                             controls = [node for node in descendants(window)
                                         if isinstance(node, Gtk.Button) and node.get_mapped()
                                         and any(node.has_css_class('btn-' + role) for role in ('primary', 'secondary', 'danger', 'warning', 'success'))]
+                            overflow_buttons = [
+                                node.get_first_child() for node in descendants(window)
+                                if isinstance(node, Gtk.MenuButton)
+                                and node.get_mapped() and node.get_tooltip_text() == 'Дії картки'
+                            ]
+                            controls.extend(overflow_buttons)
                             self.assertTrue(controls, name)
                             for button in controls:
                                 if backdrop:
@@ -337,10 +344,12 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                             raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
                             image = Image.open(io.BytesIO(raw)).convert('RGB')
                             observed = 0
+                            observed_overflow = 0
                             for button in controls:
                                 _, rect = button.compute_bounds(window)
                                 x, y, width, height = map(round, (rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()))
-                                if y < 0 or y + height > image.height or width < 45:
+                                overflow = button in overflow_buttons
+                                if y < 0 or y + height > image.height or (width < 45 and not overflow):
                                     continue
                                 observed += 1
                                 self.assertGreaterEqual(height, 38, (name, button.get_label()))
@@ -349,7 +358,13 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                                 self.assertNotEqual(interior, corner, (name, button.get_label()))
                                 if button.has_css_class('btn-primary') and button.get_sensitive():
                                     self.assertEqual((82, 118, 155) if scheme == Adw.ColorScheme.FORCE_LIGHT else (70, 103, 137), interior, (name, button.get_label()))
+                                if overflow:
+                                    observed_overflow += 1
+                                    expected = (237, 240, 243) if scheme == Adw.ColorScheme.FORCE_LIGHT else (40, 59, 80)
+                                    self.assertEqual(expected, interior)
                             self.assertGreater(observed, 0, name)
+                            if name == 'dashboard':
+                                self.assertGreater(observed_overflow, 0)
                             capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
                             if capture:
                                 image.save(str(Path(capture, f'c7-route-{name}-{scheme}-{backdrop}.png')))

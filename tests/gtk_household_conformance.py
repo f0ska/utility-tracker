@@ -2081,7 +2081,7 @@ class GtkHouseholdConformanceTests(household_cases.HouseholdCases):
             self.find_button(app.dashboard.widget, 'Детально'),
             self.find_button(app.dashboard.widget, 'Швидкий звіт'),
             self.find_button(app.history.widget, 'Детально'),
-            self.find_button(app.history.widget, self.workflow.history().export_label),
+            self.find_button(app.history.widget, 'Експорт'),
         ]
         buttons.append(next(b for b in descendants(app.dashboard.widget) if isinstance(b, Gtk.Button) and b.get_tooltip_text() == 'Копіювати суму'))
         app.effects = Mock()

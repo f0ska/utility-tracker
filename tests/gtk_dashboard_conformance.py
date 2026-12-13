@@ -9,7 +9,7 @@ from unittest.mock import patch
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from application.desktop_contract import (
     ActionKey,
@@ -371,11 +371,17 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             widget.has_css_class("status-badge-unpaid")
             for widget in widgets
         ))
-        for tone in ("secondary", "success", "warning"):
-            self.assertTrue(any(
-                widget.has_css_class(f"btn-{tone}")
-                for widget in widgets
-            ))
+        self.assertTrue(buttons(self.dashboard.widget, ActionKey.PAY.value)[0].has_css_class("btn-primary"))
+        menu = next(widget for widget in widgets if isinstance(widget, Gtk.MenuButton))
+        self.assertEqual("Дії картки", menu.get_tooltip_text())
+        self.assertEqual("⋯", menu.get_child().get_text())
+        for key in (ActionKey.SKIP, ActionKey.CANCEL_SKIP, ActionKey.CANCEL_PAYMENT):
+            button = buttons(self.dashboard.widget, key.value)[0]
+            self.assertIsNotNone(button.get_ancestor(Gtk.Popover))
+        billed = buttons(self.dashboard.widget, ActionKey.BILLED.value)[0]
+        self.assertTrue(billed.has_css_class("btn-secondary"))
+        self.assertIsNone(billed.get_ancestor(Gtk.Popover))
+        self.assertIsNone(buttons(self.dashboard.widget, ActionKey.PAY.value)[0].get_ancestor(Gtk.Popover))
 
         buttons(self.dashboard.widget, "Швидкий звіт")[0].emit("clicked")
         buttons(self.dashboard.widget, "Детально")[0].emit("clicked")
@@ -796,7 +802,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
                         self.assertEqual(24, rects[2].get_y() - rects[0].get_y() - rects[0].get_height())
                     for card in cards:
                         for control in descendants(card):
-                            if isinstance(control, (Gtk.Button, Gtk.CheckButton)) and control.should_layout():
+                            if isinstance(control, (Gtk.Button, Gtk.CheckButton, Gtk.MenuButton)) and control.get_mapped():
                                 ok, rect = control.compute_bounds(card)
                                 self.assertTrue(ok)
                                 self.assertGreaterEqual(rect.get_x(), 0)
@@ -845,10 +851,23 @@ class GtkDashboardConformanceTests(unittest.TestCase):
                 shell.allocate(shell_width, 700, -1, None)
                 self.assertEqual(shell_width - 200, main.get_width())
                 self.assertEqual(Gtk.PolicyType.NEVER, self.dashboard.widget.get_policy()[0])
-                for button in buttons(self.dashboard.widget, ActionKey.BILLED.value):
+                menus = [widget for widget in descendants(self.dashboard.widget)
+                         if isinstance(widget, Gtk.MenuButton)]
+                self.assertTrue(menus)
+                for button in menus:
+                    self.assertTrue(button.get_mapped())
                     visible, bounds = button.compute_bounds(main)
                     self.assertTrue(visible)
                     self.assertLessEqual(bounds.get_x() + bounds.get_width(), main.get_width())
+                menu = menus[0]
+                menu.popup()
+                while GLib.MainContext.default().iteration(False):
+                    pass
+                surface = menu.get_popover().get_surface()
+                east_anchors = (Gdk.Gravity.NORTH_EAST, Gdk.Gravity.SOUTH_EAST)
+                self.assertIn(surface.get_rect_anchor(), east_anchors)
+                self.assertIn(surface.get_surface_anchor(), east_anchors)
+                menu.popdown()
                 window.destroy()
 
     def test_desktop_dashboard_cards_fill_equal_columns_with_a_compact_gap(self):

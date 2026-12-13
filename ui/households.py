@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
+from weakref import ref
 
 from gi.repository import Gtk
 
@@ -269,18 +270,25 @@ class GtkHouseholdShell(HouseholdPage):
             self.selector.set_selected(Gtk.INVALID_LIST_POSITION)
         self._selected = self.selector.get_selected_key()
         factory = Gtk.SignalListItemFactory()
-        factory.connect('bind', self._bind_list_item, show_prompt)
+        factory.connect('bind', self._bind_list_item, show_prompt, ref(self.selector))
         self.selector.set_list_factory(factory)
         self.box.append(choice(self.selector, 'Немає осель'))
         self.selector.connect('notify::selected', self.select)
 
     @staticmethod
-    def _bind_list_item(_factory, item, show_prompt):
+    def _bind_list_item(_factory, item, show_prompt, selector_ref):
         caption = item.get_item().get_string()
         actionable = bool(caption) and not (show_prompt and item.get_position() == 0)
         item.set_selectable(actionable)
         item.set_activatable(actionable)
-        item.set_child(label(caption) if caption else Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        if caption:
+            caption_label = label(caption)
+            selector = selector_ref()
+            if selector is not None and item.get_position() == selector.get_selected():
+                caption_label.add_css_class('bold-value')
+            item.set_child(caption_label)
+        else:
+            item.set_child(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
     def select(self, selector, _property):
         if selector is not self.selector:

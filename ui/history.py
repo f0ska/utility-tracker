@@ -58,7 +58,7 @@ class _SummaryLayout(Gtk.LayoutManager):
         count = len(children)
         columns = (3 if count >= 5 and width >= 3 * natural + 36 else
                    2 if count >= 2 and width >= 2 * natural + 18 else 1)
-        column_width = max(0, min(natural, (width - (columns - 1) * 18) // columns))
+        column_width = max(0, (width - (columns - 1) * 18) // columns)
         positions = []
         heights = []
         for index, child in enumerate(children):

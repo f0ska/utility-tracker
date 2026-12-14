@@ -1,5 +1,6 @@
 """Own GTK shell routes, workspace selection transitions and refresh order."""
 import logging
+from dataclasses import replace
 
 import gi
 
@@ -343,7 +344,8 @@ class GtkShellNavigation:
             self.switch_tab(origin)
             return
 
-        self.details.show(screen)
+        parent = "Історія" if origin == "history" else "Панель"
+        self.details.show(replace(screen, back_label="← Назад"), parent_title=parent)
         self.details_period = screen.period
         self.details_origin = origin
         self.active_tab = "details"

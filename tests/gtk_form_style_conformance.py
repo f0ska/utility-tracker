@@ -7,7 +7,7 @@ import unittest
 import gi
 
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gtk
+from gi.repository import Gtk, Pango
 
 from gtk_ui.controls import KeyDropDown
 from gtk_ui.form_style import (
@@ -18,6 +18,14 @@ from gtk_ui.form_style import (
     feedback,
     show_error,
 )
+
+
+def assert_muted_breadcrumb(test, heading, parent):
+    prefix = f'{parent} > '
+    test.assertTrue(heading.get_text().startswith(prefix))
+    muted = [attribute for attribute in heading.get_layout().get_attributes().get_attributes()
+             if attribute.klass.type == Pango.AttrType.FOREGROUND_ALPHA]
+    test.assertEqual([(0, len(prefix.encode()))], [(a.start_index, a.end_index) for a in muted])
 
 
 def settle():
@@ -594,11 +602,69 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
             window.destroy()
 
 class GtkSharedHeadingRegressionTests(unittest.TestCase):
+    def test_breadcrumb_parent_and_separator_render_with_less_contrast_in_both_themes(self):
+        import io
+        import subprocess
+
+        from gi.repository import Adw, Gdk, GdkX11
+        from PIL import Image
+
+        from gtk_ui.styles import install_application_styles
+
+        display = Gdk.Display.get_default()
+        install_application_styles(display)
+        manager = Adw.StyleManager.get_for_display(display)
+        original = manager.get_color_scheme()
+        parent, current = 'Тарифи', 'Тариф > <Назва> & тариф'
+        page = FormPage(current, parent_title=parent)
+        heading = page.header.get_first_child().get_first_child()
+        window = Gtk.Window(default_width=610, default_height=220)
+        window.set_child(page.widget)
+        try:
+            window.present()
+            self.assertEqual(f'{parent} > {current}', heading.get_text())
+            assert_muted_breadcrumb(self, heading, parent)
+            tail = len(f'{parent} > '.encode())
+            for scheme, ink in ((Adw.ColorScheme.FORCE_LIGHT, (41, 53, 67)),
+                                (Adw.ColorScheme.FORCE_DARK, (225, 230, 237))):
+                with self.subTest(scheme=scheme):
+                    manager.set_color_scheme(scheme)
+                    settle()
+                    raw = subprocess.check_output([
+                        'import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-',
+                    ])
+                    image = Image.open(io.BytesIO(raw)).convert('RGB')
+                    backdrop = image.getpixel((10, 90))
+                    _, rect = heading.compute_bounds(window)
+                    offset_x, offset_y = heading.get_layout_offsets()
+                    layout = heading.get_layout()
+                    x = round(rect.get_x()) + offset_x
+                    y = round(rect.get_y()) + offset_y
+
+                    def contrast(start, end):
+                        left = round(layout.index_to_pos(start).x / Pango.SCALE)
+                        right = round(layout.index_to_pos(end).x / Pango.SCALE)
+                        pixels = image.crop((x + left, y, x + right, y + layout.get_pixel_size()[1]))
+                        return max(sum(abs(a - b) for a, b in zip(pixel, backdrop)) for pixel in pixels.getdata())
+
+                    separator = len(f'{parent} '.encode())
+                    active = contrast(tail, len(heading.get_text().encode()))
+                    expected_active = sum(abs(a - b) for a, b in zip(ink, backdrop))
+                    self.assertAlmostEqual(expected_active, active, delta=4)
+                    for muted in (contrast(0, separator), contrast(separator, tail)):
+                        self.assertGreater(muted, 0)
+                        self.assertLess(muted, active * 0.85)
+        finally:
+            window.destroy()
+            manager.set_color_scheme(original)
+
     def test_absent_hidden_added_and_removed_actions_have_no_empty_gap(self):
         from gtk_ui.form_style import actions, heading_row
         for commands in (None, actions()):
-            title = Gtk.Label(label='Synthetic title')
+            title = Gtk.Label(label='Synthetic > title')
             row = heading_row(title, commands)
+            self.assertEqual('Synthetic > title', title.get_text())
+            self.assertIsNone(title.get_attributes())
             window = Gtk.Window(default_width=450)
             window.set_child(row)
             window.present()

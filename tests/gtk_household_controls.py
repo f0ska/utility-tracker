@@ -19,6 +19,36 @@ def descendants(widget):
         child = child.get_next_sibling()
 
 
+def catalogue_card(root, title):
+    header = next(w for w in descendants(root) if w.has_css_class('card-header')
+                  and w.get_first_child().get_text() == title)
+    return header.get_parent()
+
+
+def catalogue_menu_items(root, caption):
+    for menu in descendants(root):
+        if not isinstance(menu, Gtk.MenuButton) or not menu.has_css_class('catalogue-overflow'):
+            continue
+        for button in descendants(menu.get_popover()):
+            if isinstance(button, Gtk.Button) and button.get_label() == caption:
+                yield menu, button
+
+
+def catalogue_inline_buttons(root, caption):
+    return [w for w in descendants(root) if isinstance(w, Gtk.Button)
+            and w.get_label() == caption and w.get_ancestor(Gtk.Popover) is None]
+
+
+def catalogue_control(root, caption, *, open_popup=False):
+    inline = next(iter(catalogue_inline_buttons(root, caption)), None)
+    if inline is not None:
+        return inline
+    menu, button = next(catalogue_menu_items(root, caption))
+    if open_popup:
+        menu.popup()
+    return button
+
+
 class GtkHouseholdControls(TestCase):
     pages: list[Any]
 
@@ -33,7 +63,7 @@ class GtkHouseholdControls(TestCase):
 
     @staticmethod
     def catalogue_button(root, caption):
-        return next(w for w in descendants(root) if isinstance(w, Gtk.Button) and w.get_label() == caption)
+        return catalogue_control(root, caption)
 
     def open_catalogue_editor(self, catalogue, root, caption):
         editors = []
@@ -98,7 +128,8 @@ class GtkHouseholdControls(TestCase):
     def rendered(self, widget):
         if isinstance(widget, Gtk.Label):
             return widget.get_text()
-        return '\n'.join(w.get_text() for w in descendants(widget) if isinstance(w, Gtk.Label))
+        return '\n'.join(w.get_text() for w in descendants(widget)
+                         if isinstance(w, Gtk.Label) and w.get_ancestor(Gtk.Popover) is None)
 
     def find_button(self, widget, caption):
         root = widget.get_root()

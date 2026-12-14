@@ -39,7 +39,11 @@ from core.service_catalogue import (
 )
 from db import connection_factory
 from tests import test_household_periods
-from tests.gtk_household_controls import GtkHouseholdControls, descendants
+from tests.gtk_household_controls import (
+    GtkHouseholdControls,
+    catalogue_menu_items,
+    descendants,
+)
 
 
 class GtkHouseholdProviderGapTests(GtkHouseholdControls):
@@ -187,10 +191,10 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.click(app.btn_catalogue)
         app.catalogue.widget.set_current_page(1)
         provider_tab = app.catalogue.pages['providers']
-        actions = [widget for widget in descendants(provider_tab)
-                   if isinstance(widget, Gtk.Button) and widget.get_label() == 'Припинити пропозицію «Вода»']
+        actions = list(catalogue_menu_items(provider_tab, 'Припинити пропозицію «Вода»'))
         self.assertEqual(2, len(actions))
-        self.click(actions[0])
+        _, action = actions[0]
+        self.click(action)
         dialog = next(w for w in getattr(Gtk.Window, 'list_toplevels')() if w.get_title() == 'Припинити пропозицію')
         self.addCleanup(dialog.destroy)
         caption = next(w for w in descendants(dialog) if isinstance(w, Gtk.Label)

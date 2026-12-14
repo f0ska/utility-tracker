@@ -11,7 +11,7 @@ Adw.init()
 class FormPage:
     """Native form composition; adapters own values, callbacks and lifetime."""
 
-    def __init__(self, title, description=None, modal=False, *, heading_actions=None):
+    def __init__(self, title, description=None, modal=False, *, heading_actions=None, parent_title=None):
         self.modal = modal
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         padded(self.body, 20 if modal else 24)
@@ -19,7 +19,7 @@ class FormPage:
         heading = Gtk.Label(label=title, xalign=0, wrap=True)
         self.header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         if title:
-            self.header.append(heading_row(heading, heading_actions))
+            self.header.append(heading_row(heading, heading_actions, parent_title=parent_title))
         self.body.append(self.header)
         if description:
             self.header.append(Gtk.Label(label=description, xalign=0, wrap=True))
@@ -226,7 +226,17 @@ class HeadingRow(Gtk.Box):
         self.set_layout_manager(_HeadingLayout())
 
 
-def heading_row(title, commands=None):
+def heading_row(title, commands=None, *, parent_title=None):
+    if parent_title is not None:
+        prefix = f'{parent_title} > '
+        title.set_text(prefix + title.get_text())
+        # Pango indexes spans in UTF-8 bytes. Relative opacity follows the
+        # heading ink when the GTK theme changes.
+        muted = Pango.attr_foreground_alpha_new(round(0.65 * 65535))
+        muted.end_index = len(prefix.encode('utf-8'))
+        attributes = Pango.AttrList()
+        attributes.insert(muted)
+        title.set_attributes(attributes)
     return HeadingRow(title, commands)
 
 

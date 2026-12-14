@@ -18,7 +18,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, GLib, Gtk
 
-from application.desktop.contract import DataTable
+from application.desktop.contract import DataTable, HistoryFilter, RefreshTarget
 from composition import DesktopApplication
 from composition.gtk_application import UtilityTrackerApp
 from composition.gtk_startup import run_gtk_application
@@ -26,6 +26,7 @@ from database_safety import DatabaseWriterLock
 from gtk_ui.styles import install_application_styles
 from paths import APP_ID
 from tests import gtk_household_conformance, test_desktop_installer
+from tests.gtk_form_style_conformance import assert_muted_breadcrumb
 from tests.gtk_layout_polish_conformance import (
     allocate_stack,
     bounds,
@@ -348,7 +349,24 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertLess(adjustment.get_value(), 100)
         finally:
             x11.XCloseDisplay(display)
-            app.details.show(app.workflows.details(app.details_period))
+            app.show_details_view(app.details_period, app.details_origin)
+
+    def details_back(self, app, heading, parent):
+        allocate_stack(self, app, 450)
+        nodes = list(descendants(app.details.widget))
+        title = next(node for node in nodes if node.has_css_class('page-title'))
+        self.assertTrue(title.get_mapped())
+        self.assertEqual(heading, title.get_text())
+        assert_muted_breadcrumb(self, title, parent)
+        backs = [node for node in nodes if isinstance(node, Gtk.Button) and node.get_mapped()
+                 and 'Назад' in (node.get_label() or '')]
+        self.assertEqual(['← Назад'], [button.get_label() for button in backs])
+        tx, ty, tw, th = bounds(title, app.details.widget)
+        bx, by, bw, bh = bounds(backs[0], app.details.widget)
+        self.assertLess(tx + tw, bx)
+        self.assertAlmostEqual(ty + th / 2, by + bh / 2, delta=1)
+        self.assertLessEqual(bx + bw, app.details.widget.get_width())
+        return backs[0]
 
     def destinations(self, app, variant, details_period=None):
         model = app.stack.get_pages()
@@ -378,8 +396,11 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             assert selector is not None
             selector.set_selected_key(previous)
         if details_period:
-            for origin in ('dashboard', 'history'):
+            for origin, parent in (('dashboard', 'Панель'), ('history', 'Історія')):
                 app.switch_tab(origin)
+                retained_filter = HistoryFilter(start_month=details_period)
+                if origin == 'history':
+                    app.history.refresh(retained_filter)
                 screen = app.workflows.dashboard() if origin == 'dashboard' else app.workflows.history()
                 caption = 'Детально' if origin == 'dashboard' else screen.periods[0].actions[0].label
                 command = next(n for n in descendants(app.stack.get_visible_child())
@@ -390,14 +411,19 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual(origin, app.details_origin)
                 self.assertEqual(details_period, app.details_period)
                 self.assertEqual([app.btn_hist], [b for b in sidebar if b.has_css_class('sidebar-button-active')])
+                heading = f'{parent} > {app.workflows.details(details_period).title}'
+                self.details_back(app, heading, parent)
                 self.assert_native_tab_scroll(app)
                 notebook = next(n for n in descendants(app.details.widget) if isinstance(n, Gtk.Notebook))
                 for tab in range(notebook.get_n_pages()):
                     notebook.set_current_page(tab)
                     for width in (450, 760):
                         self.inspect(app, variant, f'details-{origin}-tab{tab}', width)
-                app.close_details()
+                app._apply_refreshes({RefreshTarget.DETAILS})
+                self.details_back(app, heading, parent).emit('clicked')
                 self.assertEqual(origin, app.stack.get_visible_child_name())
+                if origin == 'history':
+                    self.assertEqual(retained_filter, app.history._filters)
                 expected_active = app.btn_dash if origin == 'dashboard' else app.btn_hist
                 self.assertEqual([expected_active], [b for b in sidebar if b.has_css_class('sidebar-button-active')])
 

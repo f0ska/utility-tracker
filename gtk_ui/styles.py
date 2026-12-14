@@ -326,7 +326,8 @@ dropdown:not(.workspace-selector) popover listview row:selected label {
     color: @app_ink;
 }
 
-.dashboard-overflow > button {
+.dashboard-overflow > button,
+.catalogue-overflow > button {
     background: @app_card_menu;
     color: @app_primary_ink;
     border: 0;
@@ -340,11 +341,14 @@ dropdown:not(.workspace-selector) popover listview row:selected label {
 }
 
 .dashboard-overflow > button:hover,
-.dashboard-overflow > button:checked {
+.dashboard-overflow > button:checked,
+.catalogue-overflow > button:hover,
+.catalogue-overflow > button:checked {
     background: @app_primary_soft;
 }
 
-.dashboard-overflow > button:focus-visible {
+.dashboard-overflow > button:focus-visible,
+.catalogue-overflow > button:focus-visible {
     outline: 2px solid @app_accent;
     outline-offset: -3px;
 }

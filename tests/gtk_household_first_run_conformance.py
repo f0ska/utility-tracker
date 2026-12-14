@@ -30,7 +30,12 @@ from core.service_catalogue import (
     TariffMeasurementRole,
 )
 from gtk_ui.form_style import FormFeedback
-from tests.gtk_household_controls import GtkHouseholdControls, descendants
+from tests.gtk_household_controls import (
+    GtkHouseholdControls,
+    catalogue_card,
+    catalogue_inline_buttons,
+    descendants,
+)
 
 
 class GtkHouseholdFirstRunTests(GtkHouseholdControls):
@@ -172,6 +177,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.assertEqual((replace(provider, name='Мережа'),), workflows.list_suppliers())
             self.assertEqual(provider.supplier_id, workflows.list_provider_services()[0].provider_id)
             self.assertIn('Мережа', self.rendered(provider_page))
+            self.assertFalse(forbidden & {w.get_label() for w in descendants(provider_page)
+                                          if isinstance(w, Gtk.Button)})
             tariff = ServiceTariffPlan(
                 'internet-tariff', provider.supplier_id, service.catalog_service_id, 'Домашній інтернет',
                 (TariffComponentDefinition('monthly', 'Абонплата', ChargeKind.FIXED, '', None,
@@ -202,8 +209,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             app.catalogue.widget.set_current_page(2)
             self.assertIn('Абонплата: 250 грн/місяць', self.rendered(app.catalogue.pages['tariffs']))
             tariff_page = catalogue.pages['tariffs']
-            self.assertNotIn('Спільні тарифні плани', {w.get_label() for w in descendants(tariff_page)
-                                                      if isinstance(w, Gtk.Button)})
+            self.assertFalse(catalogue_inline_buttons(tariff_page, 'Спільні тарифні плани'))
             self.click(self.catalogue_button(tariff_page, 'Відкрити тариф'))
             dated = self.open_catalogue_editor(catalogue, tariff_page, 'Змінити тариф')
             self.submit(dated, date='2026-03-01', monthly='255')
@@ -290,7 +296,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.click(button(service_dialog, 'Додати'))
             save_dialog(service_dialog, 'Створити послугу')
             if tariff is not None:
-                self.click(button(catalogue_page, 'Новий тариф'))
+                card = catalogue_card(catalogue_page, title)
+                self.click(self.catalogue_button(card, 'Додати тариф'))
                 tariff_dialog = dialog('Новий тариф')
                 self.fill(field(tariff_dialog, 'Назва тарифу'), tariff)
                 self.fill(field(tariff_dialog, 'Дата застосування (РРРР-ММ-ДД)'), f'{month}-01')
@@ -307,7 +314,6 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 save_dialog(tariff_dialog, 'Створити тариф')
                 app.catalogue.widget.set_current_page(0)
                 self.drain()
-            self.click(button(catalogue_page, 'Назад до послуг'))
 
         catalogue_ids = {service.title: service.catalog_service_id for service in workflow.list_catalog_services()}
         provider_ids = {provider.name: provider.supplier_id for provider in workflow.list_suppliers()}

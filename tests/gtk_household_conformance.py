@@ -45,7 +45,13 @@ from gtk_ui.households.accounts import GtkHouseholdAccounts
 from gtk_ui.households.meters import GtkHouseholdMeters
 from gtk_ui.households.services import GtkHouseholdServices
 from gtk_ui.households.workspace import GtkHouseholdShell
-from tests.gtk_household_controls import GtkHouseholdControls, descendants
+from tests.gtk_household_controls import (
+    GtkHouseholdControls,
+    catalogue_card,
+    catalogue_inline_buttons,
+    catalogue_menu_items,
+    descendants,
+)
 from tests.parity import household_cases
 
 
@@ -72,7 +78,12 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.click(app.btn_catalogue)
         app.catalogue.widget.set_current_page(2)
         host = app.catalogue.pages['tariffs']
-        self.click(self.catalogue_button(host, 'Спільні тарифні плани'))
+        shared, = catalogue_inline_buttons(host, 'Спільні тарифні плани')
+        self.assertFalse(list(catalogue_menu_items(host, 'Спільні тарифні плани')))
+        self.click(shared)
+        create, = catalogue_inline_buttons(host, 'Новий план')
+        self.assertTrue(create.has_css_class('btn-primary'))
+        self.assertFalse(list(catalogue_menu_items(host, 'Новий план')))
         return SimpleNamespace(widget=host, catalogue=app.catalogue, dialogs=[])
 
     def open(self, page, key):
@@ -81,11 +92,8 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         if key == 'new':
             root, caption = page.widget, 'Новий план'
         else:
-            from gtk_ui.form_style import FormSection
             plan = next(item for item in self.workflow.list_plans() if item.plan_id == key)
-            root = next(group for group in descendants(page.widget) if isinstance(group, FormSection)
-                        and any(isinstance(item, Gtk.Label) and item.get_text() == plan.name
-                                for item in descendants(group)))
+            root = catalogue_card(page.widget, plan.name)
             caption = 'Редагувати / копіювати'
         editor = self.open_catalogue_editor(page.catalogue, root, caption)
         page.dialogs.append(editor)
@@ -274,7 +282,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app = self.open_services_from_shell()
         self.click(app.btn_catalogue)
         app.catalogue.widget.set_current_page(1)
-        self.click(self.find_button(app.catalogue.pages['providers'], 'Припинити пропозицію «Canonical service»'))
+        self.click(self.catalogue_button(app.catalogue.pages['providers'], 'Припинити пропозицію «Canonical service»'))
         dialog = next(w for w in getattr(Gtk.Window, 'list_toplevels')() if w.get_title() == 'Припинити пропозицію')
         self.addCleanup(dialog.destroy)
         caption = next(w for w in descendants(dialog) if isinstance(w, Gtk.Label)
@@ -1682,8 +1690,9 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                 (service.catalog_service_id, shared.plan_id),
             )
         self.click(app.btn_catalogue)
-        card = next(w for w in descendants(providers) if hasattr(w, 'get_title')
-                    and w.get_title() == provider.name)
+        card = catalogue_card(providers, provider.name)
+        self.assertFalse(catalogue_inline_buttons(card, 'Редагувати назву'))
+        self.assertEqual(1, len(list(catalogue_menu_items(card, 'Редагувати назву'))))
         first = self.open_catalogue_editor(catalogue, card, 'Редагувати назву')
         stale = self.open_catalogue_editor(catalogue, card, 'Редагувати назву')
         self.assertEqual(provider.name, first.text('name'))
@@ -1691,8 +1700,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.click(first.save)
         self.assertIn('Вкажіть назву', first.error.get_text())
         self.assertEqual('  ', first.text('name'))
-        self.assertNotIn('Спільні тарифні плани', {w.get_label() for w in descendants(tariff_page)
-                                                  if isinstance(w, Gtk.Button)})
+        self.assertFalse(catalogue_inline_buttons(tariff_page, 'Спільні тарифні плани'))
         self.choose(self.shell_selector(app), self.a)
         self.submit(first, name='Newer provider')
         self.fill(stale.entries['name'], '  Retained input  ')
@@ -1708,8 +1716,11 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertEqual(1, self.rendered(tariff_page).count(shared.name))
         shared_page = self.open_shared_plans(app)
         self.assertNotIn(shared.name, self.rendered(shared_page.widget))
-        self.click(self.catalogue_button(tariff_page, 'Назад до тарифів'))
+        self.assertIn('Тарифи > Спільні тарифні плани', self.rendered(shared_page.widget))
+        self.click(self.catalogue_button(tariff_page, '← Назад'))
         self.click(self.catalogue_button(tariff_page, 'Відкрити тариф'))
+        self.assertFalse(catalogue_inline_buttons(tariff_page, 'Редагувати / копіювати'))
+        self.assertEqual(1, len(list(catalogue_menu_items(tariff_page, 'Редагувати / копіювати'))))
         overlap = self.open_catalogue_editor(catalogue, tariff_page, 'Редагувати / копіювати')
         self.assertEqual(shared.name + ' (копія)', overlap.text('name'))
         self.fill(overlap.entries['effective_date'], '2026-03-01')
@@ -1722,8 +1733,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertEqual(before, self.native_facts())
         overlap.window.destroy()
         self.click(app.btn_catalogue)
-        self.assertFalse(any(isinstance(w, Gtk.Button) and w.get_label() == 'Редагувати / копіювати'
-                             for w in descendants(tariff_page)))
+        self.assertFalse(list(catalogue_menu_items(tariff_page, 'Редагувати / копіювати')))
         catalogue.widget.set_current_page(1)
         create = self.open_catalogue_editor(catalogue, providers, 'Додати постачальника')
         self.submit(create, name='Management provider')
@@ -1734,12 +1744,37 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.store.create_service_type(ServiceType('tariff-type', 'Tariff type', 'volume'))
         provider = self.store.create_supplier('Tariff provider')
         self.store.create_provider_offering(ProviderOffering('tariff-offer', provider.supplier_id, 'tariff-type'))
+        self.store.create_service_type(ServiceType('inactive-type', 'Inactive type', 'volume'))
+        self.store.create_provider_offering(ProviderOffering('inactive-offer', provider.supplier_id, 'inactive-type', active=False))
+        self.store.create_service_type(ServiceType('archive-type', 'Archived type', 'volume'))
+        self.store.create_provider_offering(ProviderOffering('archive-offer', provider.supplier_id, 'archive-type'))
+        with self.conn:
+            self.conn.execute("UPDATE utility_service_types SET archived=1 WHERE service_type_id=?", ('archive-type',))
+        other = self.store.create_supplier('Other tariff provider')
+        self.store.create_provider_offering(ProviderOffering('other-offer', other.supplier_id, 'tariff-type'))
+        empty = self.store.create_supplier('Provider without offerings')
         app = self.build_test_shell()
         self.click(app.btn_catalogue)
         app.catalogue.widget.set_current_page(1)
         page = app.catalogue.pages['providers']
-        editor = self.open_catalogue_editor(app.catalogue, page, 'Новий тариф постачальника')
-        self.choose(editor.choices['offering'], 'tariff-offer')
+        empty_editor = self.open_catalogue_editor(
+            app.catalogue, catalogue_card(page, empty.name), 'Новий тариф постачальника',
+        )
+        before = self.native_facts()
+        self.assertIn('Немає доступних варіантів', self.rendered(empty_editor.window))
+        self.click(self.find_button(empty_editor.window, 'Перевірити тариф'))
+        self.assertTrue(empty_editor.error.get_visible())
+        self.assertFalse(empty_editor.save.get_sensitive())
+        self.assertEqual(before, self.native_facts())
+        empty_editor.window.destroy()
+        editor = self.open_catalogue_editor(
+            app.catalogue, catalogue_card(page, provider.name), 'Новий тариф постачальника',
+        )
+        self.assertIn(provider.name, self.rendered(editor.window))
+        options = editor.choices['offering']
+        for excluded in ('other-offer', 'inactive-offer', 'archive-offer'):
+            self.assertFalse(options.set_selected_key(excluded))
+        self.choose(options, 'tariff-offer')
         prepare = self.find_button(editor.window, 'Перевірити тариф')
         count = editor.component_count
         self.assertEqual(5, count.get_adjustment().get_upper())
@@ -1829,6 +1864,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.click(prepare)
         self.click(editor.save)
         plan = next(p for p in self.workflow.list_utility_plans() if p.name == 'Reactive tariff')
+        self.assertEqual('tariff-offer', plan.offering_id)
         self.assertEqual(2, len(plan.components))
         self.assertEqual(('', None), (plan.components[0].unit, plan.components[0].channel_key))
         self.assertEqual(('м³', '2'), (plan.components[1].unit, plan.components[1].channel_key))
@@ -1850,15 +1886,26 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app.catalogue.widget.set_current_page(1)
         page = app.catalogue.pages['providers']
 
+        inline, = catalogue_inline_buttons(page, 'Додати постачальника')
+        self.assertTrue(inline.has_css_class('btn-primary'))
+        for caption in ('Додати тип послуги постачальника', 'Новий тариф постачальника'):
+            self.assertFalse(catalogue_inline_buttons(page, caption))
+            for supplier in (provider, other):
+                menu, = catalogue_menu_items(catalogue_card(page, supplier.name), caption)
+                self.assertTrue(menu[1].get_sensitive())
+
         def open_offering():
-            return self.open_catalogue_editor(app.catalogue, page, 'Додати тип послуги постачальника')
+            return self.open_catalogue_editor(
+                app.catalogue, catalogue_card(page, provider.name), 'Додати тип послуги постачальника',
+            )
 
         first, second = open_offering(), open_offering()
         for editor in (first, second):
-            self.choose(editor.choices['provider'], provider.supplier_id)
+            locked = next(w.get_mnemonic_widget() for w in descendants(editor.window)
+                          if isinstance(w, Gtk.Label) and w.get_text() == 'Постачальник')
+            self.assertEqual(provider.supplier_id, locked.get_selected_key())
+            self.assertFalse(locked.get_sensitive())
             self.choose(editor.choices['type'], 'pair-type')
-        self.choose(first.choices['provider'], other.supplier_id)
-        self.choose(first.choices['provider'], provider.supplier_id)
         before = self.native_facts()
         self.click(first.save)
         self.assertEqual(len(before['utility_provider_offerings']) + 1, len(self.native_facts()['utility_provider_offerings']))
@@ -1866,14 +1913,13 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         before = self.native_facts()
         self.click(second.save)
         self.assertTrue(second.error.get_text())
-        self.assertEqual((provider.supplier_id, 'pair-type'), (second.key('provider'), second.key('type')))
+        self.assertEqual('pair-type', second.key('type'))
         self.assertEqual(before, self.native_facts())
         duplicate = open_offering()
-        self.choose(duplicate.choices['provider'], provider.supplier_id)
         self.choose(duplicate.choices['type'], 'pair-type')
         self.click(duplicate.save)
         self.assertTrue(duplicate.error.get_text())
-        self.assertEqual((provider.supplier_id, 'pair-type'), (duplicate.key('provider'), duplicate.key('type')))
+        self.assertEqual('pair-type', duplicate.key('type'))
         self.assertEqual(before, self.native_facts())
 
         controls = [(type(w), w.get_label()) for w in descendants(duplicate.window) if isinstance(w, Gtk.Button)]

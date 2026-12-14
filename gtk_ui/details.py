@@ -36,8 +36,8 @@ class GtkDetails:
     def widget(self):
         return self._root
 
-    def show(self, screen: DetailsScreen):
-        content = self._build_content(screen)
+    def show(self, screen: DetailsScreen, *, parent_title: str | None = None):
+        content = self._build_content(screen, parent_title)
         self._clear_container(self._box)
         viewport = self._root.get_child()
         if isinstance(viewport, Gtk.Viewport):
@@ -45,7 +45,7 @@ class GtkDetails:
         for child in content:
             self._box.append(child)
 
-    def _build_content(self, screen):
+    def _build_content(self, screen, parent_title):
         back = Gtk.Button(label=screen.back_label)
         back.add_css_class("btn-secondary")
         back.connect(
@@ -63,7 +63,7 @@ class GtkDetails:
         title.add_css_class("dashboard-section-title")
         title.set_hexpand(True)
         title.set_halign(Gtk.Align.START)
-        header = heading_row(title, commands)
+        header = heading_row(title, commands, parent_title=parent_title)
         header.add_css_class("details-header-box")
 
         notebook = Gtk.Notebook()

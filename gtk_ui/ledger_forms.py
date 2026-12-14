@@ -11,7 +11,7 @@ from application.desktop.contract import (
     PaymentCancellationForm,
     SubmitPaymentCancellation,
 )
-from gtk_ui.form_style import FormPage, action_button, entry_row
+from gtk_ui.form_style import FormPage, action, action_button, actions, entry_row
 
 
 class GtkPaymentCancellationForm:
@@ -32,7 +32,14 @@ class GtkPaymentCancellationForm:
         self._form = form
         self._on_submit = on_submit
         self._payment_buttons = {}
-        self._page = FormPage('Коригування та платежі', modal=True)
+        commands = actions()
+        action(commands, "← Назад", on_cancel)
+        self._page = FormPage(
+            f"Скасувати оплату — {form.utility_title}",
+            modal=True,
+            parent_title="Панель",
+            heading_actions=commands,
+        )
         self._root = self._page.body
         self._fields = self._page.add_section()
 
@@ -53,9 +60,6 @@ class GtkPaymentCancellationForm:
         self._reason = entry_row(self._fields, "Причина скасування")
 
         buttons = self._page.add_actions()
-        close = action_button("Назад")
-        close.connect("clicked", lambda _button: on_cancel())
-        buttons.append(close)
         confirm = action_button("Скасувати оплату", "btn-warning")
         confirm.connect("clicked", self._submit)
         buttons.append(confirm)

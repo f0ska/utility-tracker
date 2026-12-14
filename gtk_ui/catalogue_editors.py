@@ -20,6 +20,15 @@ from gtk_ui.form_style import (
 from presentation.catalogue_feedback import catalogue_error_message
 
 
+def locked_provider(group, provider_id, names):
+    control = KeyDropDown()
+    control.replace_choices([(provider_id, names[provider_id])] if provider_id in names else [])
+    control.set_sensitive(False)
+    choice_row(group, 'Постачальник', control, 'Цей постачальник більше недоступний.',
+               help_text='Постачальника задано карткою, з якої відкрито форму.')
+    return control
+
+
 class CatalogueEditors:
     """Retained GTK forms for preset plans and older provider offerings."""
 
@@ -61,12 +70,16 @@ class CatalogueEditors:
         editor.action('Попередній перегляд', preview, close=False)
         return editor
 
-    def new_utility(self):
+    def new_utility(self, provider_id: str):
         editor = self.editor('Новий тариф постачальника')
-        providers = {p.supplier_id: p.name for p in self.workflows.list_suppliers()}
+        provider = self._locked_provider(editor, provider_id)
         service_types = {record.service_type_id: record for record in self.workflows.list_service_types()}
-        offerings = [o for o in self.workflows.list_provider_offerings() if o.active and not service_types[o.service_type_id].archived]
-        offering = editor.choice('offering', 'Постачальник і тип послуги', [(o.offering_id, f'{providers[o.provider_id]} · {service_types[o.service_type_id].title}') for o in offerings])
+        offerings = {
+            item.offering_id: service_types[item.service_type_id].title
+            for item in self.workflows.list_provider_offerings()
+            if item.provider_id == provider_id and item.active and not service_types[item.service_type_id].archived
+        } if provider.get_selected_key() == provider_id else {}
+        offering = editor.choice('offering', 'Тип послуги постачальника', list(offerings.items()))
         name = editor.entry('name', 'Назва тарифу')
         effective = editor.entry('date', 'Ставки діють з РРРР-ММ-ДД', date.today().isoformat())
         count = component_count_spinner()
@@ -130,7 +143,7 @@ class CatalogueEditors:
 
         def command():
             selected_offering = editor.key('offering')
-            if not selected_offering:
+            if selected_offering not in offerings:
                 raise ValueError('Оберіть послугу постачальника')
             if not editor.text('name').strip():
                 raise ValueError('Вкажіть назву тарифу')
@@ -204,17 +217,24 @@ class CatalogueEditors:
         editor.action('Створити постачальника', lambda: self.workflows.create_provider(editor.text('name')))
         return editor
 
-    def offering(self):
+    def _locked_provider(self, editor, provider_id):
+        names = {record.supplier_id: record.name for record in self.workflows.list_suppliers()}
+        return locked_provider(editor.box, provider_id, names)
+
+    def offering(self, provider_id: str):
         editor = self.editor('Послуга постачальника')
-        editor.choice('provider', 'Постачальник', [(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
+        provider = self._locked_provider(editor, provider_id)
         service_types = self.workflows.list_service_types()
         editor.choice('type', 'Тип послуги', [(record.service_type_id, record.title) for record in service_types if not record.archived])
         offering_id = uuid4().hex
 
         def confirm():
             try:
-                selected = (editor.key('provider'), editor.key('type'))
-                command = UtilityCatalogueCommand('create_offering', ProviderOffering(offering_id, *selected))
+                if provider.get_selected_key() != provider_id:
+                    raise ValueError('Цей постачальник більше недоступний.')
+                command = UtilityCatalogueCommand(
+                    'create_offering', ProviderOffering(offering_id, provider_id, editor.key('type')),
+                )
                 form = self.workflows.catalogue_form(command)
                 self.workflows.submit_catalogue(form)
             except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:

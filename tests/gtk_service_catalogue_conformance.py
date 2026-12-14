@@ -21,6 +21,13 @@ from composition import build_desktop_application
 from core.service_catalogue import CatalogService, ProviderCutoff
 from gtk_ui.catalogue_editors import CatalogueEditors
 from gtk_ui.service_catalogue import GtkCatalogue
+from tests.gtk_form_style_conformance import assert_muted_breadcrumb, settle
+from tests.gtk_household_controls import (
+    catalogue_card,
+    catalogue_control,
+    catalogue_inline_buttons,
+    catalogue_menu_items,
+)
 
 
 def descendants(root):
@@ -67,14 +74,21 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self.addCleanup(self.window.destroy)
         self.window.set_child(self.catalogue.widget)
         self.window.present()
+        while GLib.MainContext.default().iteration(False):
+            pass
 
     @staticmethod
     def _find(root, kind, caption):
         return next(widget for widget in descendants(root)
                     if isinstance(widget, kind) and widget.get_label() == caption)
 
-    def _click(self, root, caption):
-        control = self._find(root, Gtk.Button, caption)
+    def _click(self, root, caption, *, in_menu=False):
+        if in_menu:
+            self.assertFalse(catalogue_inline_buttons(root, caption), caption)
+            (menu, control), = catalogue_menu_items(root, caption)
+            menu.popup()
+        else:
+            control = catalogue_control(root, caption, open_popup=True)
         self.assertTrue(control.get_sensitive(), caption)
         control.emit('clicked')
         while GLib.MainContext.default().iteration(False):
@@ -132,6 +146,9 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self._find(page, Gtk.Label, 'Окреме припинення пропозиції з 2027-02.')
         self._find(page, Gtk.Label, 'Пропозиція недоступна з 2027-03.')
         self._find(page, Gtk.Label, 'Постачальник припиняє роботу з 2027-03.')
+        self.assertFalse(list(catalogue_menu_items(page, 'Припинити пропозицію «Вода»')))
+        self.assertFalse(list(catalogue_menu_items(page, 'Припинити роботу постачальника')))
+        self.assertTrue(list(catalogue_menu_items(page, 'Припинити пропозицію «Тепло»')))
 
     def test_service_submission_writes_only_selected_drafts_and_retains_stale_edit(self):
         self._click(self.window, 'Додати послугу')
@@ -151,8 +168,12 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         provider, = self.workflows.list_suppliers()
         self.assertEqual('Міськводоканал', provider.name)
         self.assertEqual((provider.supplier_id,), tuple(item.provider_id for item in self.workflows.list_provider_services()))
+        services = self.catalogue.pages['services']
+        card = catalogue_card(services, 'Водопостачання')
+        self.assertEqual([], [w.get_label() for w in descendants(services) if isinstance(w, Gtk.Button)
+                              and ('Назад' in (w.get_label() or '') or w.get_label() == 'Відкрити послугу')])
 
-        self._click(self.window, 'Редагувати послугу')
+        self._click(card, 'Редагувати', in_menu=True)
         modal = self._modal('Редагувати послугу')
         self.assertEqual('Водопостачання', self._field(modal, 'Назва послуги').get_text())
         self._field(modal, 'Назва послуги').set_text('Холодна вода')
@@ -168,6 +189,89 @@ class GtkServiceCatalogueConformanceTests(TestCase):
                       {label.get_label() for label in descendants(modal) if isinstance(label, Gtk.Label)})
         self._click(modal, 'Закрити')
         self.assertEqual('Питна вода', self.workflows.list_catalog_services()[0].title)
+        self.catalogue.refresh()
+        card = catalogue_card(services, 'Питна вода')
+        self._click(card, 'Редагувати', in_menu=True)
+        modal = self._modal('Редагувати послугу')
+        self._field(modal, 'Назва послуги').set_text('Холодна вода')
+        self._click(modal, 'Зберегти зміни')
+        self._find(services, Gtk.Label, 'Послуги')
+        catalogue_card(services, 'Холодна вода')
+        self.assertEqual('Холодна вода', self.workflows.list_catalog_services()[0].title)
+
+    def test_provider_card_locks_creation_and_opens_its_linked_tariff(self):
+        self.window.set_default_size(450, 500)
+        tariffs = self.catalogue.pages['tariffs']
+        create, = catalogue_inline_buttons(tariffs, 'Новий тариф')
+        self.assertFalse(create.get_sensitive())
+        self.assertTrue(create.has_css_class('btn-primary'))
+        self.assertFalse(list(catalogue_menu_items(tariffs, 'Новий тариф')))
+        provider = self.workflows.create_provider('Мережа')
+        other = self.workflows.create_provider('Інша мережа')
+        self.workflows.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('unrelated', 'Чужа послуга')), (other.supplier_id,), (),
+        )
+        self.catalogue.refresh()
+        self.catalogue.widget.set_current_page(1)
+        providers = self.catalogue.pages['providers']
+        card = catalogue_card(providers, provider.name)
+        (menu, rename), = catalogue_menu_items(card, 'Редагувати назву')
+        settle()
+        menu.popup()
+        settle()
+        self.assertTrue(rename.get_mapped())
+        self.assertEqual(1, rename.get_child().get_layout().get_line_count())
+        menu.popdown()
+        menu, add_tariff = next(catalogue_menu_items(card, 'Додати тариф'))
+        self.assertFalse(add_tariff.get_sensitive())
+        self._click(card, 'Додати послугу', in_menu=True)
+        self.assertFalse(menu.get_popover().get_visible())
+        modal = self._modal('Нова послуга')
+        locked = self._field(modal, 'Постачальник')
+        self.assertEqual(provider.supplier_id, locked.get_selected_key())
+        self.assertFalse(locked.get_sensitive())
+        self._field(modal, 'Назва послуги').set_text('Підключена послуга')
+        self._find(modal, Gtk.CheckButton, other.name).set_active(True)
+        self._add_draft(modal, 'Ще одна мережа')
+        self._click(modal, 'Створити послугу')
+        self.assertEqual(1, self.catalogue.widget.get_current_page())
+        card = catalogue_card(providers, provider.name)
+        self._find(card, Gtk.Label, 'Підключена послуга')
+        created = next(record for record in self.workflows.list_catalog_services()
+                       if record.title == 'Підключена послуга')
+        ids = {item.provider_id for item in self.workflows.list_provider_services()
+               if item.catalog_service_id == created.catalog_service_id}
+        self.assertEqual({record.supplier_id for record in self.workflows.list_suppliers()}, ids)
+
+        self._click(card, 'Додати тариф', in_menu=True)
+        modal = self._modal('Новий тариф')
+        locked = self._field(modal, 'Постачальник')
+        self.assertEqual(provider.supplier_id, locked.get_selected_key())
+        self.assertFalse(locked.get_sensitive())
+        service = self._field(modal, 'Послуга')
+        self.assertFalse(service.set_selected_key('unrelated'))
+        self.assertTrue(service.set_selected_key(created.catalog_service_id))
+        self._field(modal, 'Назва тарифу').set_text('Мережевий тариф')
+        self._field(modal, 'Назва складової').set_text('Плата')
+        self._field(modal, 'Ціна, грн/місяць').set_text('20')
+        self._click(modal, 'Створити тариф')
+        plan, = self.workflows.list_service_tariff_plans()
+        self.assertEqual((provider.supplier_id, created.catalog_service_id), (plan.provider_id, plan.catalog_service_id))
+        tariffs = self.catalogue.pages['tariffs']
+        heading = 'Тарифи > Мережевий тариф'
+        title = self._find(tariffs, Gtk.Label, heading)
+        assert_muted_breadcrumb(self, title, 'Тарифи')
+        back, = catalogue_inline_buttons(tariffs, '← Назад')
+        self.assertIs(title.get_parent(), back.get_parent().get_parent())
+        self._click(tariffs, '← Назад')
+        self.catalogue.widget.set_current_page(1)
+        card = catalogue_card(providers, provider.name)
+        self._find(card, Gtk.Label, 'Мережевий тариф')
+        self._click(card, 'Мережевий тариф')
+        self.assertEqual(2, self.catalogue.widget.get_current_page())
+        self._find(tariffs, Gtk.Label, heading)
+        self._click(tariffs, '← Назад')
+        catalogue_card(tariffs, 'Мережевий тариф')
 
     def test_tariff_filters_and_dated_edit_preserve_the_untouched_future_price(self):
         service = self.workflows.save_catalog_service_with_providers(
@@ -178,18 +282,9 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         )
         self.catalogue.refresh()
         # Select the service card that offers the initial tariff context.
-        button = self._find(self.window, Gtk.Button, 'Відкрити послугу')
-        self.assertEqual(service.title, next(item.get_title() for item in descendants(self.window)
-                         if hasattr(item, 'get_title') and item.get_title() == service.title))
-        for candidate in descendants(self.window):
-            if isinstance(candidate, Gtk.Button) and candidate.get_label() == button.get_label():
-                parent = candidate.get_parent()
-                while parent is not None and not hasattr(parent, 'get_title'):
-                    parent = parent.get_parent()
-                if parent is not None and parent.get_title() == service.title:
-                    candidate.emit('clicked')
-                    break
-        self._click(self.window, 'Новий тариф')
+        services = self.catalogue.pages['services']
+        card = catalogue_card(services, service.title)
+        self._click(card, 'Додати тариф', in_menu=True)
         modal = self._modal('Новий тариф')
         self.assertEqual(service.catalog_service_id, self._field(modal, 'Послуга').get_selected_key())
         self.assertTrue(self._field(modal, 'Постачальник').get_selected_key())
@@ -215,7 +310,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         ))
         self.workflows.confirm_plan(preview, False)
         self.catalogue.refresh()
-        self._click(self.window, 'Змінити тариф')
+        self._click(self.catalogue.pages['tariffs'], 'Змінити тариф', in_menu=True)
         modal = self._modal('Змінити тариф')
         day = self._field(modal, 'Денна, грн/кВт·год')
         night = self._field(modal, 'Нічна, грн/кВт·год')
@@ -229,7 +324,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
                          tuple(tuple(rate.value for rate in component.rates) for component in plan.components))
         self.assertIn('2027-01-01 · 6 грн/кВт·год',
                       {label.get_label() for label in descendants(self.window) if isinstance(label, Gtk.Label)})
-        self._click(self.window, 'Змінити тариф')
+        self._click(self.catalogue.pages['tariffs'], 'Змінити тариф', in_menu=True)
         modal = self._modal('Змінити тариф')
         self._field(modal, 'Нічна, грн/кВт·год').set_text('8')
         self._field(modal, 'Дата застосування (РРРР-ММ-ДД)').set_text('2027-01-01')
@@ -244,9 +339,12 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self._click(modal, 'Закрити')
         gtk_warnings = self.enterContext(warnings.catch_warnings(record=True))
         warnings.filterwarnings('always', message=r"g_value_get_int:.*G_VALUE_HOLDS_INT")
-        self._click(self.window, 'Назад до тарифів')
+        self._find(self.catalogue.pages['tariffs'], Gtk.Label, 'Тарифи > Двозонний')
+        self._click(self.catalogue.pages['tariffs'], '← Назад')
         page = self.catalogue.pages['tariffs']
-        toggle = next(widget for widget in descendants(page) if isinstance(widget, Gtk.ToggleButton))
+        create, = catalogue_inline_buttons(page, 'Новий тариф')
+        self.assertTrue(create.get_sensitive())
+        toggle = self._find(page, Gtk.Label, 'Розгорнути').get_ancestor(Gtk.ToggleButton)
         reset = self._find(page, Gtk.Button, 'Скинути')
         provider_filter = self._field(page, 'Постачальник')
         service_filter = self._field(page, 'Послуга')
@@ -274,6 +372,28 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self.assertFalse(reset.get_sensitive())
         self.assertEqual(('', ''), (provider_filter.get_selected_key(), service_filter.get_selected_key()))
         self._find(page, Gtk.Label, 'Активних: 0')
-        self._find(page, Gtk.Button, 'Відкрити тариф')
+        self.assertEqual(1, len(list(catalogue_menu_items(page, 'Відкрити тариф'))))
+        self.assertTrue(provider_filter.set_selected_key(plan.provider_id))
+        self.assertTrue(service_filter.set_selected_key(service.catalog_service_id))
+        self._click(page, 'Відкрити тариф')
+        self._find(page, Gtk.Label, 'Тарифи > Двозонний')
+        self._click(page, '← Назад')
+        self.assertEqual(plan.provider_id, self._field(page, 'Постачальник').get_selected_key())
+        self.assertEqual(service.catalog_service_id, self._field(page, 'Послуга').get_selected_key())
+
+        self.catalogue.shared_plans_allowed = lambda: True
+        self.catalogue.refresh()
+        shared, = catalogue_inline_buttons(page, 'Спільні тарифні плани')
+        shared.emit('clicked')
+        title = self._find(page, Gtk.Label, 'Тарифи > Спільні тарифні плани')
+        assert_muted_breadcrumb(self, title, 'Тарифи')
+        back, = catalogue_inline_buttons(page, '← Назад')
+        create, = catalogue_inline_buttons(page, 'Новий план')
+        self.assertIs(title.get_parent(), back.get_parent().get_parent())
+        self.assertIs(back.get_parent(), create.get_parent())
+        self.assertTrue(create.has_css_class('btn-primary'))
+        self._click(page, '← Назад')
+        self.assertEqual(plan.provider_id, self._field(page, 'Постачальник').get_selected_key())
+        self.assertEqual(service.catalog_service_id, self._field(page, 'Послуга').get_selected_key())
         self.assertEqual([], [str(item.message) for item in gtk_warnings
                               if 'G_VALUE_HOLDS_INT' in str(item.message)])

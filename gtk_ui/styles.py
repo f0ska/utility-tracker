@@ -162,7 +162,7 @@ button.amount-copy-control:focus-visible {
 }
 
 .status-badge-unpaid, .status-badge-paid, .status-badge-prepaid,
-.status-badge-warning, .status-badge-neutral {
+.status-badge-warning, .status-badge-neutral, .filter-count {
     padding: 4px 9px;
     border-radius: 6px;
     font-size: 12px;
@@ -187,6 +187,11 @@ button.amount-copy-control:focus-visible {
 .status-badge-neutral {
     background-color: @app_secondary_soft;
     color: @app_secondary_ink;
+}
+
+.filter-count {
+    background-color: @app_primary_soft;
+    color: @app_primary_ink;
 }
 
 .sidebar {
@@ -481,7 +486,7 @@ def _stylesheet(dark=False):
         }}
         """
 
-    roles = ('primary', 'secondary', 'success', 'warning', 'danger')
+    roles = ('primary', 'primary-soft', 'secondary', 'success', 'warning', 'danger')
     buttons = ', '.join(f'button.btn-{role}' for role in roles)
     css += f"""{buttons} {{
         background-image: none;
@@ -496,7 +501,7 @@ def _stylesheet(dark=False):
     """
     for role in (*roles, 'log'):
         selector = f'button.btn-{role}'
-        color_role = role
+        color_role = 'primary' if role == 'primary-soft' else role
         if role == 'log':
             selector = '.log-banner button.btn-secondary'
             color_role = 'warning'

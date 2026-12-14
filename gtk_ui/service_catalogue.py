@@ -27,6 +27,7 @@ from gtk_ui.form_style import (
     actions,
     choice_row,
     component_count_spinner,
+    content_card,
     entry_row,
     field_row,
     section,
@@ -365,6 +366,77 @@ class GtkCatalogue:
         action(container, 'Редагувати / копіювати',
                lambda: self._present_shared_editor(lambda: self.editors.edit_plan(plan_id)))
 
+    def _tariff_filters(self, page, provider_names, service_names):
+        card = content_card()
+        card.set_margin_top(24)
+        page.body.append(card)
+        header = Gtk.Box(spacing=16)
+        card.append(header)
+
+        status = Gtk.Box(spacing=8, hexpand=True, valign=Gtk.Align.CENTER)
+        header.append(status)
+        title = label('Фільтри')
+        title.add_css_class('card-title')
+        count = label('')
+        count.add_css_class('filter-count')
+        summary = label('')
+        summary.add_css_class('dim-label')
+        summary.set_width_chars(1)
+        for widget in (title, count, summary):
+            status.append(widget)
+
+        fields = Gtk.Box(spacing=16, homogeneous=True, visible=False)
+        card.append(fields)
+        providers, services = section(), section()
+        fields.append(providers)
+        fields.append(services)
+        provider = self._choice(providers, 'Постачальник', [('', 'Усі постачальники'), *provider_names.items()], self._provider_filter)
+        service = self._choice(services, 'Послуга', [('', 'Усі послуги'), *service_names.items()], self._service_filter)
+
+        commands = actions()
+        commands.set_margin_top(0)
+        commands.set_valign(Gtk.Align.CENTER)
+        header.append(commands)
+
+        def reset_filters():
+            provider.set_selected_key('')
+            service.set_selected_key('')
+
+        reset = action(commands, 'Скинути', reset_filters)
+        toggle = Gtk.ToggleButton()
+        toggle.add_css_class('btn-primary-soft')
+        caption = Gtk.Label()
+        chevron = Gtk.Image(pixel_size=16)
+        toggle_contents = Gtk.Box(spacing=8)
+        toggle_contents.append(caption)
+        toggle_contents.append(chevron)
+        toggle.set_child(toggle_contents)
+        commands.append(toggle)
+
+        def update_expansion(*_args):
+            expanded = toggle.get_active()
+            fields.set_visible(expanded)
+            text = 'Згорнути' if expanded else 'Розгорнути'
+            caption.set_text(text)
+            chevron.set_from_icon_name('pan-up-symbolic' if expanded else 'pan-down-symbolic')
+            toggle.update_property([Gtk.AccessibleProperty.LABEL], [text])
+            # GTK reads the expanded state from an integer GValue.
+            toggle.update_state([Gtk.AccessibleState.EXPANDED], [int(expanded)])
+
+        def update_summary(*_args):
+            selections = [names[key] for control, names in ((provider, provider_names), (service, service_names))
+                          if (key := control.get_selected_key())]
+            count.set_text(f'Активних: {len(selections)}')
+            summary.set_text(' · '.join(selections) or 'Усі записи')
+            reset.set_sensitive(bool(selections))
+
+        toggle.connect('toggled', update_expansion)
+        provider.connect('notify::selected', update_summary)
+        service.connect('notify::selected', update_summary)
+        update_expansion()
+        update_summary()
+        return provider, service
+
     def _render_tariffs(self, tariffs, provider_names, service_names, can_create_tariff, shared_plans):
         day = self.today()
         selected = next((plan for plan in tariffs if plan.plan_id == self._tariff_id), None)
@@ -380,9 +452,7 @@ class GtkCatalogue:
         if not tariffs:
             page.header.append(label('Тарифів ще немає.'))
             return
-        filters = page.add_section('Фільтри')
-        provider = self._choice(filters, 'Постачальник', [('', 'Усі постачальники'), *provider_names.items()], self._provider_filter)
-        service = self._choice(filters, 'Послуга', [('', 'Усі послуги'), *service_names.items()], self._service_filter)
+        provider, service = self._tariff_filters(page, provider_names, service_names)
         results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         page.body.append(results)
 

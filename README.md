@@ -25,10 +25,10 @@ pip install -r requirements.txt
 ```
 
 On Linux, GTK/PyGObject is usually installed through the system package manager.
-Xvfb is also required to run the GTK conformance suite:
+The GTK conformance suite also requires Xvfb and a D-Bus session:
 
 ```bash
-sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 xvfb
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-daemon
 ```
 
 For development tools:
@@ -41,7 +41,7 @@ Run the test suite and static type checker:
 
 ```bash
 python -m unittest discover -s tests
-xvfb-run -a python -m unittest discover -s tests -p 'gtk_*_conformance.py' -q
+dbus-run-session -- xvfb-run -a env GTK_A11Y=test G_DEBUG=fatal-warnings PYTHONWARNINGS=error python -m unittest discover -s tests -p 'gtk_*_conformance.py' -q
 basedpyright
 ruff check .
 lint-imports --no-cache
@@ -78,7 +78,10 @@ for type checking and explicit import cycles. Each launcher loads its own
 toolkit, and the shared builders and GTK startup coordinator stay toolkit-free.
 Migration, recovery and delivery have separate entry paths.
 The GTK conformance suite is a separate required gate because GTK widgets need
-a virtual display and must not be silently skipped.
+a virtual display and must not be silently skipped. The suite uses GTK's test
+accessibility backend. Native GTK and GLib warnings and critical messages fail
+the run. Python starts with warnings treated as errors in both the test runner
+and its child processes.
 
 GTK data-entry forms follow the [shared form design](docs/form-design.md).
 Use it for new forms and future native Qt form standardization.

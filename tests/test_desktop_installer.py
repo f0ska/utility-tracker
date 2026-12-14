@@ -149,13 +149,14 @@ class DesktopInstallerTests(unittest.TestCase):
             "XDG_CONFIG_HOME": str(home / "config"),
             "XDG_STATE_HOME": str(home / "state"),
             "XDG_CACHE_HOME": str(home / "cache"),
-            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={home / 'test-session-bus'}",
             "QT_QPA_PLATFORM": "offscreen",
             "ICON_OBSERVATION": str(observation),
             "PYTHONPATH": str(ROOT),
         }
         if mode == "gtk":
             environment["GDK_BACKEND"] = "x11"
+        else:
+            environment["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={home / 'test-session-bus'}"
         observation.unlink(missing_ok=True)
         probe = [sys.executable, str(probe_file), str(ROOT / f"app_{mode}.py")]
         if mode == "qt":
@@ -167,7 +168,18 @@ class DesktopInstallerTests(unittest.TestCase):
             commands = home / "launch-commands"
             commands.mkdir(exist_ok=True)
             shim = commands / "python3"
-            shim.write_text(f'#!/usr/bin/env bash\nexec {shlex.join(probe[:2])} "$@"\n')
+            launch_status = home / "launch-status"
+            launch_status.unlink(missing_ok=True)
+            temporary_status = shlex.quote(str(launch_status.with_suffix(".tmp")))
+            status_path = shlex.quote(str(launch_status))
+            shim.write_text(
+                "#!/usr/bin/env bash\n"
+                f'{shlex.join(probe[:2])} "$@"\n'
+                "status=$?\n"
+                f'printf "%s\\n" "$status" > {temporary_status}\n'
+                f'mv -- {temporary_status} {status_path}\n'
+                'exit "$status"\n'
+            )
             shim.chmod(0o755)
             environment["PATH"] = f"{commands}:{os.environ['PATH']}"
             gio = shutil.which("gio")
@@ -176,8 +188,10 @@ class DesktopInstallerTests(unittest.TestCase):
             result = subprocess.run([gio, "launch", str(desktop_file)], cwd=ROOT, env=environment, capture_output=True, timeout=15)
             self.assertEqual(0, result.returncode, result.stderr.decode())
             deadline = time.monotonic() + 10
-            while not observation.is_file() and time.monotonic() < deadline:
+            while not launch_status.is_file() and time.monotonic() < deadline:
                 time.sleep(0.02)
+            self.assertTrue(launch_status.is_file(), f"source {mode} did not exit after launch")
+            self.assertEqual("0", launch_status.read_text().strip(), result.stderr.decode())
         self.assertTrue(observation.is_file(), f"source {mode} did not publish a rendered icon")
         return observation.read_text()
 

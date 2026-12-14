@@ -1,6 +1,7 @@
 """Native GTK catalogue flows backed by isolated SQLite data."""
 # ruff: noqa: E402
 # pyright: reportMissingImports=false
+import warnings
 from datetime import datetime
 from decimal import Decimal
 from inspect import getmembers_static
@@ -19,7 +20,6 @@ from application.desktop.household_contract import SharedRateEdit
 from composition import build_desktop_application
 from core.service_catalogue import CatalogService, ProviderCutoff
 from gtk_ui.catalogue_editors import CatalogueEditors
-from gtk_ui.controls import KeyDropDown
 from gtk_ui.service_catalogue import GtkCatalogue
 
 
@@ -242,8 +242,38 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self.assertIn('Дані змінилися. Відкрийте форму знову.',
                       {label.get_label() for label in descendants(modal) if isinstance(label, Gtk.Label)})
         self._click(modal, 'Закрити')
+        gtk_warnings = self.enterContext(warnings.catch_warnings(record=True))
+        warnings.filterwarnings('always', message=r"g_value_get_int:.*G_VALUE_HOLDS_INT")
         self._click(self.window, 'Назад до тарифів')
-        filters = [widget for widget in descendants(self.window) if isinstance(widget, KeyDropDown)]
-        self.assertTrue(filters[-1].set_selected_key('water'))
-        self.assertIn('Тарифів за цими фільтрами немає.',
-                      {label.get_label() for label in descendants(self.window) if isinstance(label, Gtk.Label)})
+        page = self.catalogue.pages['tariffs']
+        toggle = next(widget for widget in descendants(page) if isinstance(widget, Gtk.ToggleButton))
+        reset = self._find(page, Gtk.Button, 'Скинути')
+        provider_filter = self._field(page, 'Постачальник')
+        service_filter = self._field(page, 'Послуга')
+        self.assertFalse(toggle.get_active())
+        self.assertFalse(service_filter.get_mapped())
+        self.assertFalse(reset.get_sensitive())
+        self._find(toggle, Gtk.Label, 'Розгорнути')
+        self._find(page, Gtk.Label, 'Усі записи')
+
+        toggle.emit('clicked')
+        self.assertTrue(service_filter.get_mapped())
+        self._find(toggle, Gtk.Label, 'Згорнути')
+        self.assertTrue(provider_filter.set_selected_key(plan.provider_id))
+        self.assertTrue(service_filter.set_selected_key('water'))
+        self._find(page, Gtk.Label, 'Активних: 2')
+        self._find(page, Gtk.Label, 'Енергомережа · Водопостачання')
+        self._find(page, Gtk.Label, 'Тарифів за цими фільтрами немає.')
+
+        toggle.emit('clicked')
+        self.assertFalse(service_filter.get_mapped())
+        self.assertEqual('water', service_filter.get_selected_key())
+        self._find(page, Gtk.Label, 'Тарифів за цими фільтрами немає.')
+        self._click(page, 'Скинути')
+        self.assertFalse(toggle.get_active())
+        self.assertFalse(reset.get_sensitive())
+        self.assertEqual(('', ''), (provider_filter.get_selected_key(), service_filter.get_selected_key()))
+        self._find(page, Gtk.Label, 'Активних: 0')
+        self._find(page, Gtk.Button, 'Відкрити тариф')
+        self.assertEqual([], [str(item.message) for item in gtk_warnings
+                              if 'G_VALUE_HOLDS_INT' in str(item.message)])

@@ -9,7 +9,7 @@ from gi.repository import Gtk
 
 from application.catalogue_storage import CatalogServiceCommand
 from application.desktop.household_contract import SharedRateEdit
-from application.desktop.interfaces import DesktopWorkflows
+from application.desktop.interfaces import DesktopCatalogueScreenWorkflows
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import HouseholdConflictError, HouseholdError, validate_month
 from core.service_catalogue import (
@@ -73,7 +73,7 @@ def _rate_text(component: TariffComponentDefinition, rate: TariffRateDefinition 
 
 class GtkCatalogue:
     def __init__(
-        self, workflows: DesktopWorkflows, *, today: Callable[[], date],
+        self, workflows: DesktopCatalogueScreenWorkflows, *, today: Callable[[], date],
         on_cutoff_changed: Callable[[], None] | None = None,
         allow_older_provider_actions: bool = False,
         shared_plans_allowed: Callable[[], bool] = lambda: False,
@@ -142,20 +142,20 @@ class GtkCatalogue:
         return editor.action(title, submit)
 
     def refresh(self):
-        services = self.workflows.list_catalog_services()
+        catalogue_services = self.workflows.list_catalog_services()
         providers = self.workflows.list_suppliers()
         memberships = self.workflows.list_provider_services()
         tariffs = self.workflows.list_service_tariff_plans()
         provider_names = distinct_labels([(provider.supplier_id, provider.name) for provider in providers])
-        service_names = distinct_labels([(service.catalog_service_id, service.title) for service in services])
+        service_names = distinct_labels([(service.catalog_service_id, service.title) for service in catalogue_services])
         linked = {(item.provider_id, item.catalog_service_id) for item in memberships if item.active}
-        self._render_services(services, provider_names, linked)
+        self._render_services(catalogue_services, provider_names, linked)
         plans = self.workflows.list_plans() if self.allow_older_provider_actions else ()
         self._render_providers(providers, provider_names, service_names, memberships, tariffs, plans)
         # Only preset plans store their channel definitions as a JSON object.
         shared_plans = {plan.plan_id: plan for plan in plans
                         if plan.structure_signature.startswith('{')} if self.shared_plans_allowed() else {}
-        available_service_ids = {service.catalog_service_id for service in services if not service.archived}
+        available_service_ids = {service.catalog_service_id for service in catalogue_services if not service.archived}
         can_create_tariff = any(service_id in available_service_ids for _provider_id, service_id in linked)
         if not self.shared_plans_allowed():
             self._show_shared_plans = False
@@ -204,8 +204,10 @@ class GtkCatalogue:
             action(toolbar, 'Додати постачальника', lambda: self.editors.new_provider().window.present(), 'btn-primary')
             action(toolbar, 'Додати тип послуги постачальника', lambda: self.editors.offering().window.present())
             action(toolbar, 'Новий тариф постачальника', lambda: self.editors.new_utility().window.present())
-            types = distinct_labels([(record.service_type_id, record.title + (' (архів)' if record.archived else ''))
-                                     for record in self.workflows.list_service_types()])
+            service_type_labels = distinct_labels([
+                (record.service_type_id, record.title + (' (архів)' if record.archived else ''))
+                for record in self.workflows.list_service_types()
+            ])
             offerings = self.workflows.list_provider_offerings()
             explicit_plans = self.workflows.list_utility_plans()
             linked_ids = {plan.plan_id for plan in (*tariffs, *explicit_plans)}
@@ -249,7 +251,7 @@ class GtkCatalogue:
                 related_offerings = [item for item in offerings if item.provider_id == provider_id]
                 group.append(label('Типи послуг постачальника' if related_offerings else 'Типи послуг ще не вказані.'))
                 for offering in related_offerings:
-                    caption = types[offering.service_type_id] + ('' if offering.active else ' (неактивна)')
+                    caption = service_type_labels[offering.service_type_id] + ('' if offering.active else ' (неактивна)')
                     names = distinct_labels([(plan.plan_id, plan.name) for plan in explicit_plans
                                              if plan.offering_id == offering.offering_id])
                     group.append(label(f'{caption}: ' + (', '.join(names.values()) or 'Тарифів ще немає')))

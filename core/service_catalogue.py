@@ -21,7 +21,8 @@ def _revision(value: int) -> None:
 
 @dataclass(frozen=True)
 class CatalogService:
-    """A globally shared selectable service, independent of households."""
+    """A globally selectable catalogue service referenced by provider services and service tariff plans."""
+
     catalog_service_id: str
     title: str
     revision: int = 0
@@ -69,6 +70,8 @@ def effective_provider_cutoff(cutoffs: tuple[ProviderCutoff, ...], provider_id: 
 
 @dataclass(frozen=True)
 class ServiceType:
+    """A service classification by measurement kind used by offerings and optional meter metadata."""
+
     service_type_id: str
     title: str
     measurement_kind: MeasurementKind

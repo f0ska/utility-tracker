@@ -3,8 +3,10 @@
 # pyright: reportMissingImports=false
 from datetime import datetime
 from decimal import Decimal
+from inspect import getmembers_static
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import get_type_hints
 from unittest import TestCase
 
 import gi
@@ -16,6 +18,7 @@ from application.catalogue_storage import CatalogServiceCommand
 from application.desktop.household_contract import SharedRateEdit
 from composition import build_desktop_application
 from core.service_catalogue import CatalogService, ProviderCutoff
+from gtk_ui.catalogue_editors import CatalogueEditors
 from gtk_ui.controls import KeyDropDown
 from gtk_ui.service_catalogue import GtkCatalogue
 
@@ -26,6 +29,29 @@ def descendants(root):
         yield child
         yield from descendants(child)
         child = child.get_next_sibling()
+
+
+class GtkCatalogueWorkflowContractTests(TestCase):
+    def test_constructor_workflow_contracts_match_catalogue_responsibilities(self):
+        editor_members = {
+            'list_suppliers', 'list_service_types', 'list_provider_offerings',
+            'plan_form', 'preview_plan', 'confirm_plan', 'context', 'create_plan',
+            'copy_plan', 'cancel_plan', 'create_provider', 'catalogue_form', 'submit_catalogue',
+        }
+        screen_members = editor_members | {
+            'list_catalog_services', 'list_provider_services', 'list_service_tariff_plans',
+            'list_plans', 'list_provider_cutoffs', 'list_utility_plans', 'rename_provider',
+            'prepare_provider_cutoff', 'commit_provider_cutoff',
+            'save_catalog_service_with_providers', 'create_service_tariff_plan',
+        }
+        for consumer, expected in ((GtkCatalogue, screen_members), (CatalogueEditors, editor_members)):
+            with self.subTest(consumer=consumer.__name__):
+                contract = get_type_hints(consumer.__init__)['workflows']
+                members = {name: value for name, value in getmembers_static(contract) if not name.startswith('_')}
+                self.assertEqual(expected, members.keys())
+                context = members['context']
+                self.assertIsInstance(context, property)
+                self.assertIsNone(context.fset)
 
 
 class GtkServiceCatalogueConformanceTests(TestCase):

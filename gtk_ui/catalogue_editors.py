@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from application.catalogue_storage import UtilityCatalogueCommand
 from application.desktop.household_contract import SharedRateEdit
+from application.desktop.interfaces import DesktopCatalogueEditorWorkflows
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.service_catalogue import ProviderOffering, TariffMeasurementRole, TariffPlan
 from core.service_presets import BUILT_IN_PRESETS
@@ -22,7 +23,7 @@ from presentation.catalogue_feedback import catalogue_error_message
 class CatalogueEditors:
     """Retained GTK forms for preset plans and older provider offerings."""
 
-    def __init__(self, workflows, editor):
+    def __init__(self, workflows: DesktopCatalogueEditorWorkflows, editor):
         self.workflows = workflows
         self.editor = editor
 
@@ -63,9 +64,9 @@ class CatalogueEditors:
     def new_utility(self):
         editor = self.editor('Новий тариф постачальника')
         providers = {p.supplier_id: p.name for p in self.workflows.list_suppliers()}
-        types = {t.service_type_id: t for t in self.workflows.list_service_types()}
-        offerings = [o for o in self.workflows.list_provider_offerings() if o.active and not types[o.service_type_id].archived]
-        offering = editor.choice('offering', 'Постачальник і тип послуги', [(o.offering_id, f'{providers[o.provider_id]} · {types[o.service_type_id].title}') for o in offerings])
+        service_types = {record.service_type_id: record for record in self.workflows.list_service_types()}
+        offerings = [o for o in self.workflows.list_provider_offerings() if o.active and not service_types[o.service_type_id].archived]
+        offering = editor.choice('offering', 'Постачальник і тип послуги', [(o.offering_id, f'{providers[o.provider_id]} · {service_types[o.service_type_id].title}') for o in offerings])
         name = editor.entry('name', 'Назва тарифу')
         effective = editor.entry('date', 'Ставки діють з РРРР-ММ-ДД', date.today().isoformat())
         count = component_count_spinner()
@@ -206,7 +207,8 @@ class CatalogueEditors:
     def offering(self):
         editor = self.editor('Послуга постачальника')
         editor.choice('provider', 'Постачальник', [(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
-        editor.choice('type', 'Тип послуги', [(t.service_type_id, t.title) for t in self.workflows.list_service_types() if not t.archived])
+        service_types = self.workflows.list_service_types()
+        editor.choice('type', 'Тип послуги', [(record.service_type_id, record.title) for record in service_types if not record.archived])
         offering_id = uuid4().hex
 
         def confirm():

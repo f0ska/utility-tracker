@@ -14,7 +14,7 @@ gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, GdkX11, Gtk
 from PIL import Image
 
-from gtk_ui.application import UtilityTrackerApp
+from composition.gtk_application import UtilityTrackerApp
 from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.styles import install_application_styles
 from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
@@ -146,7 +146,7 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
-        from application.composition import build_desktop_application
+        from composition import build_desktop_application
         from core.metering import MeasurementChannel
 
         directory = self.enterContext(TemporaryDirectory())

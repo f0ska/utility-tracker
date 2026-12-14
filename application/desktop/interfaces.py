@@ -1,5 +1,14 @@
 from typing import Protocol
 
+from application.catalogue_storage import (
+    CatalogServiceCommand,
+    CatalogServicePreparation,
+    ProviderAvailabilityNotice,
+    ProviderCutoffPreparation,
+    ProviderServiceCommand,
+    ProviderServicePreparation,
+    UtilityCatalogueCommand,
+)
 from application.desktop.contract import (
     BalanceAdjustmentForm,
     BilledForm,
@@ -41,19 +50,12 @@ from application.desktop.household_contract import (
 )
 from application.desktop.metering_contract import HouseholdMeteringScreen
 from application.household_storage import (
-    CatalogServiceCommand,
-    CatalogServicePreparation,
     HouseholdMeterConfiguration,
-    ProviderAvailabilityNotice,
-    ProviderCutoffPreparation,
-    ProviderServiceCommand,
-    ProviderServicePreparation,
     ServiceChange,
     ServiceConfigurationPreparation,
     ServiceSetup,
     UtilityAgreementChange,
     UtilityAgreementSetup,
-    UtilityCatalogueCommand,
 )
 from core.account_ledger import HouseholdLedgerFact
 from core.catalog import TariffRateDefinition
@@ -77,8 +79,7 @@ from core.metering_records import (
     SupplierAccount,
 )
 from core.period_workflow import NamedValue
-from core.settlement import AccountSettlement
-from core.utility_configuration import (
+from core.service_catalogue import (
     CatalogService,
     ProviderCutoff,
     ProviderOffering,
@@ -87,6 +88,7 @@ from core.utility_configuration import (
     ServiceType,
     TariffPlan,
 )
+from core.settlement import AccountSettlement
 
 
 class DesktopReadWorkflows(Protocol):
@@ -165,7 +167,7 @@ class DesktopHouseholdPlanWorkflows(Protocol):
 
 
 
-class DesktopHouseholdWorkflows(Protocol):
+class DesktopCatalogueWorkflows(Protocol):
     def create_service_tariff_plan(self, record: ServiceTariffPlan) -> None: ...
     def list_service_tariff_plans(self, provider_id: str | None = None, catalog_service_id: str | None = None) -> tuple[ServiceTariffPlan, ...]: ...
     def list_catalog_services(self) -> tuple[CatalogService, ...]: ...
@@ -180,17 +182,21 @@ class DesktopHouseholdWorkflows(Protocol):
     def provider_availability_notices(self, household_id: str) -> tuple[ProviderAvailabilityNotice, ...]: ...
     def prepare_provider_service(self, command: ProviderServiceCommand) -> ProviderServicePreparation: ...
     def commit_provider_service(self, expected: ProviderServicePreparation) -> ProviderService: ...
-    def prepare_service(self, command: ServiceSetup | ServiceChange) -> ServiceConfigurationPreparation: ...
-    def commit_service(self, expected: ServiceConfigurationPreparation) -> HouseholdService: ...
     def list_service_types(self) -> tuple[ServiceType, ...]: ...
     def list_provider_offerings(self, provider_id: str | None = None, service_type_id: str | None = None) -> tuple[ProviderOffering, ...]: ...
     def list_utility_plans(self, offering_id: str | None = None) -> tuple[TariffPlan, ...]: ...
     def create_provider(self, name: str) -> Supplier: ...
     def rename_provider(self, provider_id: str, expected_name: str, name: str) -> Supplier: ...
-    def utility_form(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> HouseholdUtilityForm: ...
-    def submit_utility(self, form: HouseholdUtilityForm) -> HouseholdService: ...
     def catalogue_form(self, command: UtilityCatalogueCommand) -> UtilityCatalogueForm: ...
     def submit_catalogue(self, form: UtilityCatalogueForm) -> ServiceType | ProviderOffering | TariffPlan: ...
+    def list_suppliers(self) -> tuple[Supplier, ...]: ...
+
+
+class DesktopHouseholdWorkflows(Protocol):
+    def prepare_service(self, command: ServiceSetup | ServiceChange) -> ServiceConfigurationPreparation: ...
+    def commit_service(self, expected: ServiceConfigurationPreparation) -> HouseholdService: ...
+    def utility_form(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> HouseholdUtilityForm: ...
+    def submit_utility(self, form: HouseholdUtilityForm) -> HouseholdService: ...
     @property
     def context(self) -> HouseholdContext | None: ...
     def validate_context(self, context: HouseholdContext | None) -> None: ...
@@ -203,7 +209,6 @@ class DesktopHouseholdWorkflows(Protocol):
     def delete_household(self, context: HouseholdContext, household_id: str, *, confirmed: bool) -> None: ...
     def list_households(self) -> tuple[Household, ...]: ...
     def create_household(self, context: HouseholdContext, name: str, address: str | None = None) -> Household: ...
-    def list_suppliers(self) -> tuple[Supplier, ...]: ...
     def create_supplier(self, context: HouseholdContext, name: str) -> Supplier: ...
     def list_supplier_accounts(self) -> tuple[SupplierAccount, ...]: ...
     def create_supplier_account(self, context: HouseholdContext, supplier_id: str, account_number: str) -> SupplierAccount: ...
@@ -241,6 +246,7 @@ class DesktopHouseholdWorkflows(Protocol):
 
 
 class DesktopWorkflows(
+    DesktopCatalogueWorkflows,
     DesktopHouseholdWorkflows,
     DesktopHouseholdPlanWorkflows,
     DesktopMeteringWorkflows,

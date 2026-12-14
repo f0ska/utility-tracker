@@ -17,12 +17,8 @@ from core.households import (
     HouseholdPlan,
     preset_structure_signature,
 )
+from core.service_catalogue import ServiceTariffPlan, TariffMeasurementRole, TariffPlan
 from core.service_presets import BUILT_IN_PRESETS, built_in_service_type_key
-from core.utility_configuration import (
-    ServiceTariffPlan,
-    TariffMeasurementRole,
-    TariffPlan,
-)
 
 from .availability import require_available_provider_service
 from .records import required_name

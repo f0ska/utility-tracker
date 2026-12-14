@@ -33,6 +33,7 @@ from core.households import (
     HouseholdConflictError,
     HouseholdError,
     ResolvedService,
+    aggregate_measurement,
     next_month,
     validate_month,
 )
@@ -48,7 +49,6 @@ from core.period_workflow import (
 from core.reminders import Reminder, ReminderKind
 from core.service_presets import BUILT_IN_PRESETS
 from core.services import BillingMode
-from core.utility_configuration import aggregate_measurement
 
 
 class HouseholdPeriods:

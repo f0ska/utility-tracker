@@ -13,7 +13,7 @@ from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.sqlite_account_ledger import read_source_account_ledger
 from adapters.sqlite_metering import SQLiteMetering
 from core.metering import ChannelValue
-from core.utility_configuration import ProviderCutoff
+from core.service_catalogue import ProviderCutoff
 from tests.test_household_migration import MigrationFixture
 
 

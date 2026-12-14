@@ -9,12 +9,12 @@ from core.households import HouseholdContext
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Graphene, Gsk, Gtk, Pango
 
+from application.catalogue_storage import ProviderAvailabilityNotice
 from application.desktop.contract import (
     ActionKey,
     DashboardScreen,
     ReminderTone,
 )
-from application.household_storage import ProviderAvailabilityNotice
 from gtk_ui.form_style import action as notice_action
 from gtk_ui.form_style import actions as action_area
 from gtk_ui.form_style import apply_card_style, card_header, content_card, heading_row

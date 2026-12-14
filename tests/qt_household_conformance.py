@@ -276,7 +276,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual(0, self.conn.execute("SELECT count(*) FROM household_periods WHERE month='2026-03'").fetchone()[0])
 
     def test_neutral_startup_shell_creation_explicit_selection_and_stack_indices(self):
-        from application.composition import build_desktop_workflow
+        from composition import build_desktop_workflow
 
         self.conn.execute("UPDATE household_workspace_state SET workspace_kind='legacy', household_id=NULL")
         self.conn.commit()

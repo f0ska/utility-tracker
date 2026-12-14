@@ -4,21 +4,23 @@ from decimal import Decimal
 from typing import Literal
 
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.metering_records import Supplier
-from core.service_presets import built_in_service_type_key
-from core.utility_configuration import (
+from core.configuration_validation import UtilityConfigurationError
+from core.households import (
     MeasurementBinding,
     MeterCapability,
+    aggregate_measurement,
+    assert_measurement_compatible,
+)
+from core.metering_records import Supplier
+from core.service_catalogue import (
     Provider,
     ProviderOffering,
     ServiceType,
     TariffMeasurementRole,
     TariffPlan,
-    UtilityConfigurationError,
-    aggregate_measurement,
-    assert_measurement_compatible,
     assert_offering_compatible,
 )
+from core.service_presets import built_in_service_type_key
 
 
 class UtilityConfigurationTests(unittest.TestCase):

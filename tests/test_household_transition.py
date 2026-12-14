@@ -5,8 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import db
-from application.composition import build_desktop_workflow
 from application.desktop.contract import ConflictError, SubmitExport, ValidationError
+from composition import build_desktop_workflow
 
 
 class HouseholdTransitionTests(unittest.TestCase):

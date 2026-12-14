@@ -22,10 +22,8 @@ from core.households import (
     resolve_effective,
     validate_month,
 )
+from core.service_catalogue import ServiceType
 from core.service_presets import BUILT_IN_PRESETS
-from core.utility_configuration import (
-    ServiceType,
-)
 
 from .collection import (
     finish_collection_change,

@@ -13,9 +13,9 @@ gi.require_version('GdkPixbuf', '2.0')
 gi.require_version('Adw', '1')
 from gi.repository import GLib
 
+from composition.gtk_application import UtilityTrackerApp
+from composition.gtk_startup import run_gtk_application
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
-from gtk_ui.application import UtilityTrackerApp
-from gtk_ui.startup import run_gtk_application
 from paths import database_path
 
 if __name__ == "__main__":

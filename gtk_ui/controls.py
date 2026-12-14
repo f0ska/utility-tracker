@@ -46,3 +46,30 @@ class KeyDropDown(Gtk.DropDown):
         self._model.splice(0, self._model.get_n_items(), [caption for _key, caption in items])
         if not self.set_selected_key(previous):
             self.set_selected(0 if items else Gtk.INVALID_LIST_POSITION)
+
+
+def create_string_dropdown(items, selected=0):
+    model = Gtk.StringList.new(items)
+    factory = Gtk.SignalListItemFactory()
+
+    def setup(factory, list_item):
+        label = Gtk.Label()
+        label.set_xalign(0)
+        label.set_margin_start(8)
+        label.set_margin_end(8)
+        label.set_margin_top(6)
+        label.set_margin_bottom(6)
+        list_item.set_child(label)
+
+    def bind(factory, list_item):
+        item = list_item.get_item()
+        label = list_item.get_child()
+        label.set_text(item.get_string() if item else "")
+
+    factory.connect("setup", setup)
+    factory.connect("bind", bind)
+
+    dropdown = Gtk.DropDown(model=model, factory=factory)
+    dropdown.add_css_class("compact-dropdown")
+    dropdown.set_selected(selected)
+    return dropdown

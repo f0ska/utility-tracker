@@ -18,19 +18,17 @@ gi.require_version('Gdk', '4.0')
 gi.require_version('Gtk', '4.0')
 from gi.repository import Adw, Gdk, Gtk
 
-from application.composition import (
+from application.catalogue_storage import CatalogServiceCommand
+from composition import (
     build_desktop_application,
 )
-from application.household_storage import (
-    CatalogServiceCommand,
-)
+from composition.gtk_application import UtilityTrackerApp
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.utility_configuration import (
+from core.service_catalogue import (
     CatalogService,
     ServiceTariffPlan,
     TariffMeasurementRole,
 )
-from gtk_ui.application import UtilityTrackerApp
 from gtk_ui.form_style import FormFeedback
 from tests.gtk_household_controls import GtkHouseholdControls, descendants
 

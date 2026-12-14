@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import db
-from application.composition import build_desktop_application, build_desktop_workflow
+from composition import build_desktop_application, build_desktop_workflow
 
 
 class DefaultCompositionStorageTests(unittest.TestCase):
@@ -87,38 +87,66 @@ class PackageImportTests(unittest.TestCase):
 
     def test_both_storage_import_orders(self):
         for script in (
-            'import adapters.sqlite_metering; import application.composition',
+            'import adapters.sqlite_metering; import composition',
+            'import composition; import adapters.sqlite_metering',
             'import application.household_storage; import adapters.sqlite_metering',
         ):
             with self.subTest(script=script):
                 self.run_script(script)
 
-    def test_lazy_exports_preserve_identity_and_public_population(self):
-        self.run_script('''
+    def test_application_exports_remain_independent_of_composition(self):
+        for definitions_first in (False, True):
+            for access in ('named', 'attribute', 'star'):
+                with self.subTest(definitions_first=definitions_first, access=access):
+                    self.run_script(f'''
+import importlib
 import sys
+
 import application
-import application.household_storage
-import application.desktop.metering_contract
-import application.desktop.metering_workflow
-assert 'application.composition' not in sys.modules
-expected = {'ActionKey', 'ActionTone', 'DesktopApplication', 'DesktopWorkflow',
-'DesktopBillingWorkflows', 'DesktopPeriodWorkflows', 'DesktopReadWorkflows',
-'DesktopWorkflows', 'DesktopWorkflowError',
-'RefreshTarget', 'ReminderTone', 'RowRole', 'StatusTone',
-'ValidationError', 'build_desktop_application', 'build_desktop_workflow',
-'OnboardingError'}
+
+owners = {{
+    'application.desktop.interfaces': {{
+        'DesktopBillingWorkflows', 'DesktopPeriodWorkflows', 'DesktopReadWorkflows', 'DesktopWorkflows',
+    }},
+    'application.desktop.workflow': {{
+        'ActionKey', 'ActionTone', 'DesktopWorkflow', 'DesktopWorkflowError', 'RefreshTarget',
+        'ReminderTone', 'RowRole', 'StatusTone', 'ValidationError',
+    }},
+    'application.onboarding': {{'OnboardingError'}},
+}}
+expected = set().union(*owners.values())
 assert set(application.__all__) == expected
-from application import DesktopApplication, build_desktop_application, build_desktop_workflow
-from application import composition
-namespace = {}
-exec('from application import *', namespace)
-for name in ('DesktopApplication', 'build_desktop_application', 'build_desktop_workflow'):
-    assert getattr(application, name) is getattr(composition, name)
-    assert namespace[name] is getattr(composition, name)
-try:
-    application.unknown_export
-except AttributeError:
-    pass
+assert len(application.__all__) == len(expected)
+
+if {definitions_first!r}:
+    for owner in owners:
+        importlib.import_module(owner)
 else:
-    raise AssertionError('unknown export accepted')
+    assert 'application.desktop' not in sys.modules
+
+access = {access!r}
+if access == 'attribute':
+    exports = {{name: getattr(application, name) for name in expected}}
+else:
+    names = '*' if access == 'star' else ', '.join(sorted(expected))
+    exports = {{}}
+    exec('from application import ' + names, exports)
+    assert set(exports) == expected | {{'__builtins__'}}
+
+for owner, names in owners.items():
+    canonical = importlib.import_module(owner)
+    for name in names:
+        assert exports[name] is getattr(application, name) is getattr(canonical, name), name
+assert 'composition' not in sys.modules
+
+import composition
+moved = {{'DesktopApplication', 'build_desktop_application', 'build_desktop_workflow'}}
+assert set(composition.__all__) == moved
+for name in moved | {{'unknown_export'}}:
+    try:
+        getattr(application, name)
+    except AttributeError as error:
+        assert str(error) == f"module 'application' has no attribute {{name!r}}"
+    else:
+        raise AssertionError(f'unexpected application export: {{name}}')
 ''')

@@ -20,13 +20,11 @@ from core.households import (
     HouseholdConflictError,
     HouseholdError,
     HouseholdService,
-    resolve_effective,
-    validate_month,
-)
-from core.utility_configuration import (
     MeasurementBinding,
     MeterCapability,
     assert_measurement_compatible,
+    resolve_effective,
+    validate_month,
 )
 
 from .collection import close_dormant_stream, stream_collecting

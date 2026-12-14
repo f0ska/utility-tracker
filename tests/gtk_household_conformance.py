@@ -20,28 +20,27 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk
 
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
-from application.composition import (
+from application.catalogue_storage import CatalogServiceCommand
+from application.desktop.interfaces import DesktopWorkflows
+from application.household_storage import (
+    ServiceChange,
+    ServiceSetup,
+)
+from composition import (
     DesktopApplication,
     build_desktop_application,
     build_desktop_workflow,
 )
-from application.desktop.interfaces import DesktopWorkflows
-from application.household_storage import (
-    CatalogServiceCommand,
-    ServiceChange,
-    ServiceSetup,
-)
+from composition.gtk_application import UtilityTrackerApp
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
+from core.households import MeasurementBinding, MeterCapability
 from core.metering import MeasurementChannel
-from core.utility_configuration import (
+from core.service_catalogue import (
     CatalogService,
-    MeasurementBinding,
-    MeterCapability,
     ProviderCutoff,
     ServiceTariffPlan,
     TariffMeasurementRole,
 )
-from gtk_ui.application import UtilityTrackerApp
 from gtk_ui.households.accounts import GtkHouseholdAccounts
 from gtk_ui.households.meters import GtkHouseholdMeters
 from gtk_ui.households.services import GtkHouseholdServices
@@ -1233,7 +1232,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.assertEqual(0, self.conn.execute("SELECT count(*) FROM household_periods WHERE month='2026-03'").fetchone()[0])
 
     def test_old_persisted_selection_keeps_shell_neutral_until_choice(self):
-        from application.composition import build_desktop_workflow
+        from composition import build_desktop_workflow
 
         self.conn.execute("UPDATE household_workspace_state SET workspace_kind='legacy', household_id=NULL")
         self.conn.commit()
@@ -1260,6 +1259,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.drain()
         buttons = dict(zip(('dashboard','history','catalogue','accounts','meters','services'),
                            (app.btn_dash,app.btn_hist,app.btn_catalogue,app.btn_accs,app.btn_meters,app.btn_services)))
+        self.assertEqual(['dashboard'], [key for key, button in buttons.items() if button.has_css_class('sidebar-button-active')])
         for route, button in buttons.items():
             self.click(button)
             self.assertEqual(route, app.stack.get_visible_child_name())
@@ -1730,7 +1730,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertIn('Management provider', self.rendered(providers))
 
     def test_reactive_supplier_tariff_draft(self):
-        from core.utility_configuration import ProviderOffering, ServiceType
+        from core.service_catalogue import ProviderOffering, ServiceType
         self.store.create_service_type(ServiceType('tariff-type', 'Tariff type', 'volume'))
         provider = self.store.create_supplier('Tariff provider')
         self.store.create_provider_offering(ProviderOffering('tariff-offer', provider.supplier_id, 'tariff-type'))
@@ -1838,7 +1838,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertIn('Tariff type: Reactive tariff', self.rendered(page))
 
     def test_offering_duplicate_and_stale_forms_preserve_choices(self):
-        from core.utility_configuration import ServiceType
+        from core.service_catalogue import ServiceType
         self.store.create_service_type(ServiceType('pair-type', 'Pair type', 'volume'))
         provider = self.store.create_supplier('Pair provider')
         other = self.store.create_supplier('Other provider')

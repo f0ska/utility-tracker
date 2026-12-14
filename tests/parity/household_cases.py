@@ -8,11 +8,12 @@ from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 
-from application.composition import build_desktop_workflow
-from application.household_storage import CatalogServiceCommand, ServiceSetup
+from application.catalogue_storage import CatalogServiceCommand
+from application.household_storage import ServiceSetup
+from composition import build_desktop_workflow
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.metering import ChannelValue, MeasurementChannel
-from core.utility_configuration import CatalogService, ServiceTariffPlan
+from core.service_catalogue import CatalogService, ServiceTariffPlan
 from tests.test_household_periods import HouseholdFixture
 
 

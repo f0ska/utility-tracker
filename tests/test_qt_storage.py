@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
-from application.composition import build_desktop_application
+from composition import build_desktop_application
 from database_safety import (
     DatabaseWriterLock,
     DatabaseWriterLockError,

@@ -10,26 +10,26 @@ from unittest.mock import patch
 from adapters.household_metering import HouseholdMetering
 from adapters.household_periods import HouseholdPeriods
 from adapters.sqlite_households import SQLiteHouseholds
-from application.composition import build_desktop_workflow
+from application.catalogue_storage import UtilityCatalogueCommand
 from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
     HouseholdStreamInput,
     ServiceChange,
     UtilityAgreementChange,
     UtilityAgreementSetup,
-    UtilityCatalogueCommand,
 )
+from composition import build_desktop_workflow
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.households import HouseholdAccount, HouseholdError, HouseholdService
-from core.metering_records import MeteringStorageError
-from core.period_workflow import AmountUpdate, UtilityPeriodInput
-from core.utility_configuration import (
+from core.households import (
+    HouseholdAccount,
+    HouseholdError,
+    HouseholdService,
     MeasurementBinding,
     MeterCapability,
-    ProviderOffering,
-    ServiceType,
-    TariffPlan,
 )
+from core.metering_records import MeteringStorageError
+from core.period_workflow import AmountUpdate, UtilityPeriodInput
+from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 from tests import test_utility_configuration_periods as fixtures
 
 
@@ -213,6 +213,12 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         desktop = self.desktop()
         self.assertIsNone(desktop.context.household_id)
         provider = desktop.create_provider('Duplicate label')
+        self.assertEqual(provider, next(supplier for supplier in desktop.list_suppliers()
+                                        if supplier.supplier_id == provider.supplier_id))
+        suppliers = desktop.list_suppliers()
+        with self.assertRaisesRegex(HouseholdError, 'Select a household'):
+            desktop.create_supplier(desktop.context, 'Rejected supplier')
+        self.assertEqual(suppliers, desktop.list_suppliers())
         created = desktop.submit_catalogue(desktop.catalogue_form(UtilityCatalogueCommand('create_type', ServiceType('global', 'Duplicate label', 'none'))))
         assert isinstance(created, ServiceType)
         self.assertEqual('global', created.service_type_id)
@@ -241,6 +247,9 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         desktop.select_household(self.h)
         with self.assertRaises(HouseholdError):
             desktop.copy_plan(stale, 'Stale')
+        supplier = desktop.create_supplier(desktop.context, 'Accounts supplier')
+        self.assertEqual(supplier, next(record for record in self.desktop().list_suppliers()
+                                        if record.supplier_id == supplier.supplier_id))
 
     def test_public_command_context_and_reopened_literal_boundaries(self):
         now = [datetime(2026, 2, 15)]

@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from core.utility_configuration import ProviderCutoff
+from core.service_catalogue import ProviderCutoff
 
 
 class MigrationError(ValueError):

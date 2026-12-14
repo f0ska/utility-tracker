@@ -32,6 +32,7 @@ from core.period_workflow import (
     UtilityPeriodInput,
 )
 from core.services import BillingMode
+from presentation.quick_report import build_quick_report
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -56,7 +57,11 @@ class MigrationHistoryTests(HouseholdFixture):
                 calculated_total=Decimal(0), billed_total=Decimal(9))
             reader = SimpleNamespace(get_period_details=lambda month: period)
             ledger = SimpleNamespace(get=lambda key: settlement)
-            return DesktopReadWorkflow(reader, ledger, None, None, HouseholdContext('household', self.a, 1)).details('2026-01').utilities[0].account_text
+            workflow = DesktopReadWorkflow(
+                reader, ledger, None, None, HouseholdContext('household', self.a, 1),
+                quick_report_builder=build_quick_report,
+            )
+            return workflow.details('2026-01').utilities[0].account_text
 
         cases = (
             ('shared', 'source-account', 'PAY', 'READ', False, 'Особовий рахунок: PAY'),

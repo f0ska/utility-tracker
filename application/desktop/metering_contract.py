@@ -7,8 +7,8 @@ from core.households import HouseholdContext, HouseholdService
 from core.metering_records import (
     StreamSnapshot,
 )
+from core.service_catalogue import ServiceType
 from core.service_presets import ServicePreset
-from core.utility_configuration import ServiceType
 
 
 @dataclass(frozen=True)

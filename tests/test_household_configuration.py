@@ -62,7 +62,7 @@ class HouseholdConfigurationTests(unittest.TestCase):
     def test_metering_identity_origin_boundaries_and_read_only_projection(self):
         from application.household_storage import UtilityAgreementSetup
         from core.catalog import ChargeKind, TariffComponentDefinition
-        from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+        from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
         for identity in ('electricity', 'arbitrary'):
             if identity == 'arbitrary':
                 self.store.create_service_type(ServiceType(identity, 'Custom', 'none'))
@@ -85,11 +85,11 @@ class HouseholdConfigurationTests(unittest.TestCase):
         assert custom_type is not None
         self.assertTrue(custom_type.archived)
         self.assertEqual(before, tuple(self.conn.iterdump()))
-        from application.composition import build_desktop_workflow
         from application.desktop.metering_contract import (
             HouseholdMeteringScreen,
             HouseholdMeterService,
         )
+        from composition import build_desktop_workflow
         from core.service_presets import BUILT_IN_PRESETS
         workflow = build_desktop_workflow(self.store.connection_factory)
         workflow.select_household(self.a)

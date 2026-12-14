@@ -8,12 +8,12 @@ from pathlib import Path
 
 import db
 from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
-from application.composition import build_desktop_workflow
 from application.onboarding import (
     CompleteHouseholdConfiguration,
     HouseholdInitialService,
     HouseholdOnboardingWorkflow,
 )
+from composition import build_desktop_workflow
 
 
 class HouseholdOnboardingTests(unittest.TestCase):
@@ -85,8 +85,8 @@ class HouseholdOnboardingTests(unittest.TestCase):
             self.assertEqual([], list(Path(directory).iterdir()))
 
     def test_gtk_coordinator_new_mode_rebuilds_selected_household_after_publication(self):
-        from application.composition import build_desktop_application
-        from gtk_ui.startup import GtkStartupCoordinator
+        from composition import build_desktop_application
+        from composition.gtk_startup import GtkStartupCoordinator
 
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'new.sqlite'

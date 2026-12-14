@@ -2,12 +2,12 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
+from application.catalogue_storage import UtilityCataloguePreparation
 from application.household_storage import (
     HouseholdMeterCreationPreparation,
     HouseholdMeterPreparation,
     HouseholdPeriodEditor,
     HouseholdResumePreparation,
-    UtilityCataloguePreparation,
     UtilityConfigurationPreparation,
 )
 from core.households import HouseholdContext, HouseholdPlan

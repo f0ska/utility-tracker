@@ -4,11 +4,10 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Literal, Mapping, Protocol
 
-from application.household_storage import ProviderAvailabilityNotice
+from application.catalogue_storage import ProviderAvailabilityNotice
 from core.account_ledger import HouseholdHistoryCharge, HouseholdHistoryFact
 from core.households import HouseholdContext
 from core.payments import PaymentAmountChoice
-from presentation.quick_report import QuickReportCard
 
 __all__ = [
     "HistoryFilter", "HistoryFilterChoice", "HistoryFactRow", "HistoryReversalForm",
@@ -467,6 +466,18 @@ class DetailsScreen:
     utilities: tuple[UtilityDetailsTab, ...]
     back_label: str
     context: HouseholdContext | None = None
+
+
+@dataclass(frozen=True)
+class QuickReportItem:
+    label: str
+    text: str
+
+
+@dataclass(frozen=True)
+class QuickReportCard:
+    title: str
+    items: tuple[QuickReportItem, ...]
 
 
 @dataclass(frozen=True)

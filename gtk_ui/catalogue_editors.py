@@ -3,17 +3,11 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
+from application.catalogue_storage import UtilityCatalogueCommand
 from application.desktop.household_contract import SharedRateEdit
-from application.household_storage import (
-    UtilityCatalogueCommand,
-)
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
+from core.service_catalogue import ProviderOffering, TariffMeasurementRole, TariffPlan
 from core.service_presets import BUILT_IN_PRESETS
-from core.utility_configuration import (
-    ProviderOffering,
-    TariffMeasurementRole,
-    TariffPlan,
-)
 from gtk_ui.controls import KeyDropDown, label
 from gtk_ui.form_style import (
     choice_row,

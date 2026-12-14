@@ -10,6 +10,8 @@ from core.households import (
     HouseholdComponentBinding,
     HouseholdError,
     HouseholdService,
+    MeasurementBinding,
+    MeterCapability,
     ResolvedService,
     assert_plan_compatible,
     resolve_effective,
@@ -22,10 +24,6 @@ from core.period_workflow import (
     NamedValue,
 )
 from core.service_presets import BUILT_IN_PRESETS
-from core.utility_configuration import (
-    MeasurementBinding,
-    MeterCapability,
-)
 
 from .accounts import supplier_for_account
 from .plans import read_plan

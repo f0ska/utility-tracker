@@ -11,7 +11,7 @@ from adapters.provider_availability import (
     subscription_cutoffs,
 )
 from adapters.sqlite_metering import SQLiteMetering
-from application.household_storage import (
+from application.catalogue_storage import (
     CatalogServiceCommand,
     CatalogServicePreparation,
     ProviderAvailabilityNotice,
@@ -31,7 +31,7 @@ from core.households import (
 from core.metering_records import (
     Supplier,
 )
-from core.utility_configuration import (
+from core.service_catalogue import (
     CatalogService,
     ProviderCutoff,
     ProviderOffering,

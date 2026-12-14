@@ -1,20 +1,24 @@
 """Immutable household configuration and calendar-month resolution policy."""
 import json
 from dataclasses import dataclass
-from datetime import date
-from typing import TYPE_CHECKING, Literal, Protocol, TypeVar
-
-if TYPE_CHECKING:
-    from core.utility_configuration import MeasurementBinding
+from decimal import Decimal
+from typing import Literal, Mapping, Protocol, TypeVar
 
 from core.catalog import ChargeKind, TariffComponentDefinition
+from core.configuration_validation import (
+    HouseholdError as HouseholdError,
+)
+from core.configuration_validation import (
+    UtilityConfigurationError,
+    _required,
+)
+from core.configuration_validation import (
+    validate_month as validate_month,
+)
+from core.service_catalogue import ServiceTariffPlan, TariffPlan
 from core.service_presets import ServicePreset
 
 BillingMethod = Literal['metered', 'fixed', 'monthly_amount', 'legacy_quantity']
-
-
-class HouseholdError(ValueError):
-    """Invalid or incomplete household configuration."""
 
 
 class HouseholdConflictError(HouseholdError):
@@ -41,16 +45,6 @@ class HouseholdArchiveError(HouseholdError):
         self.final_month = final_month
         self.actionable_month = actionable_month
         self.pending = pending
-
-
-def validate_month(month: str) -> str:
-    try:
-        if len(month) != 7 or month[4] != '-' or not month[:4].isdigit() or not month[5:].isdigit():
-            raise ValueError
-        date(int(month[:4]), int(month[5:]), 1)
-    except (ValueError, TypeError) as error:
-        raise HouseholdError('Expected a valid calendar month YYYY-MM') from error
-    return month
 
 
 def next_month(month: str) -> str:
@@ -139,6 +133,27 @@ class ServiceActivity:
         validate_month(self.effective_month)
 
 
+def assert_service_method_compatible(method: BillingMethod, plan: ServiceTariffPlan | None,
+                                     provider_id: str, catalog_service_id: str) -> None:
+    """Validate a new configuration; historical quantity is never writable."""
+    _required(provider_id, catalog_service_id)
+    if method == 'legacy_quantity':
+        raise UtilityConfigurationError('Quantity configuration requires replacement')
+    if method == 'monthly_amount':
+        if plan is not None:
+            raise UtilityConfigurationError('Monthly amount cannot have a tariff plan')
+        return
+    if method not in ('metered', 'fixed') or plan is None:
+        raise UtilityConfigurationError('Billing method requires a tariff plan')
+    if (plan.provider_id, plan.catalog_service_id) != (provider_id, catalog_service_id):
+        raise UtilityConfigurationError('Provider, service and tariff ownership disagree')
+    kinds = {component.kind for component in plan.components}
+    if method == 'metered' and ChargeKind.METERED not in kinds:
+        raise UtilityConfigurationError('Metered method requires a metered component')
+    if method == 'fixed' and kinds != {ChargeKind.FIXED}:
+        raise UtilityConfigurationError('Fixed method requires only fixed components')
+
+
 @dataclass(frozen=True)
 class HouseholdComponentBinding:
     household_id: str
@@ -149,13 +164,84 @@ class HouseholdComponentBinding:
 
 
 @dataclass(frozen=True)
+class MeterCapability:
+    """A physical register; role mapping is always an explicit source selection."""
+    stream_id: str
+    channel_id: str
+    unit: str
+
+    def __post_init__(self):
+        _required(self.stream_id, self.channel_id, self.unit)
+
+
+@dataclass(frozen=True)
+class MeasurementBinding:
+    agreement_id: str
+    component_key: str
+    role_key: str
+    effective_month: str
+    sources: tuple[MeterCapability, ...]
+    operation: Literal['single', 'SUM'] = 'single'
+
+    def __post_init__(self):
+        _required(self.agreement_id, self.component_key, self.role_key)
+        validate_month(self.effective_month)
+        if self.operation not in ('single', 'SUM'):
+            raise UtilityConfigurationError('Unsupported source operation')
+        if not self.sources or (self.operation == 'single' and len(self.sources) != 1):
+            raise UtilityConfigurationError('Expected one source or a nonempty SUM')
+        identities = {(s.stream_id, s.channel_id) for s in self.sources}
+        if len(identities) != len(self.sources):
+            raise UtilityConfigurationError('Duplicate measurement source')
+        if len({s.unit for s in self.sources}) != 1:
+            raise UtilityConfigurationError('Incompatible source units')
+
+
+def assert_measurement_compatible(
+    plan: HouseholdPlan | TariffPlan | ServiceTariffPlan,
+    bindings: tuple[MeasurementBinding, ...],
+    capabilities: tuple[MeterCapability, ...],
+) -> None:
+    """Require every metered component exactly once and explicit available registers."""
+    expected = {c.key: c for c in plan.components if c.kind is ChargeKind.METERED}
+    if len(bindings) != len(expected) or {b.component_key for b in bindings} != set(expected):
+        raise UtilityConfigurationError('Incomplete or duplicate component bindings')
+    if len({(b.agreement_id, b.effective_month) for b in bindings}) > 1:
+        raise UtilityConfigurationError('Foreign agreement or mixed configuration month')
+    available = {(s.stream_id, s.channel_id): s.unit for s in capabilities}
+    if len(available) != len(capabilities):
+        raise UtilityConfigurationError('Duplicate available register')
+    for binding in bindings:
+        component = expected[binding.component_key]
+        if binding.role_key != component.channel_key:
+            raise UtilityConfigurationError('Wrong tariff measurement role')
+        for source in binding.sources:
+            if source.unit != component.unit or available.get((source.stream_id, source.channel_id)) != source.unit:
+                raise UtilityConfigurationError('Missing or incompatible meter register')
+
+
+def aggregate_measurement(binding: MeasurementBinding,
+                          quantities: Mapping[tuple[str, str], Decimal | None]) -> Decimal | None:
+    """Reuse derived source quantities; an absent endpoint makes the whole sum unavailable."""
+    result = Decimal(0)
+    for source in binding.sources:
+        quantity = quantities.get((source.stream_id, source.channel_id))
+        if quantity is None:
+            return None
+        if not quantity.is_finite() or quantity < 0:
+            raise UtilityConfigurationError('Consumption must be finite and nonnegative')
+        result += quantity
+    return result
+
+
+@dataclass(frozen=True)
 class ResolvedService:
     service: HouseholdService
     assignment: ServiceAssignment
     activity: ServiceActivity
     plan: HouseholdPlan | None
     bindings: tuple[HouseholdComponentBinding, ...]
-    measurement_bindings: tuple["MeasurementBinding", ...] | None = None
+    measurement_bindings: tuple[MeasurementBinding, ...] | None = None
 
 
 class _Effective(Protocol):

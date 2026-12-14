@@ -1,19 +1,7 @@
-from dataclasses import dataclass
+from application.desktop.contract import QuickReportCard, QuickReportItem
 
 
-@dataclass(frozen=True)
-class QuickReportItem:
-    label: str
-    text: str
-
-
-@dataclass(frozen=True)
-class QuickReportCard:
-    title: str
-    items: tuple[QuickReportItem, ...]
-
-
-def build_quick_report(details):
+def build_quick_report(details) -> tuple[QuickReportCard, ...]:
     """Project per-provider clipboard actions without inventing one format."""
     cards = []
 

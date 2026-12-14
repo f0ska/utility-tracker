@@ -4,23 +4,26 @@ from decimal import Decimal
 
 from application.household_storage import ServiceChange, ServiceSetup
 from core.catalog import ChargeKind, TariffComponentDefinition
-from core.households import BillingMethod, HouseholdService
+from core.households import (
+    BillingMethod,
+    HouseholdService,
+    MeasurementBinding,
+    MeterCapability,
+    assert_measurement_compatible,
+    assert_service_method_compatible,
+)
 from core.metering_records import Supplier
 from core.period_workflow import (
     AmountUpdate,
     UtilityPeriodInput,
     validate_monthly_amount,
 )
-from core.utility_configuration import (
+from core.service_catalogue import (
     CatalogService,
-    MeasurementBinding,
-    MeterCapability,
     ProviderService,
     ServiceTariffPlan,
     TariffMeasurementRole,
-    assert_measurement_compatible,
     assert_provider_service_available,
-    assert_service_method_compatible,
 )
 
 

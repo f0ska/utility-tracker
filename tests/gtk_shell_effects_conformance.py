@@ -17,7 +17,7 @@ from gi.repository import GLib, Gtk
 from application.desktop.contract import (
     ExportArtifact,
 )
-from gtk_ui.application import UtilityTrackerApp
+from composition.gtk_application import UtilityTrackerApp
 from gtk_ui.shell_effects import GtkShellEffects
 
 
@@ -132,7 +132,7 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
         from gi.repository import Adw
 
         from app_logging import APP_LOGGER_NAME
-        from application.composition import DesktopApplication
+        from composition import DesktopApplication
         from gtk_ui.styles import install_application_styles
         from tests.gtk_form_style_conformance import settle
         from tests.gtk_layout_polish_conformance import bounds, capture, descendants

@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from core.households import HouseholdError
 from core.metering import MeterEpisode
 from core.metering_records import StreamSnapshot
-from core.utility_configuration import ProviderCutoff, effective_provider_cutoff
+from core.service_catalogue import ProviderCutoff, effective_provider_cutoff
 
 
 def list_cutoffs(conn: sqlite3.Connection) -> tuple[ProviderCutoff, ...]:

@@ -8,7 +8,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from application.desktop.contract import ExportArtifact
-from application.export_delivery import (
+from export_delivery import (
     normalize_xlsx_path,
     save_export_atomically,
 )

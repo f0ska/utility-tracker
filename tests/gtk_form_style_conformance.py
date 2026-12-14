@@ -88,7 +88,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                     self.assertEqual(['cancel', ' 123,45 '], calls)
                     control.replace_choices([])
                     self.assertFalse(control.get_visible())
-                    control.replace_choices([('', 'Без рахунку')])
+                    control.replace_choices([('', '')])
                     self.assertTrue(control.get_visible())
                     self.assertEqual('', control.get_selected_key())
                 finally:

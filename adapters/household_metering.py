@@ -47,6 +47,7 @@ from application.household_storage import (
 from core.households import (
     HouseholdConflictError,
     HouseholdError,
+    MeterCapability,
     resolve_effective,
     validate_month,
 )
@@ -56,7 +57,7 @@ from core.metering import (
     calculate_monthly_consumption,
 )
 from core.metering_records import StreamSnapshot
-from core.utility_configuration import MeterCapability, ServiceType
+from core.service_catalogue import ServiceType
 
 
 class HouseholdMetering:

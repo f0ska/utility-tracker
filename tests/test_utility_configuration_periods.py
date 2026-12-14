@@ -21,21 +21,27 @@ from adapters.sqlite_households.collection import (
     assert_stream_mutable,
     stream_collecting,
 )
+from application.catalogue_storage import (
+    CatalogServiceCommand,
+    ProviderServiceCommand,
+)
 from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
-    CatalogServiceCommand,
     HouseholdStreamInput,
-    ProviderServiceCommand,
     UtilityAgreementSetup,
 )
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.households import HouseholdConflictError, HouseholdContext, HouseholdError
-from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
-from core.period_workflow import UtilityPeriodInput
-from core.utility_configuration import (
-    CatalogService,
+from core.households import (
+    HouseholdConflictError,
+    HouseholdContext,
+    HouseholdError,
     MeasurementBinding,
     MeterCapability,
+)
+from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
+from core.period_workflow import UtilityPeriodInput
+from core.service_catalogue import (
+    CatalogService,
     ProviderOffering,
     ProviderService,
     ServiceType,

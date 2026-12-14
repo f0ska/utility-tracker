@@ -45,6 +45,7 @@ class GtkShellNavigation:
         )
 
     def _start_shell_navigation(self):
+        self._style_sidebar(self.stack.get_visible_child_name())
         self._refresh_household_selector()
         self.refresh_dashboard()
         self.refresh_log_banner()
@@ -152,6 +153,21 @@ class GtkShellNavigation:
         mark_logs_seen()
         self.refresh_log_banner()
 
+    def _style_sidebar(self, active_route):
+        buttons = {
+            "dashboard": self.btn_dash,
+            "history": self.btn_hist,
+            "accounts": self.btn_accs,
+            "meters": self.btn_meters,
+            "services": self.btn_services,
+            "catalogue": self.btn_catalogue,
+            "settings": self.btn_settings,
+        }
+        for button in buttons.values():
+            button.remove_css_class("sidebar-button-active")
+        if active_route in buttons:
+            buttons[active_route].add_css_class("sidebar-button-active")
+
     def switch_tab(self, tab_name, *, preserve_history=False):
         if tab_name == "dashboard" and not self.btn_dash.get_sensitive():
             return
@@ -167,21 +183,11 @@ class GtkShellNavigation:
         self.active_tab = tab_name
         self.stack.set_visible_child_name(tab_name)
 
-        # Update sidebar styling
-        self.btn_dash.remove_css_class("sidebar-button-active")
-        self.btn_hist.remove_css_class("sidebar-button-active")
-        self.btn_accs.remove_css_class("sidebar-button-active")
-        self.btn_meters.remove_css_class("sidebar-button-active")
-
-        self.btn_services.remove_css_class("sidebar-button-active")
-        self.btn_catalogue.remove_css_class("sidebar-button-active")
-        self.btn_settings.remove_css_class("sidebar-button-active")
+        self._style_sidebar(tab_name)
         if tab_name == "settings":
-            self.btn_settings.add_css_class("sidebar-button-active")
             if self._managing_households:
                 self._refresh_household_selector()
         elif tab_name == "catalogue":
-            self.btn_catalogue.add_css_class("sidebar-button-active")
             self.catalogue.refresh()
             if self._managing_households:
                 self._refresh_household_selector()
@@ -189,25 +195,20 @@ class GtkShellNavigation:
             self.household_management.refresh()
             self._refresh_household_selector()
         elif tab_name == "services":
-            self.btn_services.add_css_class("sidebar-button-active")
             self.services.refresh()
         elif tab_name == "meters":
-            self.btn_meters.add_css_class("sidebar-button-active")
             self.refresh_meters()
         elif tab_name == "dashboard":
-            self.btn_dash.add_css_class("sidebar-button-active")
             self.refresh_dashboard()
             if self._managing_households:
                 self._refresh_household_selector()
         elif tab_name == "history":
-            self.btn_hist.add_css_class("sidebar-button-active")
             if preserve_history:
                 self.refresh_history()
             else:
                 from application.desktop.contract import HistoryFilter
                 self.history.refresh(HistoryFilter())
         elif tab_name == "accounts":
-            self.btn_accs.add_css_class("sidebar-button-active")
             self.refresh_accounts()
 
     def refresh_dashboard(self):
@@ -347,11 +348,7 @@ class GtkShellNavigation:
         self.details_origin = origin
         self.active_tab = "details"
         self.stack.set_visible_child_name("details")
-        for button in (self.btn_dash, self.btn_hist,
-                       self.btn_accs, self.btn_meters, self.btn_services, self.btn_catalogue,
-                       self.btn_settings):
-            button.remove_css_class("sidebar-button-active")
-        self.btn_hist.add_css_class("sidebar-button-active")
+        self._style_sidebar("history")
 
     def close_details(self):
         self.switch_tab(self.details_origin, preserve_history=True)

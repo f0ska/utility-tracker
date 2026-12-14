@@ -13,7 +13,6 @@ from application.desktop.household_contract import (
     HouseholdMonthForm,
     HouseholdResumeForm,
     HouseholdUtilityForm,
-    UtilityCatalogueForm,
 )
 from application.household_storage import (
     HouseholdMeterConfiguration,
@@ -24,9 +23,11 @@ from application.household_storage import (
     HouseholdStorage,
     HouseholdStreamInput,
     NamedHouseholdMeterCreation,
+    ServiceChange,
+    ServiceConfigurationPreparation,
+    ServiceSetup,
     UtilityAgreementChange,
     UtilityAgreementSetup,
-    UtilityCatalogueCommand,
 )
 from core.households import (
     HouseholdConflictError,
@@ -37,7 +38,7 @@ from core.households import (
     validate_month,
 )
 from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
-from core.metering_records import Household, StreamSnapshot, Supplier
+from core.metering_records import Household, StreamSnapshot
 from core.period_workflow import UtilityPeriodInput
 
 
@@ -72,76 +73,16 @@ class DesktopHouseholdWorkflow:
         if (year, number) > (current.year, current.month):
             raise HouseholdError('Оберіть поточний або минулий звітний місяць.')
 
-    def create_service_tariff_plan(self, *args, **kwargs):
-        return self.storage.create_service_tariff_plan(*args, **kwargs)
-
-    def list_service_tariff_plans(self, *args, **kwargs):
-        return self.storage.list_service_tariff_plans(*args, **kwargs)
-
-    def list_catalog_services(self, *args, **kwargs):
-        return self.storage.list_catalog_services(*args, **kwargs)
-
-    def prepare_catalog_service(self, *args, **kwargs):
-        return self.storage.prepare_catalog_service(*args, **kwargs)
-
-    def commit_catalog_service(self, *args, **kwargs):
-        return self.storage.commit_catalog_service(*args, **kwargs)
-
-    def save_catalog_service_with_providers(self, command, existing_provider_ids, new_provider_names):
-        return self.storage.save_catalog_service_with_providers(command, existing_provider_ids, new_provider_names)
-
-    def list_provider_services(self, *args, **kwargs):
-        return self.storage.list_provider_services(*args, **kwargs)
-
-    def list_provider_cutoffs(self, *args, **kwargs):
-        return self.storage.list_provider_cutoffs(*args, **kwargs)
-
-    def prepare_provider_cutoff(self, *args, **kwargs):
-        return self.storage.prepare_provider_cutoff(*args, **kwargs)
-
-    def commit_provider_cutoff(self, *args, **kwargs):
-        return self.storage.commit_provider_cutoff(*args, **kwargs)
-
-    def list_available_provider_services(self, *args, **kwargs):
-        return self.storage.list_available_provider_services(*args, **kwargs)
-
-    def provider_availability_notices(self, *args, **kwargs):
-        return self.storage.provider_availability_notices(*args, **kwargs)
-
-    def prepare_provider_service(self, *args, **kwargs):
-        return self.storage.prepare_provider_service(*args, **kwargs)
-
-    def commit_provider_service(self, *args, **kwargs):
-        return self.storage.commit_provider_service(*args, **kwargs)
-
-    def prepare_service(self, command):
-        if command.household_id != self.require_context(self.context):
+    def validate_service_edit(
+        self, edit: ServiceSetup | ServiceChange | ServiceConfigurationPreparation,
+    ) -> None:
+        household_id = self.require_context(self.context)
+        command = edit.command if isinstance(edit, ServiceConfigurationPreparation) else edit
+        if command.household_id != household_id:
+            if isinstance(edit, ServiceConfigurationPreparation):
+                raise HouseholdError('Foreign service preparation')
             raise HouseholdError('Foreign service command')
         self._require_editable_month(command.effective_month)
-        return self.storage.prepare_service(command)
-
-    def commit_service(self, expected):
-        if expected.command.household_id != self.require_context(self.context):
-            raise HouseholdError('Foreign service preparation')
-        self._require_editable_month(expected.command.effective_month)
-        return self.storage.commit_service(expected)
-
-    def list_service_types(self):
-        return self.storage.list_service_types()
-
-    def list_provider_offerings(self, provider_id=None, service_type_id=None):
-        return tuple(o for o in self.storage.list_provider_offerings()
-                     if (provider_id is None or o.provider_id == provider_id)
-                     and (service_type_id is None or o.service_type_id == service_type_id))
-
-    def list_utility_plans(self, offering_id=None):
-        return self.storage.list_utility_plans(offering_id)
-
-    def create_provider(self, name):
-        return self.storage.create_supplier(name)
-
-    def rename_provider(self, provider_id: str, expected_name: str, name: str) -> Supplier:
-        return self.storage.rename_supplier(provider_id, expected_name, name)
 
     def utility_form(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> HouseholdUtilityForm:
         if command.household_id != self.require_context(self.context):
@@ -154,12 +95,6 @@ class DesktopHouseholdWorkflow:
             raise HouseholdError('Foreign utility preparation')
         self._require_editable_month(form.preparation.command.effective_month)
         return self.storage.commit_utility(form.preparation)
-
-    def catalogue_form(self, command: UtilityCatalogueCommand) -> UtilityCatalogueForm:
-        return UtilityCatalogueForm(self.storage.prepare_catalogue(command))
-
-    def submit_catalogue(self, form: UtilityCatalogueForm):
-        return self.storage.commit_catalogue(form.preparation)
 
     def assignment_form(self, service_id: str, month: str) -> HouseholdAssignmentForm:
         household_id = self.require_context(self.context)
@@ -277,13 +212,6 @@ class DesktopHouseholdWorkflow:
     def create_household(self, context, name, address=None):
         self._check_context(context)
         return self.storage.create_household(name, address)
-
-    def list_suppliers(self):
-        return self.storage.list_suppliers()
-
-    def create_supplier(self, context, name):
-        self.require_context(context)
-        return self.storage.create_supplier(name)
 
     def list_supplier_accounts(self):
         return self.storage.list_supplier_accounts(self.require_context(self.context))

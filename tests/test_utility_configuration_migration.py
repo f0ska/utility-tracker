@@ -13,17 +13,15 @@ from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_metering import SQLiteMetering
 from application.household_storage import UtilityAgreementSetup
 from core.catalog import ChargeKind, TariffComponentDefinition
-from core.households import HouseholdError
+from core.households import HouseholdError, MeasurementBinding, MeterCapability
 from core.metering import MeasurementChannel, MeasurementStream
-from core.service_presets import BUILT_IN_PRESETS
-from core.utility_configuration import (
-    MeasurementBinding,
-    MeterCapability,
+from core.service_catalogue import (
     ProviderOffering,
     ServiceType,
     TariffMeasurementRole,
     TariffPlan,
 )
+from core.service_presets import BUILT_IN_PRESETS
 from db_migrations import _create_schema
 
 

@@ -58,11 +58,11 @@ class HouseholdFixture(unittest.TestCase):
         return self.store.create_service(household, 'water', title, '2026-01', self.accounts[household].account_id, self.plan.plan_id, bindings=(('supply', stream, 'main'), ('drainage', stream, 'main')))
 
     def map_utility_plan(self, plan_id, provider):
-        from application.household_storage import (
+        from application.catalogue_storage import (
             CatalogServiceCommand,
             ProviderServiceCommand,
         )
-        from core.utility_configuration import CatalogService, ProviderService
+        from core.service_catalogue import CatalogService, ProviderService
 
         catalog_id = plan_id + '-catalog'
         command = CatalogServiceCommand(CatalogService(catalog_id, catalog_id))
@@ -146,7 +146,7 @@ class HouseholdPeriodTests(HouseholdFixture):
         from adapters.household_periods import HouseholdPeriodReader
         from application.household_storage import UtilityAgreementSetup
         from core.catalog import ChargeKind, TariffComponentDefinition
-        from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+        from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 
         household = self.store.create_household('Fixed').household_id
         supplier = self.store.create_supplier('Fixed supplier')
@@ -167,7 +167,7 @@ class HouseholdPeriodTests(HouseholdFixture):
     def test_mixed_fixed_quantity_plan_is_not_fixed_description(self):
         from application.household_storage import UtilityAgreementSetup
         from core.catalog import ChargeKind, TariffComponentDefinition
-        from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+        from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 
         provider = self.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?', (self.accounts[self.a].supplier_account_id,)).fetchone()[0]
         self.store.create_service_type(ServiceType('quantity-type', 'Quantity', 'none'))
@@ -268,7 +268,7 @@ class HouseholdPeriodTests(HouseholdFixture):
     def test_explicit_multiple_quantities_preserve_order_and_zero(self):
         from application.household_storage import UtilityAgreementSetup
         from core.catalog import ChargeKind, TariffComponentDefinition
-        from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+        from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 
         provider = self.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?', (self.accounts[self.a].supplier_account_id,)).fetchone()[0]
         self.store.create_service_type(ServiceType('quantity-type', 'Quantity', 'none'))

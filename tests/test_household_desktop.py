@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 from adapters.sqlite_households import SQLiteHouseholds
-from application.composition import build_desktop_workflow
+from application.catalogue_storage import CatalogServiceCommand
 from application.desktop.contract import (
     ActionKey,
     ConflictError,
@@ -19,22 +19,22 @@ from application.desktop.contract import (
 )
 from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
-    CatalogServiceCommand,
     ServiceChange,
     ServiceSetup,
 )
+from composition import build_desktop_workflow
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import (
     HouseholdArchiveError,
     HouseholdConflictError,
     HouseholdError,
+    MeasurementBinding,
+    MeterCapability,
 )
 from core.metering import ChannelValue, MeasurementChannel, MonthlyReading
 from core.payments import PaymentAmountChoice
-from core.utility_configuration import (
+from core.service_catalogue import (
     CatalogService,
-    MeasurementBinding,
-    MeterCapability,
     ProviderCutoff,
     ServiceTariffPlan,
     TariffMeasurementRole,
@@ -48,7 +48,7 @@ def history_filter_fixture(case, workflow):
 
     from application.household_storage import UtilityAgreementSetup
     from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-    from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+    from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
     account = case.accounts[case.a].account_id
     provider = case.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
         (case.accounts[case.a].supplier_account_id,)).fetchone()[0]
@@ -164,6 +164,7 @@ class HouseholdDesktopTests(HouseholdFixture):
     def test_service_effective_month_checked_at_prepare_and_submit(self):
         now = [datetime(2026, 3, 21)]
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
+        neutral = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
         provider = self.catalogue_service_fixture(workflow, 'monthly_amount')
         home, account, service, _ = self.connect_catalogue_service(
             workflow, provider, 'monthly_amount', '2026-02', 'Dated service edits',
@@ -191,6 +192,21 @@ class HouseholdDesktopTests(HouseholdFixture):
                 with self.assertRaisesRegex(HouseholdError, 'поточний'):
                     call()
                 self.assertEqual(before, (self.store.histories(home, service), self.store.list_services(home)))
+        workflow.select_household(self.b)
+        before_other = self.store.list_services(self.b)
+        for selection, desktop, prepare_error, commit_error in (
+            ('neutral', neutral, 'Select a household', 'Select a household'),
+            ('foreign', workflow, 'Foreign service command', 'Foreign service preparation'),
+        ):
+            for edit, expected in ((command, prepared), (setup, prepared_setup)):
+                with self.subTest(selection=selection, command=type(edit).__name__):
+                    with self.assertRaisesRegex(HouseholdError, f'^{prepare_error}$'):
+                        desktop.prepare_service(command=edit)
+                    with self.assertRaisesRegex(HouseholdError, f'^{commit_error}$'):
+                        desktop.commit_service(expected=expected)
+                    self.assertEqual(before, (self.store.histories(home, service), self.store.list_services(home)))
+                    self.assertEqual(before_other, self.store.list_services(self.b))
+        workflow.select_household(home)
         now[0] = datetime(2026, 12, 31)
         with self.assertRaisesRegex(HouseholdError, 'поточний'):
             workflow.disconnection_form(service, '2026-12')
@@ -344,7 +360,7 @@ class HouseholdDesktopTests(HouseholdFixture):
 
     def test_provider_cutoffs_keep_scope_effective_month_and_frozen_bill(self):
         from application.household_storage import UtilityAgreementSetup
-        from core.utility_configuration import ProviderOffering, ServiceType, TariffPlan
+        from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 
         workflow = self.build()
         provider = self.catalogue_service_fixture(workflow, 'fixed')
@@ -1330,10 +1346,9 @@ class HouseholdDesktopTests(HouseholdFixture):
             TariffComponentDefinition,
             TariffRateDefinition,
         )
-        from core.utility_configuration import (
-            MeasurementBinding,
-            MeterCapability,
-    ProviderOffering,
+        from core.households import MeasurementBinding, MeterCapability
+        from core.service_catalogue import (
+            ProviderOffering,
             ServiceType,
             TariffMeasurementRole,
             TariffPlan,

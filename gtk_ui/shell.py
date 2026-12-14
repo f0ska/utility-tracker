@@ -7,7 +7,7 @@ gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk, Pango
 
-from application.composition import kyiv_clock
+from application.desktop.household_workflow import kyiv_clock
 from gtk_ui.appearance import GtkAppearanceSettings
 from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.details import GtkDetails
@@ -53,7 +53,6 @@ def build_shell(shell, appearance, *, catalogue_only):
 
     # Sidebar Navigation Buttons
     shell.btn_dash = create_sidebar_btn("dashboard", "Панель")
-    shell.btn_dash.add_css_class("sidebar-button-active")
     shell.btn_dash.connect("clicked", lambda x: shell.switch_tab("dashboard"))
     sidebar_box.append(shell.btn_dash)
 

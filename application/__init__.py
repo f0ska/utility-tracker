@@ -1,52 +1,30 @@
 from typing import TYPE_CHECKING
 
+from application.onboarding import OnboardingError
+
 if TYPE_CHECKING:
-    from application.composition import (
-        DesktopApplication as DesktopApplication,
+    from application.desktop.interfaces import (
+        DesktopBillingWorkflows,
+        DesktopPeriodWorkflows,
+        DesktopReadWorkflows,
+        DesktopWorkflows,
     )
-    from application.composition import (
-        build_desktop_application as build_desktop_application,
+    from application.desktop.workflow import (
+        ActionKey,
+        ActionTone,
+        DesktopWorkflow,
+        DesktopWorkflowError,
+        RefreshTarget,
+        ReminderTone,
+        RowRole,
+        StatusTone,
+        ValidationError,
     )
-    from application.composition import (
-        build_desktop_workflow as build_desktop_workflow,
-    )
-
-
-from application.desktop.interfaces import (
-    DesktopBillingWorkflows,
-    DesktopPeriodWorkflows,
-    DesktopReadWorkflows,
-    DesktopWorkflows,
-)
-from application.desktop.workflow import (
-    ActionKey,
-    ActionTone,
-    DesktopWorkflow,
-    DesktopWorkflowError,
-    RefreshTarget,
-    ReminderTone,
-    RowRole,
-    StatusTone,
-    ValidationError,
-)
-from application.onboarding import (
-    OnboardingError,
-)
-
-
-def __getattr__(name: str):
-    if name in ("DesktopApplication", "build_desktop_application", "build_desktop_workflow"):
-        from application import composition
-        value = getattr(composition, name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 
 __all__ = [
     "ActionKey",
     "ActionTone",
-    "DesktopApplication", "DesktopWorkflow",
+    "DesktopWorkflow",
     "DesktopBillingWorkflows",
     "DesktopPeriodWorkflows",
     "DesktopReadWorkflows",
@@ -57,7 +35,25 @@ __all__ = [
     "RowRole",
     "StatusTone",
     "ValidationError",
-    "build_desktop_application",
-    "build_desktop_workflow",
     "OnboardingError",
 ]
+
+
+def __getattr__(name: str) -> object:
+    # Desktop workflows consume the storage ports. Load them only on export access.
+    match name:
+        case (
+            "DesktopBillingWorkflows" | "DesktopPeriodWorkflows"
+            | "DesktopReadWorkflows" | "DesktopWorkflows"
+        ):
+            from application.desktop import interfaces
+
+            return getattr(interfaces, name)
+        case (
+            "ActionKey" | "ActionTone" | "DesktopWorkflow" | "DesktopWorkflowError"
+            | "RefreshTarget" | "ReminderTone" | "RowRole" | "StatusTone" | "ValidationError"
+        ):
+            from application.desktop import workflow
+
+            return getattr(workflow, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

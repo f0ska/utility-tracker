@@ -23,13 +23,11 @@ from core.households import (
     HouseholdConflictError,
     HouseholdError,
     HouseholdService,
-    resolve_effective,
-)
-from core.utility_configuration import (
     MeasurementBinding,
     MeterCapability,
     assert_measurement_compatible,
     assert_service_method_compatible,
+    resolve_effective,
 )
 
 from .accounts import supplier_for_account

@@ -22,9 +22,8 @@ def multi_stream_fixture(case):
 
     from application.household_storage import UtilityAgreementSetup
     from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-    from core.utility_configuration import (
-        MeasurementBinding,
-        MeterCapability,
+    from core.households import MeasurementBinding, MeterCapability
+    from core.service_catalogue import (
         ProviderOffering,
         ServiceType,
         TariffMeasurementRole,

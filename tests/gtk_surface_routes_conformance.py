@@ -18,11 +18,11 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, GLib, Gtk
 
-from application.composition import DesktopApplication
 from application.desktop.contract import DataTable
+from composition import DesktopApplication
+from composition.gtk_application import UtilityTrackerApp
+from composition.gtk_startup import run_gtk_application
 from database_safety import DatabaseWriterLock
-from gtk_ui.application import UtilityTrackerApp
-from gtk_ui.startup import run_gtk_application
 from gtk_ui.styles import install_application_styles
 from paths import APP_ID
 from tests import gtk_household_conformance, test_desktop_installer
@@ -371,6 +371,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             previous = selector.get_selected_key()
             selector.set_selected_key(app.household_shell.MANAGEMENT)
             self.assertEqual('household-management', app.stack.get_visible_child_name())
+            self.assertFalse(any(button.has_css_class('sidebar-button-active') for button in sidebar))
             for width in (450, 760):
                 self.inspect(app, variant, 'household-management', width)
             selector = app.household_shell.selector
@@ -399,6 +400,32 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual(origin, app.stack.get_visible_child_name())
                 expected_active = app.btn_dash if origin == 'dashboard' else app.btn_hist
                 self.assertEqual([expected_active], [b for b in sidebar if b.has_css_class('sidebar-button-active')])
+
+    def test_fresh_activation_highlights_visible_dashboard_after_settings(self):
+        fixture = gtk_household_conformance.GtkHouseholdConformanceTests('runTest')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        app = UtilityTrackerApp(DesktopApplication(fixture.workflow), standalone=True)
+        app.set_application_id(f'{app.get_application_id()}.SidebarActivationTest')
+        with patch.object(UtilityTrackerApp, 'install_system_icon'):
+            app.register(None)
+            app.activate()
+            first_window = app.win
+            self.addCleanup(first_window.destroy)
+            app.btn_settings.emit('clicked')
+            self.assertEqual('settings', app.stack.get_visible_child_name())
+            self.assertTrue(app.btn_settings.has_css_class('sidebar-button-active'))
+
+            app.activate()
+            self.addCleanup(app.win.destroy)
+            self.assertIsNot(first_window, app.win)
+            self.assertEqual('dashboard', app.stack.get_visible_child_name())
+            self.assertFalse(app.btn_settings.has_css_class('sidebar-button-active'))
+            active_buttons = [
+                node for node in descendants(app.win)
+                if isinstance(node, Gtk.Button) and node.has_css_class('sidebar-button-active')
+            ]
+            self.assertEqual([app.btn_dash], active_buttons)
 
     def test_dashboard_even_and_odd_cards_fit_actual_narrow_and_wide_content(self):
         fixture = gtk_household_conformance.GtkHouseholdConformanceTests('runTest')

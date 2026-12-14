@@ -13,22 +13,27 @@ from adapters.household_ledger import HouseholdLedger
 from adapters.household_metering import HouseholdMetering
 from adapters.household_periods import HouseholdPeriods
 from adapters.sqlite_households import SQLiteHouseholds
-from application.household_storage import (
+from application.catalogue_storage import (
     CatalogServiceCommand,
+    ProviderServiceCommand,
+)
+from application.household_storage import (
     HouseholdStreamInput,
     NamedHouseholdMeterCreation,
-    ProviderServiceCommand,
     ServiceChange,
     ServiceSetup,
 )
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.households import HouseholdConflictError, HouseholdError
-from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
-from core.period_workflow import UtilityPeriodInput
-from core.utility_configuration import (
-    CatalogService,
+from core.households import (
+    HouseholdConflictError,
+    HouseholdError,
     MeasurementBinding,
     MeterCapability,
+)
+from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
+from core.period_workflow import UtilityPeriodInput
+from core.service_catalogue import (
+    CatalogService,
     ProviderService,
     ServiceTariffPlan,
     TariffMeasurementRole,

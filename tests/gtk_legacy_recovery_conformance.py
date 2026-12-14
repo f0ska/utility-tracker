@@ -10,7 +10,7 @@ from gi.repository import Gio, Gtk  # noqa: E402
 import db  # noqa: E402
 from adapters.household_migration import apply, preview  # noqa: E402
 from adapters.legacy_recovery import recover_legacy_database  # noqa: E402
-from gtk_ui.application import UtilityTrackerApp  # noqa: E402
+from composition.gtk_application import UtilityTrackerApp  # noqa: E402
 from tests.test_household_migration import MigrationFixture  # noqa: E402
 
 

@@ -4,24 +4,22 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
+from application.catalogue_storage import ProviderAvailabilityNotice
 from application.desktop.metering_contract import HouseholdMeteringScreen
 from application.household_storage import (
-    ProviderAvailabilityNotice,
     ServiceChange,
     ServiceSetup,
 )
 from core.catalog import ChargeKind
 from core.households import (
     HouseholdError,
+    MeasurementBinding,
+    MeterCapability,
     validate_month,
 )
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
-from core.utility_configuration import (
-    MeasurementBinding,
-    MeterCapability,
-)
 from gtk_ui.controls import KeyDropDown, label
 from gtk_ui.form_style import (
     choice_row,

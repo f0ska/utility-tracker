@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Callable, ContextManager
 
 import db
-from application.composition import kyiv_clock
+from application.desktop.household_workflow import kyiv_clock
 from database_safety import validate_preview_database_paths
 from paths import (
     PackagedDataPathError,

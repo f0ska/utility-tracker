@@ -12,6 +12,7 @@ from application.desktop.contract import (
     QuickReportScreen,
     SubmitExport,
 )
+from gtk_ui.controls import create_string_dropdown
 from gtk_ui.form_style import (
     FormPage,
     action_button,
@@ -20,7 +21,6 @@ from gtk_ui.form_style import (
     content_card,
     heading_row,
 )
-from gtk_ui.widgets import create_string_dropdown
 
 
 def _modal_box(spacing=12):

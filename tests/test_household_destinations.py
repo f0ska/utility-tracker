@@ -9,12 +9,19 @@ from adapters.household_ledger import HouseholdLedger
 from adapters.household_periods import HouseholdPeriodReader
 from application.desktop.read_workflow import DesktopReadWorkflow
 from core.households import HouseholdContext
+from presentation.quick_report import build_quick_report
 from tests.test_household_periods import HouseholdFixture
 
 
 class HouseholdDestinationTests(HouseholdFixture):
     def reader(self, household):
-        return DesktopReadWorkflow(HouseholdPeriodReader(self.periods, household), HouseholdLedger(self.store, household), build_periods_workbook, lambda: datetime(2026, 2, 21), HouseholdContext('household', household, 1))
+        return DesktopReadWorkflow(
+            HouseholdPeriodReader(self.periods, household),
+            HouseholdLedger(self.store, household),
+            build_periods_workbook, lambda: datetime(2026, 2, 21),
+            HouseholdContext('household', household, 1),
+            quick_report_builder=build_quick_report,
+        )
 
     def test_literal_saved_bound_roles_reach_report_details_and_workbook(self):
         household, service, account, plan = self.saved_role_fixture()

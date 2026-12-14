@@ -1,4 +1,4 @@
-"""Import-safe startup decision for the GTK adapter."""
+"""Database startup and argument coordination for the GTK launcher."""
 import argparse
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ from adapters.onboarding_sqlite import (
     SQLiteCatalogueInitialConfiguration,
     SQLiteHouseholdInitialConfiguration,
 )
-from application.composition import kyiv_clock
+from application.desktop.household_workflow import kyiv_clock
 from application.onboarding import (
     CompleteHouseholdConfiguration,
     HouseholdOnboardingWorkflow,

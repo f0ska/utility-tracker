@@ -2,18 +2,46 @@
 from collections.abc import Callable
 from dataclasses import replace
 
+from application.catalogue_storage import (
+    CatalogServiceCommand,
+    CatalogServicePreparation,
+    CatalogueStorage,
+    ProviderAvailabilityNotice,
+    ProviderCutoffPreparation,
+    ProviderServiceCommand,
+    ProviderServicePreparation,
+    UtilityCatalogueCommand,
+)
 from application.desktop.billing_workflow import (
     DesktopHouseholdBillingWorkflow,
     HouseholdDesktopBilling,
     _household_financial_call,
 )
 from application.desktop.contract import *  # Re-export the established desktop API.
+from application.desktop.contract import QuickReportCard
+from application.desktop.household_contract import UtilityCatalogueForm
 from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from application.desktop.metering_workflow import DesktopHouseholdMeteringProjection
 from application.desktop.period_workflow import DesktopHouseholdPeriodWorkflow
 from application.desktop.read_workflow import DesktopReadWorkflow
 from application.desktop.settings_workflow import DesktopHouseholdSettingsWorkflow
+from application.household_storage import (
+    HouseholdPeriodDetails,
+    ServiceChange,
+    ServiceConfigurationPreparation,
+    ServiceSetup,
+)
+from core.households import HouseholdContext, HouseholdService
 from core.metering_records import Supplier
+from core.service_catalogue import (
+    CatalogService,
+    ProviderCutoff,
+    ProviderOffering,
+    ProviderService,
+    ServiceTariffPlan,
+    ServiceType,
+    TariffPlan,
+)
 from core.settlement import AccountSettlement
 
 
@@ -22,19 +50,23 @@ class DesktopWorkflow:
 
     def __init__(
         self, *, household: DesktopHouseholdWorkflow,
+        catalogue: CatalogueStorage,
         household_finance: DesktopHouseholdBillingWorkflow,
         household_settings: DesktopHouseholdSettingsWorkflow,
         household_reader_factory: Callable[[str], object],
         household_ledger_factory: Callable[[str], object],
         export_builder, clock,
+        quick_report_builder: Callable[[HouseholdPeriodDetails], tuple[QuickReportCard, ...]],
     ):
         self.household = household
+        self._catalogue = catalogue
         self.household_finance = household_finance
         self.household_settings = household_settings
         self._household_reader_factory = household_reader_factory
         self._household_ledger_factory = household_ledger_factory
         self._clock = clock
         self._export_builder = export_builder
+        self._quick_report_builder = quick_report_builder
         self._period = DesktopHouseholdPeriodWorkflow(household, clock)
 
     @property
@@ -65,6 +97,7 @@ class DesktopWorkflow:
             self._household_reader_factory(household_id),
             self._household_ledger_factory(household_id),
             self._export_builder, self._clock, self.context,
+            quick_report_builder=self._quick_report_builder,
         )
 
     def _billing_call(self, method, *args):
@@ -192,68 +225,74 @@ class DesktopWorkflow:
         self._selected_household()
         return DesktopHouseholdMeteringProjection(self.household).screen(household_id)
 
-    def create_service_tariff_plan(self, *args, **kwargs):
-        return self.household.create_service_tariff_plan(*args, **kwargs)
+    def create_service_tariff_plan(self, record: ServiceTariffPlan) -> None:
+        self._catalogue.create_service_tariff_plan(record)
 
-    def list_service_tariff_plans(self, *args, **kwargs):
-        return self.household.list_service_tariff_plans(*args, **kwargs)
+    def list_service_tariff_plans(self, provider_id: str | None = None, catalog_service_id: str | None = None) -> tuple[ServiceTariffPlan, ...]:
+        return self._catalogue.list_service_tariff_plans(provider_id, catalog_service_id)
 
-    def list_catalog_services(self, *args, **kwargs):
-        return self.household.list_catalog_services(*args, **kwargs)
+    def list_catalog_services(self) -> tuple[CatalogService, ...]:
+        return self._catalogue.list_catalog_services()
 
-    def prepare_catalog_service(self, *args, **kwargs):
-        return self.household.prepare_catalog_service(*args, **kwargs)
+    def prepare_catalog_service(self, command: CatalogServiceCommand) -> CatalogServicePreparation:
+        return self._catalogue.prepare_catalog_service(command)
 
-    def commit_catalog_service(self, *args, **kwargs):
-        return self.household.commit_catalog_service(*args, **kwargs)
+    def commit_catalog_service(self, expected: CatalogServicePreparation) -> CatalogService:
+        return self._catalogue.commit_catalog_service(expected)
 
-    def save_catalog_service_with_providers(self, command, existing_provider_ids, new_provider_names):
-        return self.household.save_catalog_service_with_providers(command, existing_provider_ids, new_provider_names)
+    def save_catalog_service_with_providers(self, command: CatalogServiceCommand, existing_provider_ids: tuple[str, ...], new_provider_names: tuple[str, ...]) -> CatalogService:
+        return self._catalogue.save_catalog_service_with_providers(command, existing_provider_ids, new_provider_names)
 
-    def list_provider_services(self, *args, **kwargs):
-        return self.household.list_provider_services(*args, **kwargs)
+    def list_provider_services(self, provider_id: str | None = None, catalog_service_id: str | None = None) -> tuple[ProviderService, ...]:
+        return self._catalogue.list_provider_services(provider_id, catalog_service_id)
 
-    def list_provider_cutoffs(self, *args, **kwargs):
-        return self.household.list_provider_cutoffs(*args, **kwargs)
+    def list_provider_cutoffs(self) -> tuple[ProviderCutoff, ...]:
+        return self._catalogue.list_provider_cutoffs()
 
-    def prepare_provider_cutoff(self, *args, **kwargs):
-        return self.household.prepare_provider_cutoff(*args, **kwargs)
+    def prepare_provider_cutoff(self, cutoff: ProviderCutoff) -> ProviderCutoffPreparation:
+        return self._catalogue.prepare_provider_cutoff(cutoff)
 
-    def commit_provider_cutoff(self, *args, **kwargs):
-        return self.household.commit_provider_cutoff(*args, **kwargs)
+    def commit_provider_cutoff(self, expected: ProviderCutoffPreparation) -> ProviderCutoff:
+        return self._catalogue.commit_provider_cutoff(expected)
 
-    def list_available_provider_services(self, *args, **kwargs):
-        return self.household.list_available_provider_services(*args, **kwargs)
+    def list_available_provider_services(self, catalog_service_id: str, month: str) -> tuple[ProviderService, ...]:
+        return self._catalogue.list_available_provider_services(catalog_service_id, month)
 
-    def provider_availability_notices(self, *args, **kwargs):
-        return self.household.provider_availability_notices(*args, **kwargs)
+    def provider_availability_notices(self, household_id: str) -> tuple[ProviderAvailabilityNotice, ...]:
+        return self._catalogue.provider_availability_notices(household_id)
 
-    def prepare_provider_service(self, *args, **kwargs):
-        return self.household.prepare_provider_service(*args, **kwargs)
+    def prepare_provider_service(self, command: ProviderServiceCommand) -> ProviderServicePreparation:
+        return self._catalogue.prepare_provider_service(command)
 
-    def commit_provider_service(self, *args, **kwargs):
-        return self.household.commit_provider_service(*args, **kwargs)
+    def commit_provider_service(self, expected: ProviderServicePreparation) -> ProviderService:
+        return self._catalogue.commit_provider_service(expected)
 
-    def prepare_service(self, *args, **kwargs):
-        return self.household.prepare_service(*args, **kwargs)
+    def prepare_service(self, command: ServiceSetup | ServiceChange) -> ServiceConfigurationPreparation:
+        self.household.validate_service_edit(command)
+        return self.household.storage.prepare_service(command)
 
-    def commit_service(self, *args, **kwargs):
-        return self.household.commit_service(*args, **kwargs)
+    def commit_service(self, expected: ServiceConfigurationPreparation) -> HouseholdService:
+        self.household.validate_service_edit(expected)
+        return self.household.storage.commit_service(expected)
 
-    def list_service_types(self):
-        return self.household.list_service_types()
+    def list_service_types(self) -> tuple[ServiceType, ...]:
+        return self._catalogue.list_service_types()
 
-    def list_provider_offerings(self, provider_id=None, service_type_id=None):
-        return self.household.list_provider_offerings(provider_id, service_type_id)
+    def list_provider_offerings(self, provider_id: str | None = None, service_type_id: str | None = None) -> tuple[ProviderOffering, ...]:
+        return tuple(
+            offering for offering in self._catalogue.list_provider_offerings()
+            if (provider_id is None or offering.provider_id == provider_id)
+            and (service_type_id is None or offering.service_type_id == service_type_id)
+        )
 
-    def list_utility_plans(self, offering_id=None):
-        return self.household.list_utility_plans(offering_id)
+    def list_utility_plans(self, offering_id: str | None = None) -> tuple[TariffPlan, ...]:
+        return self._catalogue.list_utility_plans(offering_id)
 
-    def create_provider(self, name):
-        return self.household.create_provider(name)
+    def create_provider(self, name: str) -> Supplier:
+        return self._catalogue.create_supplier(name)
 
     def rename_provider(self, provider_id: str, expected_name: str, name: str) -> Supplier:
-        return self.household.rename_provider(provider_id, expected_name, name)
+        return self._catalogue.rename_supplier(provider_id, expected_name, name)
 
     def utility_form(self, command):
         return self.household.utility_form(command)
@@ -261,11 +300,11 @@ class DesktopWorkflow:
     def submit_utility(self, form):
         return self.household.submit_utility(form)
 
-    def catalogue_form(self, command):
-        return self.household.catalogue_form(command)
+    def catalogue_form(self, command: UtilityCatalogueCommand) -> UtilityCatalogueForm:
+        return UtilityCatalogueForm(self._catalogue.prepare_catalogue(command))
 
-    def submit_catalogue(self, form):
-        return self.household.submit_catalogue(form)
+    def submit_catalogue(self, form: UtilityCatalogueForm) -> ServiceType | ProviderOffering | TariffPlan:
+        return self._catalogue.commit_catalogue(form.preparation)
 
     def enter_household_management(self):
         context = self.household.enter_household_management()
@@ -297,11 +336,12 @@ class DesktopWorkflow:
     def create_household(self, context, name, address=None):
         return self.household.create_household(context, name, address)
 
-    def list_suppliers(self):
-        return self.household.list_suppliers()
+    def list_suppliers(self) -> tuple[Supplier, ...]:
+        return self._catalogue.list_suppliers()
 
-    def create_supplier(self, context, name):
-        return self.household.create_supplier(context, name)
+    def create_supplier(self, context: HouseholdContext, name: str) -> Supplier:
+        self.household.require_context(context)
+        return self._catalogue.create_supplier(name)
 
     def list_supplier_accounts(self):
         return self.household.list_supplier_accounts()

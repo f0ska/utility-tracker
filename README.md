@@ -55,16 +55,28 @@ Forms and Shell Effects modules are checked.
 The basedpyright check has no diagnostic baseline, so every diagnostic fails
 the check. The repository remains in `standard` mode while strict checking is
 enabled for the already-clean core modules listed in `pyproject.toml`.
-The composition root exposes typed desktop capability contracts from
-`application.desktop.interfaces`; the concrete `DesktopWorkflow` satisfies
-their composite interface structurally. Screen adapters keep narrower local
-interfaces in both GTK and Qt.
-Ruff enforces Python correctness checks and consistently organized imports.
-Import Linter checks four bounded dependency contracts: persistence-independent
-metering application modules, core-owned metering records, an independent catalog
-reader, and household application independence from storage and toolkits. The architecture tests complement these checks with the complete
-production-module graph and guarded runtime imports, including package
-initialization and standalone database-module paths.
+The application owns the typed desktop capability contracts in
+`application.desktop.interfaces` and the ready-to-render screen models.
+`composition` wires the concrete desktop workflow to the SQLite adapters and
+injects the shared quick-report formatter from `presentation`. GTK and Qt
+independently consume the shared presentation and application contracts.
+Native adapters own widgets, navigation, clipboard and file chooser actions.
+Their export effects share the atomic file writer in `export_delivery.py`.
+GTK's keyed and string dropdowns live together in `gtk_ui.controls`.
+
+`core.service_catalogue` owns shared providers, services and tariffs. Household
+policy consumes the catalogue and owns service assignments, billing-method
+selection and measurement binding. The desktop facade uses the separate
+`application.catalogue_storage` capability for global catalogue operations,
+with context validation for supplier creation from a household account form.
+
+Ruff checks Python correctness and import organization. Import Linter checks
+package layers, adapter independence and catalogue ownership, and retains the
+narrow metering, household and catalogue reader contracts. The architecture
+tests also check standalone modules, package initializers, imports used only
+for type checking and explicit import cycles. Each launcher loads its own
+toolkit, and the shared builders and GTK startup coordinator stay toolkit-free.
+Migration, recovery and delivery have separate entry paths.
 The GTK conformance suite is a separate required gate because GTK widgets need
 a virtual display and must not be silently skipped.
 

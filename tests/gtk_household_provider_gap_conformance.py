@@ -18,27 +18,26 @@ from gi.repository import Gtk
 
 from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_metering import SQLiteMetering
-from application.composition import (
-    build_desktop_application,
-    build_desktop_workflow,
-)
+from application.catalogue_storage import CatalogServiceCommand
 from application.household_storage import (
-    CatalogServiceCommand,
     ServiceChange,
     ServiceSetup,
 )
+from composition import (
+    build_desktop_application,
+    build_desktop_workflow,
+)
+from composition.gtk_application import UtilityTrackerApp
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
+from core.households import MeasurementBinding, MeterCapability
 from core.metering import MeasurementChannel, MonthlyReading
-from core.utility_configuration import (
+from core.service_catalogue import (
     CatalogService,
-    MeasurementBinding,
-    MeterCapability,
     ProviderCutoff,
     ServiceTariffPlan,
     TariffMeasurementRole,
 )
 from db import connection_factory
-from gtk_ui.application import UtilityTrackerApp
 from tests import test_household_periods
 from tests.gtk_household_controls import GtkHouseholdControls, descendants
 

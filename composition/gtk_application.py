@@ -12,15 +12,15 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 from app_logging import APP_LOGGER_NAME
-from application import DesktopApplication, build_desktop_application
-from application.composition import kyiv_clock
+from application.desktop.household_workflow import kyiv_clock
 from application.onboarding import OnboardingError
+from composition import DesktopApplication, build_desktop_application
+from composition.gtk_startup import GtkStartupCoordinator
 from database_safety import DatabaseWriterLockError
 from gtk_ui.appearance import AppearancePreference
 from gtk_ui.form_style import FormPage, action
 from gtk_ui.navigation import GtkShellNavigation
 from gtk_ui.shell import build_shell
-from gtk_ui.startup import GtkStartupCoordinator
 from gtk_ui.styles import install_application_styles
 from paths import (
     APP_ID,

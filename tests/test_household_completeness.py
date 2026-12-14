@@ -8,14 +8,14 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from application.composition import build_desktop_workflow
 from application.desktop.contract import ConflictError
+from composition import build_desktop_workflow
 from tests.test_household_periods import HouseholdFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-RUNTIME_DIRECTORIES = ('core', 'adapters', 'application', 'presentation', 'gtk_ui', 'qt_ui')
+RUNTIME_DIRECTORIES = ('core', 'adapters', 'application', 'composition', 'presentation', 'gtk_ui', 'qt_ui')
 DISPOSITIONS = {'integrated', 'retained-legacy', 'generic-non-target'}
 
 
@@ -101,7 +101,13 @@ class PrimaryAccountingTests(unittest.TestCase):
         rows = accounting_rows(spec, 'RUNTIME ACCOUNTING')
         paths = runtime_paths()
         validate_accounting(paths, rows)
-        populations = (lambda p: p.startswith('gtk_ui/') or p == 'app_gtk.py', lambda p: p.startswith('qt_ui/') or p == 'app_qt.py', lambda p: not (p.startswith(('gtk_ui/', 'qt_ui/')) or p in {'app_gtk.py', 'app_qt.py'}))
+        def gtk_path(path):
+            return path.startswith(('gtk_ui/', 'composition/gtk_')) or path == 'app_gtk.py'
+
+        def qt_path(path):
+            return path.startswith('qt_ui/') or path == 'app_qt.py'
+
+        populations = (gtk_path, qt_path, lambda path: not (gtk_path(path) or qt_path(path)))
         for population in populations:
             with self.subTest(population=population):
                 self.assertEqual({p for p in paths if population(p)}, {r[0] for r in rows if population(r[0])})

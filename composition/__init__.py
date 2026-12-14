@@ -1,3 +1,4 @@
+"""Assemble the shared desktop application and its concrete dependencies."""
 from dataclasses import dataclass
 
 from adapters.excel_export import build_periods_workbook
@@ -11,6 +12,9 @@ from application.desktop.household_workflow import DesktopHouseholdWorkflow, kyi
 from application.desktop.interfaces import DesktopWorkflows
 from application.desktop.settings_workflow import DesktopHouseholdSettingsWorkflow
 from application.desktop.workflow import DesktopWorkflow
+from presentation.quick_report import build_quick_report
+
+__all__ = ["DesktopApplication", "build_desktop_application", "build_desktop_workflow"]
 
 
 @dataclass(frozen=True)
@@ -40,11 +44,13 @@ def build_desktop_workflow(
         return HouseholdLedger(households, household_id)
     return DesktopWorkflow(
         household=selection,
+        catalogue=households,
         household_finance=DesktopHouseholdBillingWorkflow(selection, ledger_factory),
         household_settings=DesktopHouseholdSettingsWorkflow(selection, households, HouseholdTariffs(households, clock)),
         household_reader_factory=lambda household_id: HouseholdPeriodReader(periods, household_id),
         household_ledger_factory=ledger_factory,
         export_builder=export_builder,
+        quick_report_builder=build_quick_report,
         clock=clock,
     )
 

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
 
@@ -26,6 +27,7 @@ from application.desktop.contract import (
     HistoryScreen,
     HistoryServiceSummary,
     NotFoundError,
+    QuickReportCard,
     QuickReportScreen,
     ReminderTone,
     RowRole,
@@ -33,21 +35,25 @@ from application.desktop.contract import (
     UtilityDetailsTab,
     ValidationError,
 )
+from application.household_storage import HouseholdPeriodDetails
 from constants import UKR_MONTHS
 from core.households import HouseholdContext
 from core.period_workflow import CalculationDetailsStatus
 from core.reminders import Reminder, ReminderKind
 from core.settlement import AccountPeriodSettlementView, SettlementStatus
-from presentation.quick_report import build_quick_report
 
 
 class DesktopReadWorkflow:
     """Read-side projections and exports for the desktop application."""
 
-    def __init__(self, period_reader, account_ledger, export_builder, clock, context: HouseholdContext):
+    def __init__(
+        self, period_reader, account_ledger, export_builder, clock, context: HouseholdContext,
+        *, quick_report_builder: Callable[[HouseholdPeriodDetails], tuple[QuickReportCard, ...]],
+    ):
         self._period_reader = period_reader
         self._account_ledger = account_ledger
         self._export_builder = export_builder
+        self._quick_report_builder = quick_report_builder
         self._clock = clock
         self.context = context
 
@@ -213,7 +219,7 @@ class DesktopReadWorkflow:
             period=period,
             window_title="Звіт для месенджерів",
             title="Передача показників в один клік",
-            cards=build_quick_report(details),
+            cards=self._quick_report_builder(details),
             copy_label="Копіювати",
             copied_label="Скопійовано! ✓",
             context=self.context,

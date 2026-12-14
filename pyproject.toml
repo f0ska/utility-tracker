@@ -6,6 +6,7 @@ include = [
     "core",
     "adapters",
     "application",
+    "composition",
     "presentation",
     "tests",
     "app_logging.py",
@@ -13,6 +14,7 @@ include = [
     "db.py",
     "db_migrations.py",
     "database_safety.py",
+    "export_delivery.py",
     "paths.py",
     "app_qt.py",
     "qt_ui",
@@ -27,7 +29,6 @@ include = [
     "gtk_ui/refresh.py",
     "gtk_ui/reporting_forms.py",
     "gtk_ui/shell_effects.py",
-    "gtk_ui/startup.py",
     "tests/parity",
     "tests/qt_bootstrap_conformance.py",
     "tests/qt_dashboard_conformance.py",
@@ -37,13 +38,12 @@ include = [
 exclude = [
     "app_gtk.py",
     "gtk_ui/actions.py",
-    "gtk_ui/application.py",
+    "composition/gtk_application.py",
     "gtk_ui/navigation.py",
     "gtk_ui/shell.py",
     "gtk_ui/dialogs.py",
     "gtk_ui/formatting.py",
     "gtk_ui/styles.py",
-    "gtk_ui/widgets.py",
 ]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
@@ -72,6 +72,7 @@ known-first-party = [
     "adapters",
     "app_logging",
     "application",
+    "composition",
     "constants",
     "core",
     "db",
@@ -84,7 +85,7 @@ known-first-party = [
 [tool.ruff.lint.per-file-ignores]
 # GTK must be version-selected before importing gi.repository and UI modules.
 "app_gtk.py" = ["E402"]
-"gtk_ui/application.py" = ["E402"]
+"composition/gtk_application.py" = ["E402"]
 "gtk_ui/navigation.py" = ["E402"]
 "gtk_ui/shell.py" = ["E402"]
 # This compatibility facade intentionally re-exports the desktop contract.
@@ -110,7 +111,7 @@ known-first-party = [
 "tests/gtk_shell_effects_conformance.py" = ["E402"]
 
 [tool.importlinter]
-root_packages = ["core", "application", "adapters", "presentation", "gtk_ui", "qt_ui"]
+root_packages = ["core", "application", "composition", "adapters", "presentation", "gtk_ui", "qt_ui"]
 include_external_packages = true
 exclude_type_checking_imports = false
 
@@ -147,5 +148,39 @@ name = "Household application remains persistence and toolkit independent"
 type = "forbidden"
 as_packages = true
 allow_indirect_imports = false
-source_modules = ["application.household_storage", "application.desktop.household_contract", "application.desktop.household_workflow", "application.desktop.workflow", "application.desktop.billing_workflow", "application.desktop.settings_workflow", "application.desktop.period_workflow", "application.desktop.read_workflow"]
+source_modules = ["application.catalogue_storage", "application.household_storage", "application.desktop.household_contract", "application.desktop.household_workflow", "application.desktop.workflow", "application.desktop.billing_workflow", "application.desktop.settings_workflow", "application.desktop.period_workflow", "application.desktop.read_workflow"]
 forbidden_modules = ["adapters", "db", "db_households", "db_metering", "sqlite3", "gtk_ui", "qt_ui", "gi", "PySide6"]
+
+[[tool.importlinter.contracts]]
+id = "desktop-layers"
+name = "Desktop packages depend inward and native and persistence adapters are independent"
+type = "layers"
+layers = ["composition", "gtk_ui | qt_ui | adapters", "presentation", "application", "core"]
+
+[[tool.importlinter.contracts]]
+id = "persistence-presentation"
+name = "Persistence adapters are independent of presentation"
+type = "forbidden"
+source_modules = ["adapters"]
+forbidden_modules = ["presentation", "gi", "PySide6"]
+
+[[tool.importlinter.contracts]]
+id = "neutral-infrastructure"
+name = "Domain, application and presentation are independent of platform implementations"
+type = "forbidden"
+source_modules = ["core", "application", "presentation"]
+forbidden_modules = ["db", "database_safety", "sqlite3", "openpyxl", "gi", "PySide6"]
+
+[[tool.importlinter.contracts]]
+id = "native-storage"
+name = "Native screens are independent of storage and workbook construction"
+type = "forbidden"
+source_modules = ["gtk_ui", "qt_ui"]
+forbidden_modules = ["db", "database_safety", "sqlite3", "openpyxl"]
+
+[[tool.importlinter.contracts]]
+id = "catalogue-household-policy"
+name = "Global service catalogue is independent of household policy"
+type = "forbidden"
+source_modules = ["core.service_catalogue"]
+forbidden_modules = ["core.households", "core.utility_configuration"]

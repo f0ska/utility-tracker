@@ -344,7 +344,7 @@ class NormalizedMigrationTests(unittest.TestCase):
             conn.execute("DELETE FROM schema_migrations WHERE version = 21")
             conn.commit()
 
-        from application.composition import build_desktop_workflow
+        from composition import build_desktop_workflow
 
         build_desktop_workflow()
 

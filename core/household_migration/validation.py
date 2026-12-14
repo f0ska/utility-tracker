@@ -22,8 +22,8 @@ from core.household_migration.records import (
 )
 from core.household_migration.schema import schema_equal
 from core.households import validate_month
+from core.service_catalogue import effective_provider_cutoff
 from core.service_presets import BUILT_IN_PRESETS
-from core.utility_configuration import effective_provider_cutoff
 
 
 def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> tuple[Diagnostic, ...]:

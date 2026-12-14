@@ -10,7 +10,7 @@ from core.households import (
 from core.metering_records import (
     Supplier,
 )
-from core.utility_configuration import (
+from core.service_catalogue import (
     CatalogService,
     ProviderService,
     assert_provider_service_available,

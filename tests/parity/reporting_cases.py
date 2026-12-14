@@ -1,5 +1,9 @@
-from application.desktop.contract import ExportForm, QuickReportScreen
-from presentation.quick_report import QuickReportCard, QuickReportItem
+from application.desktop.contract import (
+    ExportForm,
+    QuickReportCard,
+    QuickReportItem,
+    QuickReportScreen,
+)
 
 
 def quick_report_screen() -> QuickReportScreen:

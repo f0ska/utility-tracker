@@ -110,6 +110,7 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
         selections = dropdowns(form.widget)
 
         self.assertEqual(2, len(selections))
+        self.assertTrue(all(control.has_css_class("compact-dropdown") for control in selections))
         self.assertEqual("2026-04", selections[0].get_selected_item().get_string())
         self.assertEqual("2026-06", selections[1].get_selected_item().get_string())
 
@@ -152,8 +153,8 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
         self.assertGreaterEqual(actions.get_margin_top(), 16)
 
     def test_production_export_initial_geometry(self):
-        from application.composition import DesktopApplication
-        from gtk_ui.application import UtilityTrackerApp
+        from composition import DesktopApplication
+        from composition.gtk_application import UtilityTrackerApp
         from tests.gtk_form_standardization_conformance import initial_modal_geometry
         from tests.gtk_form_style_conformance import settle
         from tests.parity.household_cases import HouseholdCases

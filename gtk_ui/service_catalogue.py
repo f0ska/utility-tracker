@@ -7,12 +7,12 @@ from uuid import uuid4
 
 from gi.repository import Gtk
 
+from application.catalogue_storage import CatalogServiceCommand
 from application.desktop.household_contract import SharedRateEdit
 from application.desktop.interfaces import DesktopWorkflows
-from application.household_storage import CatalogServiceCommand
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import HouseholdConflictError, HouseholdError, validate_month
-from core.utility_configuration import (
+from core.service_catalogue import (
     CatalogService,
     ProviderCutoff,
     ServiceTariffPlan,

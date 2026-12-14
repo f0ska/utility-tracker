@@ -12,9 +12,9 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
-from application import build_desktop_application
-from application.composition import kyiv_clock
+from application.desktop.household_workflow import kyiv_clock
 from application.onboarding import HouseholdOnboardingWorkflow
+from composition import build_desktop_application
 from database_safety import (
     DatabaseWriterLock,
     DatabaseWriterLockError,

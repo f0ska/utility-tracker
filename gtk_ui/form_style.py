@@ -11,7 +11,7 @@ Adw.init()
 class FormPage:
     """Native form composition; adapters own values, callbacks and lifetime."""
 
-    def __init__(self, title, description=None, modal=False):
+    def __init__(self, title, description=None, modal=False, *, heading_actions=None):
         self.modal = modal
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         padded(self.body, 20 if modal else 24)
@@ -19,19 +19,21 @@ class FormPage:
         heading = Gtk.Label(label=title, xalign=0, wrap=True)
         self.header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         if title:
-            self.header.append(heading_row(heading))
+            self.header.append(heading_row(heading, heading_actions))
         self.body.append(self.header)
         if description:
             self.header.append(Gtk.Label(label=description, xalign=0, wrap=True))
-        self.clamp = Adw.Clamp(maximum_size=760, tightening_threshold=560)
-        self.clamp.set_child(self.body)
         self.widget = Gtk.ScrolledWindow()
         self.widget.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.widget.set_vexpand(True)
         if modal:
             self.widget.set_max_content_height(600)
             self.widget.set_propagate_natural_height(True)
-        self.widget.set_child(self.clamp)
+            clamp = Adw.Clamp(maximum_size=760, tightening_threshold=560)
+            clamp.set_child(self.body)
+            self.widget.set_child(clamp)
+        else:
+            self.widget.set_child(self.body)
         self.widget.add_css_class('feature-form')
 
     def add_section(self, title=None, description=None):

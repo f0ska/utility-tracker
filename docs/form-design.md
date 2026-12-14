@@ -7,9 +7,10 @@ This document does not select a Qt widget library or require a QML migration.
 - Give every full form one visible purpose and persistent field labels, including units.
   Place explanatory text beside its section or field. Never use placeholders as the
   only label. Explain locked values and preserve accessible control names.
-- Group related fields into ordered semantic sections. Center full-page content at a
-  maximum of 760 px with a tightening threshold of 560 px, 24 px outer margins and
-  24 px section spacing. Modal forms use 20 px outer margins and the same rhythm.
+- Group related fields into ordered semantic sections. Full-page content fills the
+  available width with 24 px outer margins and 24 px section spacing. Modal forms
+  use 20 px outer margins and the same rhythm. Their content is centered at a
+  maximum of 760 px with a tightening threshold of 560 px.
 - A field row owns its caption, control and optional hint, with 8 px internal gaps
   and 16 px between rows. A section stack adds no second gap at that boundary.
 - Existing cards contain substantive sections, records or summaries and retain
@@ -48,12 +49,13 @@ This document does not select a Qt widget library or require a QML migration.
 
 ## Native GTK implementation
 
-`gtk_ui.form_style.FormPage` composes `Adw.Clamp`, `Adw.PreferencesGroup` and
-ordinary `Gtk.Entry` controls with separate persistent labels inside the existing
-GTK shell. `entry_row` returns the actual entry; callers use its raw `get_text`/`set_text` contract and retain field keys.
+`gtk_ui.form_style.FormPage` uses `Adw.PreferencesGroup` and ordinary `Gtk.Entry`
+controls with separate persistent labels inside the existing GTK shell. Modal
+pages use `Adw.Clamp`. `entry_row` returns the actual entry so callers can use its
+raw `get_text`/`set_text` contract and retain field keys.
 `choice_row` hosts the existing native dropdown without changing its model or keys.
-`add_actions` supplies a responsive action area. Already-scrollable embeddings reuse
-its content/clamp instead of adding another scroller.
+`add_actions` supplies a responsive footer action area. Pass `heading_actions`
+to place page commands alongside the title.
 
 ```python
 page = FormPage("Налаштування")

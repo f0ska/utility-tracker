@@ -218,6 +218,55 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         button.set_state_flags(Gtk.StateFlags.NORMAL, True)
 
 class GtkPresentationConsistencyPixels(unittest.TestCase):
+    def test_catalogue_uses_full_width_canvas_and_inline_page_actions(self):
+        from datetime import date
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from application.catalogue_storage import CatalogServiceCommand
+        from composition import build_desktop_application
+        from core.service_catalogue import CatalogService
+        from gtk_ui.service_catalogue import GtkCatalogue
+
+        Gtk.init()
+        display = Gdk.Display.get_default()
+        install_application_styles(display)
+        manager = Adw.StyleManager.get_for_display(display)
+        self.addCleanup(manager.set_color_scheme, manager.get_color_scheme())
+        directory = self.enterContext(TemporaryDirectory())
+        workflows = build_desktop_application(database=Path(directory) / 'catalogue.sqlite3').workflows
+        provider = workflows.create_provider('Мережа').supplier_id
+        workflows.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('water', 'Вода')), (provider,), (),
+        )
+        catalogue = GtkCatalogue(workflows, today=lambda: date(2026, 12, 7))
+        catalogue.refresh()
+        window = Gtk.Window(default_width=1200, default_height=650, child=catalogue.widget)
+        self.addCleanup(window.destroy)
+        window.present()
+
+        page = catalogue.pages['services']
+        title = next(node for node in descendants(page) if node.has_css_class('page-title'))
+        command = next(node for node in descendants(page)
+                       if isinstance(node, Gtk.Button) and node.get_label() == 'Додати послугу')
+        card = next(node for node in descendants(page) if node.has_css_class('main-content-card'))
+        for scheme, canvas in ((Adw.ColorScheme.FORCE_LIGHT, (248, 249, 251)),
+                               (Adw.ColorScheme.FORCE_DARK, (28, 34, 43))):
+            with self.subTest(scheme=scheme):
+                manager.set_color_scheme(scheme)
+                settle()
+                tx, ty, tw, th = bounds(title, window)
+                bx, by, bw, bh = bounds(command, window)
+                cx, cy, cw, ch = bounds(card, window)
+                self.assertEqual(24, cx)
+                self.assertEqual(window.get_width() - 24, cx + cw)
+                self.assertEqual(cx, tx)
+                self.assertEqual(cx + cw, bx + bw)
+                self.assertGreater(bx, tx + tw)
+                self.assertAlmostEqual(ty + th / 2, by + bh / 2, delta=1)
+                picture = capture(window, f'catalogue-canvas-{int(scheme)}')
+                self.assertEqual(canvas, picture.getpixel((int(cx / 2), int(cy + ch / 2))))
+
     def test_table_header_and_row_rules_are_contiguous_at_all_widths(self):
         from dataclasses import replace
 

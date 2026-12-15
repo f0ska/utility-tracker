@@ -256,15 +256,9 @@ class GtkCatalogue:
             group = _record_card(provider_name, menu)
             page.body.append(group)
             menu.add_action('Редагувати назву', lambda record=provider: self._rename_provider(record))
-            if show_legacy:
-                menu.add_action('Додати послугу',
-                                lambda key=provider_id: self.editors.offering(key).window.present())
-                menu.add_action('Додати тариф',
-                                lambda key=provider_id: self.editors.new_utility(key).window.present())
-            else:
-                menu.add_action('Додати послугу', lambda key=provider_id: self._edit_service(locked_provider_id=key))
-                menu.add_action('Додати тариф', lambda key=provider_id: self._new_tariff(locked_provider_id=key),
-                                enabled=provider_id in tariff_providers)
+            menu.add_action('Додати послугу', lambda key=provider_id: self._edit_service(locked_provider_id=key))
+            menu.add_action('Додати тариф', lambda key=provider_id: self._new_tariff(locked_provider_id=key),
+                            enabled=provider_id in tariff_providers)
             related_offering_ids = {item.offering_id for item in offerings if item.provider_id == provider_id}
             tariff_names = {plan.plan_id: plan.name for plan in tariffs if plan.provider_id == provider_id}
             for plan in explicit_plans:
@@ -687,7 +681,7 @@ class GtkCatalogue:
                 row.append(measured)
                 unit = entry_row(measured, 'Одиниця вимірювання')
                 role = entry_row(measured, 'Назва регістра')
-                price = entry_row(row, 'Ціна')
+                price = entry_row(row, 'Ціна', help_text='Залиште поле порожнім, якщо ціну ще не задано.')
                 caption = price.get_parent().get_first_child()
 
                 def update_kind(*_args, kind=kind, measured=measured, caption=caption):
@@ -724,9 +718,10 @@ class GtkCatalogue:
                         raise ValueError(f'Складова {number}: вкажіть одиницю вимірювання та назву регістра.')
                     role_key = key
                     roles.append(TariffMeasurementRole(key, role_text, unit_text))
+                price_text = price.get_text().strip()
+                rate = TariffRateDefinition(effective_from, _price(price_text) if price_text else None)
                 definitions.append(TariffComponentDefinition(key, title_text, charge_kind,
-                                   unit_text if role_key else '', role_key,
-                                   (TariffRateDefinition(effective_from, _price(price.get_text())),)))
+                                   unit_text if role_key else '', role_key, (rate,)))
             plan = ServiceTariffPlan(identity, provider_id, catalog_service_id,
                                      tariff_name, tuple(definitions), tuple(roles))
             self.workflows.create_service_tariff_plan(plan)

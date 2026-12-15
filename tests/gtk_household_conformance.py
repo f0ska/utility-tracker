@@ -42,6 +42,7 @@ from core.service_catalogue import (
     ServiceTariffPlan,
     ServiceType,
     TariffMeasurementRole,
+    TariffPlan,
 )
 from gtk_ui.households.accounts import GtkHouseholdAccounts
 from gtk_ui.households.meters import GtkHouseholdMeters
@@ -1748,139 +1749,45 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.submit(create, name='Management provider')
         self.assertIn('Management provider', self.rendered(providers))
 
-    def test_reactive_supplier_tariff_draft(self):
-        from core.service_catalogue import ProviderOffering, ServiceType
-        self.store.create_service_type(ServiceType('tariff-type', 'Tariff type', 'volume'))
+    def test_provider_card_uses_catalogue_forms_with_legacy_tariff_data(self):
         provider = self.store.create_supplier('Tariff provider')
+        self.store.create_service_type(ServiceType('tariff-type', 'Tariff type', 'volume'))
         self.store.create_provider_offering(ProviderOffering('tariff-offer', provider.supplier_id, 'tariff-type'))
-        self.store.create_service_type(ServiceType('inactive-type', 'Inactive type', 'volume'))
-        self.store.create_provider_offering(ProviderOffering('inactive-offer', provider.supplier_id, 'inactive-type', active=False))
-        self.store.create_service_type(ServiceType('archive-type', 'Archived type', 'volume'))
-        self.store.create_provider_offering(ProviderOffering('archive-offer', provider.supplier_id, 'archive-type'))
-        with self.conn:
-            self.conn.execute("UPDATE utility_service_types SET archived=1 WHERE service_type_id=?", ('archive-type',))
-        other = self.store.create_supplier('Other tariff provider')
-        self.store.create_provider_offering(ProviderOffering('other-offer', other.supplier_id, 'tariff-type'))
-        empty = self.store.create_supplier('Provider without offerings')
+        component = TariffComponentDefinition(
+            'fee', 'Абонплата', ChargeKind.FIXED, '', None, (TariffRateDefinition('2026-01-01', Decimal('20')),)
+        )
+        self.store.create_utility_plan(TariffPlan('legacy-tariff', 'tariff-offer', 'Legacy tariff', (component,)))
         app = self.build_test_shell()
         self.click(app.btn_catalogue)
         app.catalogue.widget.set_current_page(1)
         page = app.catalogue.pages['providers']
-        empty_editor = self.open_catalogue_editor(
-            app.catalogue, catalogue_card(page, empty.name), 'Додати тариф',
-        )
-        before = self.native_facts()
-        self.assertIn('Немає доступних варіантів', self.rendered(empty_editor.window))
-        self.click(self.find_button(empty_editor.window, 'Перевірити тариф'))
-        self.assertTrue(empty_editor.error.get_visible())
-        self.assertFalse(empty_editor.save.get_sensitive())
-        self.assertEqual(before, self.native_facts())
-        empty_editor.window.destroy()
-        editor = self.open_catalogue_editor(
-            app.catalogue, catalogue_card(page, provider.name), 'Додати тариф',
-        )
-        self.assertIn(provider.name, self.rendered(editor.window))
-        options = editor.choices['offering']
-        for excluded in ('other-offer', 'inactive-offer', 'archive-offer'):
-            self.assertFalse(options.set_selected_key(excluded))
-        self.choose(options, 'tariff-offer')
-        prepare = self.find_button(editor.window, 'Перевірити тариф')
-        count = editor.component_count
-        self.assertEqual(5, count.get_adjustment().get_upper())
-        count.spin(Gtk.SpinType.STEP_FORWARD, 1)
-        self.assertEqual(2, count.get_value_as_int())
-        count.set_text('5')
-        count.update()
-        self.assertEqual(5, count.get_value_as_int())
-        count.set_value(10)
-        self.assertEqual(5, count.get_value_as_int())
-        controllers = count.observe_controllers()
-        scroll_guard = next(controllers.get_item(i) for i in range(controllers.get_n_items())
-                            if isinstance(controllers.get_item(i), Gtk.EventControllerScroll)
-                            and controllers.get_item(i).get_propagation_phase() == Gtk.PropagationPhase.CAPTURE)
-        self.assertTrue(scroll_guard.emit('scroll', 0.0, -1.0))
-        self.assertEqual(5, count.get_value_as_int())
-        count.set_value(1)
-        def visible(widget):
-            from gtk_ui.form_style import FormSection
-            return widget.get_ancestor(FormSection).get_visible()
-        def enabled():
-            return editor.save.get_sensitive()
-        def error():
-            return editor.error.get_text()
-        set_count = count.set_value
-        def get_text(entry):
-            return entry.get_text()
-        _, title, kind, unit, role, rate = editor.components[0]
-        self.assertFalse(visible(unit))
-        self.assertFalse(visible(role))
-        self.fill(unit, 'stale unit')
-        self.fill(role, 'stale role')
-        self.choose(kind, 'quantity')
-        self.assertTrue(visible(unit))
-        self.assertFalse(visible(role))
-        self.choose(kind, 'metered')
-        self.assertTrue(visible(unit))
-        self.assertTrue(visible(role))
-        self.choose(kind, 'fixed')
-        set_count(3)
-        self.fill(title, 'Fixed')
-        self.fill(editor.components[1][1], 'Quantity')
-        discarded = editor.components[2][1]
-        set_count(2)
-        self.assertEqual(2, len(editor.components))
-        self.assertIs(title, editor.components[0][1])
-        self.assertIsNot(discarded, editor.components[1][1])
-        self.assertEqual('Quantity', get_text(editor.components[1][1]))
-        self.fill(editor.entries['name'], '')
-        self.click(prepare)
-        self.assertIn('назву тарифу', error())
-        self.fill(editor.entries['name'], 'Reactive tariff')
-        self.fill(editor.entries['date'], 'invalid')
-        self.click(prepare)
-        self.assertIn('дату', error())
-        self.assertEqual('invalid', get_text(editor.entries['date']))
-        self.fill(editor.entries['date'], '2026-02-01')
-        _, title2, kind2, unit2, role2, rate2 = editor.components[1]
-        self.choose(kind2, 'quantity')
-        self.click(prepare)
-        self.assertIn('одиницю', error())
-        self.fill(unit2, 'м³')
-        self.choose(kind2, 'metered')
-        self.click(prepare)
-        self.assertIn('регістра', error())
-        self.fill(role2, 'Лічильник')
-        for invalid in ('wrong', '-1', 'NaN', 'Infinity'):
-            self.fill(rate2, invalid)
-            self.click(prepare)
-            self.assertIn('ставку', error())
-            self.assertEqual(invalid, get_text(rate2))
-        self.fill(rate2, '')
-        self.click(prepare)
-        self.assertTrue(enabled())
-        self.click(prepare)
-        self.assertTrue(enabled())
-        self.fill(rate, '12.5')
-        self.assertFalse(enabled())
-        self.click(prepare)
-        before = self.native_facts()
-        with patch.object(self.workflow, 'submit_catalogue', side_effect=ValueError('Catalogue preparation changed')):
-            self.click(editor.save)
-        self.assertIn('змінилися', error())
-        self.assertFalse(enabled())
-        self.assertEqual(before, self.native_facts())
-        self.assertEqual('12.5', get_text(rate))
-        self.click(prepare)
-        self.click(editor.save)
-        plan = next(p for p in self.workflow.list_utility_plans() if p.name == 'Reactive tariff')
-        self.assertEqual('tariff-offer', plan.offering_id)
-        self.assertEqual(2, len(plan.components))
-        self.assertEqual(('', None), (plan.components[0].unit, plan.components[0].channel_key))
-        self.assertEqual(('м³', '2'), (plan.components[1].unit, plan.components[1].channel_key))
-        self.assertEqual(Decimal('12.5'), plan.components[0].rates[0].value)
-        self.assertIsNone(plan.components[1].rates[0].value)
-        self.assertEqual(('Лічильник', 'м³'), (plan.measurement_roles[0].title, plan.measurement_roles[0].unit))
-        self.assertIn('Тариф: Reactive tariff', self.rendered(page))
+        card = catalogue_card(page, provider.name)
+        self.assertIn('Тариф: Legacy tariff', self.rendered(card))
+        self.assertFalse(self.catalogue_button(card, 'Додати тариф').get_sensitive())
+
+        def field(editor, caption):
+            return next(widget.get_mnemonic_widget() for widget in descendants(editor.window)
+                        if isinstance(widget, Gtk.Label) and widget.get_text() == caption)
+
+        service_editor = self.open_catalogue_editor(app.catalogue, card, 'Додати послугу')
+        locked = field(service_editor, 'Постачальник')
+        self.assertEqual(provider.supplier_id, locked.get_selected_key())
+        self.assertFalse(locked.get_sensitive())
+        self.submit(service_editor, title='Catalogue service')
+        service = next(record for record in self.workflow.list_catalog_services() if record.title == 'Catalogue service')
+        card = catalogue_card(page, provider.name)
+        self.assertIn('Послуга: Catalogue service', self.rendered(card))
+
+        tariff_editor = self.open_catalogue_editor(app.catalogue, card, 'Додати тариф')
+        self.assertEqual(provider.supplier_id, field(tariff_editor, 'Постачальник').get_selected_key())
+        self.choose(field(tariff_editor, 'Послуга'), service.catalog_service_id)
+        self.fill(field(tariff_editor, 'Назва складової'), 'Абонплата')
+        self.submit(tariff_editor, name='Catalogue tariff')
+        tariff, = self.workflow.list_service_tariff_plans(provider.supplier_id)
+        self.assertEqual(service.catalog_service_id, tariff.catalog_service_id)
+        self.assertIsNone(tariff.components[0].rates[0].value)
+        legacy, = self.workflow.list_utility_plans('tariff-offer')
+        self.assertEqual('legacy-tariff', legacy.plan_id)
 
     def test_provider_card_distinguishes_tariff_from_service_with_the_same_name(self):
         title = 'Вивіз сміття'
@@ -1903,63 +1810,3 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         labels = [widget.get_text() for widget in descendants(card)
                   if isinstance(widget, Gtk.Label) and widget.get_parent() is card]
         self.assertCountEqual([f'Послуга: {title}', f'Тариф: {title}'], labels)
-
-    def test_offering_duplicate_and_stale_forms_preserve_choices(self):
-        from core.service_catalogue import ServiceType
-        self.store.create_service_type(ServiceType('pair-type', 'Pair type', 'volume'))
-        provider = self.store.create_supplier('Pair provider')
-        other = self.store.create_supplier('Other provider')
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
-        app.win = Gtk.Window()
-        self.addCleanup(app.win.destroy)
-        app.build_ui()
-        self.click(app.btn_catalogue)
-        app.catalogue.widget.set_current_page(1)
-        page = app.catalogue.pages['providers']
-
-        inline, = catalogue_inline_buttons(page, 'Додати постачальника')
-        self.assertTrue(inline.has_css_class('btn-primary'))
-        for caption in ('Додати послугу', 'Додати тариф'):
-            self.assertFalse(catalogue_inline_buttons(page, caption))
-            for supplier in (provider, other):
-                menu, = catalogue_menu_items(catalogue_card(page, supplier.name), caption)
-                self.assertTrue(menu[1].get_sensitive())
-
-        def open_offering():
-            return self.open_catalogue_editor(
-                app.catalogue, catalogue_card(page, provider.name), 'Додати послугу',
-            )
-
-        first, second = open_offering(), open_offering()
-        for editor in (first, second):
-            locked = next(w.get_mnemonic_widget() for w in descendants(editor.window)
-                          if isinstance(w, Gtk.Label) and w.get_text() == 'Постачальник')
-            self.assertEqual(provider.supplier_id, locked.get_selected_key())
-            self.assertFalse(locked.get_sensitive())
-            self.choose(editor.choices['type'], 'pair-type')
-        before = self.native_facts()
-        self.click(first.save)
-        self.assertEqual(len(before['utility_provider_offerings']) + 1, len(self.native_facts()['utility_provider_offerings']))
-        self.assertTrue(any(o.provider_id == provider.supplier_id and o.service_type_id == 'pair-type' for o in self.workflow.list_provider_offerings()))
-        before = self.native_facts()
-        self.click(second.save)
-        self.assertTrue(second.error.get_text())
-        self.assertEqual('pair-type', second.key('type'))
-        self.assertEqual(before, self.native_facts())
-        duplicate = open_offering()
-        self.choose(duplicate.choices['type'], 'pair-type')
-        self.click(duplicate.save)
-        self.assertTrue(duplicate.error.get_text())
-        self.assertEqual('pair-type', duplicate.key('type'))
-        self.assertEqual(before, self.native_facts())
-
-        controls = [(type(w), w.get_label()) for w in descendants(duplicate.window) if isinstance(w, Gtk.Button)]
-        labels = self.rendered(duplicate.window)
-        self.click(duplicate.save)
-        self.assertEqual(before, self.native_facts())
-        self.assertEqual(controls, [(type(w), w.get_label()) for w in descendants(duplicate.window) if isinstance(w, Gtk.Button)])
-        self.assertEqual(labels, self.rendered(duplicate.window))
-        self.assertEqual(1, sum(caption == 'Підтвердити послугу постачальника' for _, caption in controls))
-        cancelled = open_offering()
-        cancelled.window.destroy()
-        self.assertEqual(before, self.native_facts())

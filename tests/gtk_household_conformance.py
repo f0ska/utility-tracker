@@ -650,9 +650,15 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                               submission_supplier_account_id=personal_accounts[second],
                               bindings=(MeasurementBinding(service.service_id, 'usage', 'volume', '2026-06', members, 'SUM'),))
         self.store.commit_service(self.store.prepare_service(later))
-        app = self.open_services_from_shell()
+        with patch('gtk_ui.households.services.kyiv_clock', return_value=datetime(2026, 3, 1)):
+            app = self.open_services_from_shell()
+        card = catalogue_card(app.services.widget, 'Питна вода')
+        self.assertIn('Старий постачальник', self.rendered(card))
+        self.assertIn('Тариф: old', self.rendered(card))
         row = (service.service_id, 'switch')
-        self.assertEqual('Змінити постачальника', app.services.controls[row].get_label())
+        _, switch = next(catalogue_menu_items(card, 'Змінити постачальника'))
+        self.assertIs(switch, app.services.controls[row])
+        self.assertFalse(catalogue_inline_buttons(card, 'Змінити постачальника'))
         before = self.native_facts()
         cancelled = self.open(app.services, row)
         self.fill(cancelled.entries['month'], '2026-03')

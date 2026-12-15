@@ -1,7 +1,7 @@
 """Reusable GTK controls."""
 # pyright: reportMissingImports=false
 
-from gi.repository import Gtk
+from gi.repository import Gtk, Pango
 
 from gtk_ui.form_style import (
     action,
@@ -16,6 +16,44 @@ def label(text):
 
 def button(box, text, callback, style='btn-secondary'):
     return action(box, text, callback, style)
+
+
+class OverflowMenu(Gtk.MenuButton):
+    """Commands anchored to their record or page heading."""
+
+    def __init__(self, *, card=False, scrollable=False):
+        self.items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        contents = self.items
+        if scrollable:
+            contents = Gtk.ScrolledWindow(
+                child=Gtk.Viewport(child=self.items, scroll_to_focus=True),
+                hscrollbar_policy=Gtk.PolicyType.NEVER,
+                width_request=240, max_content_height=240, propagate_natural_height=True,
+            )
+        self.popover = Gtk.Popover(child=contents, halign=Gtk.Align.END)
+        super().__init__(child=Gtk.Label(label='⋮'), popover=self.popover, valign=Gtk.Align.CENTER)
+        self.add_css_class('catalogue-overflow')
+        caption = 'Дії картки' if card else 'Дії сторінки'
+        self.set_tooltip_text(caption)
+        self.update_property([Gtk.AccessibleProperty.LABEL], [caption])
+
+    def add_action(self, caption, callback, *, enabled=True, destructive=False):
+        def activate():
+            self.popover.popdown()
+            callback()
+
+        button = action(self.items, caption, activate, 'btn-danger' if destructive else 'flat')
+        button.set_halign(Gtk.Align.FILL)
+        button.set_sensitive(enabled)
+        title = button.get_child()
+        title.set_xalign(0)
+        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        title.set_max_width_chars(32)
+        title.set_width_chars(1)
+        return button
+
+    def add_separator(self):
+        self.items.append(Gtk.Separator())
 
 
 class KeyDropDown(Gtk.DropDown):

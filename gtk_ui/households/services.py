@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 
 from application.catalogue_storage import ProviderAvailabilityNotice
+from application.desktop.household_workflow import kyiv_clock
 from application.desktop.metering_contract import HouseholdMeteringScreen
 from application.household_storage import (
     ServiceChange,
@@ -20,9 +21,11 @@ from core.households import (
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
-from gtk_ui.controls import KeyDropDown, label
+from gtk_ui.controls import KeyDropDown, OverflowMenu, label
 from gtk_ui.form_style import (
+    card_header,
     choice_row,
+    content_card,
     section,
 )
 from presentation.household_display import (
@@ -45,23 +48,46 @@ class GtkHouseholdServices(HouseholdPage):
             return
         context = self.workflows.context
         services = self.workflows.list_services()
-        self.add('catalogue' if self.allow_presets else 'new', 'Додати послугу', self.connect_catalogue)
+        self.add('catalogue' if self.allow_presets else 'new', 'Додати послугу', self.connect_catalogue,
+                 style='btn-primary')
         if self.allow_presets:
             self.add('new', 'Додати послугу за шаблоном', self.new)
         if not services:
             self.content.append(label('Підключень немає. Спільні послуги налаштовуються в розділі «Послуги й тарифи».'))
+            return
+        month = kyiv_clock().strftime('%Y-%m')
+        plans = {plan.plan_id: plan.name for plan in self.workflows.list_plans()}
+        providers = distinct_labels([(provider.supplier_id, provider.name) for provider in self.workflows.list_suppliers()])
         presets = {(preset.key, preset.version) for preset in BUILT_IN_PRESETS.all()}
         for service in services:
-            self.content = section(service.title, card=True)
-            self.box.append(self.content)
+            card = content_card()
+            menu = OverflowMenu(card=True)
+            header = card_header(service.title)
+            header.append(menu)
+            card.append(header)
+            self.box.append(card)
+            assignments, _ = self.workflows.service_histories(service.service_id)
+            current = max((row for row in assignments if row.effective_month <= month),
+                          key=lambda row: row.effective_month, default=None)
+            if current is None:
+                card.append(label('На поточний місяць послугу не налаштовано'))
+            else:
+                provider = providers.get(current.provider_id or '')
+                if provider:
+                    card.append(label(provider))
+                if current.billing_method == 'monthly_amount':
+                    card.append(label('Щомісячна сума від постачальника'))
+                else:
+                    tariff = plans.get(current.plan_id or '', 'не задано')
+                    card.append(label(f'Тариф: {tariff}'))
             preset_service = (self.allow_presets and service.catalog_service_id is None
                               and (service.preset_key, service.preset_version) in presets)
             canonical = service.catalog_service_id is not None
             if canonical:
                 self.add((service.service_id, 'switch'), 'Змінити постачальника',
-                         lambda s=service: self._catalogue_editor(context, s))
+                         lambda s=service: self._catalogue_editor(context, s), menu=menu)
                 self.add((service.service_id, 'cease'), 'Припинити послугу',
-                         lambda s=service: self._cease(context, s), style='btn-danger')
+                         lambda s=service: self._cease(context, s), style='btn-danger', menu=menu)
             for action, caption, callback in (
                 ('assignment', 'Рахунок і план з місяця', self.assignment),
                 ('disable', 'Останній активний місяць', self.disable),
@@ -73,7 +99,7 @@ class GtkHouseholdServices(HouseholdPage):
                     continue
                 if action == 'disable' and canonical:
                     continue
-                self.add((service.service_id, action), caption, lambda s=service, c=callback: c(s.service_id))
+                self.add((service.service_id, action), caption, lambda s=service, c=callback: c(s.service_id), menu=menu)
 
     def _require_service(self, context, captured):
         self.workflows.validate_context(context)

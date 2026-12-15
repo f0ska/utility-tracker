@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
-from gi.repository import Gtk, Pango
+from gi.repository import Gtk
 
 from application.catalogue_storage import CatalogServiceCommand
 from application.desktop.household_contract import SharedRateEdit
@@ -20,7 +20,7 @@ from core.service_catalogue import (
     effective_provider_cutoff,
 )
 from gtk_ui.catalogue_editors import CatalogueEditors, locked_provider
-from gtk_ui.controls import KeyDropDown, label
+from gtk_ui.controls import KeyDropDown, OverflowMenu, label
 from gtk_ui.form_style import (
     FormPage,
     action,
@@ -71,43 +71,6 @@ def _rate_text(component: TariffComponentDefinition, rate: TariffRateDefinition 
     if rate is None or rate.value is None:
         return 'не задано'
     return f'{_price_text(rate.value)} грн/{component.unit or "місяць"}'
-
-
-class _CatalogueMenu(Gtk.MenuButton):
-    """Catalogue commands anchored to their record or page heading."""
-
-    def __init__(self, *, card=False, scrollable=False):
-        self.items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        contents = self.items
-        if scrollable:
-            contents = Gtk.ScrolledWindow(
-                child=Gtk.Viewport(child=self.items, scroll_to_focus=True),
-                hscrollbar_policy=Gtk.PolicyType.NEVER,
-                width_request=240, max_content_height=240, propagate_natural_height=True,
-            )
-        self.popover = Gtk.Popover(child=contents, halign=Gtk.Align.END)
-        super().__init__(child=Gtk.Label(label='⋮'), popover=self.popover, valign=Gtk.Align.CENTER)
-        self.add_css_class('catalogue-overflow')
-        caption = 'Дії картки' if card else 'Дії сторінки'
-        self.set_tooltip_text(caption)
-        self.update_property([Gtk.AccessibleProperty.LABEL], [caption])
-
-    def add_action(self, caption, callback, *, enabled=True, destructive=False):
-        def activate():
-            self.popover.popdown()
-            callback()
-
-        button = action(self.items, caption, activate, 'btn-danger' if destructive else 'flat')
-        button.set_halign(Gtk.Align.FILL)
-        button.set_sensitive(enabled)
-        title = button.get_child()
-        title.set_xalign(0)
-        title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        title.set_max_width_chars(32)
-        title.set_width_chars(1)
-
-    def add_separator(self):
-        self.items.append(Gtk.Separator())
 
 
 def _record_card(title, menu=None):
@@ -225,7 +188,7 @@ class GtkCatalogue:
                            if (provider_id, service.catalog_service_id) in linked)
             menu = None
             if not service.archived:
-                menu = _CatalogueMenu(card=True)
+                menu = OverflowMenu(card=True)
                 menu.add_action('Редагувати', lambda record=service: self._edit_service(record))
                 menu.add_action('Додати тариф', lambda identity=service.catalog_service_id: self._new_tariff(identity),
                                 enabled=bool(names))
@@ -252,7 +215,7 @@ class GtkCatalogue:
         for provider in sorted(providers, key=lambda record: provider_names[record.supplier_id].casefold()):
             provider_id = provider.supplier_id
             provider_name = provider_names[provider_id]
-            menu = _CatalogueMenu(card=True, scrollable=True)
+            menu = OverflowMenu(card=True, scrollable=True)
             group = _record_card(provider_name, menu)
             page.body.append(group)
             menu.add_action('Редагувати назву', lambda record=provider: self._rename_provider(record))
@@ -401,7 +364,7 @@ class GtkCatalogue:
         canonical_ids = {plan.plan_id for plan in tariffs}
         for plan in shared_plans.values():
             if plan.plan_id not in canonical_ids:
-                menu = _CatalogueMenu(card=True)
+                menu = OverflowMenu(card=True)
                 self._shared_plan_action(menu, plan.plan_id)
                 card = _record_card(plan.name, menu)
                 card.append(label(tariff_schedule(plan)))
@@ -412,7 +375,7 @@ class GtkCatalogue:
                         lambda: self._present_shared_editor(lambda: self.editors.edit_plan(plan_id)))
 
     def _tariff_menu(self, plan_id, shared_plans, *, card=False):
-        menu = _CatalogueMenu(card=card)
+        menu = OverflowMenu(card=card)
         menu.add_action('Змінити тариф', lambda: self._edit_prices(plan_id))
         if plan_id in shared_plans:
             self._shared_plan_action(menu, plan_id)

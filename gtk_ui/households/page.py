@@ -139,7 +139,7 @@ class HouseholdPage:
         self.refresh()
         self.on_success()
 
-    def add(self, key, caption, callback, *, style='btn-secondary'):
+    def add(self, key, caption, callback, *, style='btn-secondary', menu=None):
         def invoke():
             try:
                 editor = callback()
@@ -148,6 +148,9 @@ class HouseholdPage:
                     editor.window.present()
             except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
                 show_error(self.error, str(error) or 'Оберіть необхідні дані перед продовженням')
+        if menu is not None:
+            self.controls[key] = menu.add_action(caption, invoke, destructive=style == 'btn-danger')
+            return
         container = self.content
         if container not in self._action_areas:
             area = actions()

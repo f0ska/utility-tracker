@@ -38,7 +38,9 @@ from core.metering import MeasurementChannel
 from core.service_catalogue import (
     CatalogService,
     ProviderCutoff,
+    ProviderOffering,
     ServiceTariffPlan,
+    ServiceType,
     TariffMeasurementRole,
 )
 from gtk_ui.households.accounts import GtkHouseholdAccounts
@@ -1718,7 +1720,14 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertNotIn(shared.name, self.rendered(shared_page.widget))
         self.assertIn('Тарифи > Спільні тарифні плани', self.rendered(shared_page.widget))
         self.click(self.catalogue_button(tariff_page, '← Назад'))
-        self.click(self.catalogue_button(tariff_page, 'Відкрити тариф'))
+        row = catalogue_card(tariff_page, shared.name)
+        (menu, copy), = catalogue_menu_items(row, 'Редагувати / копіювати')
+        (history_menu, history), = catalogue_menu_items(row, 'Історія змін')
+        separators = [widget for widget in descendants(menu.get_popover()) if isinstance(widget, Gtk.Separator)]
+        self.assertEqual([history.get_prev_sibling()], separators)
+        self.assertIs(history_menu, menu)
+        self.assertIs(separators[0].get_prev_sibling(), copy)
+        self.click(self.catalogue_button(row, 'Історія змін'))
         self.assertFalse(catalogue_inline_buttons(tariff_page, 'Редагувати / копіювати'))
         self.assertEqual(1, len(list(catalogue_menu_items(tariff_page, 'Редагувати / копіювати'))))
         overlap = self.open_catalogue_editor(catalogue, tariff_page, 'Редагувати / копіювати')
@@ -1758,7 +1767,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app.catalogue.widget.set_current_page(1)
         page = app.catalogue.pages['providers']
         empty_editor = self.open_catalogue_editor(
-            app.catalogue, catalogue_card(page, empty.name), 'Новий тариф постачальника',
+            app.catalogue, catalogue_card(page, empty.name), 'Додати тариф',
         )
         before = self.native_facts()
         self.assertIn('Немає доступних варіантів', self.rendered(empty_editor.window))
@@ -1768,7 +1777,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertEqual(before, self.native_facts())
         empty_editor.window.destroy()
         editor = self.open_catalogue_editor(
-            app.catalogue, catalogue_card(page, provider.name), 'Новий тариф постачальника',
+            app.catalogue, catalogue_card(page, provider.name), 'Додати тариф',
         )
         self.assertIn(provider.name, self.rendered(editor.window))
         options = editor.choices['offering']
@@ -1871,7 +1880,29 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertEqual(Decimal('12.5'), plan.components[0].rates[0].value)
         self.assertIsNone(plan.components[1].rates[0].value)
         self.assertEqual(('Лічильник', 'м³'), (plan.measurement_roles[0].title, plan.measurement_roles[0].unit))
-        self.assertIn('Tariff type: Reactive tariff', self.rendered(page))
+        self.assertIn('Тариф: Reactive tariff', self.rendered(page))
+
+    def test_provider_card_distinguishes_tariff_from_service_with_the_same_name(self):
+        title = 'Вивіз сміття'
+        provider = self.store.create_supplier('Спецкомунтранс')
+        self.store.create_service_type(ServiceType('waste-type', title, 'none'))
+        self.store.create_provider_offering(ProviderOffering('waste-offering', provider.supplier_id, 'waste-type'))
+        self.workflow.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('waste', title)), (provider.supplier_id,), (),
+        )
+        component = TariffComponentDefinition(
+            'fee', 'Абонплата', ChargeKind.FIXED, '', None, (TariffRateDefinition('2026-01-01', Decimal('20')),)
+        )
+        self.workflow.create_service_tariff_plan(
+            ServiceTariffPlan('waste-tariff', provider.supplier_id, 'waste', title, (component,))
+        )
+        app = self.build_test_shell()
+        self.click(app.btn_catalogue)
+        app.catalogue.widget.set_current_page(1)
+        card = catalogue_card(app.catalogue.pages['providers'], provider.name)
+        labels = [widget.get_text() for widget in descendants(card)
+                  if isinstance(widget, Gtk.Label) and widget.get_parent() is card]
+        self.assertCountEqual([f'Послуга: {title}', f'Тариф: {title}'], labels)
 
     def test_offering_duplicate_and_stale_forms_preserve_choices(self):
         from core.service_catalogue import ServiceType
@@ -1888,7 +1919,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
 
         inline, = catalogue_inline_buttons(page, 'Додати постачальника')
         self.assertTrue(inline.has_css_class('btn-primary'))
-        for caption in ('Додати тип послуги постачальника', 'Новий тариф постачальника'):
+        for caption in ('Додати послугу', 'Додати тариф'):
             self.assertFalse(catalogue_inline_buttons(page, caption))
             for supplier in (provider, other):
                 menu, = catalogue_menu_items(catalogue_card(page, supplier.name), caption)
@@ -1896,7 +1927,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
 
         def open_offering():
             return self.open_catalogue_editor(
-                app.catalogue, catalogue_card(page, provider.name), 'Додати тип послуги постачальника',
+                app.catalogue, catalogue_card(page, provider.name), 'Додати послугу',
             )
 
         first, second = open_offering(), open_offering()

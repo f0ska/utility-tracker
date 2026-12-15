@@ -199,7 +199,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         catalogue_card(services, 'Холодна вода')
         self.assertEqual('Холодна вода', self.workflows.list_catalog_services()[0].title)
 
-    def test_provider_card_locks_creation_and_opens_its_linked_tariff(self):
+    def test_provider_card_locks_creation_and_lists_tariffs_without_menu_links(self):
         self.window.set_default_size(450, 500)
         tariffs = self.catalogue.pages['tariffs']
         create, = catalogue_inline_buttons(tariffs, 'Новий тариф')
@@ -236,7 +236,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self._click(modal, 'Створити послугу')
         self.assertEqual(1, self.catalogue.widget.get_current_page())
         card = catalogue_card(providers, provider.name)
-        self._find(card, Gtk.Label, 'Підключена послуга')
+        self._find(card, Gtk.Label, 'Послуга: Підключена послуга')
         created = next(record for record in self.workflows.list_catalog_services()
                        if record.title == 'Підключена послуга')
         ids = {item.provider_id for item in self.workflows.list_provider_services()
@@ -266,12 +266,8 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self._click(tariffs, '← Назад')
         self.catalogue.widget.set_current_page(1)
         card = catalogue_card(providers, provider.name)
-        self._find(card, Gtk.Label, 'Мережевий тариф')
-        self._click(card, 'Мережевий тариф')
-        self.assertEqual(2, self.catalogue.widget.get_current_page())
-        self._find(tariffs, Gtk.Label, heading)
-        self._click(tariffs, '← Назад')
-        catalogue_card(tariffs, 'Мережевий тариф')
+        self._find(card, Gtk.Label, 'Тариф: Мережевий тариф')
+        self.assertFalse(list(catalogue_menu_items(card, 'Мережевий тариф')))
 
     def test_tariff_filters_and_dated_edit_preserve_the_untouched_future_price(self):
         service = self.workflows.save_catalog_service_with_providers(
@@ -372,10 +368,15 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self.assertFalse(reset.get_sensitive())
         self.assertEqual(('', ''), (provider_filter.get_selected_key(), service_filter.get_selected_key()))
         self._find(page, Gtk.Label, 'Активних: 0')
-        self.assertEqual(1, len(list(catalogue_menu_items(page, 'Відкрити тариф'))))
+        (menu, history), = catalogue_menu_items(page, 'Історія змін')
+        (edit_menu, edit), = catalogue_menu_items(page, 'Змінити тариф')
+        self.assertIs(menu, edit_menu)
+        separator = history.get_prev_sibling()
+        self.assertIsInstance(separator, Gtk.Separator)
+        self.assertEqual(edit, separator.get_prev_sibling())
         self.assertTrue(provider_filter.set_selected_key(plan.provider_id))
         self.assertTrue(service_filter.set_selected_key(service.catalog_service_id))
-        self._click(page, 'Відкрити тариф')
+        self._click(page, 'Історія змін')
         self._find(page, Gtk.Label, 'Тарифи > Двозонний')
         self._click(page, '← Назад')
         self.assertEqual(plan.provider_id, self._field(page, 'Постачальник').get_selected_key())

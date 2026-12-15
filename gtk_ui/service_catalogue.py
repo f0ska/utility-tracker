@@ -242,15 +242,11 @@ class GtkCatalogue:
         show_legacy = self.allow_older_provider_actions
         if show_legacy:
             action(toolbar, 'Додати постачальника', lambda: self.editors.new_provider().window.present(), 'btn-primary')
-            service_type_labels = distinct_labels([
-                (record.service_type_id, record.title + (' (архів)' if record.archived else ''))
-                for record in self.workflows.list_service_types()
-            ])
             offerings = self.workflows.list_provider_offerings()
             explicit_plans = self.workflows.list_utility_plans()
             linked_ids = {plan.plan_id for plan in (*tariffs, *explicit_plans)}
         else:
-            service_type_labels, offerings, explicit_plans, linked_ids = {}, (), (), set()
+            offerings, explicit_plans, linked_ids = (), (), set()
             if not providers:
                 page.header.append(label('Додайте постачальника під час створення послуги.'))
         for provider in sorted(providers, key=lambda record: provider_names[record.supplier_id].casefold()):
@@ -260,22 +256,22 @@ class GtkCatalogue:
             group = _record_card(provider_name, menu)
             page.body.append(group)
             menu.add_action('Редагувати назву', lambda record=provider: self._rename_provider(record))
-            menu.add_action('Додати послугу', lambda key=provider_id: self._edit_service(locked_provider_id=key))
-            menu.add_action('Додати тариф', lambda key=provider_id: self._new_tariff(locked_provider_id=key),
-                            enabled=provider_id in tariff_providers)
             if show_legacy:
-                menu.add_separator()
-                menu.add_action('Додати тип послуги постачальника',
+                menu.add_action('Додати послугу',
                                 lambda key=provider_id: self.editors.offering(key).window.present())
-                menu.add_action('Новий тариф постачальника',
+                menu.add_action('Додати тариф',
                                 lambda key=provider_id: self.editors.new_utility(key).window.present())
-            linked_tariffs = [tariff for tariff in tariffs if tariff.provider_id == provider_id]
-            if linked_tariffs:
-                menu.add_separator()
-                tariff_names = distinct_labels([(plan.plan_id, plan.name) for plan in linked_tariffs])
-                for plan_id, name in tariff_names.items():
-                    group.append(label(name))
-                    menu.add_action(name, lambda key=plan_id: self._open_tariff(key))
+            else:
+                menu.add_action('Додати послугу', lambda key=provider_id: self._edit_service(locked_provider_id=key))
+                menu.add_action('Додати тариф', lambda key=provider_id: self._new_tariff(locked_provider_id=key),
+                                enabled=provider_id in tariff_providers)
+            related_offering_ids = {item.offering_id for item in offerings if item.provider_id == provider_id}
+            tariff_names = {plan.plan_id: plan.name for plan in tariffs if plan.provider_id == provider_id}
+            for plan in explicit_plans:
+                if plan.offering_id in related_offering_ids:
+                    tariff_names.setdefault(plan.plan_id, plan.name)
+            for name in distinct_labels(list(tariff_names.items())).values():
+                group.append(label(f'Тариф: {name}'))
 
             provider_cutoff = recorded.get((provider_id, None))
             if provider_cutoff is not None:
@@ -289,12 +285,13 @@ class GtkCatalogue:
                 menu.add_action('Припинити роботу постачальника',
                                 lambda key=provider_id, name=provider_name: self._close_availability(key, name),
                                 destructive=True)
-            if not related:
+            if not related and not related_offering_ids:
                 group.append(label('Послуг не додано.'))
             for member in related:
                 service_id = member.catalog_service_id
                 service_name = service_names[service_id]
-                group.append(label(service_name if member.active else f'{service_name} · підключення вимкнено'))
+                caption = service_name if member.active else f'{service_name} · підключення вимкнено'
+                group.append(label(f'Послуга: {caption}'))
                 effective = effective_provider_cutoff(cutoffs, provider_id, service_id)
                 own_cutoff = recorded.get((provider_id, service_id))
                 if own_cutoff is not None:
@@ -307,13 +304,6 @@ class GtkCatalogue:
                                     self._close_availability(key, name, sid, title), destructive=True)
 
             if show_legacy:
-                related_offerings = [item for item in offerings if item.provider_id == provider_id]
-                group.append(label('Типи послуг постачальника' if related_offerings else 'Типи послуг ще не вказані.'))
-                for offering in related_offerings:
-                    caption = service_type_labels[offering.service_type_id] + ('' if offering.active else ' (неактивна)')
-                    names = distinct_labels([(plan.plan_id, plan.name) for plan in explicit_plans
-                                             if plan.offering_id == offering.offering_id])
-                    group.append(label(f'{caption}: ' + (', '.join(names.values()) or 'Тарифів ще немає')))
                 preset_names = distinct_labels([(plan.plan_id, plan.name) for plan in plans
                                                 if plan.supplier_id == provider_id and plan.plan_id not in linked_ids])
                 if preset_names:
@@ -427,6 +417,16 @@ class GtkCatalogue:
         menu.add_action('Редагувати / копіювати',
                         lambda: self._present_shared_editor(lambda: self.editors.edit_plan(plan_id)))
 
+    def _tariff_menu(self, plan_id, shared_plans, *, card=False):
+        menu = _CatalogueMenu(card=card)
+        menu.add_action('Змінити тариф', lambda: self._edit_prices(plan_id))
+        if plan_id in shared_plans:
+            self._shared_plan_action(menu, plan_id)
+        if card:
+            menu.add_separator()
+            menu.add_action('Історія змін', lambda: self._open_tariff(plan_id))
+        return menu
+
     def _tariff_filters(self, page, provider_names, service_names):
         card = content_card()
         card.set_margin_top(24)
@@ -527,8 +527,7 @@ class GtkCatalogue:
                     continue
                 if self._service_filter and self._service_filter != tariff.catalog_service_id:
                     continue
-                menu = _CatalogueMenu(card=True)
-                menu.add_action('Відкрити тариф', lambda plan_id=tariff.plan_id: self._open_tariff(plan_id))
+                menu = self._tariff_menu(tariff.plan_id, shared_plans, card=True)
                 group = _record_card(tariff.name, menu)
                 results.append(group)
                 group.append(label(f'{provider_names[tariff.provider_id]} · {service_names[tariff.catalog_service_id]}'))
@@ -555,12 +554,7 @@ class GtkCatalogue:
     def _render_tariff_detail(self, page, toolbar, tariff, day, provider_names, service_names, shared_plans):
         page.header.append(label(f'{provider_names[tariff.provider_id]} · {service_names[tariff.catalog_service_id]}'))
         action(toolbar, '← Назад', lambda: self._open_tariff(None))
-        menu = _CatalogueMenu()
-        menu.add_action('Змінити тариф', lambda: self._edit_prices(tariff.plan_id))
-        if tariff.plan_id in shared_plans:
-            menu.add_separator()
-            self._shared_plan_action(menu, tariff.plan_id)
-        toolbar.append(menu)
+        toolbar.append(self._tariff_menu(tariff.plan_id, shared_plans))
         for component in tariff.components:
             group = page.add_section(component.title)
             current = _rate_at(component, day)

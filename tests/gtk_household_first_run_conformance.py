@@ -210,8 +210,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.assertIn('Абонплата: 250 грн/місяць', self.rendered(app.catalogue.pages['tariffs']))
             tariff_page = catalogue.pages['tariffs']
             self.assertFalse(catalogue_inline_buttons(tariff_page, 'Спільні тарифні плани'))
-            self.click(self.catalogue_button(tariff_page, 'Відкрити тариф'))
-            dated = self.open_catalogue_editor(catalogue, tariff_page, 'Змінити тариф')
+            card = catalogue_card(tariff_page, tariff.name)
+            dated = self.open_catalogue_editor(catalogue, card, 'Змінити тариф')
             self.submit(dated, date='2026-03-01', monthly='255')
             saved, = workflows.list_service_tariff_plans()
             self.assertEqual(Decimal('255'), saved.components[0].rates[-1].value)

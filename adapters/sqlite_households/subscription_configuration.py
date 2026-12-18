@@ -45,6 +45,7 @@ from .records import (
     read_service,
     require_household_status,
     required_name,
+    retain_displaced_account,
 )
 from .reporting_month import earliest_desktop_month
 from .resolution import (
@@ -199,6 +200,7 @@ def commit_subscription(
     gain_horizon = earliest if check_gains else None
     prior_use = service_use_before(conn, household, identity, month, command.bindings)
     if assignment_changed:
+        retain_displaced_account(conn, household, identity, month, command.account_id)
         conn.execute('''INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,provider_id,billing_method,revision) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,submission_supplier_account_id=excluded.submission_supplier_account_id,plan_id=excluded.plan_id,provider_id=excluded.provider_id,billing_method=excluded.billing_method,revision=excluded.revision''', (household, identity, month, command.account_id, command.submission_supplier_account_id, command.plan_id, command.provider_id, command.billing_method, revision))
         configuration.write_assignment_boundary(conn, household, identity, month, None, command.account_id, command.plan_id)
     configuration.write_measurement_boundary(conn, household, identity, month, command.bindings)

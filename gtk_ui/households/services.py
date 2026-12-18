@@ -4,10 +4,13 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
+from gi.repository import Gtk
+
 from application.catalogue_storage import ProviderAvailabilityNotice
 from application.desktop.household_workflow import kyiv_clock
 from application.desktop.metering_contract import HouseholdMeteringScreen
 from application.household_storage import (
+    NewPaymentAccount,
     ServiceChange,
     ServiceSetup,
 )
@@ -23,83 +26,307 @@ from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
 from gtk_ui.controls import KeyDropDown, OverflowMenu, label
 from gtk_ui.form_style import (
+    action_button,
     card_header,
     choice_row,
     content_card,
+    details_table,
     section,
 )
 from presentation.household_display import (
     distinct_labels,
 )
 
+from .accounts import account_labels, balance_label, supplier_account_labels
 from .meter_labels import meter_captions
-from .page import HouseholdPage, has_selected_household
+from .page import HouseholdPage, details_section, has_selected_household
+
+SERVICES_TITLE = 'Послуги оселі'
+ACCOUNT_DIRECTORY_TITLE = 'Рахунки оселі'
 
 
 class GtkHouseholdServices(HouseholdPage):
-    def __init__(self, workflows, on_success, *, allow_presets=True):
+    footer_close = False
+
+    def __init__(self, workflows, on_success, *, allow_presets=True, open_account=None):
         super().__init__(workflows, on_success)
         self.allow_presets = allow_presets
+        self.open_account = open_account
+        self.service_id = None
+        self.show_accounts = False
+
+    def show_list(self):
+        self.service_id = None
+        self.show_accounts = False
+        self.refresh()
+
+    def show_directory(self, context):
+        self.workflows.validate_context(context)
+        self.show_accounts = True
+        self.refresh()
+
+    def show_service(self, context, service_id):
+        self.workflows.validate_context(context)
+        self.service_id = service_id
+        self.refresh()
 
     def refresh(self):
-        self.start('Послуги оселі')
+        self.start(SERVICES_TITLE)
         if not has_selected_household(self.workflows):
             self.content.append(label('Оберіть оселю'))
             return
         context = self.workflows.context
         services = self.workflows.list_services()
-        self.add('catalogue' if self.allow_presets else 'new', 'Додати послугу', self.connect_catalogue,
+        self.add('catalogue' if self.allow_presets else 'new', 'Додати послугу',
+                 lambda: self._open_retained(context, self.connect_catalogue),
                  style='btn-primary')
         if self.allow_presets:
-            self.add('new', 'Додати послугу за шаблоном', self.new)
-        if not services:
-            self.content.append(label('Підключень немає. Спільні послуги налаштовуються в розділі «Послуги й тарифи».'))
-            return
+            self.add('new', 'Додати послугу за шаблоном', lambda: self._open_retained(context, self.new))
         month = kyiv_clock().strftime('%Y-%m')
-        plans = {plan.plan_id: plan.name for plan in self.workflows.list_plans()}
-        providers = distinct_labels([(provider.supplier_id, provider.name) for provider in self.workflows.list_suppliers()])
-        presets = {(preset.key, preset.version) for preset in BUILT_IN_PRESETS.all()}
-        for service in services:
-            card = content_card()
-            menu = OverflowMenu(card=True)
-            header = card_header(service.title)
-            header.append(menu)
-            card.append(header)
-            self.box.append(card)
-            assignments, _ = self.workflows.service_histories(service.service_id)
-            current = max((row for row in assignments if row.effective_month <= month),
-                          key=lambda row: row.effective_month, default=None)
-            if current is None:
-                card.append(label('На поточний місяць послугу не налаштовано'))
+        accounts = self.workflows.list_accounts()
+        captions = account_labels(self.workflows, accounts)
+        names = distinct_labels([(service.service_id, service.title) for service in services])
+        providers = distinct_labels([(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
+        links = {link.supplier_account_id: link.supplier_id for link in self.workflows.list_supplier_accounts()}
+        account_providers = {a.account_id: links.get(a.supplier_account_id) for a in accounts}
+        plans = distinct_labels([(p.plan_id, p.name) for p in self.workflows.list_plans()])
+        histories = {s.service_id: self.workflows.service_histories(s.service_id)[0] for s in services}
+        current = {
+            sid: max((row for row in rows if row.effective_month <= month),
+                     key=lambda row: row.effective_month, default=None)
+            for sid, rows in histories.items()
+        }
+        balances = {account_id: balance_label(self.workflows.account_settlement(account_id))
+                    for account_id in captions}
+        if self.show_accounts:
+            self.start(ACCOUNT_DIRECTORY_TITLE, parent_title=SERVICES_TITLE)
+            self.add('back', '← Назад', self.show_list)
+            self.account_directory(context, captions, balances)
+            return
+        service = next((s for s in services if s.service_id == self.service_id), None)
+        if service is None:
+            self.add('accounts', 'Усі рахунки', lambda: self.show_directory(context))
+            if not services:
+                self.content.append(label('Підключень ще немає'))
+            for item in services:
+                assignment = current[item.service_id]
+                summary = 'На поточний місяць послугу не налаштовано'
+                if assignment:
+                    account_id = assignment.account_id
+                    related = sum(row is not None and row.account_id == account_id
+                                  for row in current.values())
+                    status = balances[account_id]
+                    if related > 1:
+                        status += ' · Спільний рахунок'
+                    provider = providers.get(assignment.provider_id or account_providers[assignment.account_id] or '', 'Без постачальника')
+                    summary = f'{provider} · {status}'
+                self.service_card(context, item.service_id, names[item.service_id], summary)
+            return
+
+        service_title = names[service.service_id]
+        self.start(service_title, parent_title=SERVICES_TITLE)
+        account_parent = self.account_parent(service_title)
+        self.add('back', '← Назад', self.show_list)
+        card = content_card()
+        menu = OverflowMenu(card=True)
+        header = card_header('Налаштування послуги')
+        header.append(menu)
+        card.append(header)
+        assignment = current[service.service_id]
+        if assignment:
+            if assignment.submission_supplier_account_id:
+                submissions = supplier_account_labels(self.workflows)
+                card.append(label('Подання показників · ' + submissions.get(
+                    assignment.submission_supplier_account_id, 'Рахунок недоступний')))
+            self.account_card(context, 'Поточний платіжний рахунок', assignment.account_id,
+                              captions, balances, account_parent)
+            provider = providers.get(assignment.provider_id or account_providers[assignment.account_id] or '', 'Без постачальника')
+            card.append(label(provider))
+            if assignment.billing_method == 'monthly_amount':
+                card.append(label('Щомісячна сума від постачальника'))
             else:
-                provider = providers.get(current.provider_id or '')
-                if provider:
-                    card.append(label(provider))
-                if current.billing_method == 'monthly_amount':
-                    card.append(label('Щомісячна сума від постачальника'))
-                else:
-                    tariff = plans.get(current.plan_id or '', 'не задано')
-                    card.append(label(f'Тариф: {tariff}'))
-            preset_service = (self.allow_presets and service.catalog_service_id is None
-                              and (service.preset_key, service.preset_version) in presets)
-            canonical = service.catalog_service_id is not None
-            if canonical:
-                self.add((service.service_id, 'switch'), 'Змінити постачальника',
-                         lambda s=service: self._catalogue_editor(context, s), menu=menu)
-                self.add((service.service_id, 'cease'), 'Припинити послугу',
-                         lambda s=service: self._cease(context, s), style='btn-danger', menu=menu)
-            for action, caption, callback in (
-                ('assignment', 'Рахунок і план з місяця', self.assignment),
-                ('disable', 'Останній активний місяць', self.disable),
-                ('resume', 'Відновити з місяця', self.resume),
-                ('defaults', 'Типові обсяги', self.defaults),
-                ('history', 'Історія призначень', self.history),
-            ):
-                if action in ('assignment', 'defaults') and not preset_service:
-                    continue
-                if action == 'disable' and canonical:
-                    continue
-                self.add((service.service_id, action), caption, lambda s=service, c=callback: c(s.service_id), menu=menu)
+                card.append(label(f'Тариф: {plans.get(assignment.plan_id or "", "не задано")}'))
+        else:
+            self.content.append(label('На поточний місяць послугу не налаштовано'))
+        _, activity = self.workflows.service_histories(service.service_id)
+        active = max((row for row in activity if row.effective_month <= month),
+                     key=lambda row: row.effective_month, default=None)
+        if active is None or not active.active:
+            self.content.append(label('Послуга неактивна в поточному місяці'))
+        assignments = histories[service.service_id]
+        historical_ids = set(self.workflows.displaced_account_ids(context, service.service_id))
+        for row in assignments:
+            if row.effective_month > month:
+                self.account_card(context, f'Запланований рахунок з {row.effective_month}',
+                                  row.account_id, captions, balances, account_parent)
+            else:
+                historical_ids.add(row.account_id)
+        historical_ids.update(charge.account_id for period in self.workflows.history().periods
+                              for charge in period.charges if charge.service_id == service.service_id)
+        if assignment:
+            historical_ids.discard(assignment.account_id)
+        for account_id in captions:
+            if account_id in historical_ids:
+                self.account_card(context, 'Попередній платіжний рахунок', account_id, captions, balances, account_parent)
+        self.box.append(card)
+        self.content = card
+        if assignments and self.open_account is not None:
+            replacement_month = month if assignment else min(row.effective_month for row in assignments)
+            self.add('replace-account', 'Змінити платіжний рахунок',
+                     lambda: self.replace_account(context, service, replacement_month, captions))
+        presets = {(preset.key, preset.version) for preset in BUILT_IN_PRESETS.all()}
+        preset_service = (self.allow_presets and service.catalog_service_id is None
+                          and (service.preset_key, service.preset_version) in presets)
+        canonical = service.catalog_service_id is not None
+        if canonical:
+            self.add((service.service_id, 'switch'), 'Змінити постачальника',
+                     lambda s=service: self._catalogue_editor(context, s), menu=menu)
+            self.add((service.service_id, 'cease'), 'Припинити послугу',
+                     lambda s=service: self._cease(context, s), style='btn-danger', menu=menu)
+        for action, caption, callback in (
+            ('assignment', 'Рахунок і план з місяця', self.assignment),
+            ('disable', 'Останній активний місяць', self.disable),
+            ('resume', 'Відновити з місяця', self.resume),
+            ('defaults', 'Типові обсяги', self.defaults),
+            ('history', 'Історія призначень', self.history),
+        ):
+            if action in ('assignment', 'defaults') and not preset_service:
+                continue
+            if action == 'disable' and canonical:
+                continue
+            self.add((service.service_id, action), caption, lambda c=callback: self._open_retained(context, c, service.service_id), menu=menu)
+
+    def service_card(self, context, service_id, title, summary):
+        self.content = content_card()
+        self.box.append(self.content)
+        self.content.append(card_header(title))
+        self.content.append(label(summary))
+        key = (service_id, 'open')
+        self.add(key, 'Детально', lambda: self.show_service(context, service_id))
+        self.controls[key].update_property([Gtk.AccessibleProperty.LABEL], [f'Детально · {title}'])
+
+    def _open_retained(self, context, action, *args):
+        self.workflows.validate_context(context)
+        return action(*args)
+
+    @staticmethod
+    def account_parent(origin):
+        return f'{SERVICES_TITLE} > {origin}'
+
+    def account_card(self, context, title, account_id, captions, balances, parent_title):
+        self.content = section(title, card=True)
+        self.box.append(self.content)
+        self.content.append(label(captions[account_id]))
+        self.content.append(label(balances[account_id]))
+        if self.open_account:
+            self.add(('account', title, account_id), 'Деталі рахунку',
+                     lambda: self.open_account(context, account_id, parent_title))
+
+    def account_directory(self, context, captions, balances):
+        if captions:
+            headings = ('Рахунок', 'Баланс', 'Дії') if self.open_account else ('Рахунок', 'Баланс')
+            table = details_table(
+                headings, ((caption, balances[account_id]) for account_id, caption in captions.items()),
+                expanding_columns=(0,),
+            )
+            self.box.append(table)
+            if self.open_account:
+                parent_title = self.account_parent(ACCOUNT_DIRECTORY_TITLE)
+                for row, (account_id, caption) in enumerate(captions.items(), 1):
+                    control = action_button('Деталі рахунку', 'btn-secondary')
+                    control.set_valign(Gtk.Align.CENTER)
+                    control.get_child().set_wrap(True)
+                    control.update_property([Gtk.AccessibleProperty.LABEL], [f'Деталі рахунку · {caption}'])
+                    control.connect('clicked', lambda _button, aid=account_id: self.invoke(
+                        lambda: self.open_account(context, aid, parent_title)))
+                    table.attach(control, 2, row, 1, 1)
+                    self.controls[account_id] = control
+        else:
+            self.content.append(label('Рахунків ще немає'))
+        self.content = section('Керування рахунками', card=True)
+        self.box.append(self.content)
+        self.add('supplier', 'Новий постачальник', lambda: self.account_setup(context, 'supplier'))
+        self.add('supplier_account', 'Новий особовий рахунок',
+                 lambda: self.account_setup(context, 'supplier_account'))
+        self.add('account', 'Новий фінансовий рахунок', lambda: self.account_setup(context, 'account'))
+
+    def account_setup(self, context, kind):
+        self.workflows.validate_context(context)
+        if kind == 'supplier':
+            editor = self.editor('Постачальник')
+            editor.entry('name', 'Назва')
+            editor.action('Створити', lambda: self.workflows.create_supplier(context, editor.text('name')))
+        elif kind == 'supplier_account':
+            editor = self.editor('Особовий рахунок постачальника')
+            providers = distinct_labels([(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
+            editor.choice('supplier', 'Постачальник', list(providers.items()))
+            editor.entry('number', 'Номер')
+            editor.action('Створити', lambda: self.workflows.create_supplier_account(
+                context, editor.key('supplier'), editor.text('number')))
+        else:
+            editor = self.editor('Фінансовий рахунок')
+            links = supplier_account_labels(self.workflows)
+            editor.entry('title', 'Назва')
+            editor.choice('supplier_account', 'Особовий рахунок', [('', 'Не задано'), *links.items()])
+            editor.action('Створити', lambda: self.workflows.create_account(
+                context, editor.text('title'), editor.key('supplier_account') or None))
+        return editor
+
+    def replace_account(self, context, service, month, captions):
+        self._require_service(context, service)
+        accounts = {a.account_id: a for a in self.workflows.list_accounts()}
+        providers = distinct_labels([(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
+        editor = self.editor('Змінити платіжний рахунок')
+        editor.entry('month', 'Місяць набуття чинності РРРР-ММ', month)
+        target = editor.choice('target', 'Платіжний рахунок', [('', 'Створити новий'), *captions.items()])
+        title = editor.entry('title', 'Назва нового рахунку')
+        provider = editor.choice('provider', 'Постачальник нового рахунку',
+                                 [('', 'Без постачальника'), *providers.items()])
+        number = editor.entry('number', 'Номер нового рахунку')
+        summary = label('')
+        editor.box.append(summary)
+        preview = None
+
+        def invalidate(*_args):
+            nonlocal preview
+            preview = None
+            summary.set_visible(False)
+            confirm.set_sensitive(False)
+
+        def prepare():
+            nonlocal preview
+            invalidate()
+            key = editor.key('target')
+            draft = accounts[key] if key else NewPaymentAccount(
+                editor.text('title'), editor.key('provider') or None, editor.text('number') or None)
+            preview = self.workflows.preview_account_replacement(context, service, editor.text('month'), draft)
+            new_caption = (captions[key] if key else ' · '.join(filter(None, (
+                draft.title, providers.get(draft.supplier_id or '', 'Без постачальника'), draft.account_number))))
+            interval = f' до {preview.next_assignment_month} (не включно)' if preview.next_assignment_month else ''
+            summary.set_label(f'{captions[preview.old_account.account_id]} → {new_caption}\n'
+                              f'З {preview.effective_month}{interval}')
+            summary.set_visible(True)
+            confirm.set_sensitive(True)
+
+        def submit():
+            if preview is not None:
+                self.workflows.confirm_account_replacement(preview)
+
+        editor.action('Переглянути зміну', prepare, close=False)
+        confirm = editor.action('Підтвердити заміну', submit)
+        for entry in (editor.entries['month'], title, number):
+            entry.connect('changed', invalidate)
+        provider.connect('notify::selected', invalidate)
+
+        def select(*_args):
+            creating = not target.get_selected_key()
+            for control in (title, provider, number):
+                control.set_sensitive(creating)
+            invalidate()
+
+        target.connect('notify::selected', select)
+        select()
+        return editor
 
     def _require_service(self, context, captured):
         self.workflows.validate_context(context)
@@ -627,9 +854,9 @@ class GtkHouseholdServices(HouseholdPage):
             if context != self.workflows.context:
                 raise ValueError('Робочий простір змінився; відкрийте форму знову')
             form = self.workflows.assignment_form(service_id, editor.text('month'))
-            accounts = [(a.account_id, a.title) for a in self.workflows.list_accounts()]
-            plans = [(p.plan_id, p.name) for p in self.workflows.list_plans()]
-            submissions = [('', 'Не задано')] + [(a.supplier_account_id, a.account_number) for a in self.workflows.list_supplier_accounts()]
+            accounts = list(account_labels(self.workflows, self.workflows.list_accounts()).items())
+            plans = list(distinct_labels([(p.plan_id, p.name) for p in self.workflows.list_plans()]).items())
+            submissions = [('', 'Не задано'), *supplier_account_labels(self.workflows).items()]
             for key, caption, items, selected in (
                 ('account', 'Рахунок оплати', accounts, form.account_id),
                 ('plan', 'План', plans, form.plan_id),
@@ -729,8 +956,25 @@ class GtkHouseholdServices(HouseholdPage):
     def history(self, service_id):
         assignments, activities = self.workflows.service_histories(service_id)
         editor = self.editor('Історія послуги')
-        for assignment in assignments:
-            editor.box.append(label(f'{assignment.effective_month}: {assignment.account_id} · {assignment.plan_id} · подання {assignment.submission_supplier_account_id or "—"}'))
-        for activity in activities:
-            editor.box.append(label(f'{activity.effective_month}: {"активна" if activity.active else "вимкнена"}'))
+        accounts = account_labels(self.workflows, self.workflows.list_accounts())
+        plan_names = {p.plan_id: p.name for p in self.workflows.list_plans()}
+        plan_names.update((p.plan_id, p.name) for p in self.workflows.list_service_tariff_plans())
+        plans = distinct_labels(list(plan_names.items()))
+        submissions = supplier_account_labels(self.workflows)
+        details_section(
+            editor.box, 'Призначення',
+            ('З місяця', 'Платіжний рахунок', 'Тариф', 'Рахунок подання показників'),
+            tuple((assignment.effective_month,
+                   accounts.get(assignment.account_id, 'Рахунок недоступний'),
+                   plans.get(assignment.plan_id, 'Не задано'),
+                   submissions.get(assignment.submission_supplier_account_id, 'Не задано'))
+                  for assignment in assignments),
+            'Призначень ще немає', expanding_columns=(1, 2, 3),
+        )
+        details_section(
+            editor.box, 'Активність', ('З місяця', 'Стан'),
+            tuple((activity.effective_month, 'Активна' if activity.active else 'Неактивна')
+                  for activity in activities),
+            'Змін активності ще немає', expanding_columns=(1,),
+        )
         return editor

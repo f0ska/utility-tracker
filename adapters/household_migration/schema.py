@@ -10,6 +10,7 @@ import db_households
 import db_metering
 from adapters.household_migration.rows import quote_identifier
 from core.household_migration.families import (
+    DISPLACED_ACCOUNT_TABLE,
     HOUSEHOLD_ARCHIVE_TABLE,
     MIGRATION_FAMILIES,
     PROVIDER_AVAILABILITY_FAMILIES,
@@ -38,7 +39,7 @@ def supported_schema():
         with sqlite3.connect(path) as reference:
             db_metering.initialize(reference)
             db_households.initialize(reference)
-            return tuple((name, read_schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (HOUSEHOLD_ARCHIVE_TABLE,))
+            return tuple((name, read_schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (HOUSEHOLD_ARCHIVE_TABLE, DISPLACED_ACCOUNT_TABLE))
 
 
 @lru_cache(maxsize=1)

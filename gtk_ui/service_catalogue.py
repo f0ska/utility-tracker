@@ -19,7 +19,11 @@ from core.service_catalogue import (
     TariffMeasurementRole,
     effective_provider_cutoff,
 )
-from gtk_ui.catalogue_editors import CatalogueEditors, locked_provider
+from gtk_ui.catalogue_editors import (
+    CatalogueEditors,
+    locked_provider,
+    shared_rate_table,
+)
 from gtk_ui.controls import KeyDropDown, OverflowMenu, label
 from gtk_ui.form_style import (
     FormPage,
@@ -29,13 +33,14 @@ from gtk_ui.form_style import (
     choice_row,
     component_count_spinner,
     content_card,
+    details_table,
     entry_row,
     field_row,
     section,
 )
 from gtk_ui.households.page import HouseholdEditor
 from presentation.catalogue_feedback import catalogue_error_message
-from presentation.household_display import distinct_labels, tariff_schedule
+from presentation.household_display import distinct_labels
 
 
 def _effective_date(text: str) -> date:
@@ -367,7 +372,7 @@ class GtkCatalogue:
                 menu = OverflowMenu(card=True)
                 self._shared_plan_action(menu, plan.plan_id)
                 card = _record_card(plan.name, menu)
-                card.append(label(tariff_schedule(plan)))
+                card.append(shared_rate_table(plan))
                 page.body.append(card)
 
     def _shared_plan_action(self, menu, plan_id):
@@ -512,12 +517,19 @@ class GtkCatalogue:
         page.header.append(label(f'{provider_names[tariff.provider_id]} · {service_names[tariff.catalog_service_id]}'))
         action(toolbar, '← Назад', lambda: self._open_tariff(None))
         toolbar.append(self._tariff_menu(tariff.plan_id, shared_plans))
+        titles = distinct_labels([(component.key, component.title) for component in tariff.components])
         for component in tariff.components:
-            group = page.add_section(component.title)
+            group = page.add_section(titles[component.key])
             current = _rate_at(component, day)
             group.append(label(f'Чинна ціна: {_rate_text(component, current)}'))
-            for rate in sorted(component.rates, key=lambda item: item.effective_from, reverse=True):
-                group.append(label(f'{rate.effective_from} · {_rate_text(component, rate)}'))
+            if component.rates:
+                rows = [(rate.effective_from, _price_text(rate.value) if rate.value is not None else 'не задано',
+                         f'грн/{component.unit or "місяць"}')
+                        for rate in sorted(component.rates, key=lambda item: item.effective_from, reverse=True)]
+                group.append(details_table(('Діє з', 'Ціна', 'Одиниця'), rows,
+                                           numeric_columns=(1,), expanding_columns=(0,)))
+            else:
+                group.append(label('Історії цін ще немає'))
 
     def _edit_service(self, service: CatalogService | None = None, *, locked_provider_id: str | None = None):
         identity = service.catalog_service_id if service else uuid4().hex

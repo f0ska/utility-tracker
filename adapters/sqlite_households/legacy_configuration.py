@@ -35,6 +35,7 @@ from .records import (
     read_service,
     require_household_status,
     required_name,
+    retain_displaced_account,
 )
 from .resolution import binding_semantics, measurement_bindings
 from .saved_state import saved_months
@@ -312,6 +313,7 @@ class LegacyConfigurationOperations(HouseholdTransactions):
             assert expected.service_revision is not None
             revision = expected.service_revision + 1
             if assignment_changed:
+                retain_displaced_account(conn, household, identity, month, command.account_id)
                 conn.execute('''INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,NULL,?,?)
                     ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,plan_id=excluded.plan_id,submission_supplier_account_id=NULL,revision=excluded.revision''', (household, identity, month, command.account_id, command.plan_id, revision))
                 configuration.write_assignment_boundary(conn, household, identity, month, command.offering_id, command.account_id, command.plan_id)

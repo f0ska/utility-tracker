@@ -3,6 +3,7 @@
 from .accounts import AccountOperations
 from .catalogue import CatalogueOperations
 from .legacy_configuration import LegacyConfigurationOperations
+from .payment_accounts import PaymentAccountOperations
 from .plans import PlanOperations
 from .subscriptions import SubscriptionOperations
 from .workspace import WorkspaceOperations
@@ -11,6 +12,7 @@ from .workspace import WorkspaceOperations
 class SQLiteHouseholds(
     WorkspaceOperations,
     AccountOperations,
+    PaymentAccountOperations,
     CatalogueOperations,
     PlanOperations,
     SubscriptionOperations,

@@ -19,6 +19,7 @@ from application.desktop.contract import (
 )
 from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
+    NewPaymentAccount,
     ServiceChange,
     ServiceSetup,
 )
@@ -1479,6 +1480,118 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual('Рахунок не сплачено', card.status_label)
         self.assertEqual({ActionKey.BILLED, ActionKey.PAY, ActionKey.SKIP}, {a.key for a in card.actions})
 
+    def test_account_correction_tracks_roles_and_keeps_booked_numbers(self):
+        workflow = self.prepared()
+        context = workflow.context
+        account = self.accounts[self.a]
+        personal = next(s for s in workflow.list_supplier_accounts() if s.supplier_account_id == account.supplier_account_id)
+        duplicate = self.add_service(self.a, 'a', 'Water')
+        self.store.assign_service(self.a, duplicate.service_id, '2026-02', account.account_id,
+                                  self.plan.plan_id, expected_revision=duplicate.revision,
+                                  submission_supplier_account_id=personal.supplier_account_id)
+        form = workflow.account_correction_form(context, account.account_id)
+        self.assertIn((duplicate.service_id, 'submission', 'current'),
+                      {(u.service.service_id, u.role, u.status) for u in form.uses})
+        self.assertEqual({self.services[self.a].service_id, duplicate.service_id}, {u.service.service_id for u in form.uses})
+        frozen = self.periods.read(self.a, '2026-01').charges
+        with self.assertRaises(ValidationError):
+            workflow.account_correction_form(context, self.accounts[self.b].account_id)
+        unchanged = workflow.submit_account_correction(form, title=account.title, account_number=' same text ')
+        self.assertEqual(account, unchanged)
+        self.conn.execute("CREATE TEMP TRIGGER test_correction_failure BEFORE UPDATE ON household_accounts BEGIN SELECT RAISE(ABORT,'late failure'); END")
+        with self.assertRaises(ValidationError):
+            workflow.submit_account_correction(form, title=account.title, account_number='will roll back')
+        self.conn.execute('DROP TRIGGER test_correction_failure')
+        self.assertEqual(form.supplier_account, workflow.account_correction_form(context, account.account_id).supplier_account)
+        corrected = workflow.submit_account_correction(form, title=account.title, account_number=' 00042 ')
+        self.assertEqual(account.revision + 1, corrected.revision)
+        with self.assertRaises(ConflictError):
+            workflow.submit_account_correction(form, title='Old form', account_number='800')
+        self.assertEqual(frozen, self.periods.read(self.a, '2026-01').charges)
+        self.save(self.a, '2026-02', '120')
+        following = self.periods.read(self.a, '2026-02').charges
+        self.assertEqual({'00042'}, {c.payment_account_text for c in following})
+        self.assertEqual('00042', next(c for c in following if c.service_id == duplicate.service_id).submission_account_text)
+        internal = workflow.create_account(context, 'Internal')
+        internal_form = workflow.account_correction_form(context, internal.account_id)
+        with self.assertRaises(ValidationError):
+            workflow.submit_account_correction(internal_form, title='Bad', account_number='9')
+        self.assertEqual('Corrected', workflow.submit_account_correction(internal_form, title=' Corrected ', account_number=None).title)
+        retained = workflow.account_correction_form(context, corrected.account_id)
+        self.add_service(self.a, 'a', 'Changed impact')
+        with self.assertRaises(ConflictError):
+            workflow.submit_account_correction(retained, title='Rejected', account_number='00042')
+        retained = workflow.account_correction_form(context, corrected.account_id)
+        workflow.select_household(self.b)
+        workflow.select_household(self.a)
+        with self.assertRaises(ConflictError):
+            workflow.submit_account_correction(retained, title='Rejected', account_number='00042')
+
+    def test_preset_payment_account_replacement_retains_each_displaced_identity(self):
+        workflow = self.prepared()
+        context = workflow.context
+        service = self.services[self.a]
+        original = self.accounts[self.a]
+        first = workflow.create_account(context, 'First')
+        second = workflow.create_account(context, 'Second')
+        latest = workflow.create_account(context, 'Latest')
+        with self.assertRaises(ValidationError):
+            workflow.preview_account_replacement(context, service, '2026-01', first)
+        later = self.store.assign_service(self.a, service.service_id, '2026-05', latest.account_id,
+                                          self.plan.plan_id, expected_revision=service.revision)
+        preview = workflow.preview_account_replacement(context, later, '2026-03', first)
+        self.assertEqual((original, '2026-05'), (preview.old_account, preview.next_assignment_month))
+        one = workflow.confirm_account_replacement(preview)
+        with self.assertRaises(ConflictError):
+            workflow.confirm_account_replacement(preview)
+        two = workflow.confirm_account_replacement(workflow.preview_account_replacement(context, one, '2026-03', second))
+        draft = NewPaymentAccount('New internal')
+        pending = workflow.preview_account_replacement(context, two, '2026-03', draft)
+        before = self.facts()
+        with patch('adapters.sqlite_households.payment_accounts.configuration.sync_legacy_assignment_boundary', side_effect=HouseholdError('Late failure')):
+            with self.assertRaises(ValidationError):
+                workflow.confirm_account_replacement(pending)
+        self.assertEqual(before, self.facts())
+        workflow.confirm_account_replacement(pending)
+        reopened = self.build()
+        reopened_context = reopened.select_household(self.a)
+        self.assertEqual({first.account_id, second.account_id}, set(reopened.displaced_account_ids(reopened_context, service.service_id)))
+        self.assertEqual(original.account_id, reopened.resolve_service(service.service_id, '2026-02').assignment.account_id)
+        self.assertEqual(latest.account_id, reopened.resolve_service(service.service_id, '2026-05').assignment.account_id)
+
+    def test_canonical_payment_account_replacement_schedules_past_saved_month(self):
+        workflow = self.build()
+        provider = self.catalogue_service_fixture(workflow, 'monthly_amount')
+        household, original, service_id, _ = self.connect_catalogue_service(
+            workflow, provider, 'monthly_amount', '2026-02', 'Monthly account replacement',
+        )
+        context = workflow.select_household(household)
+        service, = workflow.list_services()
+        form = workflow.period_form("2026-02")
+        workflow.submit_period(form.submission({form.groups[0].fields[0].key: '20'}))
+        with self.assertRaises(ValidationError):
+            workflow.preview_account_replacement(context, service, '2026-03', NewPaymentAccount('Bad'))
+        draft = NewPaymentAccount('Correct provider', provider, '0020')
+        with self.assertRaises(ValidationError):
+            workflow.preview_account_replacement(context, service, '2026-02', draft)
+        retained = workflow.preview_account_replacement(context, service, '2026-03', draft)
+        self.assertEqual(1, len(workflow.list_accounts()))
+        workflow.confirm_account_replacement(retained)
+        self.assertEqual(original, workflow.resolve_service(service_id, '2026-02').assignment.account_id)
+        self.assertNotEqual(original, workflow.resolve_service(service_id, '2026-03').assignment.account_id)
+        period, = workflow.history().periods
+        action, = period.payment_targets
+        self.assertEqual(DesktopActionCommand(context, ActionKey.PAY, '2026-02', service_id), action.command)
+        payment = workflow.payment_form('2026-02', service_id).financial_state
+        assert payment is not None
+        self.assertEqual(original, payment.account_id)
+        workflow.skip_payment('2026-02', service_id, context)
+        self.assertEqual((), workflow.history().periods[0].payment_targets)
+        workflow.cancel_skip('2026-02', service_id, context)
+        workflow.submit_payment(workflow.payment_form('2026-02', service_id).submission(PaymentAmountChoice.BILLED))
+        self.assertEqual(Decimal(0), workflow.account_settlement(original).balance)
+        self.assertEqual((), workflow.history().periods[0].payment_targets)
+
     def test_garbage_calculation_and_billed_zero_settlement(self):
         from core.catalog import TariffRateDefinition
         from core.period_workflow import UtilityPeriodInput
@@ -1515,6 +1628,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         service = self.services[self.a].service_id
         workflow.submit_payment(workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CALCULATED))
         history = next(p for p in workflow.history().periods if p.period == '2026-01')
+        self.assertEqual((), history.payment_targets)
         self.assertEqual(StatusTone.PAID, history.services[0].tone)
         self.assertEqual(StatusTone.PAID, workflow.dashboard().cards[0].status_tone)
         self.assertNotIn(ActionKey.PAY, {a.key for a in workflow.dashboard().cards[0].actions})
@@ -1699,6 +1813,12 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(['2026-02', '2026-01', '2025-12'], [p.period for p in history.periods])
         self.assertEqual({self.services[self.a].service_id, service}, {c.service_id for c in history.periods[0].charges})
         self.assertEqual('20.00 грн', history.periods[0].paid_total_display)
+        self.assertEqual(
+            {DesktopActionCommand(workflow.context, ActionKey.PAY, '2026-02', identity)
+             for identity in (self.services[self.a].service_id, service)},
+            {action.command for action in history.periods[0].payment_targets},
+        )
+        self.assertEqual((), history.periods[-1].payment_targets)
         for selector in (HistoryFilter(account_id=account, provider_id=provider, service_type_id='history-type', start_month='2026-02'),
                          HistoryFilter(provider_id=other, unknown_provider=True, unknown_type=True)):
             self.assertEqual(history, workflow.history(selector))
@@ -2165,6 +2285,8 @@ class HouseholdDesktopTests(HouseholdFixture):
         expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider rename_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
         expected.update("""prepare_catalog_service commit_catalog_service list_catalog_services prepare_provider_service commit_provider_service list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
         expected.update(('save_catalog_service_with_providers', 'create_named_meter'))
+        expected.update(('displaced_account_ids', 'account_correction_form', 'submit_account_correction',
+                         'preview_account_replacement', 'confirm_account_replacement'))
         expected.update(('list_provider_cutoffs', 'prepare_provider_cutoff', 'commit_provider_cutoff',
                          'list_available_provider_services', 'provider_availability_notices'))
         expected.update(('enter_household_management', 'list_household_management',

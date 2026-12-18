@@ -13,6 +13,7 @@ from adapters.provider_availability import list_cutoffs
 from adapters.sqlite_metering import SQLiteMetering
 from core.household_migration.encoding import canonical_digest
 from core.household_migration.families import (
+    DISPLACED_ACCOUNT_TABLE,
     HOUSEHOLD_ARCHIVE_TABLE,
     MIGRATION_FAMILIES,
     PROVIDER_AVAILABILITY_FAMILIES,
@@ -161,13 +162,16 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
         for name in PROVIDER_AVAILABILITY_FAMILIES:
             if conn.execute(f'PRAGMA foreign_key_check({name})').fetchone():
                 raise MigrationError('Invalid provider availability ownership: ' + name)
-    unknown = set(names) - expected - {HOUSEHOLD_ARCHIVE_TABLE}
+    unknown = set(names) - expected - {HOUSEHOLD_ARCHIVE_TABLE, DISPLACED_ACCOUNT_TABLE}
     if expected - set(names) or unknown:
         raise MigrationError(f'Unsupported table population: missing={sorted(expected-set(names))}, unknown={sorted(unknown)}')
-    if HOUSEHOLD_ARCHIVE_TABLE in rowsets:
-        archive = next(t for t in tables if t.name == HOUSEHOLD_ARCHIVE_TABLE)
-        if archive.schema != dict(supported_schema())[HOUSEHOLD_ARCHIVE_TABLE]:
-            raise MigrationError('Unsupported household archive schema')
+    for name in (HOUSEHOLD_ARCHIVE_TABLE, DISPLACED_ACCOUNT_TABLE):
+        if name in rowsets:
+            table = next(t for t in tables if t.name == name)
+            if table.schema != dict(supported_schema())[name]:
+                raise MigrationError('Unsupported household extension schema: ' + name)
+            if conn.execute(f'PRAGMA foreign_key_check({name})').fetchone():
+                raise MigrationError('Invalid household extension ownership: ' + name)
     if schema_version(conn, 'utility_configuration_schema_versions') != 2:
         raise MigrationError('Unsupported utility configuration version')
     digest = canonical_digest(tuple((t.name, t.primary_key, table_payload(rowsets[t.name])) for t in tables if t.name in SOURCE_FAMILIES))
@@ -223,7 +227,7 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
     real = tuple(str(r['legacy_channel_id']) for r in conn.execute('SELECT DISTINCT l.legacy_channel_id FROM metering_legacy_channels l JOIN metering_episodes e USING(stream_id)'))
     normalized = dict(conn.execute('SELECT key,value FROM normalized_state'))
     versions = [r[0] for r in conn.execute('SELECT version FROM schema_migrations')]
-    nonempty = {r['household_id'] for name in TARGET_FAMILIES if name not in ('household_workspace_state', 'household_plans', 'household_plan_components', 'household_plan_rates') for r in rowsets[name] if 'household_id' in r}
+    nonempty = {r["household_id"] for r in rowsets.get(DISPLACED_ACCOUNT_TABLE, ())} | {r['household_id'] for name in TARGET_FAMILIES if name not in ('household_workspace_state', 'household_plans', 'household_plan_components', 'household_plan_rates') for r in rowsets[name] if 'household_id' in r}
     nonempty.update(_configuration_occupancy(rowsets))
     return SourceInventory(digest, tuple(tables), select_supported_schema(tables), max(versions, default=0), normalized.get('authoritative') == '1', schema_version(conn, 'metering_schema_versions'), schema_version(conn, 'household_schema_versions'), tuple(services), channels, tuple(sorted(account_keys)), tuple(snapshots), tuple(identities), (), tuple(sorted(nonempty)), tuple(provenance_errors), endpoints, tuple(lines), real,
                            tuple(r['household_id'] for r in rowsets.get(HOUSEHOLD_ARCHIVE_TABLE, ())), cutoffs)

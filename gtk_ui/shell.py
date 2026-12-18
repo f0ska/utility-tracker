@@ -60,11 +60,8 @@ def build_shell(shell, appearance, *, catalogue_only):
     shell.btn_hist.connect("clicked", lambda x: shell.switch_tab("history"))
     sidebar_box.append(shell.btn_hist)
 
-    shell.btn_accs = create_sidebar_btn("accounts", "Рахунки")
-    shell.btn_accs.connect("clicked", lambda x: shell.switch_tab("accounts"))
     shell.btn_meters = create_sidebar_btn("meters", "Лічильники")
     shell.btn_meters.connect("clicked", lambda _button: shell.switch_tab("meters"))
-    sidebar_box.append(shell.btn_accs)
     sidebar_box.append(shell.btn_meters)
 
     shell.btn_services = create_sidebar_btn("services", "Послуги оселі")
@@ -133,7 +130,7 @@ def build_shell(shell, appearance, *, catalogue_only):
     shell.stack.add_named(shell.meters.widget, "meters")
     _build_details_view(shell)
     shell.services = GtkHouseholdServices(shell.workflows, shell._household_changed,
-                                         allow_presets=not catalogue_only)
+                                         allow_presets=not catalogue_only, open_account=shell.open_service_account)
     shell.stack.add_named(shell.services.widget, "services")
     shell.catalogue = GtkCatalogue(
         shell.workflows, today=lambda: kyiv_clock().date(), on_cutoff_changed=shell._provider_cutoff_changed,
@@ -221,8 +218,8 @@ def _build_history_view(shell):
 
 
 def _build_accounts_view(shell):
-    shell.accounts = GtkHouseholdAccounts(shell.workflows, shell._household_changed)
-    shell.stack.add_named(shell.accounts.widget, "accounts")
+    shell.accounts = GtkHouseholdAccounts(shell.workflows, shell._household_changed, shell.close_service_account)
+    shell.stack.add_named(shell.accounts.widget, "service-account")
 
 
 def _build_details_view(shell):

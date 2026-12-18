@@ -120,6 +120,21 @@ class HouseholdSchemaTests(unittest.TestCase):
                 self.conn.execute(sql)
         self.assertEqual(self.conn.execute('SELECT amount FROM household_payments').fetchall(), [('10',)])
 
+    def test_displaced_accounts_upgrade_and_enforce_same_household_ownership(self):
+        self.fixture()
+        self.conn.execute('DROP TABLE household_displaced_accounts')
+        self.conn.commit()
+        prior_assignments = tuple(self.conn.execute('SELECT * FROM household_assignments'))
+        db_households.initialize(self.conn)
+        self.assertEqual((), tuple(self.conn.execute('SELECT * FROM household_displaced_accounts')))
+        self.assertEqual(prior_assignments, tuple(self.conn.execute('SELECT * FROM household_assignments')))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("INSERT INTO household_displaced_accounts VALUES ('a','cold','foreign')")
+        self.conn.execute("INSERT INTO household_displaced_accounts VALUES ('a','cold','aa')")
+        self.conn.commit()
+        db_households.initialize(self.conn)
+        self.assertEqual((('a', 'cold', 'aa'),), tuple(self.conn.execute('SELECT * FROM household_displaced_accounts')))
+
     def test_atomic_failure_and_partial_schema_rejected(self):
         c = sqlite3.connect(':memory:')
         self.addCleanup(c.close)

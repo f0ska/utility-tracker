@@ -11,13 +11,14 @@ from gi.repository import Adw, GLib, Graphene, Gsk, Gtk, Pango
 
 from application.desktop.contract import (
     ActionKey,
+    DesktopActionCommand,
     HistoryFilter,
     HistoryScreen,
     HistoryServiceSummary,
     StatusTone,
 )
+from gtk_ui.form_style import action, card_header, content_card, heading_row
 from gtk_ui.form_style import actions as action_area
-from gtk_ui.form_style import card_header, content_card, heading_row
 from gtk_ui.styles import palette_for
 
 _STATUS_INK = {
@@ -179,6 +180,8 @@ class HistoryCallbacks(Protocol):
 
     def open_retained_history_details(self, period: str, context: HouseholdContext | None) -> None: ...
 
+    def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None: ...
+
     def open_retained_history_export(self, context: HouseholdContext | None) -> None: ...
 
 
@@ -322,17 +325,17 @@ class GtkHistory:
 
         actions = action_area()
         actions.set_margin_top(0)
-        for action in model.actions:
-            button = Gtk.Button(label=action.label)
-            button.add_css_class(f"btn-{action.tone.value}")
-            button.set_sensitive(action.enabled)
-            if action.disabled_reason:
-                button.set_tooltip_text(action.disabled_reason)
-            if action.enabled:
+        for item in model.actions:
+            button = Gtk.Button(label=item.label)
+            button.add_css_class(f"btn-{item.tone.value}")
+            button.set_sensitive(item.enabled)
+            if item.disabled_reason:
+                button.set_tooltip_text(item.disabled_reason)
+            if item.enabled:
                 button.connect(
                     "clicked",
-                    lambda _button, period=action.command.period if action.command else model.period,
-                    retained_context=action.command.context if action.command else context:
+                    lambda _button, period=item.command.period if item.command else model.period,
+                    retained_context=item.command.context if item.command else context:
                         self._callbacks.open_retained_history_details(period, retained_context),
                 )
             actions.append(button)
@@ -356,15 +359,27 @@ class GtkHistory:
             self._summary_labels.append((label, summary))
             summaries.append(label)
 
+        if model.payment_targets:
+            payments = action_area()
+            for target in model.payment_targets:
+                command = target.command
+                if command is None:
+                    continue
+                action(
+                    payments, target.label,
+                    lambda retained=command: self._callbacks.perform_retained_dashboard_action(retained),
+                    f"btn-{target.tone.value}",
+                )
+            card.append(payments)
         self._box.append(card)
 
     @staticmethod
     def _validate_screen(screen):
         for period in screen.periods:
-            for action in period.actions:
-                if action.key is not ActionKey.DETAILS:
+            for item in period.actions:
+                if item.key is not ActionKey.DETAILS:
                     raise ValueError(
-                        f"Unsupported history action: {action.key!r}"
+                        f"Unsupported history action: {item.key!r}"
                     )
 
     @staticmethod

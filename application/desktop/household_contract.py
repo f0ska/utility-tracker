@@ -1,17 +1,48 @@
 """Retained household configuration commands capture selection and revision."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 from application.catalogue_storage import UtilityCataloguePreparation
 from application.household_storage import (
+    AccountReplacementState,
     HouseholdMeterCreationPreparation,
     HouseholdMeterPreparation,
     HouseholdPeriodEditor,
     HouseholdResumePreparation,
+    NewPaymentAccount,
     UtilityConfigurationPreparation,
 )
-from core.households import HouseholdContext, HouseholdPlan
+from application.household_storage import (
+    AccountServiceUse as AccountServiceUse,
+)
+from core.households import (
+    HouseholdAccount,
+    HouseholdContext,
+    HouseholdPlan,
+    HouseholdService,
+)
+from core.metering_records import SupplierAccount
 from core.period_workflow import NamedValue
+
+
+@dataclass(frozen=True)
+class AccountCorrectionForm:
+    context: HouseholdContext
+    account: HouseholdAccount
+    supplier_account: SupplierAccount | None
+    uses: tuple[AccountServiceUse, ...]
+
+
+@dataclass(frozen=True)
+class AccountReplacementPreview:
+    context: HouseholdContext
+    service: HouseholdService
+    effective_month: str
+    next_assignment_month: str | None
+    old_account: HouseholdAccount
+    target: HouseholdAccount | NewPaymentAccount
+    _state: AccountReplacementState = field(repr=False)
+
 
 
 @dataclass(frozen=True)

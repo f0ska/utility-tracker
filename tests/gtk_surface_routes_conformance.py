@@ -206,7 +206,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 a, b = first.compute_bounds(app.win)[1], second.compute_bounds(app.win)[1]
                 if b.get_y() >= a.get_y() + a.get_height():
                     self.assertEqual(24, round(b.get_y() - a.get_y() - a.get_height()), (variant, route))
-        if variant.startswith('household') and route in ('services', 'accounts'):
+        if variant.startswith('household') and route in ('services', 'service-account'):
             for row in nodes:
                 if not hasattr(row, 'commands') or not row.get_mapped():
                     continue
@@ -254,13 +254,12 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 return 'empty-provider-catalogue'
             if app.active_tab == 'catalogue' and text == 'Послуг ще немає.':
                 return 'empty-service-catalogue'
-            if app.active_tab == 'services' and text == 'Підключень немає. Спільні послуги налаштовуються в розділі «Послуги й тарифи».':
+            if app.active_tab == 'services' and text == 'Підключень ще немає':
                 return 'empty-household-services'
             if text.startswith('Оселя: '):
                 return 'household-identity'
-        if (app.stack.get_visible_child_name() == 'accounts' and
-                isinstance(node, Gtk.Button) and node.get_label() == 'Зберегти рахунки'):
-            return 'standalone-save-action'
+        if app.active_tab == 'service-account':
+            return 'account-balance-filters-or-ledger'
         if app.active_tab == 'catalogue' and isinstance(node, Gtk.Button) and node.get_label() == 'Додати послугу':
             return 'catalogue-create-service'
         if app.active_tab == 'catalogue' and isinstance(node, Gtk.Button) and node.get_css_name() == 'arrow':
@@ -372,7 +371,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         model = app.stack.get_pages()
         names = {model.get_item(i).get_name() for i in range(model.get_n_items())}
         self.assertEqual({
-            'dashboard', 'history', 'accounts', 'meters', 'services',
+            'dashboard', 'history', 'service-account', 'meters', 'services',
             'catalogue', 'details', 'household-management', 'settings',
         }, names)
         sidebar = [n for n in descendants(app.win) if isinstance(n, Gtk.Button) and n.has_css_class('sidebar-button')]
@@ -383,7 +382,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             reached.add(route)
             for width in (450, 760):
                 self.inspect(app, variant, route, width)
-        self.assertEqual(names - {'details', 'household-management'}, reached)
+        self.assertEqual(names - {'details', 'household-management', 'service-account'}, reached)
         selector = app.household_shell.selector
         if selector is not None:
             previous = selector.get_selected_key()
@@ -564,6 +563,23 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         if directory:
             with open(os.path.join(directory, 'surface-route-runtime-matrix.json'), 'w') as stream:
                 json.dump(self.records, stream, indent=2)
+
+    def test_shell_service_account_surface_returns_to_services(self):
+        household = gtk_household_conformance.GtkHouseholdConformanceTests('runTest')
+        household.setUp()
+        self.addCleanup(household.doCleanups)
+        app = self.shell(household.workflow)
+
+        app.btn_services.emit('clicked')
+        app.services.controls['accounts'].emit('clicked')
+        app.services.controls[household.accounts[household.a].account_id].emit('clicked')
+        self.assertEqual('service-account', app.stack.get_visible_child_name())
+        self.assertTrue(app.btn_services.has_css_class('sidebar-button-active'))
+        for width in (450, 760):
+            self.inspect(app, 'household-populated', 'service-account', width)
+        app.accounts.controls['back'].emit('clicked')
+        self.assertEqual('services', app.stack.get_visible_child_name())
+        self.assertIn('back', app.services.controls)
 
 
 class GtkDesktopIconConformanceTests(unittest.TestCase):

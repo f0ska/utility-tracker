@@ -19,7 +19,11 @@ from application.desktop.billing_workflow import (
 )
 from application.desktop.contract import *  # Re-export the established desktop API.
 from application.desktop.contract import QuickReportCard
-from application.desktop.household_contract import UtilityCatalogueForm
+from application.desktop.household_contract import (
+    AccountCorrectionForm,
+    AccountReplacementPreview,
+    UtilityCatalogueForm,
+)
 from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from application.desktop.metering_workflow import DesktopHouseholdMeteringProjection
 from application.desktop.period_workflow import DesktopHouseholdPeriodWorkflow
@@ -27,11 +31,12 @@ from application.desktop.read_workflow import DesktopReadWorkflow
 from application.desktop.settings_workflow import DesktopHouseholdSettingsWorkflow
 from application.household_storage import (
     HouseholdPeriodDetails,
+    NewPaymentAccount,
     ServiceChange,
     ServiceConfigurationPreparation,
     ServiceSetup,
 )
-from core.households import HouseholdContext, HouseholdService
+from core.households import HouseholdAccount, HouseholdContext, HouseholdService
 from core.metering_records import Supplier
 from core.service_catalogue import (
     CatalogService,
@@ -348,6 +353,21 @@ class DesktopWorkflow:
 
     def create_supplier_account(self, context, supplier_id, account_number):
         return self.household.create_supplier_account(context, supplier_id, account_number)
+
+    def displaced_account_ids(self, context: HouseholdContext, service_id: str) -> tuple[str, ...]:
+        return _household_financial_call(lambda: self.household.displaced_account_ids(context, service_id))
+
+    def account_correction_form(self, context: HouseholdContext, account_id: str) -> AccountCorrectionForm:
+        return _household_financial_call(lambda: self.household.account_correction_form(context, account_id))
+
+    def submit_account_correction(self, form: AccountCorrectionForm, *, title: str, account_number: str | None) -> HouseholdAccount:
+        return _household_financial_call(lambda: self.household.submit_account_correction(form, title=title, account_number=account_number))
+
+    def preview_account_replacement(self, context: HouseholdContext, service: HouseholdService, effective_month: str, target: HouseholdAccount | NewPaymentAccount) -> AccountReplacementPreview:
+        return _household_financial_call(lambda: self.household.preview_account_replacement(context, service, effective_month, target))
+
+    def confirm_account_replacement(self, preview: AccountReplacementPreview) -> HouseholdService:
+        return _household_financial_call(lambda: self.household.confirm_account_replacement(preview))
 
     def list_accounts(self):
         return self.household.list_accounts()

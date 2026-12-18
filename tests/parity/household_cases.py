@@ -105,7 +105,7 @@ class HouseholdCases(HouseholdFixture):
             errors.assert_not_called()
         self.assertEqual(Decimal('-123'), self.workflow.account_settlement(self.accounts[self.a].account_id).balance)
 
-    def exercise_native_financial_recovery(self, open_form, errors):
+    def exercise_native_financial_recovery(self, open_form, errors, *, account_editor=None):
         """Actual shell dialogs retain corrections and reject retained revisions."""
         account = self.accounts[self.a].account_id
         def balance(value):
@@ -136,10 +136,13 @@ class HouseholdCases(HouseholdFixture):
         self.fill(reversal['fields']['reason'], 'Duplicate')
         self.click(reversal['submit'])
         balance('-123')
-        accounts = self.make_page('accounts')
-        adjustment_caption = 'Скоригувати баланс (знак суми визначає напрям)'
+        accounts = self.make_page('accounts') if account_editor is None else None
+        adjustment_caption = ('Зберегти коригування' if account_editor else
+                              'Скоригувати баланс (знак суми визначає напрям)')
 
         def open_account_editor():
+            if account_editor:
+                return account_editor('adjustment')
             editor = self.open(accounts, account)
             self.submit(editor, month='2026-01')
             return editor
@@ -147,7 +150,7 @@ class HouseholdCases(HouseholdFixture):
         def rejected_adjustment(editor, caption, reason):
             self.fill(editor.entries['reason'], reason)
             before = self.native_facts()
-            self.click(self.find_button(editor.box, caption))
+            self.click(self.find_button(editor.window if account_editor else editor.box, caption))
             self.assertTrue(self.rendered(editor.error))
             self.assertEqual(reason, self.entry_text(editor.entries['reason']))
             self.assertEqual(before, self.native_facts())
@@ -158,15 +161,15 @@ class HouseholdCases(HouseholdFixture):
         self.assertEqual('10', self.entry_text(adjustment.entries['amount']))
         self.assertEqual('2026-01', self.entry_text(adjustment.entries['month']))
         self.fill(adjustment.entries['reason'], 'Opening credit')
-        self.click(self.find_button(adjustment.box, adjustment_caption))
+        self.click(self.find_button(adjustment.window if account_editor else adjustment.box, adjustment_caption))
         balance('-113')
         fact, = self.workflow.account_adjustments(self.workflow.context, account)
-        reversal_caption = f'Скасувати {fact.fact_id}'
-        reversal = open_account_editor()
+        reversal_caption = 'Скасувати операцію' if account_editor else f'Скасувати {fact.fact_id}'
+        reversal = account_editor(('adjustment', fact.fact_id, 'reverse')) if account_editor else open_account_editor()
         rejected_adjustment(reversal, reversal_caption, '')
         balance('-113')
         self.fill(reversal.entries['reason'], 'Correction')
-        self.click(self.find_button(reversal.box, reversal_caption))
+        self.click(self.find_button(reversal.window if account_editor else reversal.box, reversal_caption))
         balance('-123')
         # The retained forms cannot borrow the fresh revision reconstructed during submit.
         payment, billed = open_form('payment'), open_form('billed')
@@ -186,7 +189,7 @@ class HouseholdCases(HouseholdFixture):
         fresh = open_account_editor()
         self.fill(fresh.entries['amount'], '10')
         self.fill(fresh.entries['reason'], 'Opening credit')
-        self.click(self.find_button(fresh.box, adjustment_caption))
+        self.click(self.find_button(fresh.window if account_editor else fresh.box, adjustment_caption))
         balance('-113')
         fresh = open_form('payment')
         fresh['custom']()

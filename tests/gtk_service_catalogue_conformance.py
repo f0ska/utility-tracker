@@ -302,7 +302,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         form = self.workflows.plan_form(plan.plan_id)
         preview = self.workflows.preview_plan(form, (
             SharedRateEdit('1', '2027-01-01', Decimal('5')),
-            SharedRateEdit('2', '2027-01-01', Decimal('3')),
+            SharedRateEdit('2', '2027-01-01', Decimal('3.0000')),
         ))
         self.workflows.confirm_plan(preview, False)
         self.catalogue.refresh()
@@ -313,13 +313,19 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self.assertEqual(('4', '2'), (day.get_text(), night.get_text()))
         day.set_text('6')
         self._field(modal, 'Дата застосування (РРРР-ММ-ДД)').set_text('2027-01-01')
-        self.assertEqual(('6', '3'), (day.get_text(), night.get_text()))
+        self.assertEqual(('6', '3.0000'), (day.get_text(), night.get_text()))
         self._click(modal, 'Зберегти зміни')
         plan, = self.workflows.list_service_tariff_plans()
         self.assertEqual(((Decimal('4'), Decimal('6')), (Decimal('2'), Decimal('3'))),
                          tuple(tuple(rate.value for rate in component.rates) for component in plan.components))
-        self.assertIn('2027-01-01 · 6 грн/кВт·год',
-                      {label.get_label() for label in descendants(self.window) if isinstance(label, Gtk.Label)})
+        grid_day, grid_night = [node for node in descendants(self.catalogue.pages['tariffs'])
+                                if isinstance(node, Gtk.Grid) and node.has_css_class('details-grid')]
+        for grid, future, current in ((grid_day, '6', '4'), (grid_night, '3.0000', '2')):
+            self.assertEqual(('Діє з', 'Ціна', 'Одиниця'),
+                             tuple(grid.get_child_at(column, 0).get_text() for column in range(3)))
+            self.assertEqual(('2027-01-01', future, 'грн/кВт·год'),
+                             tuple(grid.get_child_at(column, 1).get_text() for column in range(3)))
+            self.assertEqual(current, grid.get_child_at(1, 2).get_text())
         self._click(self.catalogue.pages['tariffs'], 'Змінити тариф', in_menu=True)
         modal = self._modal('Змінити тариф')
         self._field(modal, 'Нічна, грн/кВт·год').set_text('8')

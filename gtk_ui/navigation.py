@@ -108,7 +108,7 @@ class GtkShellNavigation:
     def _update_workspace_actions(self):
         self.btn_dash.set_sensitive(not self._managing_households or not self._has_active_households)
         enabled = self._workspace_actions_allowed()
-        for control in (self.btn_hist, self.btn_accs, self.btn_meters, self.btn_readings):
+        for control in (self.btn_hist, self.btn_meters, self.btn_readings):
             control.set_sensitive(enabled)
         self.btn_services.set_sensitive(enabled and self._has_active_households)
 
@@ -118,9 +118,10 @@ class GtkShellNavigation:
         self._refresh_household_selector()
         if self._workspace_actions_allowed():
             self.refresh_history()
-            self.refresh_accounts()
             self.refresh_meters()
-            self.services.refresh()
+        self.services.show_list()
+        self.accounts.context = None
+        self.accounts.refresh()
         self.switch_tab("dashboard")
 
     def refresh_log_banner(self):
@@ -158,7 +159,6 @@ class GtkShellNavigation:
         buttons = {
             "dashboard": self.btn_dash,
             "history": self.btn_hist,
-            "accounts": self.btn_accs,
             "meters": self.btn_meters,
             "services": self.btn_services,
             "catalogue": self.btn_catalogue,
@@ -166,10 +166,14 @@ class GtkShellNavigation:
         }
         for button in buttons.values():
             button.remove_css_class("sidebar-button-active")
+        if active_route == "service-account":
+            active_route = "services"
         if active_route in buttons:
             buttons[active_route].add_css_class("sidebar-button-active")
 
     def switch_tab(self, tab_name, *, preserve_history=False):
+        if tab_name == "service-account":
+            return
         if tab_name == "dashboard" and not self.btn_dash.get_sensitive():
             return
         if tab_name not in ("household-management", "dashboard", "catalogue", "settings") and not self._workspace_actions_allowed():
@@ -179,8 +183,14 @@ class GtkShellNavigation:
         if tab_name == "household-management" and not self._managing_households:
             self.workflows.enter_household_management()
             self._managing_households = True
+            self.services.service_id = None
+            self.services.show_accounts = False
+            self.accounts.context = None
             self.details_period = None
             self._update_workspace_actions()
+        if tab_name == "services":
+            self.services.service_id = None
+            self.services.show_accounts = False
         self.active_tab = tab_name
         self.stack.set_visible_child_name(tab_name)
 
@@ -209,8 +219,6 @@ class GtkShellNavigation:
             else:
                 from application.desktop.contract import HistoryFilter
                 self.history.refresh(HistoryFilter())
-        elif tab_name == "accounts":
-            self.refresh_accounts()
 
     def refresh_dashboard(self):
         show_accounting = self._workspace_actions_allowed()
@@ -330,9 +338,24 @@ class GtkShellNavigation:
             self.meters.refresh()
         self._refresh_household_selector()
 
+    def open_service_account(self, context, account_id, parent_title):
+        if self._workspace_actions_allowed():
+            self.accounts.show(context, account_id, parent_title=parent_title)
+            self.active_tab = "service-account"
+            self.stack.set_visible_child_name(self.active_tab)
+            self._style_sidebar(self.active_tab)
+
+    def close_service_account(self):
+        if self._workspace_actions_allowed() and self.accounts.context == self.workflows.context:
+            self.active_tab = "services"
+            self.stack.set_visible_child_name(self.active_tab)
+            self._style_sidebar(self.active_tab)
+            self.services.refresh()
+
     def refresh_accounts(self):
         if self._workspace_actions_allowed():
             self.accounts.refresh()
+            self.services.refresh()
 
     def show_details_view(self, period, origin="dashboard"):
         if not self._workspace_actions_allowed():

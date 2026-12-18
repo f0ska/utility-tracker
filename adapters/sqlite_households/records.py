@@ -64,3 +64,12 @@ def read_histories(conn: sqlite3.Connection, household_id: str, service_id: str)
 def require_revision(service: HouseholdService, expected_revision: int) -> None:
     if type(expected_revision) is not int or service.revision != expected_revision:
         raise HouseholdConflictError('Service revision changed')
+
+
+def retain_displaced_account(conn, household_id, service_id, month, new_account_id):
+    conn.execute("""
+        INSERT INTO household_displaced_accounts(household_id, service_id, account_id)
+        SELECT household_id, service_id, account_id FROM household_assignments
+        WHERE household_id=? AND service_id=? AND effective_month=? AND account_id<>?
+        ON CONFLICT(household_id, service_id, account_id) DO NOTHING
+    """, (household_id, service_id, month, new_account_id))

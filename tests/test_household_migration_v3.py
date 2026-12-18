@@ -7,9 +7,11 @@ from datetime import datetime
 from decimal import Decimal
 
 import db_household_migration
+import db_households
 from adapters.household_migration import apply, inventory, preview
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.household_target_rebuild import rebuild
+from application.household_storage import NewPaymentAccount
 from composition import build_desktop_workflow
 from core.household_migration import (
     SOURCE_FAMILIES,
@@ -199,6 +201,7 @@ class MigrationV3Tests(MigrationFixture):
         for service in self.raw['services']:
             if service['source_service_key'] == 'gas':
                 service['submission_supplier_account_id'] = 'personal-gas_dist'
+                service.update(cutover_method='metered', cutover_plan_id=service['plan_id'])
 
         manifest = self.manifest()
         month = '2026-06'
@@ -248,6 +251,32 @@ class MigrationV3Tests(MigrationFixture):
             (self.household, month),
         ).fetchone()
         self.assertEqual(('personal-gas', 'personal-gas_dist'), tuple(charge))
+
+        workflow = build_desktop_workflow(self.factory)
+        context = workflow.select_household(self.household)
+        service = next(service for service in workflow.list_services() if service.service_id == 'service-gas')
+        before = workflow.resolve_service(service.service_id, manifest.cutover_month)
+        offering = self.conn.execute(
+            'SELECT offering_id FROM utility_assignment_metadata WHERE household_id=? AND service_id=? AND effective_month=?',
+            (self.household, service.service_id, manifest.cutover_month),
+        ).fetchone()[0]
+        self.assertIsNotNone(offering)
+        draft = NewPaymentAccount('New gas payment account', 'v3-provider', '003')
+        workflow.confirm_account_replacement(workflow.preview_account_replacement(context, service, manifest.cutover_month, draft))
+        db_households.initialize(self.conn)
+        reopened = build_desktop_workflow(self.factory)
+        after = reopened.resolve_service(service.service_id, manifest.cutover_month)
+        self.assertNotEqual(before.assignment.account_id, after.assignment.account_id)
+        self.assertEqual(before.measurement_bindings, after.measurement_bindings)
+        self.assertEqual(before.assignment.submission_supplier_account_id, after.assignment.submission_supplier_account_id)
+        self.assertEqual((offering, after.assignment.account_id), tuple(self.conn.execute(
+            'SELECT offering_id,account_id FROM utility_assignment_metadata WHERE household_id=? AND service_id=? AND effective_month=?',
+            (self.household, service.service_id, manifest.cutover_month),
+        ).fetchone()))
+        historical = target.get_period_details(month)
+        assert historical is not None
+        self.assertEqual(gas_detail, next(row for row in historical.utilities if row.service_key == 'service-gas'))
+
 
     def test_provider_cutoff_revalidates_v3_planned_memberships_and_inactive_assignments(self):
         self.conn.execute("INSERT INTO metering_suppliers VALUES ('v3-provider','Provider')")

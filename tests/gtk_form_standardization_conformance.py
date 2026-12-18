@@ -306,7 +306,8 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
         fixture = GtkHouseholdConformanceTests('runTest')
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        accounts = GtkHouseholdAccounts(fixture.workflow, lambda: None)
+        accounts = GtkHouseholdAccounts(fixture.workflow, lambda: None, lambda: None)
+        accounts.show(fixture.workflow.context, fixture.accounts[fixture.a].account_id)
         dashboard = GtkDashboard(StubDashboardWorkflow(maximal_dashboard_screen()), GtkRecordingDashboardCallbacks())
         history = GtkHistory(StubHistoryWorkflow(maximal_history_screen()), RecordingHistoryCallbacks())
         for adapter in (accounts, dashboard, history):

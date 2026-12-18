@@ -414,6 +414,7 @@ class HistoryPeriod:
     charges: tuple[HouseholdHistoryCharge, ...] = ()
     facts: tuple[HistoryFactRow, ...] = ()
     scope_text: str = "Деталі містять повний збережений період"
+    payment_targets: tuple[HistoryAction, ...] = ()
 
 
 @dataclass(frozen=True)

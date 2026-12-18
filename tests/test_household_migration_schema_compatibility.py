@@ -111,8 +111,14 @@ class SchemaCompatibilityTests(MigrationFixture):
         actual = inventory(upgraded)
         last = inventory(self.conn)
         self.assertEqual(first, last)
+        upgraded.execute('DROP TABLE household_displaced_accounts')
+        upgraded.commit()
+        without_extension = inventory(upgraded)
+        self.assertEqual(actual.source_digest, without_extension.source_digest)
+        self.assertEqual(tuple(t for t in actual.tables if t.name != 'household_displaced_accounts'),
+                         without_extension.tables)
         expected_names = SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (
-            'household_archive_status',
+            'household_archive_status', 'household_displaced_accounts',
         )
         self.assertEqual(expected_names, tuple(name for name, _ in actual.supported_schema))
         self.assertEqual(len(expected_names), len(set(name for name, _ in actual.supported_schema)))

@@ -11,7 +11,8 @@ import db_metering
 import db_utility_configuration as configuration
 from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_metering import SQLiteMetering
-from application.household_storage import UtilityAgreementSetup
+from application.household_storage import NewPaymentAccount, UtilityAgreementSetup
+from composition import build_desktop_workflow
 from core.catalog import ChargeKind, TariffComponentDefinition
 from core.households import HouseholdError, MeasurementBinding, MeterCapability
 from core.metering import MeasurementChannel, MeasurementStream
@@ -104,10 +105,33 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         self.store.create_service_type(ServiceType('hot_water', 'Hot water', 'volume'))
         self.store.create_provider_offering(ProviderOffering('hot-offering', provider, 'hot_water'))
         self.store.create_utility_plan(TariffPlan('hot-plan', 'hot-offering', 'Hot', (TariffComponentDefinition('drainage', 'Drainage', ChargeKind.METERED, 'м³', 'total'),), (TariffMeasurementRole('total', 'Total', 'м³'),)))
-        binding = MeasurementBinding('prepared', 'drainage', 'total', '2026-02', (MeterCapability('stream', 'main', 'м³'),))
+        self.meters.create_stream(MeasurementStream('second-stream', h, (MeasurementChannel('main', 'main', 'м³'),)))
+        binding = MeasurementBinding('prepared', 'drainage', 'total', '2026-02',
+                                     (MeterCapability('stream', 'main', 'м³'),
+                                      MeterCapability('second-stream', 'main', 'м³')), 'SUM')
         setup = UtilityAgreementSetup(h, 'hot_water', 'hot-offering', 'hot-plan', account.account_id, '2026-02', 'Hot', (binding,))
         service = self.store.configure_utility(setup)
         self.assertEqual(tuple(self.conn.execute('SELECT account_id,plan_id,origin FROM utility_assignment_metadata WHERE service_id=?', (service.service_id,)).fetchone()), (account.account_id, 'hot-plan', 'explicit'))
+        workflow = build_desktop_workflow(self.store.connection_factory)
+        context = workflow.select_household(h)
+        sources = self.rows('utility_source_terms')
+        preview = workflow.preview_account_replacement(context, service, '2026-02', NewPaymentAccount('Replacement', provider, '002'))
+        replacement = workflow.confirm_account_replacement(preview)
+        resolved = workflow.resolve_service(service.service_id, '2026-02')
+        self.assertNotEqual(account.account_id, resolved.assignment.account_id)
+        self.assertEqual((service.revision + 1, 'hot-plan'), (replacement.revision, resolved.assignment.plan_id))
+        self.assertEqual(sources, self.rows('utility_source_terms'))
+        assert resolved.measurement_bindings is not None
+        self.assertEqual(('SUM', {'stream', 'second-stream'}),
+                         (resolved.measurement_bindings[0].operation,
+                          {source.stream_id for source in resolved.measurement_bindings[0].sources}))
+        self.assertEqual((account.account_id,), workflow.displaced_account_ids(context, service.service_id))
+        revised_metadata = self.conn.execute(
+            'SELECT offering_id,account_id,plan_id,origin FROM utility_assignment_metadata WHERE service_id=?',
+            (service.service_id,),
+        ).fetchone()
+        self.assertEqual(('hot-offering', resolved.assignment.account_id, 'hot-plan', 'explicit'), tuple(revised_metadata))
+
         before = self.snapshot()
         db_households.initialize(self.conn)
         self.assertEqual(self.snapshot(), before)

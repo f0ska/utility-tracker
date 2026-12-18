@@ -321,6 +321,21 @@ def padded(box, margin=20):
     return box
 
 
+def details_table(headers, rows, *, numeric_columns=(), expanding_columns=()):
+    grid = Gtk.Grid()
+    grid.add_css_class('details-grid')
+    for row_index, row in enumerate((headers, *rows)):
+        for column, value in enumerate(row):
+            cell = Gtk.Label(label=value, wrap=True)
+            cell.set_xalign(1 if column in numeric_columns else 0)
+            cell.set_hexpand(column in expanding_columns)
+            cell.set_halign(Gtk.Align.FILL)
+            cell.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            cell.add_css_class('details-grid-header' if row_index == 0 else 'details-grid-cell')
+            grid.attach(cell, column, row_index, 1, 1)
+    return grid
+
+
 def apply_card_style(widget):
     """The common substantive card surface at every width and embedding."""
     widget.add_css_class('main-content-card')
@@ -421,7 +436,7 @@ def feedback():
     return error
 
 
-def present_feedback(error):
+def present_feedback(error, focus=None):
     """Reveal each failure after allocation, retaining only one frame callback."""
     _cancel_reveal(error)
     error.set_visible(bool(error.get_text()))
@@ -434,7 +449,7 @@ def present_feedback(error):
             return False
         if error.get_height() <= 0:
             return True
-        error.grab_focus()
+        (error if focus is None else focus).grab_focus()
         ancestor = error.get_parent()
         while ancestor:
             if isinstance(ancestor, Gtk.ScrolledWindow):
@@ -455,9 +470,9 @@ def present_feedback(error):
     error._form_reveal = error.add_tick_callback(reveal)
 
 
-def show_error(error, message):
+def show_error(error, message, *, focus=None):
     error.set_text(message)
-    present_feedback(error)
+    present_feedback(error, focus)
 
 
 def choice(control, empty_text):

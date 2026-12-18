@@ -322,8 +322,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertEqual({case[1] for case in catalogue_cases}, set(provider_ids))
         self.assertEqual({'Вода за водомірами', 'Три зони', 'Домашній інтернет'}, set(tariff_ids))
 
-        self.click(app.btn_accs)
-        accounts = app.accounts
+        self.click(app.btn_services)
+        accounts = app.services
+        self.click(accounts.controls['accounts'])
         for index, (title, provider, _, _, _) in enumerate(catalogue_cases, 1):
             personal = self.open(accounts, 'supplier_account')
             self.choose(personal.choices['supplier'], provider_ids[provider])

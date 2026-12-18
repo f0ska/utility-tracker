@@ -43,7 +43,41 @@ class HouseholdMeterServiceConfiguration:
     has_explicit_measurement: bool
 
 
+@dataclass(frozen=True)
+class NewPaymentAccount:
+    title: str
+    supplier_id: str | None = None
+    account_number: str | None = None
+
+
+@dataclass(frozen=True)
+class AccountServiceUse:
+    service: HouseholdService
+    role: Literal["payment", "submission"]
+    status: Literal["current", "previous", "scheduled"]
+
+
+@dataclass(frozen=True)
+class AccountCorrectionState:
+    account: HouseholdAccount
+    supplier_account: SupplierAccount | None
+    uses: tuple[AccountServiceUse, ...]
+
+
+@dataclass(frozen=True)
+class AccountReplacementState:
+    next_assignment_month: str | None
+    old_account: HouseholdAccount
+    evidence: tuple[object, ...]
+
+
 class HouseholdStorage(Protocol):
+    def displaced_account_ids(self, household_id: str, service_id: str) -> tuple[str, ...]: ...
+    def account_correction_state(self, household_id: str, account_id: str, month: str) -> AccountCorrectionState: ...
+    def correct_account(self, context: HouseholdContext, expected: AccountCorrectionState, month: str, title: str, account_number: str | None) -> HouseholdAccount: ...
+    def prepare_account_replacement(self, household_id: str, service: HouseholdService, month: str, target: HouseholdAccount | NewPaymentAccount) -> AccountReplacementState: ...
+    def replace_payment_account(self, context: HouseholdContext, service: HouseholdService, month: str, target: HouseholdAccount | NewPaymentAccount, expected: AccountReplacementState) -> HouseholdService: ...
+
     def prepare_service(self, command: 'ServiceSetup | ServiceChange') -> 'ServiceConfigurationPreparation': ...
     def commit_service(self, expected: 'ServiceConfigurationPreparation') -> HouseholdService: ...
     def list_metering_service_configurations(self, household_id: str) -> tuple[HouseholdMeterServiceConfiguration, ...]: ...

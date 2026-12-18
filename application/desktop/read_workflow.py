@@ -1,3 +1,4 @@
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
@@ -158,9 +159,30 @@ class DesktopReadWorkflow:
                 selected_services = {c.service_id for c in month_charges}
                 details = replace(saved[month], utilities=tuple(u for u in saved[month].utilities if u.service_key in selected_services))
                 services = _history_period(details, {key: a.settlement for key, a in accounts.items()}, self.context).services
+            eligible = tuple(
+                charge for charge in month_charges
+                if _charge_can_pay(charge, next(
+                    item for item in accounts[charge.account_id].settlement.periods if item.period == month
+                ))
+            )
+            labels = tuple(
+                ' · '.join(filter(None, (charge.title, accounts[charge.account_id].title, charge.payment_account_text)))
+                for charge in eligible
+            )
+            label_counts = Counter(labels)
+            seen: Counter[str] = Counter()
+            payment_targets = []
+            for charge, label in zip(eligible, labels, strict=True):
+                seen[label] += 1
+                suffix = f' №{seen[label]}' if label_counts[label] > 1 else ''
+                payment_targets.append(HistoryAction(
+                    ActionKey.PAY, f"Сплатити · {label}{suffix}", ActionTone.SUCCESS,
+                    command=DesktopActionCommand(self.context, ActionKey.PAY, month, charge.service_id),
+                ))
             periods.append(HistoryPeriod(month, _period_name(month), _money_text(paid), services,
                                          base.actions if base else (), self.context, month_charges, month_facts,
-                                         'Деталі містять повний збережений період' if base else 'Немає збереженого періоду; доступні лише фінансові факти'))
+                                         'Деталі містять повний збережений період' if base else 'Немає збереженого періоду; доступні лише фінансові факти',
+                                         tuple(payment_targets)))
         return HistoryScreen('Історія платежів та показників', tuple(periods), None if periods else 'Історія порожня.',
                              'Експорт', self.context, HistoryFilter(),
                              accounts=_account_summaries(snapshot))
@@ -323,12 +345,16 @@ def _period_name(period):
         return period
 
 
+def _charge_can_pay(charge, settlement):
+    return not charge.skipped and settlement.status is SettlementStatus.OUTSTANDING
+
+
 def _household_dashboard_card(utility, charge, facts, context, settlement):
     if charge.skipped:
         actions = [(ActionKey.CANCEL_SKIP, "Скасувати пропуск", ActionTone.WARNING)]
     else:
         actions = [(ActionKey.BILLED, "Нараховано", ActionTone.SECONDARY)]
-        if settlement.status is SettlementStatus.OUTSTANDING:
+        if _charge_can_pay(charge, settlement):
             actions.append((ActionKey.PAY, "Сплатити", ActionTone.SUCCESS))
         source_payment = any(
             fact.kind == 'payment' and fact.reversal is None

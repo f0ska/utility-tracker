@@ -35,6 +35,7 @@ from .records import (
     require_household_status,
     require_revision,
     required_name,
+    retain_displaced_account,
 )
 from .reporting_month import earliest_desktop_month
 from .resolution import (
@@ -140,6 +141,7 @@ class SubscriptionOperations(HouseholdTransactions):
             if has_saved_charges(conn, household_id, service_id, effective_month, following):
                 raise HouseholdError('Assignment would change a saved charge')
             revision = service.revision + 1
+            retain_displaced_account(conn, household_id, service_id, effective_month, account_id)
             conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,submission_supplier_account_id=excluded.submission_supplier_account_id,plan_id=excluded.plan_id,revision=excluded.revision', (household_id, service_id, effective_month, account_id, submission_supplier_account_id, plan_id, revision))
             conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household_id, service_id))
             configuration.sync_service(conn, household_id, service_id, mutation='assignment', effective_month=effective_month)

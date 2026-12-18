@@ -35,6 +35,7 @@ from core.household_migration import (
     serialize_manifest,
     validate_manifest,
 )
+from core.household_migration.families import DISPLACED_ACCOUNT_TABLE
 
 
 def raw_manifest() -> dict[str, Any]:
@@ -223,7 +224,7 @@ class MigrationContractTests(unittest.TestCase):
         actual_metering = {'metering_' + key for key in {**db_metering._TABLES, **db_metering._V2_TABLES}}
         self.assertEqual(actual_metering, {n for n in SOURCE_FAMILIES if n.startswith('metering_')})
         self.assertEqual(set(db_utility_configuration.TABLES), set(UTILITY_CONFIGURATION_FAMILIES))
-        for name in SOURCE_FAMILIES + TARGET_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES:
+        for name in SOURCE_FAMILIES + TARGET_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (DISPLACED_ACCOUNT_TABLE,):
             self.assertTrue(family_disposition(name))
         with self.assertRaises(MigrationError):
             family_disposition('future_table')
@@ -238,7 +239,7 @@ class MigrationContractTests(unittest.TestCase):
                 tables = {row[0] for row in connection.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
             expected = (set(SOURCE_FAMILIES) | set(TARGET_FAMILIES) | set(MIGRATION_FAMILIES)
-                        | set(UTILITY_CONFIGURATION_FAMILIES) | set(PROVIDER_AVAILABILITY_FAMILIES) | {HOUSEHOLD_ARCHIVE_TABLE})
+                        | set(UTILITY_CONFIGURATION_FAMILIES) | set(PROVIDER_AVAILABILITY_FAMILIES) | {HOUSEHOLD_ARCHIVE_TABLE, DISPLACED_ACCOUNT_TABLE})
             self.assertEqual(expected, tables)
 
     def test_extension_evidence_is_required_typed_and_unique(self):

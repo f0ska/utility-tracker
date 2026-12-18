@@ -6,6 +6,8 @@ from typing import cast
 from zoneinfo import ZoneInfo
 
 from application.desktop.household_contract import (
+    AccountCorrectionForm,
+    AccountReplacementPreview,
     HouseholdActivityForm,
     HouseholdAssignmentForm,
     HouseholdMeterCreationForm,
@@ -15,6 +17,7 @@ from application.desktop.household_contract import (
     HouseholdUtilityForm,
 )
 from application.household_storage import (
+    AccountCorrectionState,
     HouseholdMeterConfiguration,
     HouseholdMeterCreation,
     HouseholdMeterStorage,
@@ -23,6 +26,7 @@ from application.household_storage import (
     HouseholdStorage,
     HouseholdStreamInput,
     NamedHouseholdMeterCreation,
+    NewPaymentAccount,
     ServiceChange,
     ServiceConfigurationPreparation,
     ServiceSetup,
@@ -30,6 +34,7 @@ from application.household_storage import (
     UtilityAgreementSetup,
 )
 from core.households import (
+    HouseholdAccount,
     HouseholdConflictError,
     HouseholdContext,
     HouseholdError,
@@ -66,6 +71,30 @@ class DesktopHouseholdWorkflow:
         if context.household_id is None:
             raise HouseholdError('Select a household')
         return context.household_id
+
+    def displaced_account_ids(self, context: HouseholdContext, service_id: str) -> tuple[str, ...]:
+        return self.storage.displaced_account_ids(self.require_context(context), service_id)
+
+    def account_correction_form(self, context: HouseholdContext, account_id: str) -> AccountCorrectionForm:
+        household = self.require_context(context)
+        state = self.storage.account_correction_state(household, account_id, self._clock().strftime("%Y-%m"))
+        return AccountCorrectionForm(context, state.account, state.supplier_account, state.uses)
+
+    def submit_account_correction(self, form: AccountCorrectionForm, *, title: str, account_number: str | None) -> HouseholdAccount:
+        self.require_context(form.context)
+        state = AccountCorrectionState(form.account, form.supplier_account, form.uses)
+        return self.storage.correct_account(form.context, state, self._clock().strftime("%Y-%m"), title, account_number)
+
+    def preview_account_replacement(self, context: HouseholdContext, service: HouseholdService, effective_month: str, target: HouseholdAccount | NewPaymentAccount) -> AccountReplacementPreview:
+        household = self.require_context(context)
+        state = self.storage.prepare_account_replacement(household, service, effective_month, target)
+        return AccountReplacementPreview(context, service, effective_month, state.next_assignment_month, state.old_account, target, state)
+
+    def confirm_account_replacement(self, preview: AccountReplacementPreview) -> HouseholdService:
+        self.require_context(preview.context)
+        if (preview.old_account, preview.next_assignment_month) != (preview._state.old_account, preview._state.next_assignment_month):
+            raise HouseholdConflictError("Replacement preview changed")
+        return self.storage.replace_payment_account(preview.context, preview.service, preview.effective_month, preview.target, preview._state)
 
     def _require_editable_month(self, month: str) -> None:
         year, number = map(int, validate_month(month).split('-'))

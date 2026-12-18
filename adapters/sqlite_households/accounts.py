@@ -1,11 +1,15 @@
 """Shared suppliers and household-owned accounts."""
 import sqlite3
+from dataclasses import replace
+from typing import Literal
 from uuid import uuid4
 
 import db_utility_configuration as configuration
+from application.household_storage import AccountCorrectionState, AccountServiceUse
 from core.households import (
     HouseholdAccount,
     HouseholdConflictError,
+    HouseholdContext,
     HouseholdError,
 )
 from core.metering_records import (
@@ -13,7 +17,12 @@ from core.metering_records import (
     SupplierAccount,
 )
 
-from .records import required_name
+from .records import (
+    read_histories,
+    read_service,
+    require_household_status,
+    required_name,
+)
 from .transactions import HouseholdTransactions
 
 
@@ -22,6 +31,78 @@ def supplier_for_account(conn: sqlite3.Connection, household_id: str, identity: 
     if row is None:
         raise HouseholdError('Unknown or foreign supplier account')
     return str(row[0])
+
+
+def read_account(conn, household_id, account_id):
+    row = conn.execute(
+        'SELECT account_id,household_id,title,supplier_account_id,revision '
+        'FROM household_accounts WHERE household_id=? AND account_id=?',
+        (household_id, account_id),
+    ).fetchone()
+    if row is None:
+        raise HouseholdError('Unknown or foreign payment account')
+    return HouseholdAccount(*row)
+
+
+def linked_supplier_account(conn, account):
+    if account.supplier_account_id is None:
+        return None
+    return SupplierAccount(*conn.execute(
+        'SELECT supplier_account_id,household_id,supplier_id,account_number '
+        'FROM metering_supplier_accounts WHERE household_id=? AND supplier_account_id=?',
+        (account.household_id, account.supplier_account_id),
+    ).fetchone())
+
+
+def require_selected_household(conn, context):
+    household = context.household_id
+    if household is None or context.workspace_kind != 'household':
+        raise HouseholdConflictError('Workspace changed')
+    require_household_status(conn, household, archived=False)
+    row = conn.execute(
+        "SELECT household_id FROM household_workspace_state WHERE singleton=1 AND workspace_kind='household'"
+    ).fetchone()
+    if row is None or row[0] != household:
+        raise HouseholdConflictError('Workspace changed')
+    return household
+
+
+def correction_state(conn, household_id, account_id, month):
+    account = read_account(conn, household_id, account_id)
+    supplier = linked_supplier_account(conn, account)
+    interests = (account_id, account.supplier_account_id)
+    uses = set()
+    for row in conn.execute('SELECT service_id FROM household_services WHERE household_id=?', (household_id,)):
+        service_id = row[0]
+        service = read_service(conn, household_id, service_id)
+        assignments, _ = read_histories(conn, household_id, service_id)
+        current = max((a.effective_month for a in assignments if a.effective_month <= month), default=None)
+        for a in assignments:
+            status: Literal["current", "previous", "scheduled"]
+            if a.effective_month == current:
+                status = "current"
+            elif a.effective_month > month:
+                status = "scheduled"
+            else:
+                status = "previous"
+            if a.account_id == account_id:
+                uses.add(AccountServiceUse(service, "payment", status))
+            if supplier is not None and a.submission_supplier_account_id == supplier.supplier_account_id:
+                uses.add(AccountServiceUse(service, "submission", status))
+        charge_rows = tuple(conn.execute(
+            'SELECT account_id, submission_supplier_account_id FROM household_charges WHERE household_id=? AND service_id=?',
+            (household_id, service_id),
+        ))
+        if any(row[0] == interests[0] for row in charge_rows) or conn.execute(
+            'SELECT 1 FROM household_displaced_accounts WHERE household_id=? AND service_id=? AND account_id=?',
+            (household_id, service_id, account_id),
+        ).fetchone():
+            uses.add(AccountServiceUse(service, "payment", "previous"))
+        if supplier is not None and any(row[1] == interests[1] for row in charge_rows):
+            uses.add(AccountServiceUse(service, "submission", "previous"))
+    return AccountCorrectionState(account, supplier, tuple(sorted(
+        uses, key=lambda use: (use.service.sort_order, use.service.service_id, use.role, use.status),
+    )))
 
 
 class AccountOperations(HouseholdTransactions):
@@ -73,3 +154,43 @@ class AccountOperations(HouseholdTransactions):
             conn.execute('INSERT INTO household_accounts(account_id,household_id,title,supplier_account_id) VALUES (?,?,?,?)', (record.account_id, household_id, title, supplier_account_id))
             configuration.sync_account(conn, record.account_id)
             return record
+
+
+    def displaced_account_ids(self, household_id: str, service_id: str) -> tuple[str, ...]:
+        with self.transaction() as conn:
+            read_service(conn, household_id, service_id)
+            return tuple(row[0] for row in conn.execute(
+                'SELECT account_id FROM household_displaced_accounts WHERE household_id=? AND service_id=? ORDER BY account_id',
+                (household_id, service_id),
+            ))
+
+    def account_correction_state(self, household_id: str, account_id: str, month: str) -> AccountCorrectionState:
+        with self.transaction() as conn:
+            require_household_status(conn, household_id, archived=False)
+            return correction_state(conn, household_id, account_id, month)
+
+    def correct_account(self, context: HouseholdContext, expected: AccountCorrectionState, month: str,
+                        title: str, account_number: str | None) -> HouseholdAccount:
+        with self.transaction(write=True) as conn:
+            household = require_selected_household(conn, context)
+            current = correction_state(conn, household, expected.account.account_id, month)
+            if current != expected:
+                raise HouseholdConflictError('Account correction impact changed')
+            account, supplier = current.account, current.supplier_account
+            title = required_name(title)
+            if supplier is None:
+                if account_number is not None:
+                    raise HouseholdError('Internal account has no supplier account number')
+            elif account_number is None:
+                raise HouseholdError('Supplier account number required')
+            else:
+                account_number = required_name(account_number)
+            if title == account.title and (supplier is None or account_number == supplier.account_number):
+                return account
+            if supplier is not None and account_number != supplier.account_number:
+                conn.execute('UPDATE metering_supplier_accounts SET account_number=? WHERE household_id=? AND supplier_account_id=?',
+                             (account_number, household, supplier.supplier_account_id))
+            result = replace(account, title=title, revision=account.revision + 1)
+            conn.execute('UPDATE household_accounts SET title=?,revision=? WHERE household_id=? AND account_id=?',
+                         (result.title, result.revision, household, result.account_id))
+            return result

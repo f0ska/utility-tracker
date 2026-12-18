@@ -1,7 +1,10 @@
 """Additive, empty household workspace schema; never adopts legacy facts."""
 import sqlite3
 
-from core.household_migration import HOUSEHOLD_ARCHIVE_TABLE
+from core.household_migration.families import (
+    DISPLACED_ACCOUNT_TABLE,
+    HOUSEHOLD_ARCHIVE_TABLE,
+)
 from core.households import HouseholdError
 
 
@@ -119,6 +122,12 @@ HOUSEHOLD_ARCHIVE_SCHEMA = (
 )
 
 
+DISPLACED_ACCOUNT_SCHEMA = (
+    f'CREATE TABLE {DISPLACED_ACCOUNT_TABLE} (household_id TEXT NOT NULL, service_id TEXT NOT NULL, '
+    f'account_id TEXT NOT NULL, PRIMARY KEY(household_id,service_id,account_id), {_SERVICE}, {_ACCOUNT})'
+)
+
+
 def initialize(connection: sqlite3.Connection) -> None:
     """Create version two atomically, or validate an already initialized schema."""
     if connection.in_transaction:
@@ -154,6 +163,17 @@ def initialize(connection: sqlite3.Connection) -> None:
             ).fetchone()[0]
             if schema != HOUSEHOLD_ARCHIVE_SCHEMA:
                 raise HouseholdError('Incompatible household archive schema')
+        if DISPLACED_ACCOUNT_TABLE not in tables:
+            connection.execute(DISPLACED_ACCOUNT_SCHEMA)
+        else:
+            schema = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+                (DISPLACED_ACCOUNT_TABLE,),
+            ).fetchone()[0]
+            if schema != DISPLACED_ACCOUNT_SCHEMA or connection.execute(
+                f'PRAGMA foreign_key_check({DISPLACED_ACCOUNT_TABLE})'
+            ).fetchone():
+                raise HouseholdError('Incompatible displaced payment account data')
         if connection.execute('SELECT 1 FROM household_write_scope').fetchone() is not None:
             raise HouseholdError('Persisted household write scope is invalid')
         from db_household_migration import initialize as initialize_migration

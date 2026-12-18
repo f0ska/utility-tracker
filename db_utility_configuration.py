@@ -204,6 +204,33 @@ def sync_stream(conn, stream_id):
     conn.execute('INSERT OR IGNORE INTO utility_meter_capabilities SELECT stream_id,channel_id,unit FROM metering_channels WHERE stream_id=?', (stream_id,))
 
 
+def _project_legacy_assignment(conn, household_id, service_id, month, account, plan, provider, type_id, *, replace):
+    sync_account(conn, account)
+    linked = conn.execute('SELECT provider_id FROM utility_account_metadata WHERE account_id=?', (account,)).fetchone()[0]
+    if provider is not None and linked is not None and provider != linked:
+        _issue(conn, 'agreement', service_id, 'conflicting-provider')
+        offering = None
+    else:
+        offering = _offering(conn, provider if provider is not None else linked, type_id)
+    if offering is None:
+        _issue(conn, 'agreement', service_id, 'unknown-provider')
+    _project(conn, 'utility_assignment_metadata',
+             {'household_id': household_id, 'service_id': service_id, 'effective_month': month},
+             {'offering_id': offering, 'account_id': account, 'plan_id': plan}, replace=replace)
+
+
+def sync_legacy_assignment_boundary(conn, household_id, service_id, month, account_id, plan_id):
+    """Refresh only the preset assignment whose payment account changed."""
+    _transaction(conn)
+    preset = conn.execute(
+        'SELECT preset_key,preset_version FROM household_services WHERE household_id=? AND service_id=?',
+        (household_id, service_id),
+    ).fetchone()
+    provider = conn.execute('SELECT supplier_id FROM household_plans WHERE plan_id=?', (plan_id,)).fetchone()[0]
+    _project_legacy_assignment(conn, household_id, service_id, month, account_id, plan_id, provider,
+                               built_in_service_type_key(*preset), replace=True)
+
+
 def sync_service(conn, household_id, service_id, *, mutation='fill', effective_month=None):
     _transaction(conn)
     explicit = conn.execute("SELECT 1 FROM utility_agreements WHERE service_id=? AND origin='explicit'", (service_id,)).fetchone()
@@ -228,17 +255,9 @@ def sync_service(conn, household_id, service_id, *, mutation='fill', effective_m
         _issue(conn, 'agreement', service_id, 'unresolved-service-type')
     _project(conn, 'utility_agreements', {'service_id': service_id}, {'household_id': household_id, 'connection_id': connection_id})
     for month, account, plan, provider in conn.execute('SELECT a.effective_month,a.account_id,a.plan_id,p.supplier_id FROM household_assignments a JOIN household_plans p USING(plan_id) WHERE a.household_id=? AND a.service_id=?', (household_id, service_id)):
-        sync_account(conn, account)
         sync_plan(conn, plan)
-        linked = conn.execute('SELECT provider_id FROM utility_account_metadata WHERE account_id=?', (account,)).fetchone()[0]
-        if provider is not None and linked is not None and provider != linked:
-            _issue(conn, 'agreement', service_id, 'conflicting-provider')
-            offering = None
-        else:
-            offering = _offering(conn, provider if provider is not None else linked, type_id)
-        if offering is None:
-            _issue(conn, 'agreement', service_id, 'unknown-provider')
-        _project(conn, 'utility_assignment_metadata', {'household_id': household_id, 'service_id': service_id, 'effective_month': month}, {'offering_id': offering, 'account_id': account, 'plan_id': plan}, replace=mutation == 'assignment' and month == effective_month)
+        _project_legacy_assignment(conn, household_id, service_id, month, account, plan, provider,
+                                   type_id, replace=mutation == 'assignment' and month == effective_month)
     for month, active in conn.execute('SELECT effective_month,active FROM household_activity WHERE household_id=? AND service_id=?', (household_id, service_id)):
         _project(conn, 'utility_activity_metadata', {'household_id': household_id, 'service_id': service_id, 'effective_month': month}, {'active': active}, replace=mutation == 'activity' and month == effective_month)
     boundary = conn.execute('SELECT min(effective_month) FROM household_assignments WHERE household_id=? AND service_id=?', (household_id, service_id)).fetchone()[0]

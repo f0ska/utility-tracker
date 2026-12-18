@@ -1,6 +1,7 @@
 from application.desktop.contract import (
     ActionKey,
     ActionTone,
+    DesktopActionCommand,
     HistoryAction,
     HistoryFilter,
     HistoryPeriod,
@@ -37,6 +38,9 @@ class RecordingHistoryCallbacks:
     def open_retained_history_details(self, period, context):
         self.retained = (period, context)
         self.open_history_details(period)
+
+    def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None:
+        self.calls.append(("action", command))
 
     def open_retained_history_export(self, context):
         self.retained = context

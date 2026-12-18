@@ -1,8 +1,9 @@
 """Pure human-readable household tariff and physical-meter labels."""
 import json
 from collections import Counter
+from collections.abc import Iterator
 
-from core.catalog import ChargeKind
+from core.catalog import ChargeKind, TariffComponentDefinition
 from core.households import HouseholdPlan
 from core.metering import MeasurementStream
 from core.metering_records import StreamSnapshot
@@ -59,13 +60,18 @@ def episode_history(snapshot: StreamSnapshot, *, labels: dict[str, str] | None =
     return '\n'.join(lines)
 
 
-def tariff_schedule(plan: HouseholdPlan) -> str:
-    """Show every stored dated rate, preserving Decimal precision and unset values."""
+def tariff_components_with_currency(plan: HouseholdPlan) -> Iterator[tuple[TariffComponentDefinition, str]]:
     units = dict(json.loads(plan.structure_signature)['channels'])
-    lines = []
     for component in plan.components:
         unit = component.unit or units.get(component.channel_key, '')
         currency = 'грн/місяць' if component.kind is ChargeKind.FIXED else f'грн/{unit}' if unit else 'грн'
+        yield component, currency
+
+
+def tariff_schedule(plan: HouseholdPlan) -> str:
+    """Show every stored dated rate, preserving Decimal precision and unset values."""
+    lines = []
+    for component, currency in tariff_components_with_currency(plan):
         schedule = '; '.join(
             f'{rate.effective_from}: {rate.value if rate.value is not None else "не задано"} {currency}'
             for rate in component.rates

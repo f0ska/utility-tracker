@@ -6,7 +6,26 @@ from application.desktop.household_contract import SharedRateEdit
 from application.desktop.interfaces import DesktopCatalogueEditorWorkflows
 from core.service_presets import BUILT_IN_PRESETS
 from gtk_ui.controls import KeyDropDown, label
-from gtk_ui.form_style import choice_row
+from gtk_ui.form_style import card_header, choice_row, details_table
+from presentation.household_display import (
+    distinct_labels,
+    tariff_components_with_currency,
+)
+
+
+def shared_rate_table(plan):
+    titles = distinct_labels([(component.key, component.title) for component in plan.components])
+    rows = []
+    for component, currency in tariff_components_with_currency(plan):
+        title = titles[component.key]
+        if component.rates:
+            rows.extend((title, rate.effective_from,
+                         str(rate.value) if rate.value is not None else 'не задано', currency)
+                        for rate in component.rates)
+        else:
+            rows.append((title, '—', 'не задано', currency))
+    return details_table(('Складова', 'Діє з', 'Ставка', 'Одиниця'), rows,
+                         numeric_columns=(2,), expanding_columns=(0,))
 
 
 def locked_provider(group, provider_id, names):
@@ -41,8 +60,9 @@ class CatalogueEditors:
         editor.entry('name', 'Назва копії', form.plan.name + ' (копія)')
         editor.action('Копіювати план', lambda: self.workflows.copy_plan(form, editor.text('name')))
         editor.entry('effective_date', 'Ставки діють з РРРР-ММ-ДД', date.today().isoformat())
+        editor.box.append(card_header('Історія ставок'))
+        editor.box.append(shared_rate_table(form.plan))
         for component in form.plan.components:
-            editor.box.append(label(component.title + ': ' + '; '.join(f'{r.effective_from}: {r.value}' for r in component.rates)))
             editor.entry(component.key, f'Нова ставка: {component.title}')
         def preview():
             edits = tuple(SharedRateEdit(c.key, editor.text('effective_date'), Decimal(editor.text(c.key)) if editor.text(c.key) else None) for c in form.plan.components)

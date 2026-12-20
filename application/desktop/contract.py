@@ -352,6 +352,19 @@ class DashboardScreen:
     groups: tuple[DashboardGroup, ...] = ()
     accounts: tuple[DashboardAccountSummary, ...] = ()
     provider_notices: tuple[ProviderAvailabilityNotice, ...] = ()
+    has_saved_charge: bool = False
+
+
+@dataclass(frozen=True)
+class GettingStartedProgress:
+    providers: bool
+    catalogue_services: bool
+    tariffs: bool
+    meters: bool
+    connections: bool
+    charges: bool
+    tariffs_required: bool
+    meters_required: bool
 
 
 @dataclass(frozen=True)

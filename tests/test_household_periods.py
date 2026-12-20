@@ -16,7 +16,13 @@ from adapters.sqlite_households.saved_state import charge_write_scope
 from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from application.household_storage import HouseholdStreamInput
 from core.catalog import TariffRateDefinition
-from core.households import HouseholdConflictError, HouseholdError
+from core.households import (
+    HouseholdConflictError,
+    HouseholdError,
+    MeterGroup,
+    match_meter_group,
+    physical_meter,
+)
 from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 from core.period_workflow import AmountUpdate, UtilityPeriodInput
 from core.services import PeriodUtility
@@ -310,6 +316,11 @@ class HouseholdPeriodTests(HouseholdFixture):
         for title in ('Electricity one', 'Electricity two'):
             self.store.create_service(household, 'electricity', title, '2026-01', account.account_id, plan.plan_id, bindings=(('night', 'one-stream', 'z'), ('day', 'one-stream', 'a')))
         self.meters.commit(self.meters.prepare(household, 'one-stream', 'install'), (ChannelValue('z', Decimal('90')), ChannelValue('a', Decimal('230')), ChannelValue('spare', Decimal('990'))))
+        snapshot, = self.meters.list_streams(household)
+        meter = physical_meter('one-stream', 'electricity', True, '2026-01', snapshot, household, '2026-01')
+        assert meter is not None
+        group = MeterGroup('electricity', '', (('day', 'day', 'day', 'кВт·год'),))
+        self.assertIsNone(match_meter_group(group, meter))
         editor = self.periods.editor(household, '2026-01')
         self.periods.save(editor, tuple(UtilityPeriodInput(item.service.service_id) for item in editor.services), (HouseholdStreamInput('one-stream', editor.streams[0].episodes[0].episode_id, (ChannelValue('z', Decimal('100')), ChannelValue('a', Decimal('250')), ChannelValue('spare', Decimal('999')))),))
         details = HouseholdPeriodReader(self.periods, household).get_period_details('2026-01')

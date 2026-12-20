@@ -4,6 +4,7 @@ import sqlite3
 from datetime import date
 
 from application.household_storage import MeterMetadata
+from core.households import PhysicalMeter, physical_meter
 from core.metering_records import StreamSnapshot
 
 
@@ -65,3 +66,48 @@ def read_metadata(row: sqlite3.Row) -> MeterMetadata:
         date.fromisoformat(row['installed_on']) if row['installed_on'] else None,
         date.fromisoformat(row['removed_on']) if row['removed_on'] else None,
     )
+
+
+
+def installation_status(conn: sqlite3.Connection, snapshot: StreamSnapshot, episodes, row) -> bool:
+    latest = episodes[-1]
+    if row and row['removed_month']:
+        return False
+    if latest.closing is None:
+        return True
+    cutoff = conn.execute(
+        'SELECT dormant_after_month FROM household_stream_collection WHERE stream_id=?',
+        (snapshot.stream.stream_id,),
+    ).fetchone()
+    return latest == snapshot.episodes[-1] and cutoff is not None and latest.closing.month == cutoff[0]
+
+
+def installation_resource(conn: sqlite3.Connection, stream_id: str, row) -> str | None:
+    if row and row['resource_type'] is not None:
+        return row['resource_type']
+    evidence = conn.execute(
+        'SELECT service_type_id FROM utility_meter_metadata WHERE stream_id=?', (stream_id,),
+    ).fetchone()
+    return {'cold_water': 'water', 'gas': 'gas', 'electricity': 'electricity'}.get(evidence[0]) if evidence else None
+
+
+
+def physical_installations(conn: sqlite3.Connection, snapshot: StreamSnapshot, month: str) -> tuple[PhysicalMeter, ...]:
+    owners = episode_owners(conn, snapshot)
+    stream = snapshot.stream
+    result = []
+    for owner in dict.fromkeys(owners.values()):
+        episodes = tuple(episode for episode in snapshot.episodes if owners[episode.episode_id] == owner)
+        row = conn.execute(
+            'SELECT * FROM household_meter_installations WHERE episode_id=?', (owner,),
+        ).fetchone()
+        if row is not None and row['household_id'] != stream.household_id:
+            continue
+        meter = physical_meter(
+            owner, installation_resource(conn, stream.stream_id, row),
+            installation_status(conn, snapshot, episodes, row), episodes[0].opening.month,
+            snapshot, stream.household_id, month,
+        )
+        if meter is not None:
+            result.append(meter)
+    return tuple(result)

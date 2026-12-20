@@ -14,11 +14,18 @@ from application.desktop.contract import (
 from application.desktop.household_workflow import kyiv_clock
 from application.desktop.support import parse_decimal
 from core.households import HouseholdError, validate_month
-from gtk_ui.controls import KeyDropDown, OverflowMenu, label
-from gtk_ui.form_style import choice_row, details_table, section
+from gtk_ui.controls import KeyDropDown, OverflowMenu, button, label
+from gtk_ui.form_style import (
+    actions,
+    card_header,
+    choice_row,
+    content_card,
+    details_table,
+    section,
+)
 from presentation.household_display import distinct_labels
 
-from .page import HouseholdPage, clear, details_section
+from .page import HouseholdPage, clear
 
 
 def supplier_account_labels(workflows):
@@ -64,6 +71,7 @@ class GtkHouseholdAccounts(HouseholdPage):
         self.context = None
         self.account_id = None
         self.parent_title = None
+        self.filters_expanded = False
         self.operation = ''
         self.period = ''
         self.start('')
@@ -73,6 +81,7 @@ class GtkHouseholdAccounts(HouseholdPage):
         self.context = context
         self.account_id = account_id
         self.parent_title = parent_title
+        self.filters_expanded = False
         self.operation = self.period = ''
         self.refresh()
 
@@ -81,40 +90,66 @@ class GtkHouseholdAccounts(HouseholdPage):
             self.account_id = None
             self.start('')
             return
-        accounts = self.workflows.list_accounts()
-        captions = account_labels(self.workflows, accounts)
-        if self.account_id not in captions:
+        if all(account.account_id != self.account_id for account in self.workflows.list_accounts()):
             self.start('Рахунок недоступний', parent_title=self.parent_title)
             self.add('back', '← Назад', self.back)
             return
         context, account_id = self.context, self.account_id
         correction = self.workflows.account_correction_form(context, account_id)
-        self.start(captions[account_id], parent_title=self.parent_title)
+        self.start(correction.account.title, parent_title=self.parent_title)
         self.add('back', '← Назад', self.back)
         menu = OverflowMenu()
         self._header_commands.append(menu)
         self.add('correct', 'Редагувати реквізити',
                  lambda: self.correct(context, account_id), menu=menu)
-        services = distinct_labels([(s.service_id, s.title) for s in self.workflows.list_services()])
-        related = list(dict.fromkeys(services[use.service.service_id] for use in correction.uses if use.role == "payment"))
-        balance_text = balance_label(self.workflows.account_settlement(account_id))
-        if len(related) > 1:
-            balance_text += ' · Спільний рахунок'
-        balance = label(balance_text)
+        summary = content_card()
+        self.box.append(summary)
+        if link := correction.supplier_account:
+            providers = distinct_labels([(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
+            summary.append(card_header(providers[link.supplier_id]))
+            summary.append(label(f'Номер рахунку: {link.account_number}'))
+        balance = label(balance_label(self.workflows.account_settlement(account_id)))
         balance.add_css_class('settings-section-title')
-        self.content.append(balance)
+        summary.append(balance)
+        related = {}
+        for use in correction.active_uses:
+            related.setdefault(use.service.service_id, set()).add(use.role)
+        if sum('payment' in roles for roles in related.values()) > 1:
+            summary.append(label('Спільний рахунок'))
+        commands = actions()
+        commands.set_margin_top(0)
+        summary.append(commands)
+        self.controls['payment'] = button(
+            commands, 'Записати платіж', lambda: self.invoke(lambda: self.payment(context, account_id)),
+            'btn-primary',
+        )
+        self.controls['adjustment'] = button(
+            commands, 'Скоригувати баланс', lambda: self.invoke(lambda: self.adjustment(context, account_id)),
+        )
         if related:
-            self.content.append(label('Пов’язані послуги: ' + ', '.join(related)))
-        self.add('payment', 'Записати платіж', lambda: self.payment(context, account_id),
-                 style='btn-primary')
-        self.add('adjustment', 'Скоригувати баланс', lambda: self.adjustment(context, account_id))
+            services = distinct_labels([(s.service_id, s.title) for s in self.workflows.list_services()])
+            roles = {'payment': 'Оплата', 'submission': 'Подання показників'}
+            self.box.append(card_header('Пов’язані послуги'))
+            self.box.append(details_table(
+                ('Послуга', 'Призначення рахунку'),
+                ((services[service_id], ' · '.join(roles[role] for role in roles if role in uses))
+                 for service_id, uses in related.items()),
+                expanding_columns=(0, 1),
+            ))
         rows = [row for period in self.workflows.history().periods for row in period.facts
                 if not row.is_reversal and row.fact.account_id == account_id]
         rows.sort(key=lambda row: (self.fact_date(row) or '', row.fact.created_at,
                                    row.fact.effective_month, row.fact.kind, row.fact.fact_id),
                   reverse=True)
-        filters = section('Історія операцій')
-        self.box.append(filters)
+        history = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        self.box.append(history)
+        history.append(card_header('Історія операцій'))
+        expander = Gtk.Expander()
+        expander.set_expanded(self.filters_expanded)
+        expander.connect('notify::expanded', self._remember_filter_visibility)
+        history.append(expander)
+        filters = section()
+        expander.set_child(filters)
         operation = KeyDropDown()
         operation.replace_choices([('', 'Усі операції'), ('payment', 'Платежі'),
                                    ('adjustment', 'Коригування')], self.operation)
@@ -127,11 +162,12 @@ class GtkHouseholdAccounts(HouseholdPage):
         choice_row(filters, 'Розрахунковий період', period)
         self.operation_filter, self.period_filter = operation, period
         table = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.box.append(table)
+        history.append(table)
 
         def render(*_args):
             self.operation = operation.get_selected_key() or ''
             self.period = period.get_selected_key() or ''
+            expander.set_label('Фільтри · Активні' if self.operation or self.period else 'Фільтри')
             clear(table)
             for key in tuple(self.controls):
                 if isinstance(key, tuple):
@@ -146,6 +182,9 @@ class GtkHouseholdAccounts(HouseholdPage):
         operation.connect('notify::selected', render)
         period.connect('notify::selected', render)
         render()
+
+    def _remember_filter_visibility(self, expander, _property):
+        self.filters_expanded = expander.get_expanded()
 
     @staticmethod
     def fact_date(row):
@@ -253,22 +292,11 @@ class GtkHouseholdAccounts(HouseholdPage):
 
     def correct(self, context, account_id):
         form = self.workflows.account_correction_form(context, account_id)
-        services = distinct_labels([(s.service_id, s.title) for s in self.workflows.list_services()])
         editor = self.editor('Редагувати реквізити')
         editor.window.set_default_size(620, -1)
-        editor.entry('title', 'Назва', form.account.title)
+        editor.entry('title', 'Назва рахунку', form.account.title)
         if form.supplier_account:
             editor.entry('number', 'Номер рахунку', form.supplier_account.account_number)
-        else:
-            editor.box.append(label('Цей рахунок не має постачальника. Можна змінити назву.'))
-        statuses = {'current': 'поточний', 'previous': 'попередній', 'scheduled': 'запланований'}
-        roles = {'payment': 'оплата', 'submission': 'подання показників'}
-        details_section(
-            editor.box, 'Пов’язані послуги', ('Послуга', 'Призначення рахунку', 'Стан'),
-            tuple((services[use.service.service_id], roles[use.role], statuses[use.status])
-                  for use in form.uses),
-            'Пов’язаних послуг немає', expanding_columns=(0, 1),
-        )
         editor.action('Зберегти реквізити', lambda: self.workflows.submit_account_correction(
             form, title=editor.text('title'),
             account_number=editor.text('number') if form.supplier_account else None,

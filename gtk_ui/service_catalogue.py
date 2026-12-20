@@ -11,7 +11,13 @@ from application.catalogue_storage import CatalogServiceCommand
 from application.desktop.household_contract import SharedRateEdit
 from application.desktop.interfaces import DesktopCatalogueScreenWorkflows
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.households import HouseholdConflictError, HouseholdError, validate_month
+from core.households import (
+    HouseholdConflictError,
+    HouseholdError,
+    meter_groups,
+    physical_role_key,
+    validate_month,
+)
 from core.service_catalogue import (
     CatalogService,
     ProviderCutoff,
@@ -115,6 +121,12 @@ class GtkCatalogue:
         self._provider_filter = ''
         self._service_filter = ''
 
+    def show_category(self, key):
+        if key == "tariffs":
+            self._open_tariff(None)
+        else:
+            self.widget.set_current_page(self.widget.page_num(self.pages[key]))
+
     def _page(self, key: str, title: str, *, parent_title: str | None = None):
         host = self.pages[key]
         if child := host.get_first_child():
@@ -140,6 +152,9 @@ class GtkCatalogue:
 
     def _retained_changed(self):
         self.refresh()
+        self._notify_catalogue_changed()
+
+    def _notify_catalogue_changed(self):
         if self.on_shared_plan_changed is not None:
             self.on_shared_plan_changed()
 
@@ -535,7 +550,7 @@ class GtkCatalogue:
         identity = service.catalog_service_id if service else uuid4().hex
         def changed():
             self.widget.set_current_page(1 if locked_provider_id is not None else 0)
-            self.refresh()
+            self._retained_changed()
 
         editor = self._editor('Редагувати послугу' if service else 'Нова послуга', changed)
         title = editor.entry('title', 'Назва послуги', service.title if service else '')
@@ -608,7 +623,11 @@ class GtkCatalogue:
 
     def _new_tariff(self, service_id: str | None = None, *, locked_provider_id: str | None = None):
         identity = uuid4().hex
-        editor = self._editor('Новий тариф', lambda: self._open_tariff(identity))
+        def changed():
+            self._open_tariff(identity)
+            self._notify_catalogue_changed()
+
+        editor = self._editor('Новий тариф', changed)
         services = [item for item in self.workflows.list_catalog_services() if not item.archived]
         provider_names = distinct_labels([(item.supplier_id, item.name) for item in self.workflows.list_suppliers()])
         memberships = self.workflows.list_provider_services()
@@ -656,6 +675,15 @@ class GtkCatalogue:
                 row.append(measured)
                 unit = entry_row(measured, 'Одиниця вимірювання')
                 role = entry_row(measured, 'Назва регістра')
+                resource = self._choice(measured, 'Ресурс лічильника', [
+                    ('', 'Оберіть ресурс'), ('electricity', 'Електроенергія'),
+                    ('gas', 'Газ'), ('water', 'Вода'), ('custom', 'Інший ресурс'),
+                ])
+                physical_group = entry_row(measured, 'Група лічильника', '1',
+                                           help_text='Однакова група використовує один фізичний лічильник.')
+                purpose = entry_row(measured, 'Призначення регістра', 'Основний',
+                                    help_text='Вкажіть Основний, День, Ніч або номер зони.')
+
                 price = entry_row(row, 'Ціна', help_text='Залиште поле порожнім, якщо ціну ще не задано.')
                 caption = price.get_parent().get_first_child()
 
@@ -666,7 +694,7 @@ class GtkCatalogue:
 
                 kind.connect('notify::selected', update_kind)
                 update_kind()
-                components.append((row, title, kind, unit, role, price))
+                components.append((row, title, kind, unit, role, resource, physical_group, purpose, price))
 
         def submit():
             provider_id = provider.get_selected_key()
@@ -680,8 +708,8 @@ class GtkCatalogue:
             if not tariff_name:
                 raise ValueError('Вкажіть назву тарифу.')
             effective_from = _effective_date(effective.get_text()).isoformat()
-            definitions, roles = [], []
-            for number, (_row, title, kind, unit, role, price) in enumerate(components, 1):
+            definitions, roles = [], {}
+            for number, (_row, title, kind, unit, role, resource, physical_group, purpose, price) in enumerate(components, 1):
                 title_text, unit_text, role_text = (field.get_text().strip() for field in (title, unit, role))
                 if not title_text:
                     raise ValueError(f'Складова {number}: вкажіть назву.')
@@ -691,14 +719,20 @@ class GtkCatalogue:
                 if charge_kind is ChargeKind.METERED:
                     if not unit_text or not role_text:
                         raise ValueError(f'Складова {number}: вкажіть одиницю вимірювання та назву регістра.')
-                    role_key = key
-                    roles.append(TariffMeasurementRole(key, role_text, unit_text))
+                    purpose_text = str(purpose.get_text()).strip().casefold()
+                    purpose_key = {'основний': 'main', 'день': 'day', 'ніч': 'night'}.get(purpose_text, purpose_text)
+                    role_key = physical_role_key(resource.get_selected_key() or '', physical_group.get_text(), purpose_key)
+                    existing = roles.get(role_key)
+                    if existing is not None and existing.unit != unit_text:
+                        raise ValueError('Один регістр повинен мати однакову одиницю вимірювання.')
+                    roles.setdefault(role_key, TariffMeasurementRole(role_key, role_text, unit_text))
                 price_text = price.get_text().strip()
                 rate = TariffRateDefinition(effective_from, _price(price_text) if price_text else None)
                 definitions.append(TariffComponentDefinition(key, title_text, charge_kind,
                                    unit_text if role_key else '', role_key, (rate,)))
             plan = ServiceTariffPlan(identity, provider_id, catalog_service_id,
-                                     tariff_name, tuple(definitions), tuple(roles))
+                                     tariff_name, tuple(definitions), tuple(roles.values()))
+            meter_groups(plan)
             self.workflows.create_service_tariff_plan(plan)
 
         save = self._save(editor, 'Створити тариф', submit)

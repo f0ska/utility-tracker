@@ -5,6 +5,7 @@ import warnings
 from datetime import datetime
 from decimal import Decimal
 from inspect import getmembers_static
+from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import get_type_hints
@@ -294,10 +295,23 @@ class GtkServiceCatalogueConformanceTests(TestCase):
             self.assertTrue(kind.set_selected_key('metered'))
             self._field(component, 'Одиниця вимірювання').set_text('кВт·год')
             self._field(component, 'Назва регістра').set_text(name)
+            self._field(component, 'Ресурс лічильника').set_selected_key('electricity')
+            self._field(component, 'Призначення регістра').set_text('День' if name == 'Денна' else 'Ніч')
             self._field(component, 'Ціна, грн за одиницю').set_text(price)
+        purpose = self._field(components[1], 'Призначення регістра')
+        purpose.set_text('Основний')
+        self._click(modal, 'Створити тариф')
+        self.assertTrue(modal.get_visible())
+        self.assertEqual((), self.workflows.list_service_tariff_plans())
+        if environ.get('GTK_FORM_RENDER_DIR'):
+            from tests.gtk_surface_routes_conformance import capture_modal_widths
+
+            capture_modal_widths(self, modal, 'tariff-group-invalid')
+        purpose.set_text('Ніч')
         self._click(modal, 'Створити тариф')
         plan, = self.workflows.list_service_tariff_plans()
         self.assertEqual({'Денна', 'Нічна'}, {role.title for role in plan.measurement_roles})
+        self.assertEqual({'electricity:1:day', 'electricity:1:night'}, {role.role_key for role in plan.measurement_roles})
         self.assertEqual({'кВт·год'}, {role.unit for role in plan.measurement_roles})
         form = self.workflows.plan_form(plan.plan_id)
         preview = self.workflows.preview_plan(form, (

@@ -121,6 +121,7 @@ class DesktopReadWorkflow:
             context=self.context,
             groups=groups,
             accounts=_account_summaries(snapshot),
+            has_saved_charge=bool(snapshot.charges),
         )
 
     def history(self, filters=None):

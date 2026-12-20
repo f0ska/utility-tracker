@@ -19,6 +19,7 @@ from application.desktop.contract import (
 )
 from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
+    MeterMetadata,
     NewPaymentAccount,
     ServiceChange,
     ServiceSetup,
@@ -93,6 +94,35 @@ class HouseholdDesktopTests(HouseholdFixture):
                 ServiceTariffPlan('catalogue-plan', provider, 'catalogue', 'Catalogue plan', (component,), roles),
             )
         return provider
+
+    def test_guide_counts_legacy_only_tariffs(self):
+        workflow = build_desktop_workflow(self.store.connection_factory)
+        workflow.select_household(self.a)
+        self.store.create_plan('garbage', 'Legacy guide tariff')
+        self.assertEqual((), workflow.list_service_tariff_plans())
+        self.assertTrue(workflow.getting_started(workflow.dashboard()).tariffs)
+
+    def test_guide_requires_compatible_installed_meter(self):
+        self.install(self.a, 'a')
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 20))
+        workflow.select_household(self.a)
+        context = workflow.context
+        self.assertTrue(workflow.getting_started(workflow.dashboard()).meters)
+        original, = workflow.meter_installations(context)
+        workflow.remove_meter_installation(context, original, '2026-02', (Decimal(105),), None)
+        metadata = MeterMetadata('Газомір', '', ('Основний',), None)
+        workflow.add_meter_installation(context, '2026-02', 'gas', metadata, (Decimal(0),))
+        progress = workflow.getting_started(workflow.dashboard())
+        self.assertTrue(progress.meters_required)
+        self.assertFalse(progress.meters)
+        metadata = replace(metadata, name='Водомір')
+        workflow.add_meter_installation(context, '2026-03', 'water', metadata, (Decimal(0),))
+        self.assertTrue(workflow.getting_started(workflow.dashboard()).meters)
+        service = self.services[self.a]
+        workflow.submit_activity(workflow.activity_form(service.service_id, '2026-03', active=False))
+        progress = workflow.getting_started(workflow.dashboard())
+        self.assertFalse(progress.connections)
+        self.assertFalse(progress.meters_required)
 
     def test_provider_rename_preserves_identity_and_rejects_stale_edits(self):
         workflow = build_desktop_workflow(self.store.connection_factory)
@@ -2284,7 +2314,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         from application.desktop.workflow import DesktopWorkflow
         expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider rename_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
         expected.update("""prepare_catalog_service commit_catalog_service list_catalog_services prepare_provider_service commit_provider_service list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
-        expected.update(('save_catalog_service_with_providers', 'create_named_meter'))
+        expected.update(('save_catalog_service_with_providers', 'create_named_meter', 'getting_started'))
         expected.update(('displaced_account_ids', 'account_correction_form', 'submit_account_correction',
                          'preview_account_replacement', 'confirm_account_replacement'))
         expected.update(('list_provider_cutoffs', 'prepare_provider_cutoff', 'commit_provider_cutoff',

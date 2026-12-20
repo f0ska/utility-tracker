@@ -20,7 +20,7 @@ from application.desktop.billing_workflow import (
     _household_financial_call,
 )
 from application.desktop.contract import *  # Re-export the established desktop API.
-from application.desktop.contract import QuickReportCard
+from application.desktop.contract import GettingStartedProgress, QuickReportCard
 from application.desktop.household_contract import (
     AccountCorrectionForm,
     AccountReplacementPreview,
@@ -41,6 +41,7 @@ from application.household_storage import (
     ServiceConfigurationPreparation,
     ServiceSetup,
 )
+from core.catalog import ChargeKind
 from core.households import (
     HouseholdAccount,
     HouseholdContext,
@@ -219,6 +220,50 @@ class DesktopWorkflow:
         if screen.context is not None and screen.context.household_id is not None:
             screen = replace(screen, provider_notices=self.provider_availability_notices(screen.context.household_id))
         return screen
+
+    def getting_started(self, screen: DashboardScreen) -> GettingStartedProgress:
+        self.validate_context(screen.context)
+        self._selected_household()
+        month = self._clock().strftime('%Y-%m')
+        connections = False
+        tariffs_required = False
+        metered_services = []
+        for service in self.list_services():
+            assignments, activities = self.service_histories(service.service_id)
+            activity = max(
+                (item for item in activities if item.effective_month <= month),
+                key=lambda item: item.effective_month, default=None,
+            )
+            assignment = max(
+                (item for item in assignments if item.effective_month <= month),
+                key=lambda item: item.effective_month, default=None,
+            )
+            if activity is None or not activity.active or assignment is None:
+                continue
+            connections = True
+            tariffs_required |= assignment.plan_id is not None
+            requires_meter = assignment.billing_method == 'metered'
+            if assignment.billing_method in (None, 'legacy_quantity') and assignment.plan_id is not None:
+                plan = self.resolve_service(service.service_id, month).plan
+                requires_meter = plan is not None and any(
+                    component.kind is ChargeKind.METERED for component in plan.components
+                )
+            if requires_meter:
+                metered_services.append(service.service_id)
+        meters = all(self.household.service_meter_requirements_met(self.context, service_id, month)
+                     for service_id in metered_services) if metered_services else any(
+                         item.installed for item in self.meter_installations(self.context)
+                     )
+        return GettingStartedProgress(
+            providers=bool(self.list_suppliers()),
+            catalogue_services=bool(self.list_catalog_services()),
+            tariffs=bool(self.list_plans()),
+            meters=meters,
+            connections=connections,
+            charges=screen.has_saved_charge,
+            tariffs_required=tariffs_required,
+            meters_required=bool(metered_services),
+        )
 
     def history(self, filters: HistoryFilter | None = None) -> HistoryScreen:
         return self._read_workflow().history(filters)

@@ -83,11 +83,11 @@ class DesktopHouseholdWorkflow:
     def account_correction_form(self, context: HouseholdContext, account_id: str) -> AccountCorrectionForm:
         household = self.require_context(context)
         state = self.storage.account_correction_state(household, account_id, self._clock().strftime("%Y-%m"))
-        return AccountCorrectionForm(context, state.account, state.supplier_account, state.uses)
+        return AccountCorrectionForm(context, state.account, state.supplier_account, state.uses, state.active_uses)
 
     def submit_account_correction(self, form: AccountCorrectionForm, *, title: str, account_number: str | None) -> HouseholdAccount:
         self.require_context(form.context)
-        state = AccountCorrectionState(form.account, form.supplier_account, form.uses)
+        state = AccountCorrectionState(form.account, form.supplier_account, form.uses, form.active_uses)
         return self.storage.correct_account(form.context, state, self._clock().strftime("%Y-%m"), title, account_number)
 
     def preview_account_replacement(self, context: HouseholdContext, service: HouseholdService, effective_month: str, target: HouseholdAccount | NewPaymentAccount) -> AccountReplacementPreview:
@@ -112,6 +112,8 @@ class DesktopHouseholdWorkflow:
     ) -> None:
         household_id = self.require_context(self.context)
         command = edit.command if isinstance(edit, ServiceConfigurationPreparation) else edit
+        if command.installation_context is not None:
+            self.require_context(command.installation_context)
         if command.household_id != household_id:
             if isinstance(edit, ServiceConfigurationPreparation):
                 raise HouseholdError('Foreign service preparation')
@@ -282,6 +284,10 @@ class DesktopHouseholdWorkflow:
 
     def replace_service_bindings(self, context, service_id, bindings, *, expected_revision):
         return self.storage.replace_bindings(self.require_context(context), service_id, bindings, expected_revision=expected_revision)
+
+    def service_meter_requirements_met(self, context: HouseholdContext, service_id: str, month: str) -> bool:
+        household = self.require_context(context)
+        return self.meters is not None and self.meters.service_meter_requirements_met(household, service_id, month)
 
     def meter_binding_form(self, context: HouseholdContext, service_id: str, month: str) -> MeterBindingForm:
         self.require_context(context)

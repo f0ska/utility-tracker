@@ -83,17 +83,3 @@ class HouseholdOnboardingTests(unittest.TestCase):
                     workflow.complete(replace(command, services=(service,)))
                 self.assertFalse(target.exists())
             self.assertEqual([], list(Path(directory).iterdir()))
-
-    def test_gtk_coordinator_new_mode_rebuilds_selected_household_after_publication(self):
-        from composition import build_desktop_application
-        from composition.gtk_startup import GtkStartupCoordinator
-
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / 'new.sqlite'
-            coordinator = GtkStartupCoordinator(target, build_desktop_application, clock=lambda: datetime(2026, 2, 21))
-            self.assertIsNone(coordinator.desktop())
-            self.assertIn('water', {preset.key for preset in coordinator.state().presets})
-            desktop = coordinator.complete(self.command())
-            self.assertEqual('household', desktop.workflows.context.workspace_kind)
-            self.assertEqual(['Water'], [s.title for s in desktop.workflows.list_services()])
-            self.assertFalse(coordinator.needs_onboarding)

@@ -1,5 +1,4 @@
 import ast
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,33 +79,27 @@ class GtkOnboardingStartupTests(unittest.TestCase):
             ],
         )
 
-    def test_absent_target_defers_build_cancel_keeps_absent_and_completion_rebuilds(self):
+    def test_absent_target_defers_build_until_catalogue_publication(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "utility.sqlite"
             build = Mock(return_value="fresh-desktop")
             coordinator = GtkStartupCoordinator(target, build)
-            self.assertTrue(coordinator.needs_onboarding)
+            self.assertTrue(coordinator.needs_catalogue)
             self.assertIsNone(coordinator.desktop())
             build.assert_not_called()
-            coordinator.onboarding()
-            self.assertFalse(os.path.lexists(target))
-            # Merely opening/cancelling the workflow has no persistence effect.
-            self.assertFalse(os.path.lexists(target))
             result = coordinator.initialize_catalogue()
             self.assertEqual("fresh-desktop", result)
             build.assert_called_once_with(database=target, clock=ANY)
             self.assertTrue(target.is_file())
 
-    def test_existing_target_bypasses_onboarding_and_builds_normal_desktop(self):
+    def test_existing_target_bypasses_publication_and_builds_normal_desktop(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "utility.sqlite"
             target.touch()
             build = Mock(return_value="desktop")
             coordinator = GtkStartupCoordinator(target, build)
-            self.assertFalse(coordinator.needs_onboarding)
+            self.assertFalse(coordinator.needs_catalogue)
             self.assertEqual("desktop", coordinator.desktop())
-            with self.assertRaises(RuntimeError):
-                coordinator.onboarding()
 
     def test_completion_promotes_before_fresh_build_and_stops_on_promotion_error(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -123,11 +116,16 @@ class GtkOnboardingStartupTests(unittest.TestCase):
             build = Mock()
             coordinator = GtkStartupCoordinator(
                 target, build,
-                before_build=lambda: (_ for _ in ()).throw(RuntimeError("lock failed")),
+                before_build=Mock(side_effect=[RuntimeError("lock failed"), None]),
             )
             with self.assertRaisesRegex(RuntimeError, "lock failed"):
                 coordinator.initialize_catalogue()
             build.assert_not_called()
+            self.assertTrue(coordinator.needs_catalogue)
+            self.assertTrue(target.is_file())
+            self.assertIs(build.return_value, coordinator.initialize_catalogue())
+            self.assertFalse(coordinator.needs_catalogue)
+            build.assert_called_once_with(database=target, clock=ANY)
 
 
 class GtkArgumentTests(unittest.TestCase):

@@ -1,4 +1,5 @@
 """Preparation and commit of canonical subscription configuration."""
+import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
@@ -27,6 +28,9 @@ from core.households import (
     MeterCapability,
     assert_measurement_compatible,
     assert_service_method_compatible,
+    meter_group_options,
+    meter_requirement_groups,
+    physical_binding_operation,
     resolve_effective,
 )
 
@@ -34,10 +38,12 @@ from .accounts import supplier_for_account
 from .availability import require_available_provider_service
 from .collection import (
     check_gained_streams,
+    displaced_replacement_sources,
     finish_collection_change,
     service_use_before,
     subscription_collection_before,
 )
+from .installations import physical_installations
 from .plans import requirement_plan, service_tariff_plan
 from .records import (
     identity_rows,
@@ -51,6 +57,7 @@ from .reporting_month import earliest_desktop_month
 from .resolution import (
     binding_semantics,
     effective_installation_sources,
+    enforce_group_contribution_intervals,
     measurement_bindings,
     reject_removed_meter_sources,
     resolve_subscription,
@@ -66,6 +73,8 @@ def prepare_subscription(
 ) -> ServiceConfigurationPreparation:
     from db_household_migration import assert_cutover
     household, month = command.household_id, command.effective_month
+    if command.installation_context is not None and command.installation_context.household_id != household:
+        raise HouseholdError('Робочий простір змінився; відкрийте форму знову')
     assert_cutover(conn, household, month)
     require_household_status(conn, household, archived=False)
     service = None if isinstance(command, ServiceSetup) else read_service(conn, household, command.service_id)
@@ -157,13 +166,36 @@ def prepare_subscription(
     streams = {r[0] for r in conn.execute('SELECT stream_id FROM metering_streams WHERE household_id=?', (household,))}
     for table in ('metering_channels', 'utility_meter_metadata', 'utility_meter_capabilities', 'household_stream_collection'):
         state.append(identity_rows(conn, table, 'stream_id', streams))
+    snapshots = tuple(SQLiteMetering._load(conn, stream) for stream in sorted(streams))
+    if command.installation_context is not None and plan is not None and command.bindings:
+        meters = tuple(meter for snapshot in snapshots for meter in physical_installations(conn, snapshot, month))
+        previous = measurement_bindings(conn, household, service.service_id, month) if service is not None else ()
+        previous_plan = None
+        if service is not None and service.catalog_service_id == catalog_id:
+            assignment = resolve_subscription(conn, household, service.service_id, month).assignment
+            if assignment.plan_id is not None and assignment.provider_id != command.provider_id:
+                try:
+                    previous_plan = service_tariff_plan(conn, assignment.plan_id)
+                except HouseholdError:
+                    pass
+        bindings = {binding.component_key: binding for binding in command.bindings}
+        used = set()
+        for group, options in meter_group_options(plan, meters, previous, previous_plan=previous_plan):
+            requested = tuple((frozenset(bindings[key].sources), bindings[key].operation)
+                              for key, _, _, _ in group.components)
+            selected = next((identities for identities, choices in options.items()
+                             if tuple((frozenset(members), physical_binding_operation(members, previous))
+                                      for members in choices) == requested), None)
+            if selected is None or used.intersection(selected):
+                raise HouseholdError('Оберіть сумісний встановлений лічильник для кожної групи.')
+            used.update(selected)
     ids = {r[0] for r in conn.execute('SELECT service_id FROM household_services WHERE household_id=?', (household,))}
     pertinent_cutoffs = {c for identity in ids for c in subscription_cutoffs(conn, household, identity)}
     pertinent_cutoffs.update(c for c in list_cutoffs(conn) if c.provider_id == command.provider_id
                              and c.catalog_service_id in (None, catalog_id))
     state.append(('provider_cutoffs', frozenset(pertinent_cutoffs)))
     state.append(identity_rows(conn, 'utility_source_terms', 'service_id', ids))
-    state.extend(('snapshot', stream, SQLiteMetering._load(conn, stream)) for stream in sorted(streams))
+    state.extend(('snapshot', snapshot.stream.stream_id, snapshot) for snapshot in snapshots)
     return ServiceConfigurationPreparation(command, service.revision if service else None, tuple(state))
 
 
@@ -176,6 +208,136 @@ def _command_semantics(command):
     return (command.account_id, command.provider_id, command.billing_method, command.plan_id, command.submission_supplier_account_id, binding_semantics(command.bindings))
 
 
+def transfer_provider_switch_meter_history(conn: sqlite3.Connection, command: ServiceChange,
+                                           previous_plan_id: str | None) -> None:
+    household, service, month = command.household_id, command.service_id, command.effective_month
+    following = conn.execute(
+        'SELECT min(effective_month) FROM household_assignments '
+        'WHERE household_id=? AND service_id=? AND effective_month>?', (household, service, month),
+    ).fetchone()[0]
+    previous = requirement_plan(conn, previous_plan_id).components if previous_plan_id else ()
+    destination = requirement_plan(conn, command.plan_id).components if command.plan_id else ()
+    previous = tuple(component for component in previous if component.kind is ChargeKind.METERED)
+    destination = tuple(component for component in destination if component.kind is ChargeKind.METERED)
+    mapped = {}
+    for component in previous:
+        targets = [candidate.key for candidate in destination
+                   if (candidate.channel_key, candidate.unit) == (component.channel_key, component.unit)
+                   and (previous_plan_id != command.plan_id or candidate.key == component.key)]
+        origins = [candidate.key for candidate in previous
+                   if (candidate.channel_key, candidate.unit) == (component.channel_key, component.unit)]
+        if len(targets) == 1 and (len(origins) == 1 or previous_plan_id == command.plan_id):
+            mapped[component.key] = targets[0]
+
+    manuals = tuple(conn.execute(
+        'SELECT effective_month,component_key,sources,displaced_sources FROM household_manual_meter_bindings '
+        'WHERE household_id=? AND service_id=? AND effective_month>=? AND (? IS NULL OR effective_month<?)',
+        (household, service, month, following, following),
+    ))
+    current = {binding.component_key: binding for binding in measurement_bindings(conn, household, service, month)}
+    chosen = {binding.component_key: binding for binding in command.bindings}
+    catalogue_id = read_service(conn, household, service).catalog_service_id
+
+    def grouped_components(components):
+        if not components or any((item.channel_key or '').count(':') != 2 for item in components):
+            return ()
+        return meter_requirement_groups(components, catalogue_id)
+
+    old_groups = grouped_components(previous)
+    new_groups = grouped_components(destination)
+    old_group_by_component = {key: group for group in old_groups for key, _, _, _ in group.components}
+
+    def shape(group):
+        return group.resource, frozenset((purpose, unit) for _, _, purpose, unit in group.components)
+
+    old_sources = {
+        group.identity: {source for key, _, _, _ in group.components if key in current
+                         for source in current[key].sources}
+        for group in old_groups
+    }
+    anchors = {
+        group.identity: {old.identity for old in old_groups if any(
+            source in old_sources[old.identity]
+            for key, _, _, _ in group.components if key in chosen for source in chosen[key].sources
+        )} for group in new_groups
+    }
+    supported_groups = {
+        new.identity for new in new_groups if anchors[new.identity] == {new.identity}
+        and sum(new.identity in evidence for evidence in anchors.values()) == 1
+    }
+
+    def destination_key(key: str) -> str:
+        old = old_group_by_component.get(key)
+        if key not in mapped:
+            raise HouseholdError('Новий тариф не визначає однозначну групу для наявних показників.')
+        if old is not None and previous_plan_id != command.plan_id and old.identity not in supported_groups:
+            alternatives = {group.identity for group in new_groups
+                            if shape(group) == shape(old) and group.identity not in supported_groups}
+            if alternatives != {old.identity} or anchors.get(old.identity):
+                raise HouseholdError('Новий тариф не визначає однозначну групу для наявних показників.')
+        return mapped[key]
+
+    pending = {}
+    for old_key, old in current.items():
+        target = mapped.get(old_key)
+        selected = chosen.get(target) if target is not None else None
+        if selected is None:
+            for candidate in chosen.values():
+                if displaced_replacement_sources(
+                    conn, household, service, month, old.sources, replace(candidate, component_key=old_key),
+                ).get('sources'):
+                    destination_key(old_key)
+            continue
+        evidence = displaced_replacement_sources(
+            conn, household, service, month, old.sources, replace(selected, component_key=old_key),
+        )
+        if evidence.get('sources'):
+            pending[destination_key(old_key)] = evidence
+    shifted = []
+    for effective, key, raw, displaced in manuals:
+        if effective > month:
+            shifted.append((household, service, effective, destination_key(key), raw, displaced))
+        elif (existing := json.loads(displaced)).get('sources'):
+            target = destination_key(key)
+            selected = chosen[target]
+            selected_streams = {source.stream_id for source in selected.sources}
+            evidence = pending.setdefault(target, {'sources': [], 'replacements': []})
+            evidence['sources'] = sorted({tuple(term) for term in (*evidence['sources'], *existing['sources'])
+                                          if term[0] not in selected_streams})
+            evidence['replacements'] = sorted(set(evidence['replacements']) |
+                                              (set(existing['replacements']) & selected_streams))
+    for key, evidence in pending.items():
+        if evidence['sources']:
+            shifted.append((household, service, month, key, json.dumps([
+                (source.stream_id, source.channel_id, source.unit) for source in chosen[key].sources
+            ]), json.dumps(evidence)))
+
+    for owner, raw in conn.execute(
+        'SELECT episode_id,final_consumers FROM household_meter_installations '
+        'WHERE household_id=? AND removed_month>=? AND (? IS NULL OR removed_month<?) '
+        'AND final_consumers IS NOT NULL', (household, month, following, following),
+    ).fetchall():
+        final = json.loads(raw)
+        rewritten = [(consumer, destination_key(key) if consumer == service else key, stream, channel, unit)
+                     for consumer, key, stream, channel, unit in final]
+        if len(set(rewritten)) != len(rewritten):
+            raise HouseholdError('Новий тариф дублює наявні показники лічильника.')
+        if any(tuple(unchanged) != changed for unchanged, changed in zip(final, rewritten, strict=True)):
+            conn.execute('UPDATE household_meter_installations SET final_consumers=? WHERE episode_id=?',
+                         (json.dumps(rewritten), owner))
+
+    conn.execute(
+        'DELETE FROM household_manual_meter_bindings '
+        'WHERE household_id=? AND service_id=? AND effective_month>=? AND (? IS NULL OR effective_month<?)',
+        (household, service, month, following, following),
+    )
+    conn.executemany(
+        'INSERT INTO household_manual_meter_bindings '
+        '(household_id,service_id,effective_month,component_key,sources,displaced_sources) VALUES (?,?,?,?,?,?)',
+        shifted,
+    )
+
+
 def commit_subscription(
     conn: sqlite3.Connection, expected: ServiceConfigurationPreparation, *,
     check_gains: bool, desktop_clock: Callable[[], date] | None,
@@ -185,6 +347,7 @@ def commit_subscription(
     if prepare_subscription(conn, command) != expected:
         raise HouseholdConflictError('Service preparation changed')
     household, month = command.household_id, command.effective_month
+    previous_plan_id = None
     if isinstance(command, ServiceSetup):
         identity = uuid4().hex
         title = required_name(command.title or conn.execute('SELECT title FROM utility_catalog_services WHERE catalog_service_id=?', (command.catalog_service_id,)).fetchone()[0])
@@ -196,6 +359,7 @@ def commit_subscription(
     else:
         identity = command.service_id
         current = resolve_subscription(conn, household, identity, month)
+        previous_plan_id = current.assignment.plan_id
         repairing = current.service.catalog_service_id is None
         if not repairing and _canonical_semantics(current) == _command_semantics(command):
             return current.service
@@ -209,15 +373,21 @@ def commit_subscription(
                         if isinstance(command, ServiceChange) else {})
     gain_horizon = earliest if check_gains else None
     prior_use = service_use_before(conn, household, identity, month, command.bindings)
+    physical_change = isinstance(command, ServiceChange) and command.installation_context is not None
+    if isinstance(command, ServiceChange) and physical_change:
+        transfer_provider_switch_meter_history(conn, command, previous_plan_id)
+    else:
+        conn.execute(
+            'DELETE FROM household_manual_meter_bindings WHERE household_id=? AND service_id=? AND effective_month=?',
+            (household, identity, month),
+        )
     if assignment_changed:
         retain_displaced_account(conn, household, identity, month, command.account_id)
         conn.execute('''INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,provider_id,billing_method,revision) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,submission_supplier_account_id=excluded.submission_supplier_account_id,plan_id=excluded.plan_id,provider_id=excluded.provider_id,billing_method=excluded.billing_method,revision=excluded.revision''', (household, identity, month, command.account_id, command.submission_supplier_account_id, command.plan_id, command.provider_id, command.billing_method, revision))
         configuration.write_assignment_boundary(conn, household, identity, month, None, command.account_id, command.plan_id)
-    conn.execute(
-        'DELETE FROM household_manual_meter_bindings WHERE household_id=? AND service_id=? AND effective_month=?',
-        (household, identity, month),
-    )
     configuration.write_measurement_boundary(conn, household, identity, month, command.bindings)
+    if physical_change:
+        enforce_group_contribution_intervals(conn, household, identity, month)
     conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household, identity))
     conn.execute('UPDATE utility_agreements SET revision=? WHERE household_id=? AND service_id=?', (revision, household, identity))
     check_gained_streams(conn, household, identity, prior_use, gain_horizon)

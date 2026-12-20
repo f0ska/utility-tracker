@@ -5,6 +5,7 @@ import io
 import os
 import subprocess
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 import gi
@@ -192,7 +193,8 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         self.addCleanup(manager.set_color_scheme, original)
         for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
             manager.set_color_scheme(scheme)
-            with patch.object(app.workflows, 'dashboard', return_value=maximal_dashboard_screen()):
+            screen = replace(maximal_dashboard_screen(), has_saved_charge=True)
+            with patch.object(app.workflows, 'dashboard', return_value=screen):
                 app.switch_tab('dashboard')
             app.log_banner_label.set_text('Synthetic application notification')
             app.log_banner.set_visible(True)

@@ -50,9 +50,9 @@ class UtilityTrackerApp(Gtk.Application, GtkShellNavigation):
             database, self._build_desktop,
             before_build=self._promote_writer_lock,
         )
-        self._defer_onboarding = self._startup is not None and self._startup.needs_onboarding
-        desktop = None if self._defer_onboarding else (desktop or self._startup.desktop())
-        self._catalogue_only = not self._defer_onboarding and GtkStartupCoordinator.catalogue_origin(database)
+        self._defer_catalogue = self._startup is not None and self._startup.needs_catalogue
+        desktop = None if self._defer_catalogue else (desktop or self._startup.desktop())
+        self._catalogue_only = not self._defer_catalogue and GtkStartupCoordinator.catalogue_origin(database)
         if desktop is not None and not isinstance(desktop, DesktopApplication):
             raise TypeError("desktop must be a DesktopApplication")
         self.workflows = desktop.workflows if desktop is not None else None
@@ -118,7 +118,7 @@ class UtilityTrackerApp(Gtk.Application, GtkShellNavigation):
         self._appearance.apply(display)
         install_application_styles(display)
 
-        if self._defer_onboarding:
+        if self._defer_catalogue:
             self._open_catalogue_database()
         else:
             self.build_ui()
@@ -134,7 +134,7 @@ class UtilityTrackerApp(Gtk.Application, GtkShellNavigation):
             self.win.set_child(page.widget)
             return
         self.workflows = desktop.workflows
-        self._defer_onboarding = False
+        self._defer_catalogue = False
         self._catalogue_only = True
         self.build_ui()
 

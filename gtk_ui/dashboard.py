@@ -20,6 +20,64 @@ from gtk_ui.form_style import actions as action_area
 from gtk_ui.form_style import apply_card_style, card_header, content_card, heading_row
 
 
+def getting_started_guide(progress, navigate, *, has_active_households):
+    guide = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+    guide.append(heading_row(_guide_label("Початок роботи")))
+    if progress is None:
+        if has_active_households:
+            guide.append(_guide_label("Оберіть оселю, щоб побачити її прогрес."))
+        else:
+            guide.append(_guide_label("Створіть першу оселю, щоб налаштувати послуги й вести нарахування."))
+            controls = action_area()
+            guide.append(controls)
+            notice_action(controls, "Створити оселю", lambda: navigate("household"), "btn-primary")
+        return guide
+
+    steps = (
+        ("household", "Створіть оселю", "У кожній оселі окремі послуги, лічильники й нарахування.",
+         "Керування оселями", True, True),
+        ("providers", "Додайте постачальників", "Першого постачальника можна додати під час створення послуги в каталозі.",
+         "Постачальники" if progress.providers else "Додати через каталог", progress.providers, True),
+        ("catalogue", "Налаштуйте послуги", "Додайте послуги до спільного каталогу та вкажіть їхніх постачальників.",
+         "Послуги каталогу", progress.catalogue_services, True),
+        ("tariffs", "Додайте тарифи", "Тариф потрібен для фіксованого нарахування або розрахунку за показниками.",
+         "Тарифи", progress.tariffs, progress.tariffs_required),
+        ("meters", "Встановіть лічильники", "Для розрахунку за показниками потрібен сумісний лічильник у цій оселі.",
+         "Лічильники", progress.meters, progress.meters_required),
+        ("services", "Підключіть послуги оселі",
+         "Створіть особовий рахунок постачальника та прив’язаний до нього платіжний рахунок. "
+         "Для щомісячної суми від постачальника тариф і лічильник не потрібні.",
+         "Послуги оселі", progress.connections, True),
+        ("period", "Внесіть перші нарахування", "Відкрийте форму періоду й збережіть нарахування за послугу.",
+         "Відкрити форму періоду", progress.charges, True),
+    )
+    completed = sum(done for _, _, _, _, done, required in steps if required)
+    total = sum(required for _, _, _, _, _, required in steps)
+    bar = Gtk.ProgressBar(fraction=completed / total, show_text=True,
+                          text=f"Виконано {completed} з {total}")
+    guide.append(bar)
+    for route, title, description, caption, done, required in steps:
+        card = content_card(spacing=8)
+        guide.append(card)
+        status = "✓ Виконано" if done else "Ще не виконано" if required else "За потреби"
+        if done and not required:
+            status = "✓ Виконано · за потреби"
+        badge = Gtk.Label(label=status)
+        badge.add_css_class("status-badge-paid" if done else "status-badge-neutral")
+        card.append(card_header(title, badge))
+        card.append(_guide_label(description))
+        controls = action_area()
+        card.append(controls)
+        notice_action(controls, caption, lambda target=route: navigate(target))
+    return guide
+
+
+def _guide_label(text):
+    label = Gtk.Label(label=text, wrap=True, xalign=0)
+    label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    return label
+
+
 class _CardLayout(Gtk.LayoutManager):
     """Keep desktop pairs while fitting complete cards at constrained widths."""
 
@@ -136,13 +194,26 @@ class GtkDashboard:
     def widget(self):
         return self._root
 
-    def refresh(self):
+    def show_guide(self, guide, screen: DashboardScreen | None = None):
+        self._reset()
+        if screen is not None:
+            self._utility = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+            self._append_reminders(screen)
+            self._append_provider_notices(screen)
+            if self._utility.get_first_child() is not None:
+                self._box.append(self._utility)
+        self._box.append(guide)
+
+    def _reset(self):
         self._clear_copy_feedback()
         self._clear_container(self._box)
         self._selected_amounts = {}
         self._selected_checks = {}
 
-        screen = self._workflows.dashboard()
+    def refresh(self, screen: DashboardScreen | None = None):
+        self._reset()
+        if screen is None:
+            screen = self._workflows.dashboard()
         if screen.selection_policy != "one_per_service":
             raise ValueError(
                 f"Unsupported dashboard selection policy: "

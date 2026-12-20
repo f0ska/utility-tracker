@@ -8,12 +8,6 @@ from presentation.household_display import (
 )
 
 
-def selectable_meter_streams(screen, installations):
-    installed = {item.snapshot.stream.stream_id for item in installations if item.installed}
-    return tuple(snapshot for snapshot in screen.streams
-                 if not snapshot.episodes or snapshot.stream.stream_id in installed)
-
-
 def meter_captions(screen, installations):
     names = {
         meter.snapshot.stream.stream_id: meter.name for meter in screen.meters

@@ -31,6 +31,7 @@ class AccountCorrectionForm:
     account: HouseholdAccount
     supplier_account: SupplierAccount | None
     uses: tuple[AccountServiceUse, ...]
+    active_uses: tuple[AccountServiceUse, ...]
 
 
 @dataclass(frozen=True)

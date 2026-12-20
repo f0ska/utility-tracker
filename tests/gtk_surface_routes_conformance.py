@@ -38,6 +38,21 @@ from tests.parity.dashboard_cases import maximal_dashboard_screen
 from tests.parity.details_cases import maximal_details_screen
 
 
+def capture_modal_widths(case, window, state):
+    from tests.gtk_form_style_conformance import settle
+
+    install_application_styles(window.get_display())
+    requested = window.get_default_size()
+    for width in (450, 760):
+        window.set_default_size(width, 900)
+        window.present()
+        settle()
+        case.assertEqual(width, window.get_width(), state)
+        capture(window, f'{state}-{width}')
+    window.set_default_size(*requested)
+    settle()
+
+
 class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
     def setUp(self):
         Gtk.init()
@@ -245,6 +260,8 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             ancestor = ancestor.get_parent()
         if isinstance(node, Gtk.Label):
             text = node.get_text()
+            if node.get_ancestor(Gtk.ProgressBar) is not None and app.active_tab in ('dashboard', 'getting-started'):
+                return 'guide-progress'
             screens = (app.workflows.dashboard(), app.workflows.history())
             if text in {getattr(screen, 'empty_message', None) for screen in screens}:
                 return 'empty-page-state'
@@ -256,6 +273,8 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 return 'empty-service-catalogue'
             if app.active_tab == 'services' and text == 'Підключень ще немає':
                 return 'empty-household-services'
+            if app.active_tab == 'meters' and text in ('Встановлених лічильників немає', 'Знятих лічильників немає'):
+                return 'empty-household-meters'
             if text.startswith('Оселя: '):
                 return 'household-identity'
         if app.active_tab == 'service-account':
@@ -372,7 +391,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         names = {model.get_item(i).get_name() for i in range(model.get_n_items())}
         self.assertEqual({
             'dashboard', 'history', 'service-account', 'meters', 'services',
-            'catalogue', 'details', 'household-management', 'settings',
+            'catalogue', 'details', 'household-management', 'settings', 'getting-started',
         }, names)
         sidebar = [n for n in descendants(app.win) if isinstance(n, Gtk.Button) and n.has_css_class('sidebar-button')]
         reached = set()
@@ -382,6 +401,11 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             reached.add(route)
             for width in (450, 760):
                 self.inspect(app, variant, route, width)
+            if route == 'meters' and app.meters.tabs is not None:
+                app.meters.tabs.set_current_page(1)
+                for width in (450, 760):
+                    self.inspect(app, f'{variant}-removed', route, width)
+                app.meters.tabs.set_current_page(0)
         self.assertEqual(names - {'details', 'household-management', 'service-account'}, reached)
         selector = app.household_shell.selector
         if selector is not None:
@@ -459,7 +483,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         app = self.shell(fixture.workflow)
         screen = maximal_dashboard_screen()
         for count in (2, 3):
-            with patch.object(app.workflows, 'dashboard', return_value=replace(screen, cards=(screen.cards[0],) * count)):
+            with patch.object(app.workflows, 'dashboard', return_value=replace(screen, has_saved_charge=True, cards=(screen.cards[0],) * count)):
                 app.switch_tab('dashboard')
                 for width in (450, 760):
                     self.inspect(app, f'dashboard-{count}', 'dashboard', width)
@@ -485,58 +509,6 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                     check.set_active(True)
                     self.inspect(app, f'dashboard-{count}-selection', 'dashboard', width)
                     check.set_active(False)
-
-    def test_startup_flows_and_dynamic_services_at_actual_narrow_and_wide_widths(self):
-        from datetime import datetime
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
-
-        from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
-        from application.onboarding import HouseholdOnboardingWorkflow
-        from core.service_presets import BUILT_IN_PRESETS
-        from gtk_ui.onboarding import GtkInitialConfiguration
-        from tests.gtk_form_standardization_conformance import presentation_observations
-        from tests.gtk_form_style_conformance import settle
-        from tests.gtk_onboarding_conformance import removal_button
-
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        household = HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(
-            Path(directory.name) / 'startup.sqlite', now=datetime(2026, 2, 21)))
-        window = Gtk.Window(title='Synthetic startup widths')
-        self.addCleanup(window.destroy)
-        page = GtkInitialConfiguration(household, lambda: None, lambda: None)
-        window.set_child(page.widget)
-        states = ('zero', 'added', 'duplicate', 'removed')
-        for state in states:
-            if state == 'added':
-                for preset in BUILT_IN_PRESETS.all():
-                    page.add_buttons[preset.key].emit('clicked')
-            elif state == 'duplicate':
-                page.add_buttons['water'].emit('clicked')
-                for row in page.rows:
-                    row[5].set_active(True)
-            elif state == 'removed':
-                removal_button(page.rows[-1][-1]).emit('clicked')
-            for width in (450, 760):
-                window.set_default_size(width, 900)
-                window.present()
-                settle()
-                self.assertEqual(width, window.get_width(), state)
-                self.assertEqual(width, page.widget.get_width(), state)
-                nodes = list(descendants(page.widget))
-                cards = [n for n in nodes if n.has_css_class('main-content-card')]
-                expected = 1 + len(page.rows)
-                self.assertEqual(expected, len(cards))
-                for node in [page.page.header, page.page.body.get_last_child()]:
-                    self.assertFalse(node.has_css_class('main-content-card'))
-                for card in cards:
-                    x, _, w, _ = bounds(card, window)
-                    self.assertGreaterEqual(x, 24)
-                    self.assertLessEqual(x + w, width - 24)
-                capture(window, f'startup-{state}-{width}')
-            self.records.extend(presentation_observations(self, window))
-        window.destroy()
 
     def test_shell_destinations_visible_leaves_and_card_edges(self):
         household = gtk_household_conformance.GtkHouseholdConformanceTests('runTest')
@@ -575,8 +547,19 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         app.services.controls[household.accounts[household.a].account_id].emit('clicked')
         self.assertEqual('service-account', app.stack.get_visible_child_name())
         self.assertTrue(app.btn_services.has_css_class('sidebar-button-active'))
+        household.submit(household.open(app.accounts, 'payment'),
+                         amount='10', date='2026-02-21', month='2026-01')
+        expander = next(node for node in descendants(app.accounts.widget) if isinstance(node, Gtk.Expander))
+        expander.activate()
+        household.choose(app.accounts.operation_filter, 'payment')
         for width in (450, 760):
-            self.inspect(app, 'household-populated', 'service-account', width)
+            self.inspect(app, 'household-populated-filters-open', 'service-account', width)
+        expander.activate()
+        for width in (450, 760):
+            self.inspect(app, 'household-populated-filters-active', 'service-account', width)
+        correction = household.open(app.accounts, 'correct')
+        capture_modal_widths(self, correction.window, 'service-account-correction')
+        correction.window.destroy()
         app.accounts.controls['back'].emit('clicked')
         self.assertEqual('services', app.stack.get_visible_child_name())
         self.assertIn('back', app.services.controls)

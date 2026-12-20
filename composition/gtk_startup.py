@@ -7,15 +7,9 @@ import db
 from adapters.onboarding_sqlite import (
     OnboardingPersistenceError,
     SQLiteCatalogueInitialConfiguration,
-    SQLiteHouseholdInitialConfiguration,
 )
 from application.desktop.household_workflow import kyiv_clock
-from application.onboarding import (
-    CompleteHouseholdConfiguration,
-    HouseholdOnboardingWorkflow,
-    OnboardingError,
-)
-from core.service_presets import BUILT_IN_PRESETS
+from application.onboarding import OnboardingError
 
 
 def prepare_gtk_arguments(argv, default_database):
@@ -45,7 +39,7 @@ def run_gtk_application(argv, default_database, lock_factory, app_factory):
 
 
 class GtkStartupCoordinator:
-    """Defers ordinary composition until an absent target is configured."""
+    """Publishes a catalogue database before composing GTK for a fresh target."""
     def __init__(
         self, database, build_application, before_build=None, clock=kyiv_clock,
     ):
@@ -53,19 +47,11 @@ class GtkStartupCoordinator:
         self._build_application = build_application
         self._before_build = before_build
         self._clock = clock
-        self.needs_onboarding = database is not None and not os.path.lexists(database)
-        self._onboarding = None
-        self.completed_desktop = None
-
-    def _onboarding_workflow(self):
-        if self._onboarding is None:
-            self._onboarding = HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(
-                self._database, now=self._clock(),
-            ))
-        return self._onboarding
+        self.needs_catalogue = database is not None and not os.path.lexists(database)
+        self._published = False
 
     def desktop(self):
-        if self.needs_onboarding:
+        if self.needs_catalogue:
             return None
         return self._build_application(database=self._database, clock=self._clock)
 
@@ -75,47 +61,16 @@ class GtkStartupCoordinator:
 
     def initialize_catalogue(self):
         """Provision the default GTK shell before any household has been created."""
-        if not self.needs_onboarding:
+        if not self.needs_catalogue:
             raise OnboardingError("Початкове налаштування вже завершено")
-        try:
-            SQLiteCatalogueInitialConfiguration(self._database, now=self._clock()).complete()
-        except OnboardingPersistenceError as error:
-            raise OnboardingError(str(error)) from error
-        return self._activate_published_database()
-
-    def onboarding(self):
-        if not self.needs_onboarding:
-            raise RuntimeError("Initial configuration is not required")
-        if self._onboarding is None:
-            self._onboarding_workflow()
-        return self
-
-    def state(self):
-        return self._onboarding_workflow().state()
-
-    def complete(self, command):
-        self._onboarding_workflow().complete(command)
-        return self._activate_published_database()
-
-    def complete_first_household(self, name: str, address: str):
-        """Publish the GTK starter database with just its first household."""
-        if not self.needs_onboarding:
-            raise OnboardingError("Початкове налаштування вже завершено")
-        if not name.strip():
-            raise OnboardingError("Вкажіть назву оселі")
-        now = self._clock()
-        command = CompleteHouseholdConfiguration(name, address, now.strftime("%Y-%m"), ())
-        try:
-            SQLiteHouseholdInitialConfiguration(self._database, now=now).complete(command, BUILT_IN_PRESETS)
-        except OnboardingPersistenceError as error:
-            raise OnboardingError(str(error)) from error
-        return self._activate_published_database()
-
-    def _activate_published_database(self):
+        if not self._published:
+            try:
+                SQLiteCatalogueInitialConfiguration(self._database, now=self._clock()).complete()
+            except OnboardingPersistenceError as error:
+                raise OnboardingError(str(error)) from error
+            self._published = True
         if self._before_build is not None:
             self._before_build()
-        self.completed_desktop = self._build_application(
-            database=self._database, clock=self._clock,
-        )
-        self.needs_onboarding = False
-        return self.completed_desktop
+        desktop = self._build_application(database=self._database, clock=self._clock)
+        self.needs_catalogue = False
+        return desktop

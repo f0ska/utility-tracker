@@ -47,6 +47,7 @@ from core.service_presets import BUILT_IN_PRESETS
 from core.services import BillingMode
 
 from .availability import service_collecting
+from .installations import episode_owners, physical_installations
 from .records import read_histories
 from .resolution import measurement_bindings, resolve_subscription
 from .stream_ownership import assert_household_stream
@@ -471,6 +472,50 @@ def stream_collecting(conn: sqlite3.Connection, household_id: str, stream_id: st
                 return True
     return False
 
+
+def displaced_replacement_sources(conn, household, service, month, old, binding):
+    if not service_collecting(conn, household, service, month):
+        return {}
+    old_streams = {source.stream_id for source in old}
+    selected = {source.stream_id for source in binding.sources}
+    row = conn.execute(
+        'SELECT displaced_sources FROM household_manual_meter_bindings WHERE '
+        'household_id=? AND service_id=? AND effective_month=? AND component_key=?',
+        (household, service, month, binding.component_key),
+    ).fetchone()
+    evidence = json.loads(row[0]) if row else {}
+    previous_replacements = set(evidence.get('replacements', ()))
+    new_installations = set()
+    for stream in selected - (old_streams - previous_replacements):
+        snapshot = SQLiteMetering._load(conn, stream)
+        owners = episode_owners(conn, snapshot)
+        if not snapshot.episodes:
+            continue
+        newest = snapshot.episodes[-1]
+        owner = owners[newest.episode_id]
+        if (newest.opening.month == month and tuple(owners.values()).count(owner) == 1
+                and physical_installations(conn, snapshot, month)):
+            new_installations.add(stream)
+    if not new_installations:
+        return {}
+    displaced = {tuple(term) for term in evidence.get('sources', ())}
+    for source in old:
+        if source.stream_id in selected:
+            continue
+        snapshot = SQLiteMetering._load(conn, source.stream_id)
+        episode = snapshot.episodes[-1] if snapshot.episodes else None
+        if (episode is None or episode.opening.month > month or episode.closing is not None
+                or not stream_collecting(conn, household, source.stream_id, month)):
+            continue
+        if episode.opening.month < month:
+            previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).isoformat()[:7]
+            if not stream_collecting(conn, household, source.stream_id, previous):
+                continue
+        displaced.add((source.stream_id, source.channel_id, source.unit))
+    return {
+        'replacements': sorted(new_installations),
+        'sources': sorted(term for term in displaced if term[0] not in selected),
+    }
 
 def continue_contiguous_stream(conn: sqlite3.Connection, snapshot: StreamSnapshot, previous: str) -> None:
     dormant = conn.execute('SELECT dormant_after_month FROM household_stream_collection WHERE stream_id=?', (snapshot.stream.stream_id,)).fetchone()

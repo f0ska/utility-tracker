@@ -72,10 +72,17 @@ def correction_state(conn, household_id, account_id, month):
     supplier = linked_supplier_account(conn, account)
     interests = (account_id, account.supplier_account_id)
     uses = set()
+    active_services = set()
     for row in conn.execute('SELECT service_id FROM household_services WHERE household_id=?', (household_id,)):
         service_id = row[0]
         service = read_service(conn, household_id, service_id)
-        assignments, _ = read_histories(conn, household_id, service_id)
+        assignments, activity = read_histories(conn, household_id, service_id)
+        effective_activity = max(
+            (event for event in activity if event.effective_month <= month),
+            key=lambda event: event.effective_month, default=None,
+        )
+        if effective_activity is not None and effective_activity.active:
+            active_services.add(service_id)
         current = max((a.effective_month for a in assignments if a.effective_month <= month), default=None)
         for a in assignments:
             status: Literal["current", "previous", "scheduled"]
@@ -100,9 +107,12 @@ def correction_state(conn, household_id, account_id, month):
             uses.add(AccountServiceUse(service, "payment", "previous"))
         if supplier is not None and any(row[1] == interests[1] for row in charge_rows):
             uses.add(AccountServiceUse(service, "submission", "previous"))
-    return AccountCorrectionState(account, supplier, tuple(sorted(
+    ordered_uses = tuple(sorted(
         uses, key=lambda use: (use.service.sort_order, use.service.service_id, use.role, use.status),
-    )))
+    ))
+    active_uses = tuple(use for use in ordered_uses
+                        if use.status == "current" and use.service.service_id in active_services)
+    return AccountCorrectionState(account, supplier, ordered_uses, active_uses)
 
 
 class AccountOperations(HouseholdTransactions):

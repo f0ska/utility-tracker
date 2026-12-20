@@ -7,6 +7,7 @@ from gi.repository import Gtk
 
 from application.desktop.household_workflow import kyiv_clock
 from application.household_storage import MeterMetadata
+from core.households import meter_register_purposes
 from core.metering import ChannelValue
 from core.service_presets import BUILT_IN_PRESETS
 from gtk_ui.controls import OverflowMenu, label
@@ -24,6 +25,7 @@ from presentation.household_display import distinct_labels
 from .page import HouseholdPage, clear, has_selected_household
 
 RESOURCES = [('electricity', 'Електроенергія'), ('gas', 'Газ'), ('water', 'Вода'), ('custom', 'Інший ресурс')]
+REGISTER_NAMES = {'main': 'Основний', 'day': 'День', 'night': 'Ніч'}
 READING_KINDS = {'opening': 'Початкові', 'monthly': 'Місячні', 'final': 'Кінцеві'}
 
 
@@ -145,16 +147,19 @@ class GtkHouseholdMeters(HouseholdPage):
                                         expanding_columns=(1,)))
         return editor
 
-    def new_meter(self, context):
+    def new_meter(self, context, *, parent=None, month=None, on_success=None):
         self.workflows.validate_context(context)
         editor = self.editor('Додати лічильник')
+        if parent is not None:
+            editor.window.set_transient_for(parent)
+            editor.on_success = on_success
         editor.entry('name', 'Назва лічильника')
         editor.entry('serial', 'Серійний номер (необов’язково)')
         resource = editor.choice('resource', 'Тип ресурсу', RESOURCES)
         count = component_count_spinner()
         field_row(editor.box, 'Кількість зон', count)
         editor.entry('installed', 'Дата встановлення РРРР-ММ-ДД (необов’язково)')
-        editor.entry('month', 'Місяць початку обліку РРРР-ММ', kyiv_clock().strftime('%Y-%m'))
+        editor.entry('month', 'Місяць початку обліку РРРР-ММ', month or kyiv_clock().strftime('%Y-%m'))
         zones = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         editor.box.append(zones)
         draft = {}
@@ -172,10 +177,13 @@ class GtkHouseholdMeters(HouseholdPage):
             adjustment.set_upper(max(adjustment.get_upper(), size + 10))
             resource_key = editor.key('resource')
             unit = None if resource_key == 'custom' else BUILT_IN_PRESETS.get(resource_key).channels[0].unit
-            for index in range(size):
+            purposes = meter_register_purposes(resource_key, size)
+            for index, purpose in enumerate(purposes):
+                purpose_name = REGISTER_NAMES.get(purpose, purpose)
                 if size > 1:
                     key = ('zone', index)
-                    editor.entries[key] = entry_row(group, f'Назва зони {index + 1}', draft.get(key, ''))
+                    editor.entries[key] = entry_row(group, f'Назва зони {index + 1}', draft.get(key, ''),
+                                                    help_text=f'Призначення регістра: {purpose_name}')
                 if unit is None:
                     key = ('unit', index)
                     title = f'Одиниця вимірювання зони {index + 1}' if size > 1 else 'Одиниця вимірювання'

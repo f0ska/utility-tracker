@@ -19,6 +19,7 @@ from application.desktop.contract import (
     DetailsScreen,
     ExportArtifact,
     ExportForm,
+    GettingStartedProgress,
     HistoryFilter,
     HistoryReversalForm,
     HistoryScreen,
@@ -102,6 +103,8 @@ from core.settlement import AccountSettlement
 
 class DesktopReadWorkflows(Protocol):
     def dashboard(self) -> DashboardScreen: ...
+
+    def getting_started(self, screen: DashboardScreen) -> GettingStartedProgress: ...
 
     def history(self, filters: HistoryFilter | None = None) -> HistoryScreen: ...
 

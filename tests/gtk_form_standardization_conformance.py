@@ -28,7 +28,7 @@ ROUTES = {
     'F05': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_plan_copy_preview_save_only_and_correct_all']),
     'F06': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_duplicate_service_stream_binding_install_remove_and_history']),
     'F07': ('gtk_household_provider_gap_conformance.GtkHouseholdProviderGapTests', ['test_meters_opens_pending_final_month_before_separate_gap_installation']),
-    'F08': ('gtk_onboarding_conformance.GtkInitialConfigurationTests', ['test_realized_household_all_presets_duplicates_and_repeated_validation']),
+    'F08': ('gtk_household_first_run_conformance.GtkHouseholdFirstRunTests', ['test_first_household_from_empty_database_to_readings_and_payment']),
     'F09': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_services_disable_gap_resume_and_shared_stream_continuity', 'test_mixed_resume_controls_submit_only_dormant_stream', 'test_realized_form_routes_geometry_and_dynamic_surfaces']),
     'F10': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_account_assignment_old_account_payment_adjustment_reversals']),
     'F11': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_plan_copy_preview_save_only_and_correct_all', 'test_retained_configuration_and_meter_forms_reject_selection_change']),

@@ -15,6 +15,7 @@ from gtk_ui.actions import (
     show_acknowledgement,
     show_household_creation,
 )
+from gtk_ui.dashboard import getting_started_guide
 from gtk_ui.dashboard_actions import apply_dashboard_action
 from gtk_ui.households.page import has_selected_household
 from gtk_ui.refresh import apply_refreshes
@@ -56,8 +57,6 @@ class GtkShellNavigation:
         apply_refreshes(self, targets)
 
     def _household_changed(self):
-        if self._managing_households:
-            return
         self.refresh_dashboard()
         if self._workspace_actions_allowed():
             self.refresh_history()
@@ -158,6 +157,7 @@ class GtkShellNavigation:
     def _style_sidebar(self, active_route):
         buttons = {
             "dashboard": self.btn_dash,
+            "getting-started": self.btn_guide,
             "history": self.btn_hist,
             "meters": self.btn_meters,
             "services": self.btn_services,
@@ -176,7 +176,7 @@ class GtkShellNavigation:
             return
         if tab_name == "dashboard" and not self.btn_dash.get_sensitive():
             return
-        if tab_name not in ("household-management", "dashboard", "catalogue", "settings") and not self._workspace_actions_allowed():
+        if tab_name not in ("household-management", "dashboard", "getting-started", "catalogue", "settings") and not self._workspace_actions_allowed():
             return
         if tab_name == "services" and not self.btn_services.get_sensitive():
             return
@@ -209,6 +209,10 @@ class GtkShellNavigation:
             self.services.refresh()
         elif tab_name == "meters":
             self.refresh_meters()
+        elif tab_name == "getting-started":
+            self.refresh_dashboard()
+            if self._managing_households:
+                self._refresh_household_selector()
         elif tab_name == "dashboard":
             self.refresh_dashboard()
             if self._managing_households:
@@ -221,15 +225,57 @@ class GtkShellNavigation:
                 self.history.refresh(HistoryFilter())
 
     def refresh_dashboard(self):
-        show_accounting = self._workspace_actions_allowed()
-        self.dashboard_warning.set_label(
-            "Оберіть оселю, щоб продовжити." if self._has_active_households
-            else "Осель не знайдено. Додайте оселю, щоб почати."
-        )
-        self.dashboard_warning.set_visible(not self._has_active_households or not show_accounting)
-        self.dashboard.widget.set_visible(show_accounting)
-        if show_accounting:
-            self.dashboard.refresh()
+        active = self._has_active_households
+        allowed = active and self._workspace_actions_allowed()
+        help_open = self.active_tab == "getting-started"
+        screen = self.workflows.dashboard() if allowed else None
+        self.dashboard_warning.set_label("Оберіть оселю, щоб продовжити.")
+        self.dashboard_warning.set_visible(active and not allowed)
+        self.dashboard.widget.set_visible(allowed or not active)
+        if screen is not None and screen.has_saved_charge:
+            self.dashboard.refresh(screen)
+            if not help_open:
+                return
+        if not help_open and active and not allowed:
+            return
+        progress = self.workflows.getting_started(screen) if screen is not None else None
+        context = self.workflows.context
+
+        def guide():
+            return getting_started_guide(
+                progress, lambda target: self._navigate_guide(context, target, progress),
+                has_active_households=active,
+            )
+
+        if not active or (screen is not None and not screen.has_saved_charge):
+            self.dashboard.show_guide(guide(), screen)
+        if help_open:
+            self.guide.show_guide(guide())
+
+    def _navigate_guide(self, context, target, progress):
+        try:
+            self.workflows.validate_context(context)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        if target == "household":
+            if self.workflows.list_households():
+                self.switch_tab("household-management")
+            else:
+                self._open_household_creation()
+        elif self._workspace_actions_allowed():
+            categories = {
+                "providers": "providers" if progress.providers else "services",
+                "catalogue": "services",
+                "tariffs": "tariffs",
+            }
+            if target in categories:
+                self.switch_tab("catalogue")
+                self.catalogue.show_category(categories[target])
+            elif target == "period":
+                self.show_readings_entry_dialog()
+            else:
+                self.switch_tab(target)
 
     def copy_amount(self, amount):
         self.effects.copy(f"{amount:.2f}")

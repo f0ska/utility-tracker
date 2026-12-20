@@ -72,17 +72,19 @@ def build_shell(shell, appearance, *, catalogue_only):
     shell.btn_settings = create_sidebar_btn("settings", "Налаштування")
     shell.btn_settings.connect("clicked", lambda _button: shell.switch_tab("settings"))
     sidebar_box.append(shell.btn_settings)
+    spacer = Gtk.Box()
+    spacer.set_vexpand(True)
+    sidebar_box.append(spacer)
+
+    shell.btn_guide = create_sidebar_btn("getting-started", "Початок роботи")
+    shell.btn_guide.connect("clicked", lambda _button: shell.switch_tab("getting-started"))
+    sidebar_box.append(shell.btn_guide)
     shell.household_shell = GtkHouseholdShell(
         shell.workflows, shell._workspace_changed,
         open_management=lambda: shell.switch_tab("household-management"),
         open_create=shell._open_household_creation,
     )
     sidebar_box.append(shell.household_shell.widget)
-
-    # Spacer to push action button to the bottom (like LocalSend)
-    spacer = Gtk.Box()
-    spacer.set_vexpand(True)
-    sidebar_box.append(spacer)
 
     # Action button at the bottom of the sidebar
     btn_add = shell.btn_readings = Gtk.Button()
@@ -128,7 +130,7 @@ def build_shell(shell, appearance, *, catalogue_only):
     shell.stack.add_named(shell.meters.widget, "meters")
     _build_details_view(shell)
     shell.services = GtkHouseholdServices(shell.workflows, shell._household_changed,
-                                         allow_presets=not catalogue_only, open_account=shell.open_service_account)
+                                         open_account=shell.open_service_account)
     shell.stack.add_named(shell.services.widget, "services")
     shell.catalogue = GtkCatalogue(
         shell.workflows, today=lambda: kyiv_clock().date(), on_cutoff_changed=shell._provider_cutoff_changed,
@@ -206,6 +208,8 @@ def _build_dashboard_view(shell):
     dashboard_page.append(shell.dashboard.widget)
     shell.dashboard.widget.set_vexpand(True)
     shell.stack.add_named(dashboard_page, "dashboard")
+    shell.guide = GtkDashboard(shell.workflows, shell)
+    shell.stack.add_named(shell.guide.widget, "getting-started")
 
 
 def _build_history_view(shell):

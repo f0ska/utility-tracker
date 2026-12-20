@@ -63,6 +63,7 @@ class AccountCorrectionState:
     account: HouseholdAccount
     supplier_account: SupplierAccount | None
     uses: tuple[AccountServiceUse, ...]
+    active_uses: tuple[AccountServiceUse, ...]
 
 
 @dataclass(frozen=True)
@@ -261,6 +262,7 @@ class MeterInstallation:
     pending_finals: tuple[PendingFinalReading, ...]
     configuration: tuple[tuple[object, ...], ...]
     revision: int
+    resource_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -281,6 +283,19 @@ class MeterBindingComponent:
 
 
 @dataclass(frozen=True)
+class MeterBindingInstallationChoice:
+    installation_id: str
+    caption: str
+    sources: tuple[MeterCapability, ...]
+
+
+@dataclass(frozen=True)
+class MeterBindingGroup:
+    component_keys: tuple[str, ...]
+    choices: tuple[MeterBindingInstallationChoice, ...]
+
+
+@dataclass(frozen=True)
 class MeterBindingForm:
     context: HouseholdContext
     service_id: str
@@ -289,9 +304,11 @@ class MeterBindingForm:
     choices: tuple[MeterBindingChoice, ...]
     components: tuple[MeterBindingComponent, ...]
     state: tuple[tuple[object, ...], ...]
+    groups: tuple[MeterBindingGroup, ...]
 
 
 class HouseholdMeterStorage(Protocol):
+    def service_meter_requirements_met(self, household: str, service_id: str, month: str) -> bool: ...
     def meter_binding_form(self, context: HouseholdContext, service_id: str, month: str) -> MeterBindingForm: ...
     def submit_meter_bindings(self, form: MeterBindingForm, bindings: tuple[MeasurementBinding, ...]) -> HouseholdService: ...
     def meter_installations(self, household_id: str) -> tuple[MeterInstallation, ...]: ...
@@ -368,6 +385,8 @@ class ServiceSetup:
     submission_supplier_account_id: str | None = None
     bindings: tuple[MeasurementBinding, ...] = ()
     sort_order: int = 0
+    # Captured workspace for a connection or switch using physical meter selection.
+    installation_context: HouseholdContext | None = None
 
     def __post_init__(self):
         from core.households import HouseholdError, validate_month
@@ -390,6 +409,8 @@ class ServiceChange:
     bindings: tuple[MeasurementBinding, ...] = ()
     # Explicit selection can resolve a null legacy identity; it cannot replace one.
     catalog_service_id: str | None = None
+    # Captured workspace for a connection or switch using physical meter selection.
+    installation_context: HouseholdContext | None = None
 
     def __post_init__(self):
         from core.households import HouseholdError, validate_month

@@ -16,6 +16,7 @@ from core.households import (
     MeterCapability,
     ResolvedService,
     assert_plan_compatible,
+    next_month,
     resolve_effective,
     validate_month,
 )
@@ -35,6 +36,65 @@ from .stream_ownership import assert_household_stream, migrated_stream_owned
 
 def binding_semantics(bindings):
     return tuple(sorted((b.component_key, b.role_key, b.operation, tuple(sorted((s.stream_id, s.channel_id, s.unit) for s in b.sources))) for b in bindings))
+
+
+def enforce_distinct_group_contributions(
+    conn: sqlite3.Connection, household: str, service: str, month: str,
+    contributions: tuple[tuple[str, str], ...] = (),
+) -> None:
+    plan = conn.execute(
+        'SELECT plan_id FROM household_assignments '
+        'WHERE household_id=? AND service_id=? AND effective_month<=? '
+        'ORDER BY effective_month DESC LIMIT 1', (household, service, month),
+    ).fetchone()
+    if plan is None or plan[0] is None:
+        if contributions:
+            raise HouseholdError('Неможливо визначити групу для показників лічильника.')
+        return
+    groups = {component.key: (component.channel_key or '').split(':')[1]
+              if (component.channel_key or '').count(':') == 2 else ''
+              for component in read_plan(conn, plan[0]).components if component.kind is ChargeKind.METERED}
+    if not any(groups.values()):
+        return
+    contributions += tuple(
+        (binding.component_key, source.stream_id)
+        for binding in measurement_bindings(conn, household, service, month) for source in binding.sources
+    )
+    contributions += tuple(
+        (key, stream)
+        for key, raw in conn.execute(
+            'SELECT component_key,displaced_sources FROM household_manual_meter_bindings '
+            'WHERE household_id=? AND service_id=? AND effective_month=?', (household, service, month),
+        )
+        for stream, _, _ in json.loads(raw).get('sources', ())
+    )
+    owners: dict[str, str] = {}
+    for key, stream in contributions:
+        group = groups.get(key)
+        if group is None:
+            raise HouseholdError('Неможливо визначити групу для показників лічильника.')
+        if owners.setdefault(stream, group) != group:
+            raise HouseholdError('Один лічильник не може передавати показники до різних груп тарифу.')
+
+
+def enforce_group_contribution_intervals(conn: sqlite3.Connection, household: str,
+                                         service: str, month: str) -> None:
+    events = {month}
+    for table in ('household_assignments', 'household_activity',
+                  'utility_measurement_bindings', 'household_manual_meter_bindings'):
+        events.update(row[0] for row in conn.execute(
+            f'SELECT effective_month FROM {table} WHERE household_id=? AND service_id=? AND effective_month>=?',
+            (household, service, month),
+        ))
+    for removed, in conn.execute(
+        'SELECT DISTINCT removed_month FROM household_meter_installations '
+        'WHERE household_id=? AND removed_month>=?', (household, month),
+    ):
+        events.add(removed)
+        if removed < '9999-12':
+            events.add(next_month(removed))
+    for event in sorted(events):
+        enforce_distinct_group_contributions(conn, household, service, event)
 
 
 def validate_assignment(conn: sqlite3.Connection, service: HouseholdService, account_id: str, plan_id: str, submission: str | None, *, writable: bool = False) -> None:
@@ -103,12 +163,33 @@ def measurement_bindings(conn, household_id, service_id, month):
     return effective_installation_sources(conn, household_id, service_id, month, bindings)
 
 
-def effective_installation_sources(conn, household_id, service_id, month, bindings, *, replaced_month=None):
+def applicable_measurement_bindings(conn, household_id, service_id, month):
+    """Dated configuration and manual overrides before physical contribution expiry."""
+    configured = _configured_bindings(conn, household_id, service_id, month)
+    return tuple(
+        replace(binding, effective_month=boundary, sources=sources,
+                operation='SUM' if len(sources) > 1 else binding.operation)
+        for binding, boundary, sources in _applicable_sources(conn, household_id, service_id, month, configured)
+    )
+
+
+def _applicable_sources(conn, household_id, service_id, month, bindings, *, replaced_month=None):
     edited = {row[0]: row[1:] for row in conn.execute(
         'SELECT component_key,effective_month,sources FROM household_manual_meter_bindings '
         'WHERE household_id=? AND service_id=? AND effective_month<=? ORDER BY effective_month',
         (household_id, service_id, month),
     )}
+    for binding in bindings:
+        edit = edited.get(binding.component_key)
+        sources = binding.sources
+        boundary = binding.effective_month
+        if edit and edit[0] >= boundary and edit[0] != replaced_month:
+            boundary, raw = edit
+            sources = tuple(MeterCapability(*source) for source in json.loads(raw))
+        yield binding, boundary, sources
+
+
+def effective_installation_sources(conn, household_id, service_id, month, bindings, *, replaced_month=None):
     final = {}
     for (raw,) in conn.execute(
         'SELECT final_consumers FROM household_meter_installations '
@@ -124,13 +205,9 @@ def effective_installation_sources(conn, household_id, service_id, month, bindin
         (household_id, month),
     )}
     effective = []
-    for binding in bindings:
-        edit = edited.get(binding.component_key)
-        sources = binding.sources
-        boundary = binding.effective_month
-        if edit and edit[0] >= boundary and edit[0] != replaced_month:
-            boundary, raw = edit
-            sources = tuple(MeterCapability(*source) for source in json.loads(raw))
+    for binding, boundary, sources in _applicable_sources(
+        conn, household_id, service_id, month, bindings, replaced_month=replaced_month,
+    ):
         combined = tuple(dict.fromkeys(
             tuple(source for source in sources if source.stream_id not in expired)
             + tuple(final.get(binding.component_key, ()))

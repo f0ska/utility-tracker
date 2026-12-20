@@ -72,6 +72,14 @@ def build_shell(shell, appearance, *, catalogue_only):
     shell.btn_settings = create_sidebar_btn("settings", "Налаштування")
     shell.btn_settings.connect("clicked", lambda _button: shell.switch_tab("settings"))
     sidebar_box.append(shell.btn_settings)
+
+    shell.household_shell = GtkHouseholdShell(
+        shell.workflows, shell._workspace_changed,
+        open_management=lambda: shell.switch_tab("household-management"),
+        open_create=shell._open_household_creation,
+    )
+    sidebar_box.append(shell.household_shell.widget)
+
     spacer = Gtk.Box()
     spacer.set_vexpand(True)
     sidebar_box.append(spacer)
@@ -79,12 +87,6 @@ def build_shell(shell, appearance, *, catalogue_only):
     shell.btn_guide = create_sidebar_btn("getting-started", "Початок роботи")
     shell.btn_guide.connect("clicked", lambda _button: shell.switch_tab("getting-started"))
     sidebar_box.append(shell.btn_guide)
-    shell.household_shell = GtkHouseholdShell(
-        shell.workflows, shell._workspace_changed,
-        open_management=lambda: shell.switch_tab("household-management"),
-        open_create=shell._open_household_creation,
-    )
-    sidebar_box.append(shell.household_shell.widget)
 
     # Action button at the bottom of the sidebar
     btn_add = shell.btn_readings = Gtk.Button()

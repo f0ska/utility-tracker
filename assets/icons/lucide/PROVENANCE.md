@@ -6,6 +6,11 @@ Original SVG bytes are unchanged; only filenames add `-symbolic`. All six use 24
 
 Lucide ISC license and the upstream Feather MIT attribution are reproduced completely in LICENSE.
 
+The matching files in `../gtk/` adapt the five sidebar icons used by GTK to its
+symbolic SVG format. They preserve the original geometry and use
+`transparent-fill foreground-stroke` on each shape. A transparent fill and
+black stroke also preserve the outlines in older SVG-based GTK loaders.
+
 | Local file | Official source | SHA256 |
 | --- | --- | --- |
 | layout-dashboard-symbolic.svg | https://raw.githubusercontent.com/lucide-icons/lucide/c8b00be37e2fc68eb823c4ddc0d14597ac6db433/icons/layout-dashboard.svg | 281ab865b4c04dab32a04023473e448f58be6a7ad90769450ac3349d79dc4aed |

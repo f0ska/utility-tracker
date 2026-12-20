@@ -16,6 +16,7 @@ from PIL import Image
 
 from composition.gtk_application import UtilityTrackerApp
 from gtk_ui.dashboard import GtkDashboard
+from gtk_ui.sidebar_icons import sidebar_image
 from gtk_ui.styles import install_application_styles
 from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
 from tests.gtk_form_style_conformance import settle
@@ -99,6 +100,29 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
     def setUp(self):
         Gtk.init()
         install_application_styles(Gdk.Display.get_default())
+
+    def test_sidebar_dashboard_icon_has_hollow_tiles(self):
+        icon = sidebar_image('dashboard')
+        icon.set_halign(Gtk.Align.CENTER)
+        button = Gtk.Button(child=icon)
+        button.add_css_class('sidebar-button')
+        button.add_css_class('sidebar-button-active')
+        window = Gtk.Window(child=button)
+        self.addCleanup(window.destroy)
+        manager = Adw.StyleManager.get_for_display(window.get_display())
+        self.addCleanup(manager.set_color_scheme, manager.get_color_scheme())
+        window.present()
+
+        for scheme in (Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK):
+            with self.subTest(scheme=scheme):
+                manager.set_color_scheme(scheme)
+                settle()
+                x, y, _, _ = map(round, bounds(icon, window))
+                rendered = capture(window, f'sidebar-icon-{int(scheme)}')
+                background = rendered.getpixel((x, y))
+                # The upper-left tile has a hollow center and a visible left stroke.
+                self.assertEqual(background, rendered.getpixel((x + 5, y + 5)))
+                self.assertNotEqual(background, rendered.getpixel((x + 2, y + 5)))
 
     def test_actual_dashboard_quick_report_focus_has_no_exterior_pixels(self):
         callbacks = GtkRecordingDashboardCallbacks()

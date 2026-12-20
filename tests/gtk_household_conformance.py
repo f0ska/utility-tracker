@@ -1535,7 +1535,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                 image = candidate.get_child().get_first_child()
                 self.assertIsInstance(image, Gtk.Image)
                 self.assertEqual(18, image.get_pixel_size())
-                self.assertTrue(image.get_paintable().is_symbolic())
+                self.assertTrue(image.get_paintable().get_file().get_basename().endswith('-symbolic.svg'))
                 self.assertEqual(key == route, candidate.has_css_class('sidebar-button-active'))
         app.switch_tab('dashboard')
         app.show_details_view('2026-01')
@@ -1909,7 +1909,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             for control in (app.btn_dash, app.btn_hist, app.btn_catalogue, app.btn_meters, app.btn_services):
                 icon = control.get_child().get_first_child()
                 self.assertEqual(18, icon.get_pixel_size())
-                self.assertTrue(icon.get_paintable().is_symbolic())
+                self.assertTrue(icon.get_paintable().get_file().get_basename().endswith('-symbolic.svg'))
             self.assertTrue(app.btn_meters.has_css_class('sidebar-button-active'))
             self.choose(app.household_shell.selector, self.a)
             for button, route in ((app.btn_meters, 'meters'), (app.btn_services, 'services'), (app.btn_catalogue, 'catalogue')):

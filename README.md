@@ -193,4 +193,5 @@ installer.
 
 Local databases, spreadsheets, caches, and logs are intentionally ignored by git.
 
-Sidebar icons are bundled in `assets/icons/lucide` beside the source checkout. Keep this directory with the GTK launcher; Qt distributions include it automatically.
+Keep `assets/icons/gtk` with the GTK launcher. Qt distributions include their
+sidebar icons from `assets/icons/lucide` automatically.

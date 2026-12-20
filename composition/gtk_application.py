@@ -8,8 +8,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 from app_logging import APP_LOGGER_NAME
 from application.desktop.household_workflow import kyiv_clock
@@ -17,7 +16,7 @@ from application.onboarding import OnboardingError
 from composition import DesktopApplication, build_desktop_application
 from composition.gtk_startup import GtkStartupCoordinator
 from database_safety import DatabaseWriterLockError
-from gtk_ui.appearance import AppearancePreference
+from gtk_ui.appearance import AppearancePreference, load_scaled_texture
 from gtk_ui.form_style import FormPage, action
 from gtk_ui.navigation import GtkShellNavigation
 from gtk_ui.shell import build_shell
@@ -88,12 +87,7 @@ class UtilityTrackerApp(Gtk.Application, GtkShellNavigation):
         candidates = (selected,) if selected == fallback else (selected, fallback)
         for path in candidates:
             try:
-                textures = [
-                    Gdk.Texture.new_for_pixbuf(
-                        GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), size, size, True),
-                    )
-                    for size in (32, 64, 128)
-                ]
+                textures = [load_scaled_texture(path, size, size) for size in (32, 64, 128)]
             except GLib.Error:
                 continue
             native.set_icon_list(textures)

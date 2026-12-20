@@ -13,8 +13,19 @@ from gtk_ui.form_style import FormPage, choice_row, feedback, present_feedback
 from paths import user_config_dir
 
 gi.require_version("Gdk", "4.0")
+gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk  # noqa: E402
+from gi.repository import Adw, Gdk, GdkPixbuf  # noqa: E402
+
+
+def load_scaled_texture(path: str | Path, width: int, height: int) -> Gdk.Texture:
+    pixels = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), width, height, True)
+    if not pixels.get_has_alpha():
+        pixels = pixels.add_alpha(False, 0, 0, 0)
+    return Gdk.MemoryTexture.new(
+        pixels.get_width(), pixels.get_height(), Gdk.MemoryFormat.R8G8B8A8,
+        pixels.read_pixel_bytes(), pixels.get_rowstride(),
+    )
 
 
 class ThemeMode(StrEnum):

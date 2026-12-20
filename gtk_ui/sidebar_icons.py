@@ -1,4 +1,6 @@
 """File-backed symbolic GTK navigation images."""
+from pathlib import Path
+
 from gi.repository import Gio, Gtk
 
 from paths import project_path
@@ -14,10 +16,12 @@ def sidebar_image(route):
     if route == "settings":
         return image
 
+    filename = Path(SIDEBAR_ICONS[route]).name
+    icon_file = Gio.File.new_for_path(project_path("assets", "icons", "gtk", filename))
+
     def rebuild(*_args):
         paintable = Gtk.IconPaintable.new_for_file(
-            Gio.File.new_for_path(project_path(SIDEBAR_ICONS[route])),
-            SIDEBAR_ICON_SIZE, image.get_scale_factor(),
+            icon_file, SIDEBAR_ICON_SIZE, image.get_scale_factor(),
         )
         image.set_from_paintable(paintable)
 

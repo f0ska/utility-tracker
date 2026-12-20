@@ -3,12 +3,11 @@ import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
-gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk, Pango
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from application.desktop.household_workflow import kyiv_clock
-from gtk_ui.appearance import GtkAppearanceSettings
+from gtk_ui.appearance import GtkAppearanceSettings, load_scaled_texture
 from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.details import GtkDetails
 from gtk_ui.history import GtkHistory
@@ -167,14 +166,12 @@ def _sidebar_brand():
     def update(style, *_args):
         name = "logo-dark.svg" if style.get_dark() else "logo-light.svg"
         try:
-            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                project_path("assets", name), logo_width, -1, True,
-            )
+            texture = load_scaled_texture(project_path("assets", name), logo_width, -1)
         except GLib.Error:
             picture.set_paintable(None)
             brand.set_visible_child(fallback)
         else:
-            picture.set_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
+            picture.set_paintable(texture)
             brand.set_visible_child(picture)
 
     def mapped(widget):

@@ -15,6 +15,7 @@ from core.household_migration import (
     UTILITY_CONFIGURATION_FAMILIES,
     MigrationError,
 )
+from core.household_migration.families import OPTIONAL_TARGET_FAMILIES
 from tests.test_household_migration import MigrationFixture
 
 PREDECESSOR = """CREATE TABLE utility_services (
@@ -118,7 +119,7 @@ class SchemaCompatibilityTests(MigrationFixture):
         self.assertEqual(tuple(t for t in actual.tables if t.name != 'household_displaced_accounts'),
                          without_extension.tables)
         expected_names = SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (
-            'household_archive_status', 'household_displaced_accounts',
+            'household_archive_status', *OPTIONAL_TARGET_FAMILIES,
         )
         self.assertEqual(expected_names, tuple(name for name, _ in actual.supported_schema))
         self.assertEqual(len(expected_names), len(set(name for name, _ in actual.supported_schema)))

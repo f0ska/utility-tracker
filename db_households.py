@@ -4,6 +4,7 @@ import sqlite3
 from core.household_migration.families import (
     DISPLACED_ACCOUNT_TABLE,
     HOUSEHOLD_ARCHIVE_TABLE,
+    METER_INSTALLATION_FAMILIES,
 )
 from core.households import HouseholdError
 
@@ -128,6 +129,28 @@ DISPLACED_ACCOUNT_SCHEMA = (
 )
 
 
+METER_INSTALLATION_SCHEMA = (
+    f'CREATE TABLE {METER_INSTALLATION_FAMILIES[0]} ('
+    'episode_id TEXT PRIMARY KEY NOT NULL REFERENCES metering_episodes(episode_id), '
+    'installation_id TEXT NOT NULL REFERENCES household_meter_installations(episode_id), '
+    f'{_OWNER}, name TEXT NOT NULL, serial_number TEXT NOT NULL, zone_names TEXT NOT NULL, '
+    f'installed_on TEXT, removed_on TEXT, removed_month TEXT, physical_final TEXT, final_consumers TEXT, resource_type TEXT, {_REVISION})'
+)
+
+
+_MANUAL_METER_BINDING_SCHEMA_WITHOUT_DISPLACED = (
+    f'CREATE TABLE {METER_INSTALLATION_FAMILIES[1]} ({_OWNER}, service_id TEXT NOT NULL, '
+    f'{_month("effective_month")}, component_key TEXT NOT NULL, sources TEXT NOT NULL, '
+    f'PRIMARY KEY(household_id,service_id,effective_month,component_key), {_SERVICE})'
+)
+
+
+_DISPLACED_SOURCES_COLUMN = "displaced_sources TEXT NOT NULL DEFAULT '{}'"
+MANUAL_METER_BINDING_SCHEMA = _MANUAL_METER_BINDING_SCHEMA_WITHOUT_DISPLACED.replace(
+    'PRIMARY KEY', f'{_DISPLACED_SOURCES_COLUMN}, PRIMARY KEY', 1,
+)
+
+
 def initialize(connection: sqlite3.Connection) -> None:
     """Create version two atomically, or validate an already initialized schema."""
     if connection.in_transaction:
@@ -174,6 +197,19 @@ def initialize(connection: sqlite3.Connection) -> None:
                 f'PRAGMA foreign_key_check({DISPLACED_ACCOUNT_TABLE})'
             ).fetchone():
                 raise HouseholdError('Incompatible displaced payment account data')
+        for table, schema in zip(METER_INSTALLATION_FAMILIES, (METER_INSTALLATION_SCHEMA, MANUAL_METER_BINDING_SCHEMA), strict=True):
+            if table not in tables:
+                connection.execute(schema)
+            else:
+                actual = connection.execute(
+                    "SELECT sql FROM sqlite_master WHERE name=? AND type='table'", (table,),
+                ).fetchone()[0]
+                if schema == MANUAL_METER_BINDING_SCHEMA and actual == _MANUAL_METER_BINDING_SCHEMA_WITHOUT_DISPLACED:
+                    connection.execute(f'ALTER TABLE {table} ADD COLUMN {_DISPLACED_SOURCES_COLUMN}')
+                elif actual != schema:
+                    raise HouseholdError('Incompatible household meter schema: ' + table)
+            if connection.execute(f'PRAGMA foreign_key_check({table})').fetchone():
+                raise HouseholdError('Invalid household meter ownership: ' + table)
         if connection.execute('SELECT 1 FROM household_write_scope').fetchone() is not None:
             raise HouseholdError('Persisted household write scope is invalid')
         from db_household_migration import initialize as initialize_migration

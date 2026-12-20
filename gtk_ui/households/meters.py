@@ -1,175 +1,268 @@
-"""Household meter configuration and lifecycle."""
+"""Physical meter cards and retained lifecycle forms."""
 # pyright: reportMissingImports=false
-from decimal import Decimal
+from datetime import date
+from decimal import Decimal, InvalidOperation
 
-from application.desktop.metering_contract import HouseholdMeteringScreen
-from core.households import (
-    HouseholdComponentBinding,
-)
-from core.metering import ChannelValue, MeasurementChannel
-from gtk_ui.controls import KeyDropDown, label
+from gi.repository import Gtk
+
+from application.desktop.household_workflow import kyiv_clock
+from application.household_storage import MeterMetadata
+from core.metering import ChannelValue
+from core.service_presets import BUILT_IN_PRESETS
+from gtk_ui.controls import OverflowMenu, label
 from gtk_ui.form_style import (
-    choice_row,
+    card_header,
+    component_count_spinner,
+    content_card,
+    details_table,
+    entry_row,
+    field_row,
     section,
 )
-from presentation.household_display import (
-    episode_history,
-)
+from presentation.household_display import distinct_labels
 
-from .meter_labels import meter_captions
-from .page import HouseholdPage
+from .page import HouseholdPage, clear, has_selected_household
+
+RESOURCES = [('electricity', 'Електроенергія'), ('gas', 'Газ'), ('water', 'Вода'), ('custom', 'Інший ресурс')]
+READING_KINDS = {'opening': 'Початкові', 'monthly': 'Місячні', 'final': 'Кінцеві'}
+
+
+def meter_title(item):
+    name = item.metadata.name
+    return 'Лічильник' if not name or (name == item.snapshot.stream.stream_id and item.revision == 0) else name
+
+
+def physical_date(editor, key):
+    raw = editor.text(key).strip()
+    try:
+        return date.fromisoformat(raw) if raw else None
+    except ValueError as error:
+        raise ValueError('Вкажіть дату у форматі РРРР-ММ-ДД.') from error
+
+
+def reading(editor, key):
+    try:
+        return Decimal(editor.text(key).strip())
+    except InvalidOperation as error:
+        raise ValueError('Вкажіть числові показники для всіх зон.') from error
 
 
 class GtkHouseholdMeters(HouseholdPage):
-    def __init__(self, workflows, on_success, *, allow_presets=True, open_final_period=None):
+    def __init__(self, workflows, on_success, *, open_final_period=None):
         super().__init__(workflows, on_success)
-        self.allow_presets = allow_presets
         self.open_final_period = open_final_period
+        self.selected_tab = 0
+        self.tabs = None
 
     def refresh(self):
+        self.tabs = None
         self.start('Лічильники оселі')
-        screen = self.workflows.metering_screen()
-        if not isinstance(screen, HouseholdMeteringScreen):
-            raise ValueError('Оберіть оселю')
-        self.screen = screen
-        household = next(h for h in self.workflows.list_households() if h.household_id == screen.household_id)
-        self.stream_labels, self.channel_labels = meter_captions(screen)
-        self.content.append(label(f'Оселя: {household.name}'))
-        self.add('named', 'Додати лічильник', self.new_meter)
-        if self.allow_presets:
-            self.content = section('Послуга та зв’язки', card=True)
-            self.box.append(self.content)
-            self.services = KeyDropDown()
-            self.services.replace_choices([(s.service.service_id, s.service.title) for s in screen.services if s.preset is not None])
-            choice_row(self.content, 'Послуга', self.services, 'Спочатку додайте послугу')
-            self.add('create', 'Створити окремий потік для вибраної послуги', self.create)
-            self.add('binding', 'Прив’язати складові до потоку', self.binding)
-            for key in ('create', 'binding'):
-                self.controls[key].set_sensitive(self.services.get_selected_key() is not None)
-        self.content = section('Потік, стан та історія', card=True)
-        self.box.append(self.content)
-        self.streams = KeyDropDown()
-        self.streams.replace_choices(list(self.stream_labels.items()), getattr(self, 'selected_stream', None))
-        choice_row(self.content, 'Потік', self.streams, 'Спочатку створіть потік')
-        self.state = label('')
-        self.history = label('')
-        self.history.set_selectable(True)
-        self.content.append(self.state)
-        self.content.append(self.history)
-        self.streams.connect('notify::selected', lambda *_args: self.show_stream())
-        self.add('install', 'Лічильник є / встановити з ручними початковими показниками', lambda: self.operation('install'))
-        self.add('absent', 'Лічильника немає', self.absent)
-        self.add('remove', 'Зняти лічильник', lambda: self.operation('remove'), style='btn-danger')
-        self.show_stream()
+        if not has_selected_household(self.workflows):
+            self.content.append(label('Оберіть оселю'))
+            return
+        context = self.workflows.context
+        installations = self.workflows.meter_installations(context)
+        self.add('named', 'Додати лічильник', lambda: self.new_meter(context), style='btn-primary')
+        tabs = Gtk.Notebook()
+        tabs.set_show_border(False)
+        tabs.add_css_class('meter-notebook')
+        self.tabs = tabs
+        self.box.append(tabs)
+        for installed, title in ((True, 'Встановлені'), (False, 'Зняті')):
+            panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+            panel.set_margin_top(24)
+            cards = [item for item in installations if item.installed == installed]
+            titles = distinct_labels([(item.installation_id, meter_title(item)) for item in cards])
+            for item in cards:
+                panel.append(self.meter_card(context, item, titles[item.installation_id]))
+            if not cards:
+                panel.append(label('Встановлених лічильників немає' if installed else 'Знятих лічильників немає'))
+            tabs.append_page(panel, label(title))
+        tabs.set_current_page(self.selected_tab)
+        tabs.connect('switch-page', self.keep_tab)
 
-    def new_meter(self):
-        context = self.screen.context
-        editor = self.editor('Новий лічильник')
+    def keep_tab(self, tabs, _page, index):
+        if tabs is self.tabs:
+            self.selected_tab = index
+
+    def meter_card(self, context, item, title):
+        identity = item.installation_id
+        card = content_card()
+        header = card_header(title)
+        menu = OverflowMenu(card=True)
+        header.append(menu)
+        card.append(header)
+        self.add((identity, 'history'), 'Історія показників', lambda: self.history(item, title), menu=menu)
+        self.add((identity, 'edit'), 'Редагувати', lambda: self.edit_meter(context, item, title), menu=menu)
+        if item.installed:
+            if all(episode.closing is not None for episode in item.snapshot.episodes
+                   if episode.episode_id in item.episode_ids):
+                self.add((identity, 'opening'), 'Внести початкові показники',
+                         lambda: self.opening(context, item, title), menu=menu)
+            self.add((identity, 'remove'), 'Зняти лічильник', lambda: self.remove_meter(context, item, title),
+                     menu=menu, style='btn-danger')
+        metadata = item.metadata
+        if metadata.serial_number:
+            card.append(label(f'Серійний номер: {metadata.serial_number}'))
+        for date_label, value in (('Встановлено', metadata.installed_on), ('Знято', metadata.removed_on)):
+            if value:
+                card.append(label(f'{date_label}: {value:%d.%m.%Y}'))
+        if item.history:
+            latest = item.history[0]
+            values = {value.channel_id: value.value for value in latest.values}
+            card.append(label(f'Показники за {latest.month}'))
+            for channel, zone in zip(item.snapshot.stream.channels, metadata.zone_names, strict=True):
+                prefix = f'{zone}: ' if len(metadata.zone_names) > 1 else ''
+                value = values.get(channel.channel_id)
+                card.append(label(f'{prefix}{value} {channel.unit}' if value is not None else f'{prefix}—'))
+        self.content = card
+        for pending in item.pending_finals:
+            if pending.actionable and self.open_final_period is not None:
+                self.add((identity, 'final-readings', pending.episode_id), f'Відкрити показники за {pending.month}',
+                         lambda target=pending: self.navigate_final(context, identity, target))
+        return card
+
+    def navigate_final(self, context, identity, pending):
+        fresh = self.workflows.meter_installations(context)
+        if not any(item.installation_id == identity and pending in item.pending_finals for item in fresh):
+            raise ValueError('Стан обліку змінився. Відкрийте розділ знову.')
+        self.open_final_period(pending.month)
+
+    def history(self, item, title):
+        editor = self.editor(f'Історія показників · {title}')
+        channels = item.snapshot.stream.channels
+        headings = tuple(
+            f'{zone}, {channel.unit}' if len(channels) > 1 else f'Показник, {channel.unit}'
+            for channel, zone in zip(channels, item.metadata.zone_names, strict=True)
+        )
+        rows = []
+        for record in item.history:
+            values = {value.channel_id: value.value for value in record.values}
+            rows.append((record.month, READING_KINDS[record.kind],
+                         *(str(values.get(channel.channel_id, '—')) for channel in channels)))
+        editor.box.append(details_table(('Місяць', 'Показники', *headings), rows,
+                                        numeric_columns=tuple(range(2, len(headings) + 2)),
+                                        expanding_columns=(1,)))
+        return editor
+
+    def new_meter(self, context):
+        self.workflows.validate_context(context)
+        editor = self.editor('Додати лічильник')
         editor.entry('name', 'Назва лічильника')
-        registers = editor.page.add_section('Регістри')
-        editor.page.body.reorder_child_after(editor.actions, registers)
-        count = 0
+        editor.entry('serial', 'Серійний номер (необов’язково)')
+        resource = editor.choice('resource', 'Тип ресурсу', RESOURCES)
+        count = component_count_spinner()
+        field_row(editor.box, 'Кількість зон', count)
+        editor.entry('installed', 'Дата встановлення РРРР-ММ-ДД (необов’язково)')
+        editor.entry('month', 'Місяць початку обліку РРРР-ММ', kyiv_clock().strftime('%Y-%m'))
+        zones = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        editor.box.append(zones)
+        draft = {}
 
-        def add_register():
-            nonlocal count
-            count += 1
-            editor.box = registers
-            editor.entry(('register', count), f'Назва регістра {count}', 'Основний' if count == 1 else '')
-            editor.entry(('unit', count), f'Одиниця виміру регістра {count}')
+        def refresh_zones(*_args):
+            for key in tuple(editor.entries):
+                if isinstance(key, tuple):
+                    draft[key] = editor.entries.pop(key).get_text()
+            clear(zones)
+            group = section()
+            zones.append(group)
+            size = count.get_value_as_int()
+            # Allow another batch of zones without allocating an unbounded pasted count.
+            adjustment = count.get_adjustment()
+            adjustment.set_upper(max(adjustment.get_upper(), size + 10))
+            resource_key = editor.key('resource')
+            unit = None if resource_key == 'custom' else BUILT_IN_PRESETS.get(resource_key).channels[0].unit
+            for index in range(size):
+                if size > 1:
+                    key = ('zone', index)
+                    editor.entries[key] = entry_row(group, f'Назва зони {index + 1}', draft.get(key, ''))
+                if unit is None:
+                    key = ('unit', index)
+                    title = f'Одиниця вимірювання зони {index + 1}' if size > 1 else 'Одиниця вимірювання'
+                    editor.entries[key] = entry_row(group, title, draft.get(key, ''))
+                key = ('value', index)
+                title = f'Початковий показник зони {index + 1}' if size > 1 else 'Початковий показник'
+                editor.entries[key] = entry_row(group, f'{title}, {unit}' if unit else title, draft.get(key, ''))
 
         def save():
             self.workflows.validate_context(context)
-            channels = tuple(MeasurementChannel(
-                str(index), editor.text(('register', index)).strip(), editor.text(('unit', index)).strip(),
-            ) for index in range(1, count + 1))
-            meter = self.workflows.create_named_meter(context, editor.text('name'), channels)
-            self.selected_stream = meter.snapshot.stream.stream_id
+            size = count.get_value_as_int()
+            names = tuple(editor.text(('zone', index)).strip() for index in range(size)) if size > 1 else ('Основний',)
+            metadata = MeterMetadata(editor.text('name').strip(), editor.text('serial').strip(), names,
+                                     physical_date(editor, 'installed'))
+            resource_key = editor.key('resource')
+            units = tuple(editor.text(('unit', i)).strip() for i in range(size)) if resource_key == 'custom' else ()
+            self.workflows.add_meter_installation(context, editor.text('month').strip(), resource_key, metadata,
+                                                  tuple(reading(editor, ('value', i)) for i in range(size)), units)
+            self.selected_tab = 0
 
-        add_register()
-        editor.action('Додати регістр', add_register, close=False)
-        editor.action('Зберегти лічильник', save)
+        count.connect('value-changed', refresh_zones)
+        resource.connect('notify::selected', refresh_zones)
+        refresh_zones()
+        editor.action('Додати лічильник', save)
         return editor
 
-    def show_stream(self):
-        self.selected_stream = self.streams.get_selected_key()
-        previous_action = self.controls.pop('final-readings', None)
-        if previous_action is not None:
-            previous_action.get_parent().remove(previous_action)
-        snapshot = next((s for s in self.screen.streams if s.stream.stream_id == self.selected_stream), None)
-        self.state.set_text('')
-        self.history.set_text('')
-        if snapshot is None:
-            for key in ('install', 'absent', 'remove'):
-                self.controls[key].set_sensitive(False)
-            return
-        opened = any(e.closing is None for e in snapshot.episodes)
-        self.state.set_text('Лічильник встановлено' if opened else 'Лічильника немає — доступні рахунок постачальника та оплата')
-        self.controls['install'].set_sensitive(not opened)
-        self.controls['absent'].set_sensitive(not snapshot.episodes)
-        self.controls['remove'].set_sensitive(opened)
-        self.history.set_text(episode_history(snapshot, labels=self.channel_labels[snapshot.stream.stream_id]))
-        meter = next((m for m in self.screen.meters if m.snapshot.stream.stream_id == self.selected_stream), None)
-        pending = meter.pending_final if meter is not None else None
-        if pending is None or not pending.actionable or self.open_final_period is None:
-            return
-        rendered = self.screen
+    def edit_meter(self, context, item, title):
+        self.workflows.validate_context(context)
+        editor = self.editor('Редагувати лічильник')
+        if title != meter_title(item):
+            editor.box.append(label(title))
+        data = item.metadata
+        editor.entry('name', 'Назва лічильника', meter_title(item))
+        editor.entry('serial', 'Серійний номер (необов’язково)', data.serial_number)
+        editor.entry('installed', 'Дата встановлення РРРР-ММ-ДД (необов’язково)', data.installed_on or '')
+        if not item.installed:
+            editor.entry('removed', 'Дата зняття РРРР-ММ-ДД (необов’язково)', data.removed_on or '')
+        for index, zone in enumerate(data.zone_names):
+            editor.entry(index, f'Назва зони {index + 1}', zone)
 
-        def navigate():
-            self.workflows.validate_context(rendered.context)
-            if self.controls.get('final-readings') is not action:
-                raise ValueError('Вибір лічильника змінився. Відкрийте розділ знову.')
-            fresh = self.workflows.metering_screen(pending.household_id)
-            if not isinstance(fresh, HouseholdMeteringScreen) or not any(
-                m.pending_final == pending for m in fresh.meters
-            ):
-                raise ValueError('Стан обліку змінився. Відкрийте розділ знову.')
-            self.open_final_period(pending.month)
-
-        self.add('final-readings', f'Відкрити показники за {pending.month}', navigate)
-        action = self.controls['final-readings']
-
-    def create(self):
-        if not self.allow_presets:
-            raise ValueError('Налаштування підключень оселі ще недоступне')
-        context = self.screen.context
-        selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
-        if selected is None or selected.preset is None:
-            raise ValueError('Оберіть послугу зі стандартним типом')
-        self.workflows.create_stream(context, tuple(MeasurementChannel(c.key, c.key, c.unit) for c in selected.preset.channels))
-        self.changed()
-
-    def absent(self):
-        self.state.set_text('Лічильника немає. Потік збережено без епізоду; рахунок постачальника та оплата доступні у нарахуваннях.')
-
-    def binding(self):
-        if not self.allow_presets:
-            raise ValueError('Налаштування підключень оселі ще недоступне')
-        selected = next((s for s in self.screen.services if s.service.service_id == self.services.get_selected_key()), None)
-        if selected is None or selected.preset is None:
-            raise ValueError('Оберіть послугу зі стандартним типом')
-        context = self.screen.context
-        editor = self.editor('Джерела складових послуги')
-        choices = {}
-        for component in selected.preset.components:
-            if component.channel_key is None:
-                continue
-            channel = next(c for c in selected.preset.channels if c.key == component.channel_key)
-            sources = [(s.stream.stream_id, c.channel_id) for s in self.screen.streams for c in s.stream.channels if c.unit == channel.unit and c.role == component.channel_key]
-            choices[component.key] = sources
-            editor.choice(component.key, component.title, [(str(i), f'{self.stream_labels[s]} · {self.channel_labels[s][c]}') for i, (s, c) in enumerate(sources)])
         def save():
-            bindings = tuple(HouseholdComponentBinding(context.household_id or '', selected.service.service_id, component, *sources[int(editor.key(component))]) for component, sources in choices.items())
-            self.workflows.replace_service_bindings(context, selected.service.service_id, bindings, expected_revision=selected.service.revision)
-        editor.action('Зберегти зв’язки (спільний потік лише явно)', save)
+            metadata = MeterMetadata(editor.text('name').strip(), editor.text('serial').strip(),
+                                     tuple(editor.text(i).strip() for i in range(len(data.zone_names))),
+                                     physical_date(editor, 'installed'),
+                                     None if item.installed else physical_date(editor, 'removed'))
+            self.workflows.edit_meter_installation(context, item, metadata)
+
+        editor.action('Зберегти', save)
         return editor
 
-    def operation(self, action):
-        form = self.workflows.meter_form(self.streams.get_selected_key() or '', action)
-        stream = form.preparation.snapshot.stream
-        editor = self.editor('Встановлення' if action == 'install' else 'Зняття')
-        editor.box.append(label(self.stream_labels[stream.stream_id]))
+    def remove_meter(self, context, item, title):
+        self.workflows.validate_context(context)
+        editor = self.editor('Зняти лічильник')
+        editor.box.append(label(title))
+        editor.entry('month', 'Місяць завершення обліку РРРР-ММ', kyiv_clock().strftime('%Y-%m'))
+        editor.entry('removed', 'Дата зняття РРРР-ММ-ДД (необов’язково)')
+        self.reading_fields(editor, item, 'Кінцевий показник')
+
+        def save():
+            values = tuple(reading(editor, c.channel_id) for c in item.snapshot.stream.channels)
+            self.workflows.remove_meter_installation(context, item, editor.text('month').strip(), values,
+                                                     physical_date(editor, 'removed'))
+            self.selected_tab = 1
+
+        editor.action('Зняти лічильник', save, style='btn-danger')
+        return editor
+
+    @staticmethod
+    def reading_fields(editor, item, title):
+        channels = item.snapshot.stream.channels
+        for channel, zone in zip(channels, item.metadata.zone_names, strict=True):
+            caption = f'{title} · {zone}' if len(channels) > 1 else title
+            editor.entry(channel.channel_id, f'{caption}, {channel.unit}')
+
+    def opening(self, context, item, title):
+        if item not in self.workflows.meter_installations(context):
+            raise ValueError('Лічильник змінився. Відкрийте форму знову.')
+        form = self.workflows.meter_form(item.snapshot.stream.stream_id, 'install')
+        editor = self.editor('Внести початкові показники')
+        editor.box.append(label(title))
         editor.box.append(label(f'Місяць операції: {form.preparation.operation_month}'))
-        for channel in stream.channels:
-            editor.entry(channel.channel_id, self.channel_labels[stream.stream_id][channel.channel_id])
-        editor.action('Зберегти', lambda: self.workflows.submit_meter(form, tuple(ChannelValue(c.channel_id, Decimal(editor.text(c.channel_id))) for c in form.preparation.snapshot.stream.channels)), style='btn-danger' if action == 'remove' else 'btn-primary')
+        self.reading_fields(editor, item, 'Початковий показник')
+
+        def save():
+            values = tuple(ChannelValue(c.channel_id, reading(editor, c.channel_id))
+                           for c in item.snapshot.stream.channels)
+            self.workflows.submit_meter(form, values)
+
+        editor.action('Зберегти', save)
         return editor

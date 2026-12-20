@@ -50,38 +50,30 @@ def require_assignment_open(conn: sqlite3.Connection, household_id: str, service
 
 def _stream_consumers(conn: sqlite3.Connection, stream_id: str, month: str) -> tuple[tuple[str, str, bool], ...]:
     """Find the effective metered sources for each consumer, even during local inactivity."""
-    return tuple(conn.execute("""
-        SELECT DISTINCT a.household_id,a.service_id,coalesce((
-            SELECT active FROM household_activity x WHERE x.household_id=a.household_id
-                AND x.service_id=a.service_id AND x.effective_month<=:month
-            ORDER BY x.effective_month DESC LIMIT 1
-        ),0)
-        FROM metering_streams s JOIN household_assignments a ON a.household_id=s.household_id
-        JOIN household_plan_components p ON p.plan_id=a.plan_id AND p.charge_kind='metered'
-        WHERE s.stream_id=:stream AND a.effective_month=(
-            SELECT max(x.effective_month) FROM household_assignments x
-            WHERE x.household_id=a.household_id AND x.service_id=a.service_id AND x.effective_month<=:month
-        )
-        AND CASE WHEN a.billing_method IS NOT NULL
-            OR EXISTS (SELECT 1 FROM utility_agreements g WHERE g.household_id=a.household_id
-                       AND g.service_id=a.service_id AND g.origin='explicit')
-            OR EXISTS (SELECT 1 FROM utility_measurement_bindings b WHERE b.household_id=a.household_id
-                       AND b.service_id=a.service_id AND b.origin='explicit' AND b.effective_month<=:month)
-        THEN EXISTS (
-            SELECT 1 FROM utility_measurement_bindings b
-            JOIN utility_source_terms t USING(service_id,component_key,effective_month)
-            WHERE b.household_id=a.household_id AND b.service_id=a.service_id
-                AND b.component_key=p.component_key AND t.stream_id=s.stream_id
-                AND b.effective_month=(
-                    SELECT max(x.effective_month) FROM utility_measurement_bindings x
-                    WHERE x.household_id=b.household_id AND x.service_id=b.service_id
-                        AND x.component_key=b.component_key AND x.effective_month<=:month
-                )
-        ) ELSE EXISTS (
-            SELECT 1 FROM household_component_bindings b WHERE b.household_id=a.household_id
-                AND b.service_id=a.service_id AND b.component_key=p.component_key AND b.stream_id=s.stream_id
-        ) END
-    """, {'stream': stream_id, 'month': month}))
+    from adapters.sqlite_households.resolution import measurement_bindings
+
+    owned = conn.execute('SELECT household_id FROM metering_streams WHERE stream_id=?', (stream_id,)).fetchone()
+    if owned is None:
+        return ()
+    household = owned[0]
+    result = []
+    for consumer in source_consumers(conn, household, stream_id):
+        assignment = conn.execute(
+            'SELECT billing_method FROM household_assignments WHERE household_id=? AND service_id=? AND effective_month<=? '
+            'ORDER BY effective_month DESC LIMIT 1', (household, consumer, month),
+        ).fetchone()
+        if assignment is None or assignment[0] not in (None, 'metered'):
+            continue
+        if not any(source.stream_id == stream_id
+                   for binding in measurement_bindings(conn, household, consumer, month)
+                   for source in binding.sources):
+            continue
+        activity = conn.execute(
+            'SELECT active FROM household_activity WHERE household_id=? AND service_id=? AND effective_month<=? '
+            'ORDER BY effective_month DESC LIMIT 1', (household, consumer, month),
+        ).fetchone()
+        result.append((household, consumer, bool(activity and activity[0])))
+    return tuple(result)
 
 
 def _cutoff_schema_present(conn: sqlite3.Connection) -> bool:
@@ -106,14 +98,16 @@ def source_consumers(conn: sqlite3.Connection, household_id: str, stream_id: str
         SELECT service_id FROM household_component_bindings WHERE household_id=? AND stream_id=?
         UNION SELECT b.service_id FROM utility_source_terms t
         JOIN utility_measurement_bindings b USING(service_id,component_key,effective_month)
-        WHERE b.household_id=? AND t.stream_id=? ORDER BY service_id
-    """, (household_id, stream_id, household_id, stream_id)))
+        WHERE b.household_id=? AND t.stream_id=?
+        UNION SELECT b.service_id FROM household_manual_meter_bindings b, json_each(b.sources) t
+        WHERE b.household_id=? AND json_extract(t.value,'$[0]')=? ORDER BY service_id
+    """, (household_id, stream_id, household_id, stream_id, household_id, stream_id)))
 
 
 def source_events(conn: sqlite3.Connection, household_id: str, stream_id: str) -> tuple[str, ...]:
     events = set()
     for service in source_consumers(conn, household_id, stream_id):
-        for table in ('household_assignments', 'household_activity', 'utility_measurement_bindings'):
+        for table in ('household_assignments', 'household_activity', 'utility_measurement_bindings', 'household_manual_meter_bindings'):
             events.update(r[0] for r in conn.execute(
                 f'SELECT effective_month FROM {table} WHERE household_id=? AND service_id=?', (household_id, service),
             ))
@@ -123,6 +117,11 @@ def source_events(conn: sqlite3.Connection, household_id: str, stream_id: str) -
         JOIN household_migration_runs r USING(migration_id)
         WHERE s.household_id=? AND s.stream_id=? AND r.completed=1
     """, (household_id, stream_id)))
+    from core.households import next_month
+    events.update(next_month(row[0]) for row in conn.execute(
+        'SELECT i.removed_month FROM household_meter_installations i JOIN metering_episodes e USING(episode_id) '
+        'WHERE e.stream_id=? AND i.removed_month IS NOT NULL AND i.removed_month<?', (stream_id, '9999-12'),
+    ))
     return tuple(sorted(events))
 
 

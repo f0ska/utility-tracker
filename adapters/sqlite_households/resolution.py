@@ -1,5 +1,7 @@
 """Month-effective subscription, billing and measurement resolution."""
+import json
 import sqlite3
+from dataclasses import replace
 from decimal import Decimal
 from typing import cast
 
@@ -26,7 +28,7 @@ from core.period_workflow import (
 from core.service_presets import BUILT_IN_PRESETS
 
 from .accounts import supplier_for_account
-from .plans import read_plan
+from .plan_reads import read_plan
 from .records import read_histories, read_service
 from .stream_ownership import assert_household_stream, migrated_stream_owned
 
@@ -60,7 +62,7 @@ def _uses_measurement_configuration(conn, household_id, service_id, month):
     return (raw is not None and raw[0] is not None) or conn.execute("SELECT 1 FROM utility_agreements WHERE household_id=? AND service_id=? AND origin='explicit' UNION ALL SELECT 1 FROM utility_measurement_bindings WHERE household_id=? AND service_id=? AND origin='explicit' AND effective_month<=?", (household_id, service_id, household_id, service_id, month)).fetchone() is not None
 
 
-def measurement_bindings(conn, household_id, service_id, month):
+def _configured_bindings(conn, household_id, service_id, month):
     """Resolve dated component sources without changing compatibility metadata."""
     validate_month(month)
     service = read_service(conn, household_id, service_id)
@@ -70,10 +72,11 @@ def measurement_bindings(conn, household_id, service_id, month):
         return ()
     plan = read_plan(conn, cast(str, assignment.plan_id))
     if not _uses_measurement_configuration(conn, household_id, service_id, month):
+        boundary = min(item.effective_month for item in assignments)
         bindings = _preset_bindings(conn, household_id, service_id)
         validate_bindings(conn, service, bindings)
         components = {c.key: c for c in plan.components}
-        return tuple(MeasurementBinding(service_id, b.component_key, components[b.component_key].channel_key or '', assignment.effective_month,
+        return tuple(MeasurementBinding(service_id, b.component_key, components[b.component_key].channel_key or '', boundary,
                                        (MeterCapability(b.stream_id, b.channel_id, conn.execute('SELECT unit FROM metering_channels WHERE stream_id=? AND channel_id=?', (b.stream_id, b.channel_id)).fetchone()[0]),)) for b in bindings)
     result = []
     roles = {r[0]: r[1] for r in conn.execute('SELECT role_key,unit FROM utility_plan_roles WHERE plan_id=?', (plan.plan_id,))}
@@ -93,6 +96,70 @@ def measurement_bindings(conn, household_id, service_id, month):
             sources.append(MeterCapability(stream, channel, owned[0]))
         result.append(MeasurementBinding(service_id, component.key, row[1], row[0], tuple(sources), row[2]))
     return tuple(result)
+
+
+def measurement_bindings(conn, household_id, service_id, month):
+    bindings = _configured_bindings(conn, household_id, service_id, month)
+    return effective_installation_sources(conn, household_id, service_id, month, bindings)
+
+
+def effective_installation_sources(conn, household_id, service_id, month, bindings, *, replaced_month=None):
+    edited = {row[0]: row[1:] for row in conn.execute(
+        'SELECT component_key,effective_month,sources FROM household_manual_meter_bindings '
+        'WHERE household_id=? AND service_id=? AND effective_month<=? ORDER BY effective_month',
+        (household_id, service_id, month),
+    )}
+    final = {}
+    for (raw,) in conn.execute(
+        'SELECT final_consumers FROM household_meter_installations '
+        'WHERE household_id=? AND removed_month=? AND final_consumers IS NOT NULL',
+        (household_id, month),
+    ):
+        for consumer, component, stream, channel, unit in json.loads(raw):
+            if consumer == service_id:
+                final.setdefault(component, []).append(MeterCapability(stream, channel, unit))
+    expired = {r[0] for r in conn.execute(
+        'SELECT DISTINCT e.stream_id FROM household_meter_installations i JOIN metering_episodes e USING(episode_id) '
+        'WHERE i.household_id=? AND i.removed_month<?',
+        (household_id, month),
+    )}
+    effective = []
+    for binding in bindings:
+        edit = edited.get(binding.component_key)
+        sources = binding.sources
+        boundary = binding.effective_month
+        if edit and edit[0] >= boundary and edit[0] != replaced_month:
+            boundary, raw = edit
+            sources = tuple(MeterCapability(*source) for source in json.loads(raw))
+        combined = tuple(dict.fromkeys(
+            tuple(source for source in sources if source.stream_id not in expired)
+            + tuple(final.get(binding.component_key, ()))
+        ))
+        if combined:
+            effective.append(replace(binding, effective_month=boundary, sources=combined,
+                                     operation='SUM' if len(combined) > 1 else binding.operation))
+    return tuple(effective)
+
+
+def reject_removed_meter_sources(conn, household, sources):
+    removed = {stream for (stream,) in conn.execute(
+        """SELECT s.stream_id FROM metering_streams s
+           JOIN metering_episodes e ON e.episode_id=(
+               SELECT episode_id FROM metering_episodes WHERE stream_id=s.stream_id
+               ORDER BY opening_month DESC,opening_sequence DESC LIMIT 1
+           )
+           LEFT JOIN household_stream_collection c ON c.stream_id=s.stream_id
+           LEFT JOIN household_meter_installations link ON link.episode_id=e.episode_id
+           LEFT JOIN household_meter_installations owner ON owner.episode_id=link.installation_id
+           WHERE s.household_id=? AND (
+               owner.removed_month IS NOT NULL OR
+               (e.closing_month IS NOT NULL AND e.closing_month IS NOT c.dormant_after_month)
+           )""",
+        (household,),
+    )}
+    for source in sources:
+        if source.stream_id in removed:
+            raise HouseholdError('Вибрано знятий лічильник.')
 
 
 def validate_bindings(conn: sqlite3.Connection, service: HouseholdService, bindings: tuple[HouseholdComponentBinding, ...]) -> None:
@@ -172,7 +239,9 @@ def resolve_subscription(conn, household_id, service_id, month):
     measurement = measurement_bindings(conn, household_id, service_id, month)
     if not dated:
         bindings = _preset_bindings(conn, household_id, service_id)
-        return resolve_domain_service(service, month, assignments, activity, plan, bindings, BUILT_IN_PRESETS.get(cast(str, service.preset_key)))
+        baseline = resolve_domain_service(service, month, assignments, activity, plan, bindings, BUILT_IN_PRESETS.get(cast(str, service.preset_key)))
+        if measurement == _configured_bindings(conn, household_id, service_id, month):
+            return baseline
     bindings = tuple(HouseholdComponentBinding(household_id, service_id, b.component_key, source.stream_id, source.channel_id) for b in measurement for source in b.sources)
     return ResolvedService(service, assignment, state, plan, bindings, measurement)
 

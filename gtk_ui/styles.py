@@ -363,7 +363,8 @@ dropdown:not(.workspace-selector) popover listview row:selected label {
     background-color: @app_surface;
 }
 
-.catalogue-notebook {
+.catalogue-notebook,
+.meter-notebook {
     border: none;
     background: @app_canvas;
 }
@@ -403,7 +404,8 @@ button.amount-copy-control:focus-visible {
 }
 
 .details-notebook > stack,
-.catalogue-notebook > stack {
+.catalogue-notebook > stack,
+.meter-notebook > stack {
     border: none;
     background: transparent;
 }

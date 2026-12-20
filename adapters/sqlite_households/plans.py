@@ -2,7 +2,6 @@
 import sqlite3
 from dataclasses import replace
 from datetime import date
-from decimal import Decimal
 from uuid import uuid4
 
 import db_utility_configuration as configuration
@@ -21,6 +20,7 @@ from core.service_catalogue import ServiceTariffPlan, TariffMeasurementRole, Tar
 from core.service_presets import BUILT_IN_PRESETS, built_in_service_type_key
 
 from .availability import require_available_provider_service
+from .plan_reads import read_plan
 from .records import required_name
 from .transactions import HouseholdTransactions
 
@@ -60,17 +60,6 @@ def requirement_plan(conn, identity):
     plan = read_plan(conn, identity)
     requirements = {r[0]: r[1] for r in conn.execute('SELECT component_key,measurement_unit FROM household_plan_components WHERE plan_id=?', (identity,))}
     return replace(plan, components=tuple(replace(c, unit=requirements[c.key]) if c.kind is ChargeKind.METERED else c for c in plan.components))
-
-
-def read_plan(conn: sqlite3.Connection, plan_id: str) -> HouseholdPlan:
-    row = conn.execute('SELECT plan_id,name,structure_signature,supplier_id,revision FROM household_plans WHERE plan_id=?', (plan_id,)).fetchone()
-    if row is None:
-        raise HouseholdError('Unknown plan')
-    components = []
-    for key, title, kind, unit, role in conn.execute('SELECT component_key,title,charge_kind,unit,channel_role FROM household_plan_components WHERE plan_id=? ORDER BY component_key', (plan_id,)):
-        rates = tuple(TariffRateDefinition(str(d), Decimal(v) if v is not None else None) for d, v in conn.execute('SELECT effective_from,value FROM household_plan_rates WHERE plan_id=? AND component_key=? ORDER BY effective_from', (plan_id, key)))
-        components.append(TariffComponentDefinition(key, title, ChargeKind(kind), unit, role, rates))
-    return HouseholdPlan(row[0], row[1], row[2], tuple(components), row[3], row[4])
 
 
 def insert_plan(conn: sqlite3.Connection, plan: HouseholdPlan, measurement_units: dict[str, str]) -> None:

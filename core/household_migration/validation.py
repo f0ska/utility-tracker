@@ -6,9 +6,9 @@ from typing import cast
 
 from core.household_migration.encoding import canonical_digest
 from core.household_migration.families import (
-    DISPLACED_ACCOUNT_TABLE,
     HOUSEHOLD_ARCHIVE_TABLE,
     MIGRATION_FAMILIES,
+    OPTIONAL_TARGET_FAMILIES,
     PROVIDER_AVAILABILITY_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
@@ -46,7 +46,7 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
     cutoff_families = set(PROVIDER_AVAILABILITY_FAMILIES) & tables.keys()
     if cutoff_families:
         required.update(PROVIDER_AVAILABILITY_FAMILIES)
-    recognized = required | set(MIGRATION_FAMILIES) | {HOUSEHOLD_ARCHIVE_TABLE, DISPLACED_ACCOUNT_TABLE}
+    recognized = required | set(MIGRATION_FAMILIES) | {HOUSEHOLD_ARCHIVE_TABLE, *OPTIONAL_TARGET_FAMILIES}
     for name in sorted(required - set(schemas)):
         reject('missing-supported-schema', name, 'Supported fixture signature missing')
     for name in sorted(required - set(tables)):
@@ -54,7 +54,7 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
     for table in source.tables:
         if table.name not in recognized:
             reject('unknown-family', table.name, 'Unclassified user table')
-        elif table.name in (HOUSEHOLD_ARCHIVE_TABLE, DISPLACED_ACCOUNT_TABLE) and table.name not in schemas:
+        elif table.name in (HOUSEHOLD_ARCHIVE_TABLE, *OPTIONAL_TARGET_FAMILIES) and table.name not in schemas:
             reject('missing-supported-schema', table.name, 'Supported fixture signature missing')
         elif table.name in schemas and not schema_equal(table.schema, schemas[table.name]):
             reject('schema-mismatch', table.name, 'Columns, FKs, indexes or guards differ')

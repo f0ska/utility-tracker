@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 import db
 import db_utility_configuration as configuration
+from adapters.metering_authority import completed_stream_migration, reject_activated
 from adapters.provider_availability import (
     ended_canonical_stream,
     terminal_month_before_write,
@@ -252,7 +253,7 @@ class SQLiteMetering:
     def install(self, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], *, expected_revision: int) -> StreamSnapshot:
         _text(episode_id)
         with self._transaction(write=True) as conn:
-            self._reject_activated(conn, stream_id)
+            reject_activated(conn, stream_id)
             self._require_household_cutoff_authority(conn, stream_id, month)
             return self._install(conn, stream_id, episode_id, month, values, expected_revision)
 
@@ -278,7 +279,7 @@ class SQLiteMetering:
 
     def remove(self, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], *, expected_revision: int) -> StreamSnapshot:
         with self._transaction(write=True) as conn:
-            self._reject_activated(conn, stream_id)
+            reject_activated(conn, stream_id)
             self._require_terminal_endpoint(conn, self._load(conn, stream_id), month, episode_id)
             self._require_household_cutoff_authority(conn, stream_id, month)
             return self._remove(conn, stream_id, episode_id, month, values, expected_revision)
@@ -307,7 +308,7 @@ class SQLiteMetering:
 
     def save_monthly_reading(self, stream_id: str, episode_id: str, reading: MonthlyReading, *, expected_revision: int) -> StreamSnapshot:
         with self._transaction(write=True) as conn:
-            self._reject_activated(conn, stream_id)
+            reject_activated(conn, stream_id)
             self._require_terminal_endpoint(conn, self._load(conn, stream_id), reading.month, episode_id)
             self._require_household_cutoff_authority(conn, stream_id, reading.month)
             return self._save_monthly_reading(conn, stream_id, episode_id, reading, expected_revision)
@@ -341,24 +342,12 @@ class SQLiteMetering:
             raise MeteringStorageError('Provider cutoff requires the household meter or period workflow')
 
     @staticmethod
-    def _reject_activated(conn: sqlite3.Connection, stream_id: str) -> None:
-        SQLiteMetering._reject_migrated(conn, stream_id)
-        if enabled(conn) and conn.execute('SELECT 1 FROM metering_activations WHERE stream_id = ?', (stream_id,)).fetchone():
-            raise MeteringStorageError('Activated stream requires the trusted operation or period workflow')
-
-    @staticmethod
-    def _reject_migrated(conn: sqlite3.Connection, stream_id: str) -> None:
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='household_migration_streams'").fetchone() and conn.execute('SELECT 1 FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE s.stream_id=? AND r.completed=1', (stream_id,)).fetchone():
-            raise MeteringStorageError('Migrated stream requires the household workspace')
-
-    @staticmethod
     def _mutable_month(conn: sqlite3.Connection, stream_id: str, month: str) -> None:
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='household_migration_streams'").fetchone():
-            migrated = conn.execute('SELECT s.cutover_month FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE s.stream_id=? AND r.completed=1', (stream_id,)).fetchone()
-            if migrated:
-                if month < migrated[0]:
-                    raise MeteringStorageError('Month precedes migration cutover')
-                return
+        migrated = completed_stream_migration(conn, stream_id)
+        if migrated is not None:
+            if month < migrated[1]:
+                raise MeteringStorageError('Month precedes migration cutover')
+            return
         if not enabled(conn):
             return
         activation = conn.execute('SELECT first_month FROM metering_activations WHERE stream_id = ?', (stream_id,)).fetchone()

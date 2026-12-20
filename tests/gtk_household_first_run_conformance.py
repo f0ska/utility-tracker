@@ -341,20 +341,31 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             ('Гарячий водомір', 'м³', (('Гаряча вода', '200', '202'),)),
             ('Тризонний лічильник', 'кВт·год', (('День', '300', '310'), ('Ніч', '400', '404'), ('Пік', '500', '503'))),
         )
+        zone_names = {'День': 'Денна зона', 'Ніч': 'Нічна зона', 'Пік': 'Пікова зона'}
         self.click(app.btn_meters)
         meters = app.meters
         sources = {}
         for name, unit, channels in registers:
             meter = self.open(meters, 'named')
-            for index, (name_of_register, _, _) in enumerate(channels, 1):
-                if index > 1:
-                    self.click(button(meter.window, 'Додати регістр'))
-                self.fill(meter.entries['register', index], name_of_register)
-                self.fill(meter.entries['unit', index], unit)
-            self.submit(meter, name=name)
-            stream_id = next(record.snapshot.stream.stream_id for record in workflow.list_meters() if record.name == name)
-            for index, (name_of_register, _, _) in enumerate(channels, 1):
-                sources[name_of_register] = (stream_id, str(index))
+            self.choose(meter.choices['resource'], 'water' if unit == 'м³' else 'electricity')
+            spin, = (widget for widget in descendants(meter.window) if isinstance(widget, Gtk.SpinButton))
+            spin.set_value(len(channels))
+            for index, (zone, opening, _) in enumerate(channels):
+                if len(channels) > 1:
+                    self.fill(meter.entries['zone', index], zone_names[zone])
+                self.fill(meter.entries['value', index], opening)
+            self.submit(meter, name=name, month=month)
+            added = next(item for item in workflow.meter_installations(self.workspace(workflow))
+                         if item.metadata.name == name)
+            for (zone, _, _), channel in zip(channels, added.snapshot.stream.channels, strict=True):
+                sources[zone] = (added.snapshot.stream.stream_id, channel.channel_id)
+
+        electricity = next(item for item in workflow.meter_installations(self.workspace(workflow))
+                           if item.snapshot.stream.stream_id == sources['День'][0])
+        edit = self.open(meters, (electricity.installation_id, 'edit'))
+        zone_names['День'] = 'Зона сонця'
+        self.fill(edit.entries[0], zone_names['День'])
+        self.submit(edit)
 
         self.click(app.btn_services)
         for title, provider, tariff, method, components in catalogue_cases:
@@ -372,21 +383,21 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.submit(connection)
         self.assertEqual(set(catalogue_ids), {service.title for service in workflow.list_services()})
 
-        self.click(app.btn_meters)
-        for _, _, channels in registers:
-            self.choose(meters.streams, sources[channels[0][0]][0])
-            install = self.open(meters, 'install')
-            for index, (_, opening, _) in enumerate(channels, 1):
-                self.fill(install.entries[str(index)], opening)
-            self.submit(install)
-
         now = datetime(2026, 3, 21)
         self.click(app.btn_readings)
         readings = dialog('Зареєструвати показники')
         self.assertEqual(month, field(readings, 'Період (РРРР-ММ):').get_text())
-        for _, unit, channels in registers:
-            for name_of_register, _, reading in channels:
-                self.fill(field(readings, f'{name_of_register} ({unit}):'), reading)
+        form = workflow.period_form(month, installation_labels=True)
+        for name, unit, channels in registers:
+            for zone, _, reading in channels:
+                stream_id, channel_id = sources[zone]
+                key = f'stream.{stream_id}.{month}.{channel_id}'
+                expected = next(entry for group in form.groups for entry in group.fields if entry.key == key)
+                if len(channels) == 1:
+                    self.assertIn(name, expected.label)
+                else:
+                    self.assertEqual(zone_names[zone], expected.label)
+                self.fill(field(readings, f'{expected.label} ({unit}):'), reading)
         self.fill(field(readings, 'Сума від постачальника (грн):'), '410.75')
         save_dialog(readings, 'Зберегти')
 
@@ -480,28 +491,19 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         cancelled.window.destroy()
         self.assertEqual(before, facts())
 
-        identities = []
-        for _ in range(2):
+        for opening in ('1', '10'):
             meter = open_editor(meters, 'named')
-            self.fill(meter.entries['name'], 'Водомір')
-            self.fill(meter.entries[('unit', 1)], 'м³')
-            self.click(meter.save)
-            self.assertFalse(meter.window.get_visible())
-            identities.append(meters.streams.get_selected_key())
+            self.choose(meter.choices['resource'], 'water')
+            self.fill(meter.entries['value', 0], opening)
+            self.submit(meter, name='Водомір', serial='W-1', month='2026-02')
+        installations = workflows.meter_installations(context)
+        identities = [item.snapshot.stream.stream_id for item in installations]
         self.assertEqual(2, len(set(identities)))
-        self.assertEqual({'Водомір'}, {meter.name for meter in workflows.list_meters()})
-        self.assertTrue(all(not meter.snapshot.episodes for meter in workflows.list_meters()))
+        self.assertEqual({'Водомір'}, {item.metadata.name for item in installations})
         self.assertEqual((), workflows.list_services())
 
         def selected_caption(control):
             return control.get_model().get_string(control.get_selected())
-
-        captions = {}
-        for identity in identities:
-            self.choose(meters.streams, identity)
-            captions[identity] = selected_caption(meters.streams)
-        self.assertEqual(2, len(set(captions.values())))
-        self.assertTrue(all('Водомір' in caption for caption in captions.values()))
 
         self.click(app.btn_services)
         before = facts()
@@ -525,15 +527,18 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.click(editor.save)
         self.assertTrue(editor.error.get_visible())
         self.assertEqual(before, facts())
-        for identity, caption in captions.items():
-            self.choose(editor.choices[source_key], (identity, '1'))
-            self.assertIn(caption, selected_caption(editor.choices[source_key]))
+        captions = []
+        for identity in identities:
+            self.choose(editor.choices[source_key], (identity, 'main'))
+            captions.append(selected_caption(editor.choices[source_key]))
+        self.assertEqual(2, len(set(captions)))
+        self.assertTrue(all('Водомір' in caption for caption in captions))
         self.choose(editor.choices['method'], 'fixed')
         self.assertFalse(editor.choices['plan'].set_selected_key(plan.plan_id))
         self.assertNotIn(source_key, editor.choices)
         self.choose(editor.choices['method'], 'metered')
         self.assertEqual('', editor.choices[source_key].get_selected_key())
-        self.choose(editor.choices[source_key], (identities[1], '1'))
+        self.choose(editor.choices[source_key], (identities[1], 'main'))
         self.fill(editor.entries['month'], '2026-13')
         self.click(editor.save)
         self.assertTrue(editor.error.get_visible())
@@ -553,11 +558,11 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertEqual(other_personal.supplier_account_id, resolved.assignment.submission_supplier_account_id)
         bindings = resolved.measurement_bindings
         assert bindings is not None
-        self.assertEqual((identities[1], '1'), (bindings[0].sources[0].stream_id, bindings[0].sources[0].channel_id))
+        self.assertEqual((identities[1], 'main'), (bindings[0].sources[0].stream_id, bindings[0].sources[0].channel_id))
         self.assertEqual('services', app.stack.get_visible_child_name())
         self.assertIn('Вода', self.rendered(app.services.widget))
         self.assertEqual(2, len(workflows.list_meters()))
-        self.assertTrue(all(not meter.snapshot.episodes for meter in workflows.list_meters()))
+        self.assertTrue(all(item.installed for item in workflows.meter_installations(context)))
 
         monthly = open_editor(app.services, 'new')
         self.choose(monthly.choices['service'], internet_id)
@@ -575,20 +580,12 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
 
         self.click(app.btn_meters)
         meters = app.meters
-        self.choose(meters.streams, identities[1])
-        install = open_editor(meters, 'install')
-        self.assertIn(captions[identities[1]], self.rendered(install.box))
-        self.assertIn('2026-02', self.rendered(install.box))
-        self.fill(install.entries['1'], '10')
-        self.click(install.save)
-        by_id = {s.stream.stream_id: s for s in workflows.list_streams()}
-        self.assertEqual((), by_id[identities[0]].episodes)
-        self.assertEqual(Decimal('10'), by_id[identities[1]].episodes[0].opening_values[0].value)
-        self.assertIn('Основний (м³): 10', self.rendered(meters.history))
+        self.assertIn('10 м³', self.rendered(meters.widget))
 
         retained_meter = open_editor(meters, 'named')
         self.fill(retained_meter.entries['name'], 'Прострочений')
-        self.fill(retained_meter.entries[('unit', 1)], 'м³')
+        self.fill(retained_meter.entries['value', 0], '4')
+        self.fill(retained_meter.entries['month'], '2026-02')
         self.click(app.btn_services)
         retained = open_editor(app.services, 'new')
         self.choose(retained.choices['service'], internet_id)

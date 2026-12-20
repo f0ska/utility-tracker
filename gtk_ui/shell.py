@@ -124,7 +124,6 @@ def build_shell(shell, appearance, *, catalogue_only):
     _build_history_view(shell)
     _build_accounts_view(shell)
     shell.meters = GtkHouseholdMeters(shell.workflows, shell._household_changed,
-                              allow_presets=not catalogue_only,
                               open_final_period=shell._open_meter_final_period)
     shell.stack.add_named(shell.meters.widget, "meters")
     _build_details_view(shell)

@@ -54,10 +54,11 @@ from .stream_ownership import assert_household_stream
 
 def pending_final_reading(
     desktop_clock: Callable[[], date] | None, conn: sqlite3.Connection, snapshot: StreamSnapshot, *, include_closed: bool = False,
+    episode_id: str | None = None,
 ) -> PendingFinalReading | None:
     terminal = pending_terminal_month(conn, snapshot)
     pending = None
-    if terminal is not None:
+    if terminal is not None and (episode_id is None or snapshot.episodes[-1].episode_id == episode_id):
         pending = PendingFinalReading(
             snapshot.stream.household_id, snapshot.stream.stream_id, snapshot.episodes[-1].episode_id,
             snapshot.revision, terminal, _final_reading_actionable(desktop_clock, conn, snapshot, terminal),
@@ -66,6 +67,8 @@ def pending_final_reading(
         return pending
     channels = {channel.channel_id for channel in snapshot.stream.channels}
     for episode in reversed(snapshot.episodes):
+        if episode_id is not None and episode.episode_id != episode_id:
+            continue
         if episode.closing is None or {v.channel_id for v in episode.closing_values or ()} != channels:
             continue
         month = episode.closing.month
@@ -168,7 +171,8 @@ def requires_resumption_opening(
                    for source in binding.sources):
             continue
         if (not stream_collecting(conn, household, stream, _previous_month(start))
-                and not any(start <= episode.opening.month <= month for episode in snapshot.episodes)):
+                and not any(start <= episode.opening.month <= month for episode in snapshot.episodes)
+                and not first_installation_binding(conn, snapshot, start)):
             return True
     return False
 
@@ -185,7 +189,8 @@ def _final_stream_saveable(
         return not requires_resumption_opening(conn, snapshot, month, services)
     relevant = episodes[-1]
     if (previous is not None and relevant.opening.month < month
-            and not stream_collecting(conn, household, stream, previous)):
+            and not stream_collecting(conn, household, stream, previous)
+            and not first_installation_binding(conn, snapshot, month)):
         return False
     if terminal_month_before_write(conn, snapshot, month, relevant.episode_id):
         return False
@@ -262,8 +267,10 @@ def assert_stream_mutable(
 def subscription_streams(conn, household, service):
     return {row[0] for row in conn.execute(
         'SELECT stream_id FROM household_component_bindings WHERE household_id=? AND service_id=? '
-        'UNION SELECT t.stream_id FROM utility_source_terms t WHERE t.service_id=?',
-        (household, service, service),
+        """UNION SELECT t.stream_id FROM utility_source_terms t WHERE t.service_id=?
+        UNION SELECT json_extract(t.value,'$[0]') FROM household_manual_meter_bindings b,json_each(b.sources) t
+        WHERE b.household_id=? AND b.service_id=?""",
+        (household, service, service, household, service),
     )}
 
 
@@ -307,9 +314,14 @@ def finish_collection_change(conn, household, before, earliest, *, provider_cuto
                         SQLiteMetering._mutable_month(conn, stream, final)
                     except MeteringStorageError as error:
                         raise HouseholdError(str(error)) from error
+                points = sorted(point for point in _stream_cut_points(conn, household, stream)
+                                | {episode.opening.month, final} if episode.opening.month <= point < gap)
+                collection_start = next(point for point in points if stream_collecting(conn, household, stream, point))
+                if (collection_start != episode.opening.month
+                        and not first_installation_binding(conn, snapshot, collection_start)):
+                    break
                 if any(not stream_collecting(conn, household, stream, point)
-                       for point in _stream_cut_points(conn, household, stream) | {episode.opening.month}
-                       if episode.opening.month <= point < gap):
+                       for point in points if point > collection_start):
                     break
                 endpoint = next((r for r in episode.readings if r.month == final), None)
                 if endpoint and {v.channel_id for v in endpoint.values} == {c.channel_id for c in snapshot.stream.channels}:
@@ -373,11 +385,25 @@ def check_gained_streams(conn, household, service, before, earliest):
                 raise HouseholdError(f'No eligible meter opening for {stream} in {month}; choose another source or month')
 
 
+def first_installation_binding(conn, snapshot: StreamSnapshot, month: str) -> bool:
+    stream = snapshot.stream
+    if not snapshot.episodes or not conn.execute(
+        'SELECT 1 FROM household_meter_installations WHERE episode_id=? AND resource_type IS NOT NULL',
+        (snapshot.episodes[0].episode_id,),
+    ).fetchone():
+        return False
+    return not any(
+        stream_collecting(conn, stream.household_id, stream.stream_id, event)
+        for event in source_events(conn, stream.household_id, stream.stream_id)
+        if snapshot.episodes[0].opening.month <= event < month
+    )
+
+
 def _can_gain_stream(conn, household, snapshot, month, earliest):
     stream = snapshot.stream.stream_id
-    collecting_before = stream_collecting(conn, household, stream, _previous_month(month))
+    collecting_before = month != '0001-01' and stream_collecting(conn, household, stream, _previous_month(month))
     if any(e.opening.month <= month and (e.closing is None or e.closing.month >= month)
-           and (e.opening.month == month or collecting_before) for e in snapshot.episodes):
+           and (e.opening.month == month or collecting_before or first_installation_binding(conn, snapshot, month)) for e in snapshot.episodes):
         return True
     if month < earliest or any(e.opening.month > month or (e.closing and e.closing.month > month)
                                or any(r.month > month for r in e.readings) for e in snapshot.episodes):

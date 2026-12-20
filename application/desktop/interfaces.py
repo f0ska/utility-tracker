@@ -1,3 +1,5 @@
+from datetime import date
+from decimal import Decimal
 from typing import Protocol
 
 from application.catalogue_storage import (
@@ -53,6 +55,9 @@ from application.desktop.household_contract import (
 from application.desktop.metering_contract import HouseholdMeteringScreen
 from application.household_storage import (
     HouseholdMeterConfiguration,
+    MeterBindingForm,
+    MeterInstallation,
+    MeterMetadata,
     NewPaymentAccount,
     ServiceChange,
     ServiceConfigurationPreparation,
@@ -68,6 +73,7 @@ from core.households import (
     HouseholdContext,
     HouseholdPlan,
     HouseholdService,
+    MeasurementBinding,
     PendingFinalReading,
     ResolvedService,
     ServiceActivity,
@@ -109,7 +115,7 @@ class DesktopReadWorkflows(Protocol):
 
 
 class DesktopPeriodWorkflows(Protocol):
-    def period_form(self, period: str | None = None) -> PeriodForm: ...
+    def period_form(self, period: str | None = None, *, installation_labels: bool = False) -> PeriodForm: ...
 
     def submit_period(self, command: SubmitPeriod) -> MutationResult: ...
 
@@ -289,6 +295,17 @@ class DesktopHouseholdWorkflows(
     def service_histories(self, service_id: str) -> tuple[tuple[ServiceAssignment, ...], tuple[ServiceActivity, ...]]: ...
     def resolve_service(self, service_id: str, month: str) -> ResolvedService: ...
     def replace_service_bindings(self, context: HouseholdContext, service_id: str, bindings: tuple[HouseholdComponentBinding, ...], *, expected_revision: int) -> HouseholdService: ...
+    def meter_binding_form(self, context: HouseholdContext, service_id: str, month: str) -> MeterBindingForm: ...
+    def submit_meter_bindings(self, form: MeterBindingForm, bindings: tuple[MeasurementBinding, ...]) -> HouseholdService: ...
+
+    def meter_installations(self, context: HouseholdContext) -> tuple[MeterInstallation, ...]: ...
+
+    def add_meter_installation(self, context: HouseholdContext, month: str, resource_type: str, metadata: MeterMetadata, openings: tuple[Decimal, ...], units: tuple[str, ...] = ()) -> MeterInstallation: ...
+
+    def edit_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, metadata: MeterMetadata) -> MeterInstallation: ...
+
+    def remove_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, month: str, finals: tuple[Decimal, ...], removed_on: date | None) -> MeterInstallation: ...
+
     def list_meters(self) -> tuple[HouseholdMeterConfiguration, ...]: ...
     def meter_creation_form(self, service_type_id: str, name: str, channels: tuple[MeasurementChannel, ...]) -> HouseholdMeterCreationForm: ...
     def submit_meter_creation(self, form: HouseholdMeterCreationForm) -> HouseholdMeterConfiguration: ...

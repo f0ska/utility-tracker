@@ -200,11 +200,12 @@ class MeasurementBinding:
 def assert_measurement_compatible(
     plan: HouseholdPlan | TariffPlan | ServiceTariffPlan,
     bindings: tuple[MeasurementBinding, ...],
-    capabilities: tuple[MeterCapability, ...],
+    capabilities: tuple[MeterCapability, ...], *, require_all: bool = True,
 ) -> None:
-    """Require every metered component exactly once and explicit available registers."""
+    """Check unique components and compatible available registers."""
     expected = {c.key: c for c in plan.components if c.kind is ChargeKind.METERED}
-    if len(bindings) != len(expected) or {b.component_key for b in bindings} != set(expected):
+    keys = {b.component_key for b in bindings}
+    if len(bindings) != len(keys) or keys - expected.keys() or (require_all and keys != expected.keys()):
         raise UtilityConfigurationError('Incomplete or duplicate component bindings')
     if len({(b.agreement_id, b.effective_month) for b in bindings}) > 1:
         raise UtilityConfigurationError('Foreign agreement or mixed configuration month')

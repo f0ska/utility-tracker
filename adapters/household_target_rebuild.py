@@ -59,9 +59,9 @@ def rebuild(conn, *, failure_injector=None):
     from adapters.household_migration.schema import read_schema, select_supported_schema
     from core.household_migration.encoding import canonical_digest
     from core.household_migration.families import (
-        DISPLACED_ACCOUNT_TABLE,
         METADATA_FAMILIES,
         MIGRATION_FAMILIES,
+        OPTIONAL_TARGET_FAMILIES,
         PROVIDER_AVAILABILITY_FAMILIES,
         SOURCE_FAMILIES,
         TARGET_FAMILIES,
@@ -88,7 +88,7 @@ def rebuild(conn, *, failure_injector=None):
         try:
             if db_utility_configuration.availability_initialized(conn):
                 derived.update(PROVIDER_AVAILABILITY_FAMILIES)
-            derived.update({DISPLACED_ACCOUNT_TABLE} & names)
+            derived.update(set(OPTIONAL_TARGET_FAMILIES) & names)
         except ValueError as error:
             raise MigrationError('Invalid provider availability extension') from error
     source = set(SOURCE_FAMILIES) - {'household_schema_versions', 'household_write_scope'}
@@ -128,6 +128,8 @@ def rebuild(conn, *, failure_injector=None):
         if not archive:
             conn.execute(db_households.HOUSEHOLD_ARCHIVE_SCHEMA)
         conn.execute(db_households.DISPLACED_ACCOUNT_SCHEMA)
+        conn.execute(db_households.METER_INSTALLATION_SCHEMA)
+        conn.execute(db_households.MANUAL_METER_BINDING_SCHEMA)
         db_households._guards(conn)
         conn.execute('INSERT INTO household_schema_versions VALUES (2)')
         db_household_migration.initialize(conn)

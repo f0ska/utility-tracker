@@ -2,6 +2,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime
+from decimal import Decimal
 from typing import cast
 from zoneinfo import ZoneInfo
 
@@ -25,6 +26,9 @@ from application.household_storage import (
     HouseholdPeriodStorage,
     HouseholdStorage,
     HouseholdStreamInput,
+    MeterBindingForm,
+    MeterInstallation,
+    MeterMetadata,
     NamedHouseholdMeterCreation,
     NewPaymentAccount,
     ServiceChange,
@@ -39,6 +43,7 @@ from core.households import (
     HouseholdContext,
     HouseholdError,
     HouseholdService,
+    MeasurementBinding,
     next_month,
     validate_month,
 )
@@ -277,6 +282,46 @@ class DesktopHouseholdWorkflow:
 
     def replace_service_bindings(self, context, service_id, bindings, *, expected_revision):
         return self.storage.replace_bindings(self.require_context(context), service_id, bindings, expected_revision=expected_revision)
+
+    def meter_binding_form(self, context: HouseholdContext, service_id: str, month: str) -> MeterBindingForm:
+        self.require_context(context)
+        self._require_editable_month(month)
+        if self.meters is None:
+            raise HouseholdError('Сховище лічильників недоступне.')
+        return self.meters.meter_binding_form(context, service_id, month)
+
+    def submit_meter_bindings(self, form: MeterBindingForm, bindings: tuple[MeasurementBinding, ...]) -> HouseholdService:
+        self.require_context(form.context)
+        self._require_editable_month(form.month)
+        if self.meters is None:
+            raise HouseholdError('Сховище лічильників недоступне.')
+        return self.meters.submit_meter_bindings(form, bindings)
+
+    def meter_installations(self, context: HouseholdContext) -> tuple[MeterInstallation, ...]:
+        household = self.require_context(context)
+        if self.meters is None:
+            raise HouseholdError("Сховище лічильників недоступне.")
+        return self.meters.meter_installations(household)
+
+    def add_meter_installation(self, context: HouseholdContext, month: str, resource_type: str, metadata: MeterMetadata, openings: tuple[Decimal, ...], units: tuple[str, ...] = ()) -> MeterInstallation:
+        household = self.require_context(context)
+        if self.meters is None:
+            raise HouseholdError("Сховище лічильників недоступне.")
+        self._require_editable_month(month)
+        return self.meters.add_meter_installation(household, month, resource_type, metadata, openings, units)
+
+    def edit_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, metadata: MeterMetadata) -> MeterInstallation:
+        household = self.require_context(context)
+        if self.meters is None:
+            raise HouseholdError("Сховище лічильників недоступне.")
+        return self.meters.edit_meter_installation(household, expected, metadata)
+
+    def remove_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, month: str, finals: tuple[Decimal, ...], removed_on: date | None) -> MeterInstallation:
+        household = self.require_context(context)
+        if self.meters is None:
+            raise HouseholdError("Сховище лічильників недоступне.")
+        self._require_editable_month(month)
+        return self.meters.remove_meter_installation(household, expected, month, finals, removed_on)
 
     def list_meters(self):
         if self.meters is None:

@@ -21,6 +21,8 @@ from gtk_ui.form_style import (
     show_error,
 )
 
+from .meter_labels import meter_error_message
+
 
 def has_selected_household(workflows) -> bool:
     context = getattr(workflows, 'context', None)
@@ -101,7 +103,7 @@ class HouseholdEditor:
                 show_error(self.error, message, focus=focus)
                 return
             except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
-                show_error(self.error, str(error) or 'Оберіть необхідні дані перед продовженням')
+                show_error(self.error, meter_error_message(error) or 'Оберіть необхідні дані перед продовженням')
                 return
             self.error.set_text('')
             if close:
@@ -175,7 +177,7 @@ class HouseholdPage:
             if editor is not None:
                 editor.window.present()
         except (ValueError, ArithmeticError, TypeError, StopIteration, IndexError) as error:
-            show_error(self.error, str(error) or 'Оберіть необхідні дані перед продовженням')
+            show_error(self.error, meter_error_message(error) or 'Оберіть необхідні дані перед продовженням')
 
     def add(self, key, caption, callback, *, style='btn-secondary', menu=None):
         def invoke():

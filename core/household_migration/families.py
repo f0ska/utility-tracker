@@ -4,6 +4,9 @@ from core.household_migration.records import MigrationError
 HOUSEHOLD_ARCHIVE_TABLE = 'household_archive_status'
 DISPLACED_ACCOUNT_TABLE = 'household_displaced_accounts'
 
+METER_INSTALLATION_FAMILIES = ('household_meter_installations', 'household_manual_meter_bindings')
+OPTIONAL_TARGET_FAMILIES = (DISPLACED_ACCOUNT_TABLE, *METER_INSTALLATION_FAMILIES)
+
 SOURCE_FAMILIES = (
     'readings', 'tariffs', 'accounts', 'schema_migrations', 'normalized_state',
     'utility_services', 'meter_channels', 'tariff_components', 'tariff_rates',
@@ -64,6 +67,6 @@ def family_disposition(name: str) -> str:
         return 'copy-compatible-and-retain-source'
     if name in SOURCE_FAMILIES:
         return 'retain-source'
-    if name in TARGET_FAMILIES or name == DISPLACED_ACCOUNT_TABLE:
+    if name in TARGET_FAMILIES or name in OPTIONAL_TARGET_FAMILIES:
         return 'validate-existing-target'
     raise MigrationError(f'Unknown source family: {name}')

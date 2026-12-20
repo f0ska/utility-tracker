@@ -2291,6 +2291,8 @@ class HouseholdDesktopTests(HouseholdFixture):
                          'list_available_provider_services', 'provider_availability_notices'))
         expected.update(('enter_household_management', 'list_household_management',
                          'archive_household', 'validate_archive_final_reading', 'restore_household', 'delete_household'))
+        expected.update(('meter_installations', 'add_meter_installation', 'edit_meter_installation',
+                         'remove_meter_installation', 'meter_binding_form', 'submit_meter_bindings'))
         actual = {name for name, value in vars(DesktopWorkflow).items() if not name.startswith('_') and callable(value)}
         protocol = {name for base in getmro(DesktopWorkflows) for name, value in vars(base).items() if not name.startswith('_') and callable(value)}
         self.assertEqual(expected, actual)

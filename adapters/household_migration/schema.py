@@ -10,9 +10,10 @@ import db_households
 import db_metering
 from adapters.household_migration.rows import quote_identifier
 from core.household_migration.families import (
-    DISPLACED_ACCOUNT_TABLE,
     HOUSEHOLD_ARCHIVE_TABLE,
+    METER_INSTALLATION_FAMILIES,
     MIGRATION_FAMILIES,
+    OPTIONAL_TARGET_FAMILIES,
     PROVIDER_AVAILABILITY_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
@@ -39,7 +40,7 @@ def supported_schema():
         with sqlite3.connect(path) as reference:
             db_metering.initialize(reference)
             db_households.initialize(reference)
-            return tuple((name, read_schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (HOUSEHOLD_ARCHIVE_TABLE, DISPLACED_ACCOUNT_TABLE))
+            return tuple((name, read_schema(reference, name)) for name in SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (HOUSEHOLD_ARCHIVE_TABLE, *OPTIONAL_TARGET_FAMILIES))
 
 
 @lru_cache(maxsize=1)
@@ -69,8 +70,25 @@ def supported_upgraded_services_schema():
     return replace(fresh, columns=historical.columns, table_definition=historical.table_definition)
 
 
+@lru_cache(maxsize=1)
+def supported_original_manual_binding_schema():
+    name = METER_INSTALLATION_FAMILIES[1]
+    fresh = dict(supported_schema())[name]
+    return replace(
+        fresh,
+        columns=tuple(column for column in fresh.columns if column[0] != 'displaced_sources'),
+        table_definition=db_households._MANUAL_METER_BINDING_SCHEMA_WITHOUT_DISPLACED,
+    )
+
+
 def select_supported_schema(tables):
     upgraded = supported_upgraded_services_schema()
-    selected = any(table.name == 'utility_services' and table.schema == upgraded for table in tables)
-    return tuple((name, upgraded if selected and name == 'utility_services' else schema)
-                 for name, schema in supported_schema())
+    historical = {
+        'utility_services': upgraded,
+        METER_INSTALLATION_FAMILIES[1]: supported_original_manual_binding_schema(),
+    }
+    selected = {
+        table.name: historical[table.name] for table in tables
+        if table.name in historical and table.schema == historical[table.name]
+    }
+    return tuple((name, selected.get(name, schema)) for name, schema in supported_schema())

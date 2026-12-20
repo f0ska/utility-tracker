@@ -24,13 +24,14 @@ from core.households import (
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
-from gtk_ui.controls import KeyDropDown, OverflowMenu, label
+from gtk_ui.controls import KeyDropDown, OverflowMenu, button, label
 from gtk_ui.form_style import (
     action_button,
     card_header,
     choice_row,
     content_card,
     details_table,
+    field_row,
     section,
 )
 from presentation.household_display import (
@@ -38,7 +39,7 @@ from presentation.household_display import (
 )
 
 from .accounts import account_labels, balance_label, supplier_account_labels
-from .meter_labels import meter_captions
+from .meter_labels import meter_captions, selectable_meter_streams
 from .page import HouseholdPage, details_section, has_selected_household
 
 SERVICES_TITLE = 'Послуги оселі'
@@ -178,6 +179,9 @@ class GtkHouseholdServices(HouseholdPage):
         preset_service = (self.allow_presets and service.catalog_service_id is None
                           and (service.preset_key, service.preset_version) in presets)
         canonical = service.catalog_service_id is not None
+        if canonical or preset_service:
+            self.add((service.service_id, 'binding'), 'Прив’язати лічильники',
+                     lambda: self.meter_bindings(context, service, month), menu=menu)
         if canonical:
             self.add((service.service_id, 'switch'), 'Змінити постачальника',
                      lambda s=service: self._catalogue_editor(context, s), menu=menu)
@@ -195,6 +199,69 @@ class GtkHouseholdServices(HouseholdPage):
             if action == 'disable' and canonical:
                 continue
             self.add((service.service_id, action), caption, lambda c=callback: self._open_retained(context, c, service.service_id), menu=menu)
+
+    def meter_bindings(self, context, service, month):
+        self._require_service(context, service)
+        editor = self.editor('Прив’язка лічильників')
+        button(editor.actions, 'Закрити', editor.window.destroy)
+        editor.entry('month', 'Місяць набуття чинності РРРР-ММ', month)
+        fields = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+        editor.box.append(fields)
+        drafts = {}
+
+        def load():
+            self._require_service(context, service)
+            form = self.workflows.meter_binding_form(context, service.service_id, editor.text('month'))
+            month_draft = drafts.setdefault(form.month, {})
+            checks = {}
+            while child := fields.get_first_child():
+                fields.remove(child)
+            current = {b.component_key: {(source.stream_id, source.channel_id) for source in b.sources}
+                       for b in form.bindings}
+            for component in form.components:
+                group = section(component.title)
+                fields.append(group)
+                compatible = [choice for choice in form.choices if choice.unit == component.unit]
+                if not compatible:
+                    group.add(label('Немає сумісних лічильників'))
+                captions = distinct_labels([
+                    (str(i), 'Лічильник' + choice.caption[len(choice.stream_id):]
+                     if choice.caption == choice.stream_id or choice.caption.startswith(choice.stream_id + ' · ')
+                     else choice.caption or 'Лічильник')
+                    for i, choice in enumerate(compatible)
+                ])
+                for i, choice in enumerate(compatible):
+                    identity = (choice.stream_id, choice.channel_id)
+                    key = (component.component_key, *identity)
+                    check = Gtk.CheckButton()
+                    check.set_active(month_draft.get(key, identity in current.get(component.component_key, ())))
+                    check.connect('toggled', lambda control, key=key: month_draft.update({key: control.get_active()}))
+                    field_row(group, f'{captions[str(i)]} ({choice.unit})', check)
+                    checks[key] = check
+
+            def submit():
+                self._require_service(context, service)
+                bindings = []
+                for component in form.components:
+                    sources = tuple(MeterCapability(choice.stream_id, choice.channel_id, choice.unit)
+                                    for choice in form.choices
+                                    if (check := checks.get((component.component_key, choice.stream_id, choice.channel_id)))
+                                    is not None and check.get_active())
+                    if sources:
+                        bindings.append(MeasurementBinding(service.service_id, component.component_key,
+                                                           component.role_key, form.month, sources,
+                                                           'SUM' if len(sources) > 1 else 'single'))
+                    elif current.get(component.component_key) and any(
+                        key[0] == component.component_key and key[1:] in current[component.component_key]
+                        for key in checks
+                    ):
+                        raise ValueError(f'Оберіть лічильник для складової «{component.title}».')
+                self.workflows.submit_meter_bindings(form, tuple(bindings))
+
+            return submit
+
+        self._month_confirmation(editor, load, 'Завантажити місяць', 'Зберегти прив’язки')
+        return editor
 
     def service_card(self, context, service_id, title, summary):
         self.content = content_card()
@@ -454,7 +521,10 @@ class GtkHouseholdServices(HouseholdPage):
         personal_accounts = self.workflows.list_supplier_accounts()
         screen = self.workflows.metering_screen()
         assert isinstance(screen, HouseholdMeteringScreen)
-        stream_labels, register_labels = meter_captions(screen)
+        installations = self.workflows.meter_installations(context)
+        stream_labels, register_labels = meter_captions(screen, installations)
+        selectable = selectable_meter_streams(screen, installations)
+        selectable_ids = {snapshot.stream.stream_id for snapshot in selectable}
 
         service = None
         incumbent = None
@@ -563,7 +633,7 @@ class GtkHouseholdServices(HouseholdPage):
                         registers = [
                             ((snapshot.stream.stream_id, register.channel_id),
                              f'{stream_labels[snapshot.stream.stream_id]} · {register_labels[snapshot.stream.stream_id][register.channel_id]}')
-                            for snapshot in screen.streams for register in snapshot.stream.channels
+                            for snapshot in selectable for register in snapshot.stream.channels
                             if register.unit == role.unit
                         ]
                     else:
@@ -572,13 +642,14 @@ class GtkHouseholdServices(HouseholdPage):
 
                         registers: list[tuple[tuple[str, tuple[MeterCapability, ...]], str]] = [
                             (('single', (source,)), caption(source))
-                            for snapshot in screen.streams for register in snapshot.stream.channels
+                            for snapshot in selectable for register in snapshot.stream.channels
                             if register.unit == role.unit
                             for source in (MeterCapability(snapshot.stream.stream_id, register.channel_id, register.unit),)
                         ]
                         sums = dict.fromkeys(tuple(binding.sources) for binding in retained
                                              if binding.operation == 'SUM'
-                                             and all(source.unit == role.unit for source in binding.sources))
+                                             and all(source.unit == role.unit and source.stream_id in selectable_ids
+                                                     for source in binding.sources))
                         registers.extend((('SUM', members), 'Сума: ' + ' + '.join(map(caption, members)))
                                          for members in sums)
                     control = KeyDropDown()
@@ -777,13 +848,15 @@ class GtkHouseholdServices(HouseholdPage):
             preset = BUILT_IN_PRESETS.get(editor.key('preset'))
             screen = self.workflows.metering_screen()
             assert isinstance(screen, HouseholdMeteringScreen)
-            stream_labels, register_labels = meter_captions(screen)
+            installations = self.workflows.meter_installations(context)
+            stream_labels, register_labels = meter_captions(screen, installations)
+            selectable = selectable_meter_streams(screen, installations)
             selected_sources = {}
             for component in preset.components:
                 if component.channel_key is None:
                     continue
                 channel = next(c for c in preset.channels if c.key == component.channel_key)
-                compatible = [(s.stream.stream_id, c.channel_id) for s in screen.streams for c in s.stream.channels if c.role == channel.key and c.unit == channel.unit]
+                compatible = [(s.stream.stream_id, c.channel_id) for s in selectable for c in s.stream.channels if c.role == channel.key and c.unit == channel.unit]
                 selected_sources[component.key] = compatible
                 editor.choice(('source', component.key), component.title, [(str(i), f'{stream_labels[stream]} · {register_labels[stream][register]}')
                                for i, (stream, register) in enumerate(compatible)])
@@ -798,7 +871,7 @@ class GtkHouseholdServices(HouseholdPage):
             preset = BUILT_IN_PRESETS.get(editor.key('preset'))
             self.workflows.create_stream(context, tuple(MeasurementChannel(c.key, c.key, c.unit) for c in preset.channels))
             sources()
-        editor.action('Створити новий порожній потік для цього типу', stream, close=False)
+        editor.action('Підготувати облік без лічильника', stream, close=False)
         editor.action('Обрати наявні джерела / підготувати створення', sources, close=False)
         return editor
 
@@ -920,11 +993,12 @@ class GtkHouseholdServices(HouseholdPage):
                 editor.box.remove(openings)
             openings = section()
             editor.box.append(openings)
+            meter_names, zone_names = meter_captions(self.workflows.metering_screen(), self.workflows.meter_installations(context))
             for snapshot in required:
                 stream_id = snapshot.stream.stream_id
                 for channel in snapshot.stream.channels:
                     key = (stream_id, channel.channel_id)
-                    editor.entry(key, f'{stream_id} · {channel.role} ({channel.unit})',
+                    editor.entry(key, f'{meter_names[stream_id]} · {zone_names[stream_id][channel.channel_id]}',
                                  opening_draft.get(key, ''), group=openings)
 
             def submit():

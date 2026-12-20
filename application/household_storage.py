@@ -1,6 +1,7 @@
 """Household configuration capability, independent of persistence/toolkits."""
 # Month and meter values are retained independently of toolkit form widgets.
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import Literal, Protocol
 
@@ -233,7 +234,70 @@ class HouseholdMeterConfiguration:
     pending_final: PendingFinalReading | None = None
 
 
+@dataclass(frozen=True)
+class MeterMetadata:
+    name: str
+    serial_number: str
+    zone_names: tuple[str, ...]
+    installed_on: date | None
+    removed_on: date | None = None
+
+
+@dataclass(frozen=True)
+class MeterReading:
+    month: str
+    kind: Literal['opening', 'monthly', 'final']
+    values: tuple[ChannelValue, ...]
+
+
+@dataclass(frozen=True)
+class MeterInstallation:
+    installation_id: str
+    snapshot: StreamSnapshot
+    metadata: MeterMetadata
+    episode_ids: tuple[str, ...]
+    history: tuple[MeterReading, ...]
+    installed: bool
+    pending_finals: tuple[PendingFinalReading, ...]
+    configuration: tuple[tuple[object, ...], ...]
+    revision: int
+
+
+@dataclass(frozen=True)
+class MeterBindingChoice:
+    stream_id: str
+    channel_id: str
+    caption: str
+    unit: str
+    role: str
+
+
+@dataclass(frozen=True)
+class MeterBindingComponent:
+    component_key: str
+    role_key: str
+    title: str
+    unit: str
+
+
+@dataclass(frozen=True)
+class MeterBindingForm:
+    context: HouseholdContext
+    service_id: str
+    month: str
+    bindings: tuple[MeasurementBinding, ...]
+    choices: tuple[MeterBindingChoice, ...]
+    components: tuple[MeterBindingComponent, ...]
+    state: tuple[tuple[object, ...], ...]
+
+
 class HouseholdMeterStorage(Protocol):
+    def meter_binding_form(self, context: HouseholdContext, service_id: str, month: str) -> MeterBindingForm: ...
+    def submit_meter_bindings(self, form: MeterBindingForm, bindings: tuple[MeasurementBinding, ...]) -> HouseholdService: ...
+    def meter_installations(self, household_id: str) -> tuple[MeterInstallation, ...]: ...
+    def add_meter_installation(self, household_id: str, month: str, resource_type: str, metadata: MeterMetadata, openings: tuple[Decimal, ...], units: tuple[str, ...] = ()) -> MeterInstallation: ...
+    def edit_meter_installation(self, household_id: str, expected: MeterInstallation, metadata: MeterMetadata) -> MeterInstallation: ...
+    def remove_meter_installation(self, household_id: str, expected: MeterInstallation, month: str, finals: tuple[Decimal, ...], removed_on: date | None) -> MeterInstallation: ...
     def prepare_named_creation(self, command: NamedHouseholdMeterCreation) -> 'NamedHouseholdMeterCreationPreparation': ...
     def commit_named_creation(self, expected: 'NamedHouseholdMeterCreationPreparation') -> HouseholdMeterConfiguration: ...
     def list_meters(self, household_id: str) -> tuple[HouseholdMeterConfiguration, ...]: ...

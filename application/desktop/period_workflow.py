@@ -1,3 +1,6 @@
+from collections import Counter
+from dataclasses import replace
+
 from application.desktop.contract import (
     ConflictError,
     DecimalField,
@@ -41,13 +44,13 @@ class DesktopHouseholdPeriodWorkflow:
         except HouseholdError as error:
             raise ValidationError('Дані місяця оселі некоректні або неповні') from error
 
-    def period_form(self, period=None):
-        return self._domain_operation(self._period_form, period)
+    def period_form(self, period=None, *, installation_labels=False):
+        return self._domain_operation(lambda month: self._period_form(month, installation_labels), period)
 
     def submit_period(self, command):
         return self._domain_operation(self._submit_period, command)
 
-    def _period_form(self, period=None):
+    def _period_form(self, period, installation_labels):
         from datetime import date, timedelta
 
         from core.metering import calculate_monthly_consumption
@@ -60,6 +63,23 @@ class DesktopHouseholdPeriodWorkflow:
         from core.service_presets import BUILT_IN_PRESETS
 
         snapshots = {s.stream.stream_id: s for s in editor.streams}
+        zone_labels = {}
+        meter_names = {}
+        if installation_labels:
+            for installation in self.selection.meter_installations(retained.context):
+                stream = installation.snapshot.stream
+                if stream.stream_id not in snapshots:
+                    continue
+                for episode_id in installation.episode_ids:
+                    name = installation.metadata.name
+                    if name and (name != stream.stream_id or installation.revision != 0):
+                        meter_names[episode_id] = name
+                    if len(stream.channels) > 1:
+                        zone_labels[episode_id] = dict(zip(
+                            (channel.channel_id for channel in stream.channels),
+                            installation.metadata.zone_names,
+                            strict=True,
+                        ))
         owners = {}
         consumers = {stream_id: [] for stream_id in snapshots}
         ordered = {}
@@ -125,16 +145,35 @@ class DesktopHouseholdPeriodWorkflow:
             counts = {label: sum(1 for _, _, other in channels if other == label) for _, _, label in channels}
             numbers = {}
             fields = []
+            stream_numbers = {stream_id: number for number, stream_id in enumerate(ordered[service_id], 1)}
             for snapshot, channel, label in channels:
                 if counts[label] > 1:
                     numbers[label] = numbers.get(label, 0) + 1
                     label = f'{label} {numbers[label]}'
                 consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, editor.month)
-                missing = {(m.month, m.channel_id) for m in consumption.missing_endpoints}
+                missing = {m.month: m.episode_id for m in consumption.missing_endpoints
+                           if m.channel_id == channel.channel_id}
                 for month in (previous, editor.month):
-                    if (month, channel.channel_id) in missing:
-                        caption = f'{label} ({month})' if month == previous else label
+                    if month in missing:
+                        episode_id = missing[month]
+                        zone = zone_labels.get(episode_id, {}).get(channel.channel_id) or label
+                        if installation_labels and len(stream_numbers) > 1:
+                            name = meter_names.get(episode_id, 'Лічильник')
+                            zone = f'{name} №{stream_numbers[snapshot.stream.stream_id]} · {zone}'
+                        caption = f'{zone} ({month})' if month == previous else zone
                         fields.append(DecimalField(f'stream.{snapshot.stream.stream_id}.{month}.{channel.channel_id}', caption, channel.unit, None, True, editor.period_revision is None))
+            if installation_labels:
+                caption_counts = Counter((field.label, field.unit) for field in fields)
+                reserved = set(caption_counts)
+                for index, field in enumerate(fields):
+                    if caption_counts[field.label, field.unit] == 1:
+                        continue
+                    number = 1
+                    while (f'{field.label} №{number}', field.unit) in reserved:
+                        number += 1
+                    label = f'{field.label} №{number}'
+                    reserved.add((label, field.unit))
+                    fields[index] = replace(field, label=label)
             fields.extend(DecimalField(f'{service_id}.quantity.{c.key}', c.title, c.unit, quantities[service_id].get(c.key), True, editor.period_revision is None) for c in components(service) if c.kind.value == 'quantity')
             if service.assignment.billing_method == 'monthly_amount' and editor.period_revision is None:
                 fields.append(DecimalField(f'{service_id}.billed', 'Сума від постачальника', 'грн', None, True, True))

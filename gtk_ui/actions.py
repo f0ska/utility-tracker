@@ -32,7 +32,7 @@ class GtkShellActions:
     def show_readings_entry_dialog(self, period=None, *, require_editable=False):
         title = "Редагування показників" if period else "Зареєструвати показники"
         try:
-            form = self.workflows.period_form(period)
+            form = self.workflows.period_form(period, installation_labels=True)
         except DesktopWorkflowError as error:
             if require_editable:
                 raise

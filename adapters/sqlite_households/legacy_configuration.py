@@ -37,7 +37,12 @@ from .records import (
     required_name,
     retain_displaced_account,
 )
-from .resolution import binding_semantics, measurement_bindings
+from .resolution import (
+    binding_semantics,
+    effective_installation_sources,
+    measurement_bindings,
+    reject_removed_meter_sources,
+)
 from .saved_state import saved_months
 from .stream_ownership import assert_household_stream
 from .subscription_configuration import commit_subscription, prepare_subscription
@@ -116,6 +121,12 @@ class LegacyConfigurationOperations(HouseholdTransactions):
             required_name(command.title)
         if any(b.effective_month != month for b in command.bindings):
             raise HouseholdError('Measurement boundary differs from command')
+        retained = {(b.component_key, source) for b in measurement_bindings(conn, household, command.service_id, month)
+                    for source in b.sources} if isinstance(command, UtilityAgreementChange) else set()
+        reject_removed_meter_sources(conn, household, (
+            source for b in command.bindings for source in b.sources
+            if (b.component_key, source) not in retained
+        ))
         if origin == 'explicit':
             tariff = utility_plan(conn, command.plan_id)
             selected = conn.execute('''SELECT o.provider_id FROM utility_provider_offerings o
@@ -273,10 +284,17 @@ class LegacyConfigurationOperations(HouseholdTransactions):
                 sources = tuple(MeterCapability(*r) for r in conn.execute('SELECT t.stream_id,t.channel_id,c.unit FROM utility_source_terms t JOIN metering_channels c USING(stream_id,channel_id) WHERE t.service_id=? AND t.component_key=? AND t.effective_month=? ORDER BY t.stream_id,t.channel_id', (identity, component.key, row[0])))
                 binding = MeasurementBinding(identity, component.key, row[1], row[0], sources, row[2])
             else:
-                binding = current[component.key]
-            bindings.append(replace(binding, effective_month=month))
+                binding = current.get(component.key)
+                if binding is None:
+                    continue
+            bindings.append(binding)
+        if proposed:
+            bindings = list(effective_installation_sources(
+                conn, household, identity, month, bindings, replaced_month=command.effective_month,
+            ))
+        bindings = [replace(binding, effective_month=month) for binding in bindings]
         capabilities = tuple(MeterCapability(*r) for r in conn.execute('SELECT c.stream_id,c.channel_id,c.unit FROM metering_channels c JOIN metering_streams s USING(stream_id) WHERE s.household_id=?', (household,)))
-        assert_measurement_compatible(plan, tuple(bindings), capabilities)
+        assert_measurement_compatible(plan, tuple(bindings), capabilities, require_all=False)
         active = resolve_effective(activity, household, identity, month).active
         return (account, plan_id, active, binding_semantics(bindings))
 
@@ -287,7 +305,7 @@ class LegacyConfigurationOperations(HouseholdTransactions):
                 raise HouseholdError('New agreement affects saved household months')
             return
         events = {command.effective_month, *saved}
-        for table in ('household_assignments', 'household_activity', 'utility_measurement_bindings'):
+        for table in ('household_assignments', 'household_activity', 'utility_measurement_bindings', 'household_manual_meter_bindings'):
             events.update(r[0] for r in conn.execute(f'SELECT effective_month FROM {table} WHERE household_id=? AND service_id=? AND effective_month>=?', (command.household_id, command.service_id, command.effective_month)))
         for month in sorted(events):
             proposed = self._prospective_state(conn, command, month, proposed=True)
@@ -317,6 +335,10 @@ class LegacyConfigurationOperations(HouseholdTransactions):
                 conn.execute('''INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,NULL,?,?)
                     ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,plan_id=excluded.plan_id,submission_supplier_account_id=NULL,revision=excluded.revision''', (household, identity, month, command.account_id, command.plan_id, revision))
                 configuration.write_assignment_boundary(conn, household, identity, month, command.offering_id, command.account_id, command.plan_id)
+            conn.execute(
+                'DELETE FROM household_manual_meter_bindings WHERE household_id=? AND service_id=? AND effective_month=?',
+                (household, identity, month),
+            )
             configuration.write_measurement_boundary(conn, household, identity, month, command.bindings)
             conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household, identity))
             conn.execute("UPDATE utility_agreements SET revision=? WHERE household_id=? AND service_id=? AND origin='explicit'", (revision, household, identity))

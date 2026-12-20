@@ -1,11 +1,24 @@
 """Literal lifecycle and replacement outcomes, independent of pricing helpers."""
+import sqlite3
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
+import db_households
 from adapters.household_metering import HouseholdMetering
-from application.household_storage import HouseholdStreamInput
+from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
+from adapters.sqlite_households import SQLiteHouseholds
+from application.household_storage import HouseholdStreamInput, MeterMetadata
 from core.catalog import TariffRateDefinition
-from core.households import HouseholdConflictError, HouseholdError
+from core.households import (
+    HouseholdConflictError,
+    HouseholdContext,
+    HouseholdError,
+    MeterCapability,
+)
 from core.metering import (
     MeasurementChannel,
     MeasurementStream,
@@ -49,6 +62,242 @@ class HouseholdMeteringTests(HouseholdFixture):
                 result = self.save(self.a, '2026-03', str(Decimal(opening) + 5))
                 self.assertEqual(result.charges[0].calculated, Decimal('63'))
                 self.assertEqual(self.periods.read(self.a, '2026-01'), final)
+
+    def _reopen_on_disk(self, *, legacy=False) -> SQLiteHouseholds:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / 'legacy.sqlite'
+        with closing(sqlite3.connect(path)) as target:
+            self.conn.backup(target)
+            if legacy:
+                target.execute('DROP TABLE household_meter_installations')
+                target.execute('DROP TABLE household_manual_meter_bindings')
+            target.commit()
+        with closing(sqlite3.connect(path)) as target:
+            db_households.initialize(target)
+
+        @contextmanager
+        def connection():
+            with closing(sqlite3.connect(path)) as conn:
+                yield conn
+
+        return SQLiteHouseholds(connection)
+
+    def _legacy_upgrade_on_disk(self) -> HouseholdMetering:
+        return HouseholdMetering(self._reopen_on_disk(legacy=True))
+
+    def test_legacy_episode_ownership_survives_restart_and_saved_resumption(self):
+        self.install(self.a, 'a')
+        disabled = self.disconnect()
+        self.save(self.a, '2026-01', '110')
+        self.meters.resume(self.a, disabled.service_id, '2026-03', (('a', self.values('5')),), expected_revision=disabled.revision)
+        upgraded = self._legacy_upgrade_on_disk()
+        installation, = upgraded.meter_installations(self.a)
+        self.assertTrue(installation.installed)
+        self.assertEqual(2, len(installation.episode_ids))
+        self.assertEqual(('2026-03', '2026-01', '2026-01'), tuple(row.month for row in installation.history))
+        self.save(self.a, '2026-03', '8')
+        installed, = self._legacy_upgrade_on_disk().meter_installations(self.a)
+        self.assertEqual(installation.installation_id, installed.installation_id)
+        self.assertEqual(installation.episode_ids, installed.episode_ids)
+        self.assertEqual(Decimal(8), installed.history[0].values[0].value)
+
+    def test_legacy_physical_removal_before_resume_stays_separate(self):
+        self.install(self.a, 'a')
+        self.save(self.a, '2026-01', '110')
+        self.meters.commit(self.meters.prepare(self.a, 'a', 'remove'), self.values('115'))
+        disabled = self.disconnect('2026-02')
+        self.meters.resume(self.a, disabled.service_id, '2026-04', (('a', self.values('5')),), expected_revision=disabled.revision)
+        archived, installed = self._legacy_upgrade_on_disk().meter_installations(self.a)
+        self.assertFalse(archived.installed)
+        self.assertTrue(installed.installed)
+        self.assertEqual((Decimal(115), Decimal(110), Decimal(100)), tuple(row.values[0].value for row in archived.history))
+        self.assertEqual((Decimal(5),), tuple(row.values[0].value for row in installed.history))
+
+    def test_physical_replacement_adds_both_meter_deltas_and_expires_old_source(self):
+        old_snapshot = self.install(self.a, 'a')
+        old, = self.meters.meter_installations(self.a)
+        service = self.services[self.a]
+        self.save(self.a, '2026-01', '110')
+        old, = self.meters.meter_installations(self.a)
+        archived = self.meters.remove_meter_installation(self.a, old, '2026-02', (Decimal(115),), None)
+        with self.assertRaisesRegex(HouseholdError, 'Лічильник знято'):
+            self.meters.prepare(self.a, old.snapshot.stream.stream_id, 'install')
+        self.assertEqual((archived,), self.meters.meter_installations(self.a))
+        metadata = MeterMetadata('Replacement', 'serial', ('',), date(2026, 2, 5))
+        fresh = self.meters.add_meter_installation(self.a, '2026-02', 'water', metadata, (Decimal(10),))
+        form = self.meters.meter_binding_form(HouseholdContext('household', self.a, 1), service.service_id, '2026-02')
+        self.assertEqual({fresh.snapshot.stream.stream_id}, {choice.stream_id for choice in form.choices})
+        self.assertEqual((), self.store.resolve_service(self.a, service.service_id, '2026-03').bindings)
+        new_source = MeterCapability(fresh.snapshot.stream.stream_id, 'main', 'м³')
+        self.meters.submit_meter_bindings(form, tuple(
+            replace(binding, effective_month='2026-02', sources=(new_source,)) for binding in form.bindings
+        ))
+        editor = self.periods.editor(self.a, '2026-02')
+        result = self.periods.save(editor, (UtilityPeriodInput(service.service_id),), (
+            HouseholdStreamInput(new_source.stream_id, fresh.episode_ids[0], self.values('17')),
+        ))
+        self.assertEqual(Decimal(147), result.charges[0].calculated)
+        details = HouseholdPeriodReader(self.periods, self.a).get_utility_details('2026-02', service.service_id)
+        assert details is not None
+        self.assertCountEqual(((Decimal(110), Decimal(115)), (Decimal(10), Decimal(17))),
+                              tuple((reading.previous, reading.value) for reading in details.readings))
+        account = self.store.create_account(self.a, 'Replacement account')
+        current = next(item for item in self.store.list_services(self.a) if item.service_id == service.service_id)
+        self.store.assign_service(self.a, service.service_id, '2026-03', account.account_id,
+                                  self.plan.plan_id, expected_revision=current.revision)
+        resolved = self.store.resolve_service(self.a, service.service_id, '2026-03')
+        self.assertEqual((('drainage', new_source.stream_id), ('supply', new_source.stream_id)),
+                         tuple(sorted((binding.component_key, binding.stream_id) for binding in resolved.bindings)))
+        following = self.save(self.a, '2026-03', '20')
+        self.assertEqual(Decimal(39), following.charges[0].calculated)
+        self.assertEqual(result, self.periods.read(self.a, '2026-02'))
+        self.assertEqual(old_snapshot.episodes[0].episode_id, archived.installation_id)
+        self.assertFalse(archived.installed)
+
+    def test_rebinding_before_removal_preserves_replaced_meter_contribution(self):
+        old_snapshot = self.install(self.a, 'a')
+        service = self.services[self.a]
+        previous = self.save(self.a, '2026-01', '110')
+        old, = self.meters.meter_installations(self.a)
+        metadata = MeterMetadata('Replacement', 'serial', ('',), date(2026, 2, 5))
+        fresh = self.meters.add_meter_installation(self.a, '2026-02', 'water', metadata, (Decimal(10),))
+        form = self.meters.meter_binding_form(HouseholdContext('household', self.a, 1), service.service_id, '2026-02')
+        new_source = MeterCapability(fresh.snapshot.stream.stream_id, 'main', 'м³')
+        self.meters.submit_meter_bindings(form, tuple(
+            replace(binding, effective_month='2026-02', sources=(new_source,)) for binding in form.bindings
+        ))
+        self.store = self._reopen_on_disk()
+        self.meters = HouseholdMetering(self.store, lambda: date(2026, 2, 15))
+        self.periods = HouseholdPeriods(self.store)
+        old = next(i for i in self.meters.meter_installations(self.a)
+                   if i.installation_id == old.installation_id)
+        archived = self.meters.remove_meter_installation(self.a, old, '2026-02', (Decimal(115),), None)
+        editor = self.periods.editor(self.a, '2026-02')
+        result = self.periods.save(editor, (UtilityPeriodInput(service.service_id),), (
+            HouseholdStreamInput(new_source.stream_id, fresh.episode_ids[0], self.values('17')),
+        ))
+        self.assertEqual(Decimal(147), result.charges[0].calculated)
+        details = HouseholdPeriodReader(self.periods, self.a).get_utility_details('2026-02', service.service_id)
+        assert details is not None
+        self.assertCountEqual(((Decimal(110), Decimal(115)), (Decimal(10), Decimal(17))),
+                              tuple((reading.previous, reading.value) for reading in details.readings))
+        following = self.save(self.a, '2026-03', '20')
+        self.assertEqual(Decimal(39), following.charges[0].calculated)
+        self.assertEqual(old_snapshot.episodes[0].episode_id, archived.installation_id)
+        self.assertFalse(archived.installed)
+        self.assertEqual(previous, self.periods.read(self.a, '2026-01'))
+
+    def test_preset_cannot_select_removed_meter(self):
+        self.install(self.a, 'a')
+        old, = self.meters.meter_installations(self.a)
+        self.meters.remove_meter_installation(self.a, old, '2026-01', (Decimal(115),), None)
+        with self.assertRaisesRegex(HouseholdError, 'знятий'):
+            self.add_service(self.a, 'a', 'Second service')
+
+    def test_preset_cannot_select_legacy_removed_meter(self):
+        self.install(self.a, 'a')
+        self.meters.commit(self.meters.prepare(self.a, 'a', 'remove'), self.values('115'))
+        with self.assertRaisesRegex(HouseholdError, 'знятий'):
+            self.add_service(self.a, 'a', 'Second service')
+
+    def test_standalone_lifecycle_preserves_unrelated_saved_period(self):
+        self.install(self.a, 'a')
+        month = '2026-01'
+        saved = self.save(self.a, month, '110')
+        installed = self.meters.add_meter_installation(
+            self.a, month, 'water', MeterMetadata('Spare', '', ('',), None), (Decimal(20),),
+        )
+        removed = self.meters.remove_meter_installation(self.a, installed, month, (Decimal(23),), None)
+        self.assertFalse(removed.installed)
+        self.assertEqual((Decimal(23), Decimal(20)), tuple(row.values[0].value for row in removed.history))
+        self.assertEqual(saved, self.periods.read(self.a, month))
+
+    def test_custom_installation_preserves_each_register_unit(self):
+        meter = self.meters.add_meter_installation(
+            self.a, '2026-01', 'custom', MeterMetadata('Heat', '', ('Heat', 'Water'), None),
+            (Decimal(5), Decimal(6)), ('Gcal', 'м³'),
+        )
+        self.assertEqual(('Gcal', 'м³'), tuple(c.unit for c in meter.snapshot.stream.channels))
+
+    def test_physical_removal_during_dormancy_preserves_accounting_endpoint(self):
+        self.install(self.a, 'a')
+        disabled = self.disconnect()
+        final = self.save(self.a, '2026-01', '110')
+        inactive = self.save(self.a, '2026-02')
+        dormant, = self.meters.meter_installations(self.a)
+        self.assertTrue(dormant.installed)
+        archived = self.meters.remove_meter_installation(
+            self.a, dormant, '2026-02', (Decimal(114),), date(2026, 2, 8)
+        )
+        self.assertFalse(archived.installed)
+        self.assertEqual(dormant.snapshot, archived.snapshot)
+        self.assertEqual(inactive, self.periods.read(self.a, '2026-02'))
+        self.assertEqual(final, self.periods.read(self.a, '2026-01'))
+        self.assertEqual(('2026-02', '2026-01', '2026-01'), tuple(row.month for row in archived.history))
+        prepared = self.meters.prepare_resume(self.a, disabled.service_id, '2026-03')
+        self.assertEqual((), prepared.required_opening_stream_ids)
+        self.meters.commit_resume(prepared, ())
+        self.assertEqual((archived.installation_id,), tuple(i.installation_id for i in self.meters.meter_installations(self.a)))
+        self.assertIsNone(self.save(self.a, '2026-03').charges[0].calculated)
+
+    def test_first_binding_later_than_installation_uses_supplied_preceding_endpoint(self):
+        initial = self.meters.add_meter_installation(
+            self.a, '2026-01', 'water', MeterMetadata('New', '', ('',), None), (Decimal(10),)
+        )
+        service = self.services[self.a]
+        form = self.meters.meter_binding_form(HouseholdContext('household', self.a, 1), service.service_id, '2026-02')
+        stream = initial.snapshot.stream.stream_id
+        self.meters.submit_meter_bindings(form, tuple(
+            replace(binding, effective_month='2026-02', sources=(MeterCapability(stream, 'main', 'м³'),))
+            for binding in form.bindings
+        ))
+        editor = self.periods.editor(self.a, '2026-02')
+        inputs = (UtilityPeriodInput(service.service_id),)
+        episode = initial.episode_ids[0]
+        current = HouseholdStreamInput(stream, episode, self.values('17'))
+        with self.assertRaises(HouseholdError):
+            self.periods.save(editor, inputs, (current,))
+        preceding = HouseholdStreamInput(stream, episode, self.values('12'), '2026-01')
+        result = self.periods.save(editor, inputs, (preceding, current))
+        self.assertEqual(Decimal(63), result.charges[0].calculated)
+
+        self.meters = HouseholdMetering(self.store, lambda: date(2026, 3, 15))
+        metadata = MeterMetadata('Replacement', '', ('',), None)
+        replacement = self.meters.add_meter_installation(self.a, '2026-03', 'water', metadata, (Decimal(10),))
+        replacement_stream = replacement.snapshot.stream.stream_id
+        form = self.meters.meter_binding_form(HouseholdContext('household', self.a, 1), service.service_id, '2026-03')
+        self.meters.submit_meter_bindings(form, tuple(
+            replace(binding, effective_month='2026-03', sources=(MeterCapability(replacement_stream, 'main', 'м³'),))
+            for binding in form.bindings
+        ))
+        old = next(item for item in self.meters.meter_installations(self.a)
+                   if item.installation_id == initial.installation_id)
+        self.meters.remove_meter_installation(self.a, old, '2026-03', (Decimal(22),), None)
+        march = self.periods.save(self.periods.editor(self.a, '2026-03'), inputs, (
+            HouseholdStreamInput(replacement_stream, replacement.episode_ids[0], self.values('17')),
+        ))
+        self.assertEqual(Decimal(147), march.charges[0].calculated)
+        details = HouseholdPeriodReader(self.periods, self.a).get_utility_details('2026-03', service.service_id)
+        assert details is not None
+        self.assertCountEqual(((Decimal(17), Decimal(22)), (Decimal(10), Decimal(17))),
+                              tuple((reading.previous, reading.value) for reading in details.readings))
+        self.assertEqual(Decimal(39), self.save(self.a, '2026-04', '20').charges[0].calculated)
+        self.assertEqual(result, self.periods.read(self.a, '2026-02'))
+
+    def test_independent_meter_metadata_retains_history_and_rejects_stale_edits(self):
+        metadata = MeterMetadata('Cold', 'same', ('',), None)
+        first = self.meters.add_meter_installation(self.a, '2026-01', 'water', metadata, (Decimal(10),))
+        with self.assertRaises(HouseholdError):
+            self.meters.remove_meter_installation(self.a, first, '2026-01', (Decimal(9),), None)
+        archived = self.meters.remove_meter_installation(self.a, first, '2026-01', (Decimal(12),), None)
+        revised = self.meters.edit_meter_installation(self.a, archived, replace(metadata, name='Archived'))
+        with self.assertRaises(HouseholdConflictError):
+            self.meters.edit_meter_installation(self.a, archived, metadata)
+        second = self.meters.add_meter_installation(self.a, '2026-01', 'water', metadata, (Decimal(2),))
+        self.assertNotEqual(first.installation_id, second.installation_id)
+        self.assertEqual((revised, second), self.meters.meter_installations(self.a))
+        self.assertEqual(('final', 'opening'), tuple(entry.kind for entry in revised.history))
 
     def test_missing_final_D_blocks_resumption_and_rolls_back_activity(self):
         self.install(self.a, 'a')

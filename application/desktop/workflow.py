@@ -1,6 +1,8 @@
 """Framework-neutral household desktop workflows."""
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import date
+from decimal import Decimal
 
 from application.catalogue_storage import (
     CatalogServiceCommand,
@@ -31,12 +33,20 @@ from application.desktop.read_workflow import DesktopReadWorkflow
 from application.desktop.settings_workflow import DesktopHouseholdSettingsWorkflow
 from application.household_storage import (
     HouseholdPeriodDetails,
+    MeterBindingForm,
+    MeterInstallation,
+    MeterMetadata,
     NewPaymentAccount,
     ServiceChange,
     ServiceConfigurationPreparation,
     ServiceSetup,
 )
-from core.households import HouseholdAccount, HouseholdContext, HouseholdService
+from core.households import (
+    HouseholdAccount,
+    HouseholdContext,
+    HouseholdService,
+    MeasurementBinding,
+)
 from core.metering_records import Supplier
 from core.service_catalogue import (
     CatalogService,
@@ -154,9 +164,9 @@ class DesktopWorkflow:
         self._check_command(command)
         return self._billing_call('cancel_balance_adjustment', command)
 
-    def period_form(self, period: str | None = None) -> PeriodForm:
+    def period_form(self, period: str | None = None, *, installation_labels: bool = False) -> PeriodForm:
         self._selected_household()
-        return self._period.period_form(period)
+        return self._period.period_form(period, installation_labels=installation_labels)
 
     def submit_period(self, command: SubmitPeriod) -> MutationResult:
         self._check_command(command)
@@ -395,6 +405,24 @@ class DesktopWorkflow:
 
     def replace_service_bindings(self, context, service_id, bindings, *, expected_revision):
         return self.household.replace_service_bindings(context, service_id, bindings, expected_revision=expected_revision)
+
+    def meter_binding_form(self, context: HouseholdContext, service_id: str, month: str) -> MeterBindingForm:
+        return self.household.meter_binding_form(context, service_id, month)
+
+    def submit_meter_bindings(self, form: MeterBindingForm, bindings: tuple[MeasurementBinding, ...]) -> HouseholdService:
+        return self.household.submit_meter_bindings(form, bindings)
+
+    def meter_installations(self, context: HouseholdContext) -> tuple[MeterInstallation, ...]:
+        return self.household.meter_installations(context)
+
+    def add_meter_installation(self, context: HouseholdContext, month: str, resource_type: str, metadata: MeterMetadata, openings: tuple[Decimal, ...], units: tuple[str, ...] = ()) -> MeterInstallation:
+        return self.household.add_meter_installation(context, month, resource_type, metadata, openings, units)
+
+    def edit_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, metadata: MeterMetadata) -> MeterInstallation:
+        return self.household.edit_meter_installation(context, expected, metadata)
+
+    def remove_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, month: str, finals: tuple[Decimal, ...], removed_on: date | None) -> MeterInstallation:
+        return self.household.remove_meter_installation(context, expected, month, finals, removed_on)
 
     def list_meters(self):
         return self.household.list_meters()

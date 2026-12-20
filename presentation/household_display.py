@@ -27,8 +27,8 @@ def stream_label(stream: MeasurementStream, number: int) -> str:
     return f'Потік №{number} · ' + ', '.join(channel_labels(stream).values())
 
 
-def household_meter_captions(streams: tuple[StreamSnapshot, ...], names: dict[str, str]) -> dict[str, str]:
-    captions = [(snapshot.stream.stream_id, names.get(snapshot.stream.stream_id) or stream_label(snapshot.stream, number))
+def household_meter_captions(streams: tuple[StreamSnapshot, ...], names: dict[str, str], *, fallback=stream_label) -> dict[str, str]:
+    captions = [(snapshot.stream.stream_id, names.get(snapshot.stream.stream_id) or fallback(snapshot.stream, number))
                 for number, snapshot in enumerate(streams, 1)]
     totals = Counter(caption for _, caption in captions)
     reserved = set(totals)

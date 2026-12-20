@@ -41,6 +41,7 @@ from .reporting_month import earliest_desktop_month
 from .resolution import (
     _preset_bindings,
     read_quantity_defaults,
+    reject_removed_meter_sources,
     resolve_subscription,
     validate_assignment,
     validate_bindings,
@@ -102,6 +103,7 @@ class SubscriptionOperations(HouseholdTransactions):
             assert_cutover(conn, household_id, effective_month)
             validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id, writable=True)
             validate_bindings(conn, service, records)
+            reject_removed_meter_sources(conn, household_id, records)
             if protect_saved_periods and next(saved_months(conn, household_id, effective_month), None) is not None:
                 raise HouseholdError('Ця зміна зачіпає збережений період оселі. Оберіть інший місяць.')
             conn.execute('INSERT INTO household_services(service_id,household_id,preset_key,preset_version,title,sort_order,revision) VALUES (?,?,?,?,?,?,?)', (service.service_id, household_id, preset_key, preset.version, service.title, sort_order, 0))
@@ -188,7 +190,9 @@ class SubscriptionOperations(HouseholdTransactions):
             service = read_service(conn, household_id, service_id)
             require_revision(service, expected_revision)
             validate_bindings(conn, service, bindings)
-            if set(bindings) == set(_preset_bindings(conn, household_id, service_id)):
+            previous = set(_preset_bindings(conn, household_id, service_id))
+            reject_removed_meter_sources(conn, household_id, set(bindings) - previous)
+            if set(bindings) == previous:
                 return service
             if conn.execute('SELECT 1 FROM household_charges WHERE household_id=? AND service_id=?', (household_id, service_id)).fetchone():
                 raise HouseholdError('Saved measurement bindings are pinned')

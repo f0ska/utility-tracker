@@ -132,5 +132,6 @@ class WorkspaceOperations(HouseholdTransactions):
 
     def pending_final_reading(
         self, conn: sqlite3.Connection, snapshot: StreamSnapshot, *, include_closed: bool = False,
+        episode_id: str | None = None,
     ) -> PendingFinalReading | None:
-        return pending_final_reading(self._desktop_clock, conn, snapshot, include_closed=include_closed)
+        return pending_final_reading(self._desktop_clock, conn, snapshot, include_closed=include_closed, episode_id=episode_id)

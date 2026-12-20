@@ -172,6 +172,47 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
         settle()
         self.assertTrue(initial_modal_geometry(self, window))
 
+    def test_production_messages_and_report_fit_long_content(self):
+        from dataclasses import replace
+
+        from gtk_ui.actions import show_acknowledgement
+        from gtk_ui.dialogs import ModalWindow
+        from tests.gtk_form_style_conformance import settle
+
+        self.window.set_default_size(1024, 700)
+        self.window.present()
+        settle()
+        before = set(cast(Any, Gtk.Window).get_toplevels())
+        show_acknowledgement("Повідомлення", "Збережено", "success", self.window)
+        message, = set(cast(Any, Gtk.Window).get_toplevels()) - before
+        self.addCleanup(message.destroy)
+        settle()
+        self.assertLess(message.get_height(), 160)
+
+        screen = quick_report_screen()
+        card = screen.cards[0]
+        payload = "0123456789" * 320
+        screen = replace(screen, cards=(replace(card, items=(replace(card.items[0], text=payload),)),))
+        copied: list[str] = []
+        report = GtkQuickReport(screen, copied.append)
+        dialog = ModalWindow("Звіт", self.window)
+        self.addCleanup(dialog.destroy)
+        dialog.get_content_area().append(report.widget)
+        dialog.present()
+        settle()
+        self.assertGreater(dialog.get_width(), message.get_width())
+        self.assertLessEqual(dialog.get_width(), self.window.get_width() - 48)
+        self.assertLessEqual(dialog.get_height(), self.window.get_height() - 48)
+        scroll, = [child for child in descendants(dialog) if isinstance(child, Gtk.ScrolledWindow)]
+        self.assertFalse(scroll.get_hscrollbar().get_mapped())
+        horizontal = scroll.get_hadjustment()
+        self.assertLessEqual(horizontal.get_upper(), horizontal.get_page_size())
+        adjustment = scroll.get_vadjustment()
+        self.assertGreater(adjustment.get_upper(), adjustment.get_page_size())
+        copy, = buttons(dialog, screen.copy_label)
+        copy.emit("clicked")
+        self.assertEqual([payload], copied)
+
     def test_invalid_export_period_invariants_fail_before_render(self):
         invalid_forms = (
             (export_form(periods=()), "no periods"),

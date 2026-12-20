@@ -34,6 +34,7 @@ from tests.gtk_layout_polish_conformance import (
     descendants,
     exact_stack_host,
 )
+from tests.gtk_x11 import window_xid
 from tests.parity.dashboard_cases import maximal_dashboard_screen
 from tests.parity.details_cases import maximal_details_screen
 
@@ -294,8 +295,6 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         import ctypes
         from ctypes.util import find_library
 
-        from gi.repository import GdkX11
-
         from tests.gtk_form_style_conformance import settle
 
         x11 = ctypes.CDLL(find_library('X11'))
@@ -338,7 +337,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                     tab = notebook.get_tab_label(notebook.get_nth_page(1))
                     x, y, w, h = bounds(tab, app.win)
                     ox, oy, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
-                    xid = GdkX11.X11Surface.get_xid(app.win.get_surface())
+                    xid = window_xid(app.win)
                     x11.XTranslateCoordinates(display, xid, x11.XDefaultRootWindow(display), 0, 0, ctypes.byref(ox), ctypes.byref(oy), ctypes.byref(child))
                     xtst.XTestFakeMotionEvent(display, -1, ox.value + round(x + w / 2), oy.value + round(y + h / 2), 0)
                     for pressed in (1, 0):
@@ -650,18 +649,14 @@ def _read_x11_window_icon(xid: int) -> list[int]:
 
 
 if __name__ == "__main__":
-    gi.require_version("GdkX11", "4.0")
-    from gi.repository import GdkX11
-
     def observed_application(**kwargs):
         app = UtilityTrackerApp(**kwargs)
 
         def activated(application):
             def observe():
                 try:
-                    surface = application.win.get_surface()
                     Gdk.Display.get_default().sync()
-                    pixels = _read_x11_window_icon(GdkX11.X11Surface.get_xid(surface))
+                    pixels = _read_x11_window_icon(window_xid(application.win))
                     width, height = pixels[:2]
                     # Sample the background one quarter across and halfway down.
                     actual = pixels[2 + (height // 2) * width + width // 4] & 0xffffffff

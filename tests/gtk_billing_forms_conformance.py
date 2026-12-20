@@ -166,6 +166,45 @@ class GtkPaymentFormConformanceTests(unittest.TestCase):
         self.assertTrue(custom.get_mapped())
         self.assertFalse(options[1].get_active())
 
+    def test_modal_content_changes_keep_allocation_and_allow_scroll(self):
+        from gtk_ui.dialogs import ModalWindow
+        from tests.gtk_form_style_conformance import settle
+
+        self.window.set_default_size(1024, 700)
+        settle()
+        payment = GtkPaymentForm(payment_form(), self.submissions.append, self._cancel)
+        dialog = ModalWindow("Сплатити", self.window)
+        self.addCleanup(dialog.destroy)
+        dialog.get_content_area().append(payment.widget)
+        dialog.present()
+        settle()
+        size = dialog.get_width(), dialog.get_height()
+        options = checks(payment.widget)
+        custom = entries(payment.widget)[0]
+        adjustment = payment.widget.get_vadjustment()
+        for _ in range(2):
+            options[3].set_active(True)
+            settle()
+            self.assertEqual(size, (dialog.get_width(), dialog.get_height()))
+            self.assertGreater(adjustment.get_upper(), adjustment.get_page_size())
+            self.assertTrue(payment.focus_custom_amount())
+            settle()
+            self.assertTrue(dialog.get_focus().is_ancestor(custom))
+            self.assertGreater(adjustment.get_value(), 0)
+            adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+            settle()
+            submit, = buttons(payment.widget, "Підтвердити оплату")
+            ok, rect = submit.compute_bounds(payment.widget)
+            self.assertTrue(ok)
+            self.assertGreaterEqual(rect.get_y(), 0)
+            self.assertLessEqual(rect.get_y() + rect.get_height(), payment.widget.get_height())
+            options[1].grab_focus()
+            settle()
+            options[1].set_active(True)
+            settle()
+            self.assertEqual(size, (dialog.get_width(), dialog.get_height()))
+            self.assertAlmostEqual(adjustment.get_upper(), adjustment.get_page_size(), delta=1)
+
     def test_custom_payment_submission_and_focus_keep_raw_value(self):
         options = checks(self.payment.widget)
         custom = entries(self.payment.widget)[0]

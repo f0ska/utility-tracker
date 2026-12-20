@@ -6,6 +6,8 @@ import unittest
 
 import gi
 
+from tests.gtk_x11 import window_xid
+
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Pango
 
@@ -202,17 +204,28 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                 title.set_xalign(.25)
                 row = heading_row(title, commands)
                 second = action(commands, 'Повна назва команди', lambda: None)
+                second.set_size_request(120, -1)
                 commands.set_direction(direction)
                 window = Gtk.Window(default_width=760, default_height=300)
                 window.set_child(row)
                 window.present()
                 try:
                     settle()
-                    for width in (402, 712, 1200):
+                    for requested_width in (None, 402, 712, 1200):
                         for hidden in (False, True, False):
                             second.set_visible(not hidden)
-                            row.allocate(width, row.measure(Gtk.Orientation.VERTICAL, width)[1], -1, None)
                             visible = [first] if hidden else [first, second]
+                            minima = [child.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                                      for child in (title, *visible)]
+                            minimum = sum(minima) + 16 + 6 * (len(visible) - 1)
+                            self.assertEqual(minimum, row.measure(Gtk.Orientation.HORIZONTAL, -1)[0])
+                            width = requested_width if requested_width is not None else minimum
+                            row.allocate(width, row.measure(Gtk.Orientation.VERTICAL, width)[1], -1, None)
+                            for child, child_minimum in zip((title, *visible), minima):
+                                bounds = child.compute_bounds(row)[1]
+                                self.assertGreaterEqual(bounds.get_width(), child_minimum)
+                                self.assertGreaterEqual(bounds.get_x(), 0)
+                                self.assertLessEqual(bounds.get_x() + bounds.get_width(), width)
                             rects = sorted((b.compute_bounds(commands)[1] for b in visible), key=lambda r: r.get_x())
                             for a, b in zip(rects, rects[1:]):
                                 self.assertEqual(6, round(b.get_x() - a.get_x() - a.get_width()))
@@ -322,7 +335,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
         import os
         import subprocess
 
-        from gi.repository import Adw, Gdk, GdkX11
+        from gi.repository import Adw, Gdk
         from PIL import Image
 
         from gtk_ui.styles import install_application_styles
@@ -339,7 +352,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
         Gtk.StyleContext.add_provider_for_display(display, gray, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
         manager = Adw.StyleManager.get_for_display(display)
         original = manager.get_color_scheme()
-        window = Gtk.Window(default_width=450)
+        window = Gtk.Window(default_width=450, default_height=500)
         page = FormPage('Synthetic semantic actions', modal=True)
         window.set_child(page.widget)
         footer = page.add_actions()
@@ -376,7 +389,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                         node.set_state_flags(state, True)
                     settle()
                     settle()
-                    raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
+                    raw = subprocess.check_output(['import', '-window', str(window_xid(window)), 'png:-'])
                     image = Image.open(io.BytesIO(raw)).convert('RGB')
                     for pair in role_pairs:
                         samples = []
@@ -424,7 +437,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
         import os
         import subprocess
 
-        from gi.repository import Adw, Gdk, GdkX11
+        from gi.repository import Adw, Gdk
         from PIL import Image
 
         from gtk_ui.styles import install_application_styles
@@ -479,7 +492,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                     if state & Gtk.StateFlags.FOCUS_VISIBLE:
                         entry.grab_focus()
                     settle()
-                    raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
+                    raw = subprocess.check_output(['import', '-window', str(window_xid(window)), 'png:-'])
                     image = Image.open(io.BytesIO(raw)).convert('RGB')
                     for role, control in zip(('secondary', 'dropdown', 'workspace', 'entry'), controls):
                         _, rect = control.compute_bounds(window)
@@ -508,6 +521,32 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
             manager.set_color_scheme(original)
             Gtk.StyleContext.remove_provider_for_display(display, gray)
 
+    def test_modal_initial_size_respects_late_outer_parent(self):
+        from gtk_ui.dialogs import ModalWindow
+
+        shell = Gtk.Window(default_width=1024, default_height=420)
+        nested = Gtk.Window(transient_for=shell, default_width=320, default_height=160)
+        window = ModalWindow('Перевірка розміру')
+        try:
+            shell.present()
+            nested.present()
+            settle()
+            window.set_transient_for(nested)
+            page = FormPage('Довга форма', modal=True)
+            group = page.add_section('Поля')
+            for number in range(24):
+                entry_row(group, str(number), '')
+            window.get_content_area().append(page.widget)
+            window.present()
+            settle()
+            self.assertLessEqual(window.get_height(), shell.get_height() - 48)
+            self.assertGreater(window.get_height(), nested.get_height())
+            self.assertGreater(page.widget.get_vadjustment().get_upper(), page.widget.get_height())
+        finally:
+            window.destroy()
+            nested.destroy()
+            shell.destroy()
+
     def test_modal_natural_height_cap_and_shrink_scroll(self):
         from tests.gtk_form_standardization_conformance import initial_modal_geometry
         for count in (1, 24):
@@ -519,7 +558,6 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
             save = action(footer, 'Зберегти', lambda: None, 'btn-primary')
             from gtk_ui.dialogs import ModalWindow
             window = ModalWindow('Перевірка розміру')
-            window.set_default_size(450, -1)
             try:
                 window.get_content_area().append(page.widget)
                 window.present()
@@ -527,10 +565,10 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                 initial_modal_geometry(self, window)
                 self.assertEqual(-1, page.widget.get_min_content_height())
                 if count > 1:
-                    self.assertEqual(600, page.widget.get_height())
+                    self.assertEqual(652, page.widget.get_height())
                     window.set_default_size(450, 300)
                     settle()
-                    self.assertLess(page.widget.get_height(), 600)
+                    self.assertLess(page.widget.get_height(), 652)
                     adjustment = page.widget.get_vadjustment()
                     self.assertGreater(adjustment.get_upper(), adjustment.get_page_size())
                     adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
@@ -543,6 +581,55 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                 self.assertEqual([' 123,45 '] * count, [entry.get_text() for entry in entries])
             finally:
                 window.destroy()
+
+    def test_retained_editor_wraps_complete_reason_within_parent(self):
+        import os
+        import subprocess
+
+        from gtk_ui.controls import label
+        from gtk_ui.households.page import HouseholdEditor
+
+        for width, height in ((1024, 700), (1200, 800)):
+            for reason in ('Уточнення суми за попередній період', 'Причина' * 500):
+                with self.subTest(shell_width=width, reason_length=len(reason)):
+                    shell = Gtk.Window(default_width=width, default_height=height)
+                    editor = HouseholdEditor('Деталі операції', lambda: None, parent=shell)
+                    message = label(reason)
+                    editor.box.append(message)
+                    try:
+                        shell.present()
+                        settle()
+                        editor.window.present()
+                        settle()
+                        self.assertLessEqual(editor.window.get_width(), shell.get_width() - 48)
+                        self.assertLessEqual(editor.window.get_width(), 760)
+                        self.assertLessEqual(editor.window.get_height(), shell.get_height() - 48)
+                        layout = message.get_layout()
+                        self.assertEqual(reason, layout.get_text())
+                        self.assertFalse(layout.is_ellipsized())
+                        layout_width, layout_height = layout.get_pixel_size()
+                        self.assertLessEqual(layout_width, message.get_width())
+                        self.assertLessEqual(layout_height, message.get_height())
+
+                        viewport = editor.page.widget
+                        adjustment = viewport.get_vadjustment()
+                        overflow = adjustment.get_upper() - adjustment.get_page_size()
+                        if len(reason) > width:
+                            self.assertGreater(overflow, 0)
+                        artifact = os.environ.get('GTK_FORM_RENDER_DIR')
+                        if artifact:
+                            path = f'{artifact}/retained-reason-{width}-{len(reason)}.png'
+                            subprocess.run(['import', '-window', str(window_xid(editor.window)), path], check=True)
+                        adjustment.set_value(overflow)
+                        settle()
+                        close = editor.actions.get_first_child()
+                        ok, bounds = close.compute_bounds(viewport)
+                        self.assertTrue(ok)
+                        self.assertGreaterEqual(bounds.get_y(), 0)
+                        self.assertLessEqual(bounds.get_y() + bounds.get_height(), viewport.get_height())
+                    finally:
+                        editor.window.destroy()
+                        shell.destroy()
 
     def test_feedback_repeated_reveal_focus_and_lifecycle(self):
         from gi.repository import Gdk
@@ -586,8 +673,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                 if artifact:
                     import subprocess
 
-                    from gi.repository import GdkX11
-                    subprocess.run(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())),
+                    subprocess.run(['import', '-window', str(window_xid(window)),
                                     artifact + '/c12-focused-alert.png'], check=True)
             show_error(error, 'Інша помилка')
             first = error._form_reveal
@@ -606,7 +692,7 @@ class GtkSharedHeadingRegressionTests(unittest.TestCase):
         import io
         import subprocess
 
-        from gi.repository import Adw, Gdk, GdkX11
+        from gi.repository import Adw, Gdk
         from PIL import Image
 
         from gtk_ui.styles import install_application_styles
@@ -631,7 +717,7 @@ class GtkSharedHeadingRegressionTests(unittest.TestCase):
                     manager.set_color_scheme(scheme)
                     settle()
                     raw = subprocess.check_output([
-                        'import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-',
+                        'import', '-window', str(window_xid(window)), 'png:-',
                     ])
                     image = Image.open(io.BytesIO(raw)).convert('RGB')
                     backdrop = image.getpixel((10, 90))

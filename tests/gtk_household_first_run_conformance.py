@@ -11,6 +11,7 @@ from sqlite3 import connect
 from tempfile import TemporaryDirectory
 from typing import cast
 from unittest.mock import patch
+from uuid import uuid4
 
 import gi
 
@@ -239,8 +240,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         with (patch.object(UtilityTrackerApp, 'install_system_icon'),
               patch.object(UtilityTrackerApp, '_build_desktop', side_effect=build)):
             app = UtilityTrackerApp(database=database, standalone=True)
-            app.set_application_id(f'{app.get_application_id()}.FirstBillingTest')
-            app.register(None)
+            app.set_application_id(f'{app.get_application_id()}.FirstBillingTest{uuid4().hex}')
+            self.assertTrue(app.register(None))
             app.activate()
         self.addCleanup(app.win.destroy)
         workflow = app.workflows

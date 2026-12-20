@@ -89,6 +89,7 @@ from core.households import (
     match_meter_group,
     meter_register_purposes,
     physical_meter,
+    preset_structure_signature,
     resolve_effective,
     validate_month,
 )
@@ -103,11 +104,20 @@ from core.service_catalogue import ServiceType
 from core.service_presets import BUILT_IN_PRESETS
 
 
-def preset_binding_groups(service: HouseholdService, plan: HouseholdPlan) -> tuple[MeterGroup, ...]:
+def preset_binding_groups(
+    service: HouseholdService, plan: HouseholdPlan, *, verify_structure: bool = False,
+) -> tuple[MeterGroup, ...]:
     preset = next((item for item in BUILT_IN_PRESETS.all()
                    if (item.key, item.version) == (service.preset_key, service.preset_version)), None)
     if preset is None or not preset.channels:
         return ()
+    if verify_structure:
+        units = {channel.key: channel.unit for channel in preset.channels}
+        expected = {(c.key, c.channel_key, units[c.channel_key]) for c in preset.components
+                    if c.charge_kind == 'metered' and c.channel_key is not None}
+        actual = {(c.key, c.channel_key, c.unit) for c in plan.components if c.kind is ChargeKind.METERED}
+        if plan.structure_signature != preset_structure_signature(preset) or actual != expected:
+            return ()
     purposes = {item.key: item.channel_key for item in preset.components if item.channel_key is not None}
     components = tuple((c.key, c.channel_key or '', purposes[c.key], c.unit) for c in plan.components
                        if c.kind is ChargeKind.METERED and c.key in purposes)
@@ -434,8 +444,28 @@ class HouseholdMetering:
             groups, stock = self._binding_requirements(
                 conn, service.service, plan, month, self._streams(conn, household),
             )
+            preset_groups = preset_binding_groups(service.service, plan, verify_structure=True)
+            if preset_groups:
+                bindings = service.measurement_bindings
+                if bindings is None:
+                    bindings = measurement_bindings(conn, household, service_id, month)
+                bound_sources = {(binding.component_key, binding.role_key): binding.sources
+                                 for binding in bindings}
+                groups = preset_groups
+            else:
+                bound_sources = {}
+
+            def matches(group: MeterGroup, meter: PhysicalMeter) -> bool:
+                if meter.resource is not None or not bound_sources:
+                    return match_meter_group(group, meter) is not None
+                sources = match_meter_group(group, replace(meter, resource=group.resource))
+                return sources is not None and all(
+                    source in bound_sources.get((component, role), ())
+                    for (component, role, _, _), source in zip(group.components, sources, strict=True)
+                )
+
             return bool(groups) and has_distinct_meter_choices(tuple(
-                tuple((meter.identity,) for meter, _ in stock if match_meter_group(group, meter) is not None)
+                tuple((meter.identity,) for meter, _ in stock if matches(group, meter))
                 for group in groups
             ))
 

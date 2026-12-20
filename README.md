@@ -25,10 +25,11 @@ pip install -r requirements.txt
 ```
 
 On Linux, GTK/PyGObject is usually installed through the system package manager.
-The GTK conformance suite also requires Xvfb and a D-Bus session:
+The GTK conformance suite also requires Xvfb, a D-Bus session and
+`xwininfo` from `x11-utils` to identify windows during native UI checks.
 
 ```bash
-sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-daemon
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-daemon x11-utils
 ```
 
 For development tools:

@@ -22,7 +22,6 @@ from .page import HouseholdPage, clear
 class GtkHouseholdShell(HouseholdPage):
     MANAGEMENT = object()
     _SEPARATOR = object()
-    _PROMPT = object()
 
     def __init__(
         self, workflows: DesktopWorkflows, on_success: Callable[[], None],
@@ -60,15 +59,13 @@ class GtkHouseholdShell(HouseholdPage):
         if items:
             items.append((self._SEPARATOR, ''))
         items.append((self.MANAGEMENT, 'Керування оселями'))
-        show_prompt = managing and not on_management_page
-        if show_prompt:
-            items.insert(0, (self._PROMPT, 'Оберіть оселю'))
         selected = context.household_id if context else None
         if managing:
-            selected = self._PROMPT if show_prompt else self.MANAGEMENT
+            selected = self.MANAGEMENT if on_management_page else None
+        show_prompt = selected is None
+        if show_prompt:
+            items.insert(0, (None, 'Оберіть оселю'))
         self.selector.replace_choices(items, selected)
-        if selected is None:
-            self.selector.set_selected(Gtk.INVALID_LIST_POSITION)
         self._selected = self.selector.get_selected_key()
         factory = Gtk.SignalListItemFactory()
         factory.connect('bind', self._bind_list_item, show_prompt, ref(self.selector))
@@ -95,13 +92,10 @@ class GtkHouseholdShell(HouseholdPage):
         if selector is not self.selector:
             return
         selected = selector.get_selected_key()
-        if selected == self._selected:
+        if selected is self._SEPARATOR or selector.get_selected() == Gtk.INVALID_LIST_POSITION:
+            selector.set_selected_key(self._selected)
             return
-        if selected in (self._SEPARATOR, self._PROMPT, None):
-            if self._selected is None:
-                selector.set_selected(Gtk.INVALID_LIST_POSITION)
-            else:
-                selector.set_selected_key(self._selected)
+        if selected == self._selected:
             return
         try:
             if selected is self.MANAGEMENT:
@@ -110,10 +104,7 @@ class GtkHouseholdShell(HouseholdPage):
                 return
             self.workflows.select_household(selected)
         except HouseholdError as error:
-            if self._selected is None:
-                selector.set_selected(Gtk.INVALID_LIST_POSITION)
-            else:
-                selector.set_selected_key(self._selected)
+            selector.set_selected_key(self._selected)
             show_error(self.error, str(error))
             return
         self.on_success()

@@ -8,6 +8,23 @@ from gi.repository import Adw, GObject, Graphene, Gsk, Gtk, Pango
 Adw.init()
 
 
+class _ModalFormLayout(Gtk.LayoutManager):
+    """Forward clamp allocation while bounding its natural width request."""
+
+    def do_get_request_mode(self, widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, widget, orientation, for_size):
+        clamp = widget.get_first_child()
+        minimum, natural, minimum_baseline, natural_baseline = clamp.measure(orientation, for_size)
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            natural = max(minimum, min(natural, clamp.get_maximum_size()))
+        return minimum, natural, minimum_baseline, natural_baseline
+
+    def do_allocate(self, widget, width, height, baseline):
+        widget.get_first_child().allocate(width, height, baseline, None)
+
+
 class FormPage:
     """Native form composition; adapters own values, callbacks and lifetime."""
 
@@ -27,11 +44,12 @@ class FormPage:
         self.widget.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.widget.set_vexpand(True)
         if modal:
-            self.widget.set_max_content_height(600)
-            self.widget.set_propagate_natural_height(True)
             clamp = Adw.Clamp(maximum_size=760, tightening_threshold=560)
             clamp.set_child(self.body)
-            self.widget.set_child(clamp)
+            content = Gtk.Box()
+            content.set_layout_manager(_ModalFormLayout())
+            content.append(clamp)
+            self.widget.set_child(content)
         else:
             self.widget.set_child(self.body)
         self.widget.add_css_class('feature-form')
@@ -68,22 +86,36 @@ class _ActionLayout(Gtk.LayoutManager):
 
     def _placement(self, widget, width):
         children = self._children(widget)
-        widths = [child.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for child in children]
-        natural = sum(widths) + max(0, len(children) - 1) * 6
+        sizes = [child.measure(Gtk.Orientation.HORIZONTAL, -1) for child in children]
+        widths = [natural for _, natural, *_ in sizes]
+        gaps = max(0, len(children) - 1) * 6
+        natural = sum(widths) + gaps
+        inline = widget.inline
+        minimum = sum(size[0] for size in sizes) + gaps
         width = natural if width < 0 else width
-        row = getattr(widget, "inline", False) or natural <= width
-        if getattr(widget, "inline", False) and natural > width:
-            widths = [max(1, (width - max(0, len(children) - 1) * 6) // max(1, len(children)))] * len(children)
-            natural = sum(widths) + max(0, len(children) - 1) * 6
-        heights = [child.measure(Gtk.Orientation.VERTICAL, min(w, width))[1]
-                   for child, w in zip(children, widths)]
+        if inline:
+            width = max(width, minimum)
+        row = inline or natural <= width
+        if inline and natural > width:
+            # Divide the available extra space in proportion to each child's
+            # room to grow beyond its minimum, keeping the full gap budget.
+            extra = width - minimum
+            room = natural - minimum
+            consumed = 0
+            for index, (lower, upper, *_) in enumerate(sizes):
+                previous = consumed
+                consumed += upper - lower
+                widths[index] = lower + (consumed * extra // room - previous * extra // room)
+            natural = width
+        widths = [min(child_width, width) for child_width in widths]
+        heights = [child.measure(Gtk.Orientation.VERTICAL, child_width)[1]
+                   for child, child_width in zip(children, widths)]
         height = max(heights, default=0) if row else sum(heights) + max(0, len(children) - 1) * 6
         rtl = widget.get_direction() == Gtk.TextDirection.RTL
         offset = width - natural if row else 0
         y = 0
         placements = []
         for child, w, h in zip(children, widths, heights):
-            w = min(w, width)
             if row:
                 x = width - offset - w if rtl else offset
                 h = height
@@ -99,7 +131,10 @@ class _ActionLayout(Gtk.LayoutManager):
         if orientation == Gtk.Orientation.HORIZONTAL:
             sizes = [child.measure(orientation, -1) for child in self._children(widget)]
             minimum = max((size[0] for size in sizes), default=0)
-            natural = sum(size[1] for size in sizes) + max(0, len(sizes) - 1) * 6
+            gaps = max(0, len(sizes) - 1) * 6
+            if widget.inline:
+                minimum = sum(size[0] for size in sizes) + gaps
+            natural = sum(size[1] for size in sizes) + gaps
             return minimum, natural, -1, -1
         height, _ = self._placement(widget, for_size)
         return height, height, -1, -1
@@ -158,24 +193,31 @@ class _HeadingLayout(Gtk.LayoutManager):
 
     def placement(self, widget, width):
         title, area = widget.title, widget.commands
-        buttons = area.get_layout_manager()._children(area) if area is not None and area.should_layout() else []
-        widths = [button.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for button in buttons]
-        command_width = sum(widths) + max(0, len(widths) - 1) * 6
-        title_width = title.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
-        gap = 16 if buttons else 0
-        if width < 0:
-            width = title_width + command_width + gap
-        if buttons and title_width + command_width + gap > width:
-            slot = max(1, (width - gap - max(0, len(buttons) - 1) * 6) // (len(buttons) + 1))
-            command_width = min(command_width, slot * len(buttons) + max(0, len(buttons) - 1) * 6)
-        title_width = max(1, width - command_width - gap)
+        if area is not None and not area.should_layout():
+            area = None
+        title_minimum, title_natural, *_ = title.measure(Gtk.Orientation.HORIZONTAL, -1)
+        command_minimum, command_natural = 0, 0
+        if area is not None:
+            command_minimum, command_natural, *_ = area.measure(Gtk.Orientation.HORIZONTAL, -1)
+        gap = 16 if area is not None else 0
+        minimum = title_minimum + command_minimum + gap
+        natural = title_natural + command_natural + gap
+        width = natural if width < 0 else max(width, minimum)
+        command_width = command_natural
+        if area is not None and natural > width:
+            count = len(area.get_layout_manager()._children(area))
+            command_gaps = (count - 1) * 6
+            slot = (width - gap - command_gaps) // (count + 1)
+            preferred = slot * count + command_gaps
+            upper = min(command_natural, width - gap - title_minimum)
+            command_width = max(command_minimum, min(preferred, upper))
+        title_width = width - command_width - gap
         th = title.measure(Gtk.Orientation.VERTICAL, title_width)[1]
-        ah = area.measure(Gtk.Orientation.VERTICAL, command_width)[1] if buttons and area is not None else 0
+        ah = area.measure(Gtk.Orientation.VERTICAL, command_width)[1] if area is not None else 0
         return title_width, command_width, max(th, ah), th, ah, gap
 
     def do_measure(self, widget, orientation, for_size):
         if orientation == Gtk.Orientation.HORIZONTAL:
-            _, _, height, _, _, _ = self.placement(widget, -1)
             title = widget.title.measure(orientation, -1)
             commands = widget.commands
             visible = commands is not None and commands.should_layout()
@@ -403,7 +445,8 @@ class FormFeedback(Gtk.Box):
 
     def __init__(self):
         super().__init__(focusable=True, accessible_role=Gtk.AccessibleRole.ALERT)
-        self._text = Gtk.Label(xalign=0, wrap=True, selectable=False, focusable=False, hexpand=True)
+        self._text = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                               selectable=False, focusable=False, hexpand=True)
         self.append(self._text)
 
     def _get_label(self):
@@ -522,7 +565,7 @@ def acknowledgement_body(message, role, dismiss):
     body.set_margin_end(20)
     body.set_margin_top(20)
     body.set_margin_bottom(20)
-    label = Gtk.Label(label=message, wrap=True)
+    label = Gtk.Label(label=message, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
     label.set_halign(Gtk.Align.START)
     label.add_css_class(f'alert-{role}')
     body.append(label)

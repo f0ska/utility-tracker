@@ -26,6 +26,7 @@ from .page import HouseholdPage, clear, has_selected_household
 
 RESOURCES = [('electricity', 'Електроенергія'), ('gas', 'Газ'), ('water', 'Вода'), ('custom', 'Інший ресурс')]
 REGISTER_NAMES = {'main': 'Основний', 'day': 'День', 'night': 'Ніч'}
+HISTORY_ZONES_PER_TABLE = 6
 READING_KINDS = {'opening': 'Початкові', 'monthly': 'Місячні', 'final': 'Кінцеві'}
 
 
@@ -142,9 +143,16 @@ class GtkHouseholdMeters(HouseholdPage):
             values = {value.channel_id: value.value for value in record.values}
             rows.append((record.month, READING_KINDS[record.kind],
                          *(str(values.get(channel.channel_id, '—')) for channel in channels)))
-        editor.box.append(details_table(('Місяць', 'Показники', *headings), rows,
-                                        numeric_columns=tuple(range(2, len(headings) + 2)),
-                                        expanding_columns=(1,)))
+        for start in range(0, len(headings), HISTORY_ZONES_PER_TABLE):
+            zone_headings = headings[start:start + HISTORY_ZONES_PER_TABLE]
+            first_column = start + 2
+            end_column = first_column + len(zone_headings)
+            editor.box.append(details_table(
+                ('Місяць', 'Показники', *zone_headings),
+                [(*row[:2], *row[first_column:end_column]) for row in rows],
+                numeric_columns=tuple(range(2, len(zone_headings) + 2)),
+                expanding_columns=(1,),
+            ))
         return editor
 
     def new_meter(self, context, *, parent=None, month=None, on_success=None):

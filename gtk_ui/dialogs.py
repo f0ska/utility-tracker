@@ -2,7 +2,7 @@ from gi.repository import Gdk, Gtk
 
 
 class ModalWindow(Gtk.Window):
-    """Small Gtk.Window wrapper used instead of deprecated Gtk.Dialog."""
+    """Size modal content and retain the native vertical scroll viewport."""
 
     def __init__(self, title, transient_for=None, modal=True):
         super().__init__(title=title, transient_for=transient_for, modal=modal)
@@ -15,6 +15,55 @@ class ModalWindow(Gtk.Window):
         key_controller = Gtk.EventControllerKey()
         key_controller.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_controller)
+
+    def present(self):
+        # A mapped resize can shift a managed window by its decoration extents.
+        if not self.get_visible():
+            self._fit_opening()
+        super().present()
+
+    def _parent_bounds(self):
+        parent = self.get_transient_for()
+        while parent is not None and parent.get_transient_for() is not None:
+            parent = parent.get_transient_for()
+        if parent is not None and parent.get_width() > 1 and parent.get_height() > 1:
+            return max(1, parent.get_width() - 48), max(1, parent.get_height() - 48)
+        return 976, 652  # Minimum shell geometry minus the two 24px margins.
+
+    def _find_scroller(self, widget):
+        if isinstance(widget, Gtk.ScrolledWindow):
+            return widget
+        child = widget.get_first_child()
+        while child is not None:
+            if (scroll := self._find_scroller(child)) is not None:
+                return scroll
+            child = child.get_next_sibling()
+        return None
+
+    def _fit_opening(self):
+        root = self.get_child()
+        scroll = self._find_scroller(root)
+        if scroll is None:
+            self.set_child(None)
+            scroll = Gtk.ScrolledWindow(
+                hscrollbar_policy=Gtk.PolicyType.NEVER,
+                vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            )
+            scroll.set_child(root)
+            self.set_child(scroll)
+            root = scroll
+        scroll.set_propagate_natural_width(True)
+        max_width, max_height = self._parent_bounds()
+        minimum_width, natural_width, _, _ = root.measure(Gtk.Orientation.HORIZONTAL, -1)
+        soft_minimum = 360 if scroll.has_css_class("feature-form") else 1
+        width = min(max_width, max(soft_minimum, natural_width))
+        # Include fixed headings and margins in the height-for-width request,
+        # then let the viewport allocate below that request when necessary.
+        scroll.set_propagate_natural_height(True)
+        # GTK enforces the minimum allocation even if a tiny parent cannot fit it.
+        height = root.measure(Gtk.Orientation.VERTICAL, max(width, minimum_width))[1]
+        scroll.set_propagate_natural_height(False)
+        self.set_default_size(width, min(max_height, height))
 
     def get_content_area(self):
         return self._content_area

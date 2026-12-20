@@ -293,7 +293,6 @@ class GtkHouseholdAccounts(HouseholdPage):
     def correct(self, context, account_id):
         form = self.workflows.account_correction_form(context, account_id)
         editor = self.editor('Редагувати реквізити')
-        editor.window.set_default_size(620, -1)
         editor.entry('title', 'Назва рахунку', form.account.title)
         if form.supplier_account:
             editor.entry('number', 'Номер рахунку', form.supplier_account.account_number)

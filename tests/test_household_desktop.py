@@ -33,7 +33,12 @@ from core.households import (
     MeasurementBinding,
     MeterCapability,
 )
-from core.metering import ChannelValue, MeasurementChannel, MonthlyReading
+from core.metering import (
+    ChannelValue,
+    MeasurementChannel,
+    MeasurementStream,
+    MonthlyReading,
+)
 from core.payments import PaymentAmountChoice
 from core.service_catalogue import (
     CatalogService,
@@ -41,6 +46,7 @@ from core.service_catalogue import (
     ServiceTariffPlan,
     TariffMeasurementRole,
 )
+from core.service_presets import BUILT_IN_PRESETS
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -123,6 +129,53 @@ class HouseholdDesktopTests(HouseholdFixture):
         progress = workflow.getting_started(workflow.dashboard())
         self.assertFalse(progress.connections)
         self.assertFalse(progress.meters_required)
+
+    def test_guide_recognizes_retained_catalogue_preset_installations(self):
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 20))
+        workflow.select_household(self.a)
+        context = workflow.context
+        self.install(self.a, 'a')
+        supplier = self.plan.supplier_id
+        assert supplier is not None
+        services = [(self.services[self.a], self.plan)]
+        for key in ('gas', 'electricity'):
+            preset = BUILT_IN_PRESETS.get(key)
+            channels = tuple(MeasurementChannel(c.key, c.key, c.unit) for c in preset.channels)
+            self.meters.create_stream(MeasurementStream(key, self.a, channels))
+            plan = self.store.create_plan(key, key, supplier)
+            service = self.store.create_service(
+                self.a, key, key, '2026-01', self.accounts[self.a].account_id, plan.plan_id,
+                bindings=tuple((c.key, key, c.channel_key) for c in preset.components if c.channel_key is not None),
+            )
+            self.meters.commit(self.meters.prepare(self.a, key, 'install'),
+                               tuple(ChannelValue(c.channel_id, Decimal(0)) for c in channels))
+            services.append((service, plan))
+        for service, plan in services:
+            self.map_utility_plan(plan.plan_id, supplier)
+            self.conn.execute('UPDATE household_services SET catalog_service_id=? WHERE service_id=?',
+                              (plan.plan_id + '-catalog', service.service_id))
+            self.conn.execute("UPDATE household_assignments SET billing_method='metered', provider_id=? WHERE service_id=?",
+                              (supplier, service.service_id))
+            self.conn.execute("UPDATE utility_measurement_bindings SET origin='explicit' WHERE service_id=?",
+                              (service.service_id,))
+            self.conn.commit()
+        self.conn.execute('UPDATE utility_meter_metadata SET service_type_id=NULL WHERE household_id=?', (self.a,))
+        self.conn.execute('UPDATE household_meter_installations SET resource_type=NULL WHERE household_id=?', (self.a,))
+        self.conn.commit()
+        installations = {item.snapshot.stream.stream_id: item for item in workflow.meter_installations(context)}
+        self.assertEqual({'a', 'gas', 'electricity'}, installations.keys())
+        self.assertTrue(all(item.installed and item.resource_type is None for item in installations.values()))
+        progress = workflow.getting_started(workflow.dashboard())
+        self.assertTrue(progress.meters_required)
+        self.assertTrue(progress.meters)
+
+        self.meters.create_stream(MeasurementStream('unrelated', self.a, (MeasurementChannel('main', 'main', 'м³'),)))
+        self.meters.meters.install('unrelated', 'unrelated-install', '2026-02', self.values('0'), expected_revision=0)
+        workflow.remove_meter_installation(context, installations['gas'], '2026-02', (Decimal(0),), None)
+        self.assertFalse(workflow.getting_started(workflow.dashboard()).meters)
+        workflow.add_meter_installation(context, '2026-03', 'gas',
+                                        MeterMetadata('Replacement', '', ('Основний',), None), (Decimal(0),))
+        self.assertTrue(workflow.getting_started(workflow.dashboard()).meters)
 
     def test_provider_rename_preserves_identity_and_rejects_stale_edits(self):
         workflow = build_desktop_workflow(self.store.connection_factory)

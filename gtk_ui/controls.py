@@ -11,6 +11,7 @@ from gtk_ui.form_style import (
 def label(text):
     widget = Gtk.Label(label=text, xalign=0)
     widget.set_wrap(True)
+    widget.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
     return widget
 
 

@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 import gi
 
+from tests.gtk_x11 import window_xid
+
 gi.require_version('Adw', '1')
 gi.require_version('Gdk', '4.0')
 gi.require_version('Gtk', '4.0')
@@ -36,7 +38,7 @@ from composition import (
 )
 from composition.gtk_application import UtilityTrackerApp
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
-from core.households import MeasurementBinding, MeterCapability
+from core.households import HouseholdError, MeasurementBinding, MeterCapability
 from core.metering import MeasurementChannel
 from core.service_catalogue import (
     CatalogService,
@@ -1808,7 +1810,8 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.workflow.commit_service(self.workflow.prepare_service(setup))
         app = self.build_test_shell()
         app.show_readings_entry_dialog('2026-02')
-        dialog = next(window for window in cast(Any, Gtk.Window).get_toplevels() if window != app.win
+        dialog = next(window for window in cast(Any, Gtk.Window).get_toplevels()
+                      if window.get_transient_for() == app.win and window.get_visible()
                       and window.get_title() == 'Редагування показників')
         self.addCleanup(dialog.destroy)
         labels = self.rendered(dialog)
@@ -1908,6 +1911,10 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.assertTrue(errors)
             self.assertFalse(retained._save.get_sensitive())
             self.assertEqual(0, self.conn.execute("SELECT count(*) FROM household_periods WHERE month='2026-03'").fetchone()[0])
+        for form in forms:
+            window = form.widget.get_root()
+            if isinstance(window, Gtk.Window) and window.get_transient_for() == app.win:
+                window.destroy()
 
     def test_old_persisted_selection_keeps_shell_neutral_until_choice(self):
         from composition import build_desktop_workflow
@@ -1921,9 +1928,19 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app.build_ui()
         selector = self.shell_selector(app)
         self.assertIsNone(selector.get_selected_key())
+        self.assertEqual('Оберіть оселю', selector.get_selected_item().get_string())
         self.assertNotIn('', selector._keys)
         self.assertFalse(app.btn_readings.get_sensitive())
         self.assertIn('Оберіть оселю', app.dashboard_warning.get_label())
+        selector.set_selected(selector.get_model().get_n_items() - 2)
+        self.assertIsNone(selector.get_selected_key())
+        self.assertEqual('Оберіть оселю', selector.get_selected_item().get_string())
+        with patch.object(self.workflow, 'select_household', side_effect=HouseholdError('Вибір відхилено')):
+            self.choose(selector, self.a)
+        self.assertIsNone(selector.get_selected_key())
+        self.assertEqual('Оберіть оселю', selector.get_selected_item().get_string())
+        self.assertIn('Вибір відхилено', app.household_shell.error.get_text())
+        self.assertFalse(app.btn_readings.get_sensitive())
         self.choose(selector, self.a)
         self.assertTrue(app.btn_readings.get_sensitive())
         self.assertEqual(self.a, self.workflow.context.household_id)
@@ -2138,6 +2155,73 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertIn('Оновлена назва', self.rendered(history.window))
         self.assertLess(text.index('Кінцеві'), text.index('Початкові'))
 
+    def test_meter_history_keeps_all_zone_columns_visible(self):
+        from subprocess import run
+
+        from gi.repository import Gdk
+
+        from gtk_ui.styles import install_application_styles
+        from tests.gtk_form_style_conformance import settle
+
+        install_application_styles(Gdk.Display.get_default())
+        context = self.workspace(self.workflow)
+        zones = tuple(f'Зона {number}' for number in range(1, 61))
+        readings = tuple(Decimal(1000 + number) for number in range(1, 61))
+        meter = self.workflow.add_meter_installation(
+            context, '2026-01', 'electricity',
+            MeterMetadata('Багатозонний лічильник', '', zones, None), readings,
+        )
+        app = self.build_test_shell()
+        app.meters.refresh()
+
+        for width, height in ((1024, 700), (1200, 800)):
+            with self.subTest(shell_width=width):
+                app.win.set_default_size(width, height)
+                app.win.present()
+                settle()
+                editor = self.open(app.meters, (meter.installation_id, 'history'))
+                self.addCleanup(editor.window.destroy)
+                settle()
+                viewport = editor.page.widget
+                self.assertLessEqual(editor.window.get_width(), app.win.get_width() - 48)
+                grids = [node for node in descendants(editor.box)
+                         if isinstance(node, Gtk.Grid) and node.has_css_class('details-grid')]
+                columns = []
+                for grid in grids:
+                    self.assertEqual('Місяць', grid.get_child_at(0, 0).get_text())
+                    self.assertEqual('Показники', grid.get_child_at(1, 0).get_text())
+                    self.assertEqual('2026-01', grid.get_child_at(0, 1).get_text())
+                    self.assertEqual('Початкові', grid.get_child_at(1, 1).get_text())
+                    ok, bounds = grid.compute_bounds(viewport)
+                    self.assertTrue(ok)
+                    self.assertGreaterEqual(bounds.get_x(), 0)
+                    self.assertLessEqual(bounds.get_x() + bounds.get_width(), viewport.get_width())
+                    column = 2
+                    while header := grid.get_child_at(column, 0):
+                        columns.append((header.get_text(), grid.get_child_at(column, 1).get_text()))
+                        column += 1
+                self.assertEqual(list(zip(
+                    (f'{zone}, кВт·год' for zone in zones), map(str, readings), strict=True,
+                )), columns)
+
+                artifact = environ.get('GTK_FORM_RENDER_DIR')
+                if artifact:
+                    run(['import', '-window', str(window_xid(editor.window)),
+                         f'{artifact}/meter-history-{width}-first.png'], check=True)
+                adjustment = viewport.get_vadjustment()
+                adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+                settle()
+                close = self.find_button(editor.window, 'Закрити')
+                for widget in (grids[-1], close):
+                    ok, bounds = widget.compute_bounds(viewport)
+                    self.assertTrue(ok)
+                    self.assertGreaterEqual(bounds.get_y(), 0)
+                    self.assertLessEqual(bounds.get_y() + bounds.get_height(), viewport.get_height())
+                if artifact:
+                    run(['import', '-window', str(window_xid(editor.window)),
+                         f'{artifact}/meter-history-{width}-last.png'], check=True)
+                self.click(close)
+
     def test_tariff_list_exposes_all_dated_rates_without_opening_editor(self):
         plan = self.store.create_plan('water', 'Schedule fixture', rates={
             'supply': (TariffRateDefinition('2025-12-01', Decimal('1.23450')),
@@ -2280,7 +2364,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         import time
         from pathlib import Path
 
-        from gi.repository import Gdk, GdkX11, Graphene
+        from gi.repository import Gdk, Graphene
 
         from gtk_ui.styles import install_application_styles
         provider = install_application_styles(Gdk.Display.get_default())
@@ -2296,8 +2380,6 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                 self.drain()
                 time.sleep(.005)
         def observe(window, name, size=None):
-            if size is None and window is not app.win:
-                size = (1024, 700)
             if size:
                 window.set_default_size(*size)
             window.present()
@@ -2309,13 +2391,14 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                     self.assertLessEqual(widget.get_width(), window.get_width(), name)
             capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
             if capture:
-                surface = window.get_surface()
-                xid = GdkX11.X11Surface.get_xid(surface)
+                xid = window_xid(window)
                 options = ['-screen'] if name.startswith('meter-overflow-') else []
                 subprocess.run(['import', *options, '-window', str(xid),
                                 str(Path(capture) / (name + '.png'))], check=True)
                 if name.startswith('tariff-preview'):
-                    adjustment = window.get_child().get_vadjustment()
+                    scroll = next(widget for widget in descendants(window)
+                                  if isinstance(widget, Gtk.ScrolledWindow))
+                    adjustment = scroll.get_vadjustment()
                     adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
                     settle()
                     subprocess.run(['import', '-window', str(xid), str(Path(capture) / (name + '-detail.png'))], check=True)
@@ -2526,6 +2609,37 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.assertIn('Водомір кухні', self.rendered(binding.box))
             observe(binding.window, f'household-meter-binding-{size[0]}', (460 if size[0] == 1024 else 620, 600))
             binding.window.destroy()
+
+    def test_catalogue_service_wraps_long_provider_choices(self):
+        from tests.gtk_form_style_conformance import settle
+
+        persisted = 'Постачальник' * 25
+        draft = 'Підприємство' * 30
+        self.store.create_supplier(persisted)
+        app = self.build_test_shell()
+        app.win.set_default_size(1024, 700)
+        app.win.present()
+        settle()
+        self.click(app.btn_catalogue)
+        catalogue = app.catalogue
+        editor = self.open_catalogue_editor(catalogue, catalogue.pages['services'], 'Додати послугу')
+        settle()
+        window = editor.window
+        opening_width = window.get_width()
+        self.assertLessEqual(opening_width, app.win.get_width() - 48)
+
+        draft_caption, = [widget for widget in descendants(window)
+                          if isinstance(widget, Gtk.Label) and widget.get_text() == 'Назва нового постачальника']
+        self.fill(draft_caption.get_mnemonic_widget(), draft)
+        self.click(self.catalogue_button(window, 'Додати'))
+        settle()
+        self.assertEqual(opening_width, window.get_width())
+        for caption in (persisted, f'{draft} · новий'):
+            choice, = [widget for widget in descendants(window)
+                       if isinstance(widget, Gtk.Label) and widget.get_text() == caption]
+            layout = choice.get_layout()
+            self.assertGreater(layout.get_line_count(), 1)
+            self.assertLessEqual(layout.get_pixel_size()[0], choice.get_width())
 
     def test_catalogue_provider_and_shared_actions_follow_workspace_context(self):
         with self.conn:

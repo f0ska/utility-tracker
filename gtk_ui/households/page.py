@@ -46,7 +46,6 @@ class HouseholdEditor:
     """Retained forms own their commands even if the shell selection changes."""
     def __init__(self, title: str, on_success: Callable[[], None], parent=None, *, footer_close=True):
         self.window = ModalWindow(title=title, transient_for=parent)
-        getattr(self.window, 'set_default_size')(620, 500)
         self.page = FormPage(title, modal=True)
         self.window.set_child(self.page.widget)
         self.box = self.page.body

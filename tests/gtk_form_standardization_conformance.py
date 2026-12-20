@@ -10,7 +10,6 @@ import os
 import time
 import unittest
 from pathlib import Path
-from typing import Any, cast
 from unittest.mock import patch
 
 import gi
@@ -35,6 +34,8 @@ ROUTES = {
     'F12': ('gtk_household_conformance.GtkHouseholdConformanceTests', ['test_duplicate_service_stream_binding_install_remove_and_history']),
     'F13': ('gtk_reporting_forms_conformance.GtkReportingFormsConformanceTests', ['test_export_defaults_and_submission_preserve_selected_periods', 'test_export_renders_copy_and_cancel_callback', 'test_production_export_initial_geometry']),
 }
+
+from tests.gtk_x11 import window_xid
 
 
 def descendants(widget):
@@ -110,11 +111,17 @@ def initial_modal_geometry(case, window):
     if not scrolls:
         return []
     from gtk_ui.dialogs import ModalWindow
-    automatic = isinstance(window, ModalWindow) and window.get_default_size() not in ((620, 500), (600, 500))
+    if not isinstance(window, ModalWindow):
+        return []
+    parent = window.get_transient_for()
+    while parent is not None and parent.get_transient_for() is not None:
+        parent = parent.get_transient_for()
+    if parent is not None and parent.get_width() > 1 and parent.get_height() > 1:
+        max_width, max_height = parent.get_width() - 48, parent.get_height() - 48
+    else:
+        max_width, max_height = 976, 652
     records = []
     for scroll in scrolls:
-        if not automatic and window.get_default_size() not in ((620, 500), (600, 500)):
-            continue
         child = scroll.get_child()
         natural = child.measure(Gtk.Orientation.VERTICAL, child.get_width())[1]
         adjustment = scroll.get_vadjustment()
@@ -125,7 +132,7 @@ def initial_modal_geometry(case, window):
             ok, rect = control.compute_bounds(scroll)
             return bool(ok and rect.get_height() > 0 and rect.get_y() >= -2
                         and rect.get_y() + rect.get_height() <= scroll.get_height() + 2)
-        record = {'title': window.get_title(), 'default': list(getattr(window, '_requested_form_size', window.get_default_size())),
+        record = {'title': window.get_title(), 'default': list(window.get_default_size()),
                   'window': [window.get_width(), window.get_height()],
                   'viewport': [scroll.get_width(), scroll.get_height()], 'natural_height': natural,
                   'adjustment': [adjustment.get_lower(), adjustment.get_upper(), adjustment.get_page_size(), adjustment.get_value()],
@@ -134,19 +141,40 @@ def initial_modal_geometry(case, window):
         record['first_bounds'] = [first_bounds.get_x(), first_bounds.get_y(), first_bounds.get_width(), first_bounds.get_height()] if ok else None
         records.append(record)
         case.assertGreater(scroll.get_height(), 0, record)
-        if automatic:
-            case.assertGreaterEqual(scroll.get_height() + 2, min(600, natural), record)
+        case.assertLessEqual(window.get_width(), max_width, record)
+        case.assertLessEqual(window.get_height(), max_height, record)
+        case.assertAlmostEqual(scroll.get_height(), min(max_height, natural), delta=2, msg=record)
         case.assertTrue(record['first_visible'], record)
-        actions = [node for node in descendants(scroll) if isinstance(node, Gtk.Button) and node.get_parent().has_css_class('form-actions')]
-        if natural <= 600 and automatic:
+        actions = [
+            node for node in descendants(scroll)
+            if isinstance(node, (Gtk.Button, Gtk.MenuButton))
+            and node.get_parent().has_css_class('form-actions')
+            and node.is_visible()
+        ]
+
+        def assert_action_visible(button):
+            if visible(button):
+                return
+            ok, bounds = button.compute_bounds(scroll)
+            case.fail({
+                **record,
+                'action': button.get_label(),
+                'action_visible': button.get_visible(),
+                'action_effectively_visible': button.is_visible(),
+                'action_mapped': button.get_mapped(),
+                'action_sensitive': button.is_sensitive(),
+                'action_bounds': [bounds.get_x(), bounds.get_y(), bounds.get_width(), bounds.get_height()] if ok else None,
+                'adjustment': [adjustment.get_lower(), adjustment.get_upper(), adjustment.get_page_size(), adjustment.get_value()],
+            })
+
+        if natural <= scroll.get_height():
             for button in actions:
-                case.assertTrue(visible(button), (record, button.get_label()))
+                assert_action_visible(button)
         capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
-        if capture and automatic:
+        if capture:
             import subprocess
 
-            from gi.repository import GdkX11
-            xid = GdkX11.X11Surface.get_xid(window.get_surface())
+            xid = window_xid(window)
             subprocess.run(['import', '-window', str(xid), str(Path(capture, 'initial-' + str(window.get_title()).replace('/', '-') + '.png'))], check=True)
         if natural > scroll.get_height() + 2:
             case.assertGreater(adjustment.get_upper(), adjustment.get_page_size(), record)
@@ -157,41 +185,42 @@ def initial_modal_geometry(case, window):
                 while GLib.MainContext.default().iteration(False):
                     pass
                 time.sleep(.005)
-            for button in actions:
-                case.assertTrue(visible(button), (record, button.get_label()))
-            case.assertEqual(raw, [field.get_text() for field in fields if isinstance(field, Gtk.Entry)])
-            adjustment.set_value(original_value)
+            try:
+                for button in actions:
+                    assert_action_visible(button)
+                case.assertEqual(raw, [field.get_text() for field in fields if isinstance(field, Gtk.Entry)])
+            finally:
+                adjustment.set_value(original_value)
     return records
 
 
 class GtkFormStandardizationConformanceTests(unittest.TestCase):
     def test_all_families_through_real_routes(self):
+        from gi.repository import Gdk
+
+        from gtk_ui.styles import install_application_styles
+
         Gtk.init()
         Adw.init()
+        install_application_styles(Gdk.Display.get_default())
         records = {}
         original_present = Gtk.Window.present
-        original_size = cast(Any, Gtk.Window).set_default_size
-        def requested_size(window, width, height):
-            window._requested_form_size = (width, height)
-            return original_size(window, width, height)
         for family, (fixture, methods) in ROUTES.items():
             record = {'violations': [], 'routes': methods, 'windows': 0, 'classic_entries': 0, 'groups': 0, 'actions': 0, 'geometry': [], 'fields': [], 'action_order': [], 'action_rectangles': [], 'semantic_colors': [], 'initial': []}
             presentation_seen = set()
 
             def observe(window):
-                from gi.repository import Gdk
-
-                from gtk_ui.styles import install_application_styles
-                install_application_styles(Gdk.Display.get_default())
+                opening = not window.get_mapped()
                 original_present(window)
                 for _ in range(35):
                     while GLib.MainContext.default().iteration(False):
                         pass
                     time.sleep(.005)
-                try:
-                    record['initial'].extend(initial_modal_geometry(self, window))
-                except AssertionError as error:
-                    record['violations'].append(str(error))
+                if opening:
+                    try:
+                        record['initial'].extend(initial_modal_geometry(self, window))
+                    except AssertionError as error:
+                        record['violations'].append(str(error))
                 nodes = list(descendants(window))
                 rows = [node for node in nodes if isinstance(node, Gtk.Entry)]
                 groups = [node for node in nodes if isinstance(node, Adw.PreferencesGroup)]
@@ -244,7 +273,7 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
 
             suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName('tests.' + fixture + '.' + method) for method in methods)
             result = unittest.TestResult()
-            with patch.object(Gtk.Window, 'present', observe), patch.object(Gtk.Window, 'set_default_size', requested_size):
+            with patch.object(Gtk.Window, 'present', observe):
                 suite.run(result)
             self.assertEqual([], result.errors, family)
             self.assertEqual([], result.failures, family)
@@ -261,13 +290,14 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
         capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
         if capture:
             Path(capture, 'form-family-runtime-matrix.json').write_text(json.dumps(records, indent=2))
-        self.assertEqual({}, {key: value['violations'] for key, value in records.items() if value['violations']})
+        violations = {key: value['violations'] for key, value in records.items() if value['violations']}
+        self.assertFalse(violations, json.dumps(violations, ensure_ascii=False, indent=2))
 
     def test_real_readonly_and_settings_routes_render_semantic_actions(self):
         import io
         import subprocess
 
-        from gi.repository import Gdk, GdkX11
+        from gi.repository import Gdk
         from PIL import Image
 
         from gtk_ui.dashboard import GtkDashboard
@@ -342,7 +372,7 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                                 else:
                                     button.unset_state_flags(Gtk.StateFlags.BACKDROP)
                             settle()
-                            raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
+                            raw = subprocess.check_output(['import', '-window', str(window_xid(window)), 'png:-'])
                             image = Image.open(io.BytesIO(raw)).convert('RGB')
                             observed = 0
                             observed_overflow = 0
@@ -378,10 +408,9 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
     def test_real_financial_and_household_modals_at_both_widths(self):
         import subprocess
 
-        from gi.repository import GdkX11
-
         from gtk_ui.billing_forms import GtkBilledForm
         from gtk_ui.households.page import HouseholdEditor
+        from tests.gtk_form_style_conformance import settle
         from tests.parity.billing_form_cases import billed_form
 
         Gtk.init()
@@ -394,12 +423,10 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
             financial_window.set_child(financial.widget)
             for name, window in (('financial', financial_window), ('household', household.window)):
                 try:
-                    window.set_default_size(width, 500)
                     window.present()
-                    for _ in range(25):
-                        while GLib.MainContext.default().iteration(False):
-                            pass
-                        time.sleep(.005)
+                    settle()
+                    window.set_default_size(width, 500)
+                    settle()
                     self.assertEqual(width, window.get_width())
                     for node in descendants(window):
                         if node.get_mapped() and isinstance(node, (Gtk.Entry, Gtk.Button)):
@@ -410,7 +437,7 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                             self.assertLessEqual(bounds.get_x() + bounds.get_width(), width + 1)
                     capture = os.environ.get('KOMUNALKA_GTK_CAPTURE_DIR')
                     if capture:
-                        xid = GdkX11.X11Surface.get_xid(window.get_surface())
+                        xid = window_xid(window)
                         subprocess.run(['import', '-window', str(xid), str(Path(capture, f'{name}-{width}.png'))], check=True)
                 finally:
                     window.destroy()

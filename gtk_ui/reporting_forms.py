@@ -5,7 +5,7 @@ from collections.abc import Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk
+from gi.repository import GLib, Gtk, Pango
 
 from application.desktop.contract import (
     ExportForm,
@@ -46,12 +46,8 @@ class GtkQuickReport:
         self._screen = screen
         self._on_copy = on_copy
         self._root = _modal_box(15)
-        self._root.set_margin_start(20)
-        self._root.set_margin_end(20)
-        self._root.set_margin_top(20)
-        self._root.set_margin_bottom(20)
 
-        title = Gtk.Label(label=screen.title)
+        title = Gtk.Label(label=screen.title, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         title.add_css_class("dashboard-section-title")
         title.set_halign(Gtk.Align.START)
         self._root.append(heading_row(title))
@@ -81,7 +77,7 @@ class GtkQuickReport:
         item.set_margin_bottom(6)
 
         if label_text:
-            label = Gtk.Label(label=label_text)
+            label = Gtk.Label(label=label_text, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
             label.add_css_class("value-label")
             label.set_halign(Gtk.Align.START)
             item.append(label)
@@ -90,7 +86,7 @@ class GtkQuickReport:
         row.set_valign(Gtk.Align.CENTER)
         item.append(row)
 
-        value = Gtk.Label(label=display_text)
+        value = Gtk.Label(label=display_text, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         value.set_hexpand(True)
         value.set_halign(Gtk.Align.START)
         value.set_selectable(True)

@@ -42,7 +42,6 @@ class GtkShellActions:
             raise ValueError("Цей період уже збережено. Оновіть дані та спробуйте знову.")
 
         dialog = ModalWindow(title=title, transient_for=self._parent(), modal=True)
-        dialog.set_default_size(450, -1)
 
         period_form = None
 
@@ -82,7 +81,6 @@ class GtkShellActions:
             transient_for=self._parent(),
             modal=True,
         )
-        dialog.set_default_size(350, -1)
 
         billed_form = None
 
@@ -117,7 +115,6 @@ class GtkShellActions:
             transient_for=self._parent(),
             modal=True,
         )
-        dialog.set_default_size(400, -1)
 
         payment_form = None
 
@@ -173,7 +170,6 @@ class GtkShellActions:
             transient_for=self._parent(),
             modal=True,
         )
-        dialog.set_default_size(430, -1)
 
         cancellation_form = None
 
@@ -207,7 +203,6 @@ class GtkShellActions:
         dialog = ModalWindow(
             title=screen.window_title, transient_for=self._parent(), modal=True,
         )
-        dialog.set_default_size(550, 690)
 
         context = screen.context
         def copy(text):
@@ -230,7 +225,6 @@ class GtkShellActions:
         dialog = ModalWindow(
             title=form.title, transient_for=self._parent(), modal=True,
         )
-        dialog.set_default_size(350, -1)
 
         def submit(command):
             try:

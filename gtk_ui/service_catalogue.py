@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
-from gi.repository import Gtk
+from gi.repository import Gtk, Pango
 
 from application.catalogue_storage import CatalogServiceCommand
 from application.desktop.household_contract import SharedRateEdit
@@ -575,26 +575,33 @@ class GtkCatalogue:
             context_available = locked_provider_id is None or locked_provider_id in names
             save.set_sensitive(context_available and bool(title.get_text().strip()) and (service is not None or selected))
 
+        def provider_caption(text):
+            return Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+
+        def provider_check(text, *, active=False):
+            check = Gtk.CheckButton(label=text, active=active)
+            caption = check.get_last_child()
+            if isinstance(caption, Gtk.Label):
+                caption.set_wrap(True)
+                caption.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            check.connect('toggled', update_save)
+            controls.append(check)
+            return check
+
         for provider_id, name in sorted(names.items(), key=lambda item: item[1].casefold()):
             if provider_id == locked_provider_id:
                 continue
             if provider_id in membership:
                 state = 'підключено' if membership[provider_id] else 'вимкнено'
-                controls.append(label(f'{name} · {state}'))
+                controls.append(provider_caption(f'{name} · {state}'))
             else:
-                check = Gtk.CheckButton(label=name)
-                check.connect('toggled', update_save)
-                controls.append(check)
-                existing[provider_id] = check
+                existing[provider_id] = provider_check(name)
 
         def add_draft(*_args):
             name = provider_name.get_text().strip()
             if not name:
                 return
-            check = Gtk.CheckButton(label=f'{name} · новий', active=True)
-            check.connect('toggled', update_save)
-            pending.append((name, check))
-            controls.append(check)
+            pending.append((name, provider_check(f'{name} · новий', active=True)))
             provider_name.set_text('')
             update_save()
 

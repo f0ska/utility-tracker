@@ -6,13 +6,16 @@ import os
 import subprocess
 import unittest
 from dataclasses import replace
+from typing import Any, cast
 from unittest.mock import patch
 
 import gi
 
+from tests.gtk_x11 import window_xid
+
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Adw, Gdk, GdkX11, Gtk
+from gi.repository import Adw, Gdk, Gtk
 from PIL import Image
 
 from composition.gtk_application import UtilityTrackerApp
@@ -36,7 +39,7 @@ def descendants(node):
 
 
 def capture(window, name):
-    raw = subprocess.check_output(['import', '-window', str(GdkX11.X11Surface.get_xid(window.get_surface())), 'png:-'])
+    raw = subprocess.check_output(['import', '-window', str(window_xid(window)), 'png:-'])
     result = Image.open(io.BytesIO(raw)).convert('RGB')
     directory = os.environ.get('GTK_FORM_RENDER_DIR')
     if directory:
@@ -188,6 +191,10 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         with patch.object(app, 'refresh_log_banner', return_value=False):
             app.build_ui()
         app.stack.set_transition_duration(0)
+        settings = Gtk.Settings.get_for_display(app.win.get_display())
+        self.addCleanup(settings.set_property, 'gtk-enable-animations',
+                        settings.get_property('gtk-enable-animations'))
+        settings.set_property('gtk-enable-animations', False)
         manager = Adw.StyleManager.get_for_display(app.win.get_display())
         original = manager.get_color_scheme()
         self.addCleanup(manager.set_color_scheme, original)
@@ -207,10 +214,21 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
                 self.assert_button_focus_pixels(app.win, button, role, scheme)
             app.switch_tab('meters')
             settle()
-            dropdown = next(n for n in descendants(app.meters.widget)
-                            if isinstance(n, Gtk.DropDown) and n.get_mapped())
-            button = next(n for n in descendants(dropdown) if isinstance(n, Gtk.Button))
-            self.assert_button_focus_pixels(app.win, button, 'dropdown', scheme)
+            add_meter = next(n for n in descendants(app.meters.widget)
+                             if isinstance(n, Gtk.Button) and n.get_label() == 'Додати лічильник')
+            add_meter.emit('clicked')
+            settle()
+            editor = next(window for window in cast(Any, Gtk.Window).get_toplevels()
+                          if window.get_transient_for() == app.win and window.get_mapped()
+                          and window.get_title() == 'Додати лічильник')
+            try:
+                dropdown = next(n for n in descendants(editor)
+                                if isinstance(n, Gtk.DropDown) and n.get_mapped())
+                button = next(n for n in descendants(dropdown) if isinstance(n, Gtk.Button))
+                self.assert_button_focus_pixels(editor, button, 'dropdown', scheme)
+            finally:
+                editor.close()
+                settle()
 
     def assert_button_focus_pixels(self, window, button, role, scheme):
         self.assertTrue(button.grab_focus())

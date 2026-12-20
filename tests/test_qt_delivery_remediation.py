@@ -506,14 +506,29 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
                 "if [ \"$TEST_FAILURE\" = qtgui-external-symlink ]; then mkdir -p squashfs-root/host; mv squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6 squashfs-root/host/libQt6Gui.so.6; ln -s ../../../../../../host/libQt6Gui.so.6 squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6; fi\n"
                 "[ \"$TEST_FAILURE\" != qtgui-broken-symlink ] || { rm squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6; ln -s missing/libQt6Gui.so.6 squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Gui.so.6; }\n"
                 + ("touch squashfs-root/usr/bin/UtilityTracker/PySide6/Qt/lib/libQt6Optional.so.6\n" if failure == "optional-missing" else "")
-                + ("mkdir -p squashfs-root/other/lib; cp /bin/sleep squashfs-root/other/lib/libEGL.so.1\n" if failure == "egl-wrong-subtree" else "")
+                + (
+                    "mkdir -p squashfs-root/other/lib\n"
+                    "printf x > squashfs-root/other/lib/libEGL.so.1\n"
+                    if failure == "egl-wrong-subtree" else ""
+                )
                 + "cat > squashfs-root/AppRun <<'EOF'\n#!/bin/sh\n"
                 + ("[ \"$APPDIR\" = \"$PWD/squashfs-root\" ] || exit 3\n" if require_extracted_appdir else "")
                 + (
                     f"printf '%s\\n' '{long_error_line}' >&2\ni=2\nwhile [ \"$i\" -le 25 ]; do printf 'GUI_STARTUP_ERROR line %s\\n' \"$i\" >&2; i=$((i + 1)); done\nexit 23\n" if failure == "wrapper-status" else
                     "echo 'GUI_READY 999999'\nsleep 5\n" if failure == "invalid-reported-pid" else
-                    "echo \"$TEST_UNSAFE\" >&2\necho $$ > \"$TEST_PID_FILE\"\necho \"GUI_READY $$\"\n"
-                    + ("exec \"$APPDIR/other/lib/libEGL.so.1\" 5\n" if failure == "egl-wrong-subtree" else "sleep 5\n") if ready else "sleep 5\n"
+                    "echo \"$TEST_UNSAFE\" >&2\n"
+                    + (
+                        "exec \"$REAL_PYTHON\" - \"$APPDIR/other/lib/libEGL.so.1\" <<'PY'\n"
+                        "import mmap, os, sys, time\n"
+                        "with open(sys.argv[1], 'rb') as egl, mmap.mmap(egl.fileno(), 0, access=mmap.ACCESS_READ):\n"
+                        "    with open(os.environ['TEST_PID_FILE'], 'w') as pid_file:\n"
+                        "        pid_file.write(str(os.getpid()))\n"
+                        "    print(f'GUI_READY {os.getpid()}', flush=True)\n"
+                        "    time.sleep(5)\n"
+                        "PY\n"
+                        if failure == "egl-wrong-subtree" else
+                        "echo $$ > \"$TEST_PID_FILE\"\necho \"GUI_READY $$\"\nsleep 5\n"
+                    ) if ready else "sleep 5\n"
                 )
                 + "EOF\nchmod +x squashfs-root/AppRun\n"
             )
@@ -527,7 +542,20 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
             if failure == "exited":
                 (fake / "xvfb-run").write_text("#!/bin/sh\nexit 0\n")
             (fake / "python3").write_text(
-                "#!/bin/sh\ncase \"$1\" in *appimage_process.py) case \"$TEST_FAILURE\" in resolver-unavailable) exit 127 ;; resolver-failed) echo \"$TEST_UNSAFE\" >&2; exit 2 ;; esac ;; *appimage_maps.py) case \"$2:$TEST_FAILURE\" in cursor:cursor|egl:egl-missing|egl:egl-wrong-subtree) echo \"$TEST_UNSAFE\" >&2; exit 1 ;; esac; exit 0 ;; esac\nexec \"$REAL_PYTHON\" \"$@\"\n"
+                "#!/bin/sh\n"
+                "case \"$1\" in\n"
+                "  *appimage_process.py) case \"$TEST_FAILURE\" in resolver-unavailable) exit 127 ;; resolver-failed) echo \"$TEST_UNSAFE\" >&2; exit 2 ;; esac ;;\n"
+                "  *appimage_maps.py)\n"
+                "    case \"$2:$TEST_FAILURE\" in\n"
+                "      cursor:cursor|egl:egl-missing) echo \"$TEST_UNSAFE\" >&2; exit 1 ;;\n"
+                # Require a live mapping before letting the real Qt/lib check reject it.
+                "      egl:egl-wrong-subtree)\n"
+                "        /bin/grep -Fq \" $PWD/squashfs-root/other/lib/libEGL.so.1\" \"$4\" || exit 0\n"
+                "        exec \"$REAL_PYTHON\" \"$@\" ;;\n"
+                "    esac\n"
+                "    exit 0 ;;\n"
+                "esac\n"
+                "exec \"$REAL_PYTHON\" \"$@\"\n"
             )
             (fake / "grep").write_text(
                 "#!/bin/sh\ncase \"$*\" in *libqxcb*) if [ \"$TEST_FAILURE\" = qxcb ]; then exit 1; fi; exit 0 ;; *libxcb-image*) if [ \"$TEST_FAILURE\" = image ]; then exit 1; fi; exit 0 ;; *libEGL.so.1*) [ \"$TEST_FAILURE\" = egl-missing ] && exit 1; [ \"$TEST_FAILURE\" != egl-wrong-subtree ] && exit 0 ;; esac\nexec /bin/grep \"$@\"\n"

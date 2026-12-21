@@ -30,16 +30,19 @@ from core.households import (
     assert_service_method_compatible,
     meter_group_options,
     meter_requirement_groups,
+    next_month,
     physical_binding_operation,
     resolve_effective,
 )
 
 from .accounts import supplier_for_account
-from .availability import require_available_provider_service
+from .availability import require_available_provider_service, service_collecting
 from .collection import (
+    assert_outstanding_service_intervals,
     check_gained_streams,
     displaced_replacement_sources,
     finish_collection_change,
+    outstanding_service_intervals,
     service_use_before,
     subscription_collection_before,
 )
@@ -63,6 +66,7 @@ from .resolution import (
     resolve_subscription,
 )
 from .saved_state import (
+    has_saved_charges,
     saved_months,
 )
 from .stream_ownership import assert_household_stream
@@ -109,13 +113,33 @@ def prepare_subscription(
     for b in command.bindings:
         for source in b.sources:
             assert_household_stream(conn, household, source.stream_id)
+    handoff = command.dated_handoff if isinstance(command, ServiceChange) else None
     retained = {(b.component_key, source) for b in measurement_bindings(conn, household, service.service_id, month)
                 for source in b.sources} if service is not None else set()
     reject_removed_meter_sources(conn, household, (
         source for b in command.bindings for source in b.sources
         if (b.component_key, source) not in retained
+        and (handoff is None or not any(source == old for _, old in retained))
     ))
-    saved = tuple(saved_months(conn, household, month))
+    if handoff is not None and service is not None:
+        current = resolve_subscription(conn, household, service.service_id, month)
+        old_sources = {(binding.stream_id, binding.channel_id) for binding in current.bindings}
+        new_sources = {(source.stream_id, source.channel_id)
+                       for binding in command.bindings for source in binding.sources}
+        if (current.assignment.provider_id == command.provider_id
+                or current.assignment.billing_method != 'metered'
+                or not service_collecting(conn, household, service.service_id, month)
+                or not old_sources or old_sources != new_sources):
+            raise HouseholdError('Зміна за датою потребує іншого постачальника і тих самих джерел обліку')
+        if has_saved_charges(conn, household, service.service_id, month, None):
+            raise HouseholdError('Зміна постачальника зачіпає збережене нарахування')
+    if service is not None:
+        if service.ends_on is not None and service.ends_on.isoformat()[:7] <= month:
+            raise HouseholdError('Цю угоду вже завершено зміною постачальника')
+        if service.starts_on is not None and month <= service.starts_on.isoformat()[:7]:
+            if handoff is None or handoff <= service.starts_on:
+                raise HouseholdError('Зміна передує початку дії угоди')
+    saved = () if handoff is not None else tuple(saved_months(conn, household, month))
     if service is None and saved:
         raise HouseholdError('New service affects saved household months')
     if service is not None:
@@ -156,7 +180,7 @@ def prepare_subscription(
             if event in saved and binding_semantics(tuple(bindings)) != binding_semantics(measurement_bindings(conn, household, service.service_id, event)):
                 raise HouseholdError('Configuration change affects saved month')
     state: list[tuple[object, ...]] = [('command', command)]
-    for table in ('household_services', 'household_assignments', 'household_activity', 'household_accounts', 'household_periods', 'utility_agreements', 'utility_assignment_metadata', 'utility_measurement_bindings', 'household_component_bindings', 'household_manual_meter_bindings', 'household_meter_installations', 'metering_streams'):
+    for table in ('household_services', 'household_assignments', 'household_activity', 'household_provider_handoffs', 'household_accounts', 'household_periods', 'utility_agreements', 'utility_assignment_metadata', 'utility_measurement_bindings', 'household_component_bindings', 'household_manual_meter_bindings', 'household_meter_installations', 'metering_streams'):
         state.append(identity_rows(conn, table, 'household_id', {household}))
     state.append(identity_rows(conn, 'household_charges', 'household_id', {household}))
     plans = {r[0] for r in conn.execute('SELECT plan_id FROM household_assignments WHERE household_id=? AND plan_id IS NOT NULL', (household,))} | ({command.plan_id} - {None})
@@ -167,7 +191,7 @@ def prepare_subscription(
     for table in ('metering_channels', 'utility_meter_metadata', 'utility_meter_capabilities', 'household_stream_collection'):
         state.append(identity_rows(conn, table, 'stream_id', streams))
     snapshots = tuple(SQLiteMetering._load(conn, stream) for stream in sorted(streams))
-    if command.installation_context is not None and plan is not None and command.bindings:
+    if handoff is None and command.installation_context is not None and plan is not None and command.bindings:
         meters = tuple(meter for snapshot in snapshots for meter in physical_installations(conn, snapshot, month))
         previous = measurement_bindings(conn, household, service.service_id, month) if service is not None else ()
         previous_plan = None
@@ -338,15 +362,101 @@ def transfer_provider_switch_meter_history(conn: sqlite3.Connection, command: Se
     )
 
 
+def write_provider_handoff(conn, expected: ServiceConfigurationPreparation) -> HouseholdService:
+    command = expected.command
+    if not isinstance(command, ServiceChange) or command.dated_handoff is None:
+        raise HouseholdError('Dated provider change required')
+    household, retiring, month = command.household_id, command.service_id, command.effective_month
+    successor = uuid4().hex
+    revision = read_service(conn, household, retiring).revision + 1
+    conn.execute(
+        """INSERT INTO household_services
+           SELECT ?,household_id,preset_key,preset_version,coalesce(catalog_service_id,?),title,sort_order,?
+           FROM household_services WHERE household_id=? AND service_id=?""",
+        (successor, command.catalog_service_id, revision, household, retiring),
+    )
+    conn.execute(
+        """INSERT INTO utility_agreements SELECT ?,household_id,connection_id,'explicit',?
+           FROM utility_agreements WHERE household_id=? AND service_id=?""",
+        (successor, revision, household, retiring),
+    )
+    conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,?)', (household, successor, month, 1, revision))
+    conn.execute("INSERT INTO utility_activity_metadata VALUES (?,?,?,1,'explicit')", (household, successor, month))
+    conn.execute(
+        'INSERT INTO household_assignments VALUES (?,?,?,?,?,?,?,?,?)',
+        (household, successor, month, command.account_id, command.submission_supplier_account_id,
+         command.plan_id, command.provider_id, command.billing_method, revision),
+    )
+    configuration.write_assignment_boundary(conn, household, successor, month, None, command.account_id, command.plan_id)
+    configuration.write_measurement_boundary(conn, household, successor, month, command.bindings)
+    for table, columns in (
+        ('household_assignments', 'effective_month,account_id,submission_supplier_account_id,plan_id,provider_id,billing_method,revision'),
+        ('household_activity', 'effective_month,active,revision'),
+        ('utility_assignment_metadata', 'effective_month,offering_id,account_id,plan_id,origin'),
+        ('utility_activity_metadata', 'effective_month,active,origin'),
+        ('utility_measurement_bindings', 'component_key,effective_month,role_key,operation,origin'),
+        ('household_manual_meter_bindings', 'effective_month,component_key,sources,displaced_sources'),
+    ):
+        conn.execute(
+            f'INSERT INTO {table}(household_id,service_id,{columns}) SELECT household_id,?,{columns} FROM {table} '
+            'WHERE household_id=? AND service_id=? AND effective_month>?',
+            (successor, household, retiring, month),
+        )
+    conn.execute(
+        'INSERT INTO utility_source_terms SELECT ?,component_key,effective_month,stream_id,channel_id '
+        'FROM utility_source_terms WHERE service_id=? AND effective_month>?',
+        (successor, retiring, month),
+    )
+    conn.execute('DELETE FROM utility_source_terms WHERE service_id=? AND effective_month>?', (retiring, month))
+    for table in (
+        'utility_measurement_bindings', 'utility_assignment_metadata', 'utility_activity_metadata',
+        'household_manual_meter_bindings', 'household_assignments', 'household_activity',
+    ):
+        conn.execute(f'DELETE FROM {table} WHERE household_id=? AND service_id=? AND effective_month>?',
+                     (household, retiring, month))
+    after = next_month(month)
+    conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,?)',
+                 (household, retiring, after, 0, revision))
+    conn.execute("INSERT INTO utility_activity_metadata VALUES (?,?,?,0,'explicit')", (household, retiring, after))
+    # A physical final after the switch remains a contribution to the successor.
+    # Keep the retiring association because the same meter supplied the handoff.
+    for owner, raw in conn.execute(
+        'SELECT episode_id,final_consumers FROM household_meter_installations '
+        'WHERE household_id=? AND removed_month=? AND removed_on>=? AND final_consumers IS NOT NULL',
+        (household, month, command.dated_handoff.isoformat()),
+    ).fetchall():
+        consumers = tuple(tuple(value) for value in json.loads(raw))
+        transferred = tuple(
+            (successor, binding.component_key, stream, channel, unit)
+            for identity, _, stream, channel, unit in consumers if identity == retiring
+            for binding in command.bindings if MeterCapability(stream, channel, unit) in binding.sources
+        )
+        if transferred:
+            conn.execute('UPDATE household_meter_installations SET final_consumers=?,revision=revision+1 WHERE episode_id=?',
+                         (json.dumps(tuple(dict.fromkeys(consumers + transferred))), owner))
+    conn.execute(
+        'INSERT INTO household_provider_handoffs VALUES (?,?,?,?,?)',
+        (household, retiring, successor, month, command.dated_handoff.isoformat()),
+    )
+    for table in ('household_services', 'utility_agreements'):
+        conn.execute(f'UPDATE {table} SET revision=revision+1 WHERE household_id=? AND service_id=?',
+                     (household, retiring))
+    return read_service(conn, household, successor)
+
+
 def commit_subscription(
     conn: sqlite3.Connection, expected: ServiceConfigurationPreparation, *,
     check_gains: bool, desktop_clock: Callable[[], date] | None,
 ) -> HouseholdService:
     """Revalidate the preparation on the caller’s write connection."""
     command = expected.command
+    if isinstance(command, ServiceChange) and command.dated_handoff is not None:
+        raise HouseholdError('Датовану зміну подайте разом із кінцевими показниками')
     if prepare_subscription(conn, command) != expected:
         raise HouseholdConflictError('Service preparation changed')
     household, month = command.household_id, command.effective_month
+    today = (desktop_clock or date.today)()
+    outstanding = {}
     previous_plan_id = None
     if isinstance(command, ServiceSetup):
         identity = uuid4().hex
@@ -358,6 +468,7 @@ def commit_subscription(
         revision, assignment_changed = 0, True
     else:
         identity = command.service_id
+        outstanding = outstanding_service_intervals(conn, household, identity, today)
         current = resolve_subscription(conn, household, identity, month)
         previous_plan_id = current.assignment.plan_id
         repairing = current.service.catalog_service_id is None
@@ -392,4 +503,5 @@ def commit_subscription(
     conn.execute('UPDATE utility_agreements SET revision=? WHERE household_id=? AND service_id=?', (revision, household, identity))
     check_gained_streams(conn, household, identity, prior_use, gain_horizon)
     finish_collection_change(conn, household, prior_collection, earliest)
+    assert_outstanding_service_intervals(conn, household, identity, today, outstanding)
     return read_service(conn, household, identity)

@@ -130,6 +130,8 @@ def rebuild(conn, *, failure_injector=None):
         conn.execute(db_households.DISPLACED_ACCOUNT_SCHEMA)
         conn.execute(db_households.METER_INSTALLATION_SCHEMA)
         conn.execute(db_households.MANUAL_METER_BINDING_SCHEMA)
+        for schema in db_households._TERMINAL_SCHEMAS.values():
+            conn.execute(schema)
         db_households._guards(conn)
         conn.execute('INSERT INTO household_schema_versions VALUES (2)')
         db_household_migration.initialize(conn)

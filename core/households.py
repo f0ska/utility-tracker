@@ -1,6 +1,7 @@
 """Immutable household configuration and calendar-month resolution policy."""
 import json
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import Literal, Mapping, Protocol, TypeVar
 
@@ -34,6 +35,9 @@ class PendingFinalReading:
     stream_revision: int
     month: str
     actionable: bool
+    service_id: str | None = None
+    closure_date: date | None = None
+    resource_stop: bool = False
 
 
 class HouseholdArchiveError(HouseholdError):
@@ -82,6 +86,8 @@ class HouseholdService:
     revision: int = 0
     # Null only for unresolved imported/legacy subscriptions.
     catalog_service_id: str | None = None
+    starts_on: date | None = None
+    ends_on: date | None = None
 
 
 @dataclass(frozen=True)

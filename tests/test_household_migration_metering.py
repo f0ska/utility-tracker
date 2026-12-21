@@ -2,7 +2,7 @@
 import json
 import sqlite3
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from adapters.household_metering import HouseholdMetering
@@ -61,6 +61,71 @@ class MigrationMeteringTests(MigrationFixture):
         self.assertIsNone(water.readings[0].previous)
         self.assertEqual(Decimal('178.75'),water.calculated)
         self.assertEqual(Decimal('105.5'),water.readings[0].value)
+
+    def prepare_imported_reading_correction(self):
+        self.history()
+        self.conn.execute(
+            "UPDATE charges SET billed=NULL WHERE period='2026-06' AND service_key IN ('water','electricity')",
+        )
+        self.conn.execute(
+            "INSERT INTO meter_readings SELECT '2026-05',id,'100' FROM meter_channels "
+            "WHERE service_key='electricity' AND key='night'",
+        )
+        self.conn.execute(
+            "INSERT INTO account_payment_reversals SELECT id,'Correction','2026-07-10' FROM account_payments "
+            "WHERE source_service_key='electricity' AND period='2026-06'",
+        )
+        self.conn.commit()
+        self.raw['source_digest'] = inventory(self.conn).source_digest
+        manifest = self.manifest()
+        apply(self.conn, manifest, preview(self.conn, manifest))
+    def test_default_reporting_month_prepares_imported_readings_without_live_activity(self):
+        from application.desktop.contract import PeriodFormMode
+        from composition import build_desktop_workflow
+
+        self.prepare_imported_reading_correction()
+        now = [datetime(2026, 7, 10)]
+        workflow = build_desktop_workflow(self.factory, clock=lambda: now[0])
+        workflow.select_household(self.household)
+        self.assertFalse(self.conn.execute(
+            "SELECT 1 FROM household_activity WHERE household_id=? AND effective_month<='2026-06'",
+            (self.household,),
+        ).fetchone())
+        readonly = workflow.period_form()
+        self.assertEqual(('2026-06', PeriodFormMode.AMEND), (readonly.period, readonly.mode))
+        self.assertFalse(any(field.editable for group in readonly.groups for field in group.fields))
+        form = workflow.period_form(amend=True)
+        water, = next(group.fields for group in form.groups if group.service_key == 'service-water')
+        self.assertEqual(Decimal('105.5'), water.initial)
+        self.assertTrue(water.editable)
+        electricity = next(group.fields for group in form.groups if group.service_key == 'service-electricity')
+        self.assertEqual({Decimal('120'), Decimal('250')}, {field.initial for field in electricity})
+        self.assertEqual({(Decimal('120'), True), (Decimal('250'), False)},
+                         {(field.initial, field.editable) for field in electricity})
+        electricity_group = next(group for group in form.groups if group.service_key == 'service-electricity')
+        self.assertEqual('Електрика', electricity_group.title)
+        def archive():
+            return tuple(tuple(row) for row in self.conn.execute(
+                'SELECT * FROM household_migration_source_rows ORDER BY 1,2,3',
+            ))
+
+        original_archive = archive()
+        night = next(field for field in electricity if field.editable)
+        workflow.submit_period(form.submission({water.key: '106', night.key: '121'}))
+        self.assertEqual(original_archive, archive())
+        reader = HouseholdPeriodReader(HouseholdPeriods(self.store), self.household)
+        detail = reader.get_utility_details('2026-06', 'service-water')
+        assert detail is not None
+        self.assertEqual((Decimal(106), Decimal(122)), (detail.readings[0].value, detail.calculated))
+        description = next(utility.description for utility in reader.get_utilities('2026-06')
+                           if utility.key == 'service-water')
+        self.assertIn('106', description)
+        earlier = workflow.period_form('2026-05', amend=True)
+        self.assertTrue(earlier.unavailable_reason)
+        now[0] = datetime(2026, 8, 1)
+        older = workflow.period_form('2026-06', amend=True)
+        self.assertFalse(any(field.editable for group in older.groups for field in group.fields))
+        self.assertEqual(Decimal(106), next(field.initial for group in older.groups for field in group.fields if field.key == water.key))
 
     def test_independent_electricity_channels_and_water_alias_agreement(self):
         self.history(service='electricity')
@@ -223,6 +288,7 @@ class MigrationMeteringTests(MigrationFixture):
         transitions.commit(removal,(ChannelValue('main',Decimal(130)),))
         installation=transitions.prepare(self.household,'stream-water','install')
         transitions.commit(installation,(ChannelValue('main',Decimal(0)),))
+        self.store._desktop_clock = lambda: date(2026, 10, 15)
         editor=periods.editor(self.household,'2026-09')
         endpoints=[]
         for snap in editor.streams:

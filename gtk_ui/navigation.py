@@ -18,6 +18,7 @@ from gtk_ui.actions import (
 from gtk_ui.dashboard import getting_started_guide
 from gtk_ui.dashboard_actions import apply_dashboard_action
 from gtk_ui.households.page import has_selected_household
+from gtk_ui.households.terminal import terminal_editor
 from gtk_ui.refresh import apply_refreshes
 from gtk_ui.shell_effects import GtkShellEffects
 
@@ -40,7 +41,6 @@ class GtkShellNavigation:
             workflows=lambda: self.workflows,
             effects=lambda: self.effects,
             refresh=lambda targets: self._apply_refreshes(targets),
-            refresh_meters=lambda: self.refresh_meters(),
             validate_context=lambda context: self._validate_retained_context(context),
             show_success=lambda title, message: self.show_success_dialog(title, message),
             show_error=lambda *args, **kwargs: self.show_error_dialog(*args, **kwargs),
@@ -67,13 +67,17 @@ class GtkShellNavigation:
             self.refresh_meters()
         self._household_changed()
 
-    def _open_archive_final_period(self, household_id, period):
-        self.workflows.select_household(household_id)
+    def _open_archive_final_period(self, pending):
+        context = self.workflows.select_household(pending.household_id)
         self._workspace_changed()
-        self._open_meter_final_period(period)
+        self._open_meter_final_period(
+            context, pending, lambda: self.workflows.validate_archive_final_reading(context, pending),
+        )
 
-    def _open_meter_final_period(self, period):
-        self.show_readings_entry_dialog(period, require_editable=True)
+    def _open_meter_final_period(self, context, pending, revalidate):
+        editor = terminal_editor(self.meters, context, pending.service_id, pending=pending, revalidate=revalidate)
+        editor.on_success = self._provider_cutoff_changed
+        editor.window.present()
 
     def _refresh_household_selector(self):
         self._has_active_households = bool(self.workflows.list_households())

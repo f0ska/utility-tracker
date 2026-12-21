@@ -154,6 +154,42 @@ class AccountSettlementTests(unittest.TestCase):
         self.assertEqual(Decimal("-20"), july.balance_as_of_period)
         self.assertEqual(Decimal("-20"), result.balance)
 
+    def test_later_charge_payment_matches_source_with_separate_cash_timing(self):
+        charges = (
+            AccountCharge("2026-02", Decimal(100), alternate_amounts=(Decimal(90), Decimal(110))),
+            AccountCharge("2026-03", Decimal(20)),
+            AccountCharge("2026-04", Decimal(120), alternate_amounts=(Decimal(90), Decimal(110))),
+        )
+        for alternate in (90, 110):
+            with self.subTest(alternate=alternate):
+                payments = (
+                    AccountPayment("2026-04", Decimal(40), "2026-02"),
+                    AccountPayment("2026-04", Decimal(alternate - 40), "2026-02"),
+                )
+                february, march, april = settle_account(charges, payments).periods
+                self.assertEqual(february.balance_as_of_period, Decimal(-100))
+                self.assertEqual(february.recorded_payments, Decimal(0))
+                self.assertEqual(february.status, SettlementStatus.SETTLED)
+                self.assertEqual(february.outstanding_through_period, Decimal(0))
+                self.assertEqual(march.balance_as_of_period, Decimal(-120))
+                self.assertEqual(april.recorded_payments, Decimal(alternate))
+                self.assertEqual(april.balance_as_of_period, Decimal(-140))
+                self.assertEqual(april.outstanding_through_period, Decimal(140))
+
+    def test_later_partial_payment_allocates_to_older_debt_first(self):
+        charges = (
+            AccountCharge("2026-01", Decimal(20)),
+            AccountCharge("2026-02", Decimal(100), alternate_amounts=(Decimal(90),)),
+        )
+        payments = (AccountPayment("2026-04", Decimal(40), "2026-02"),)
+        result = settle_account(charges, payments)
+        january, february = result.periods
+        self.assertEqual(january.payments, Decimal(20))
+        self.assertEqual(february.payments, Decimal(20))
+        self.assertEqual(february.balance_as_of_period, Decimal(-120))
+        self.assertEqual(february.outstanding_through_period, Decimal(80))
+        self.assertEqual(result.balance, Decimal(-80))
+
     def test_credit_before_first_charge_is_included_in_balance(self):
         result = settle_account(
             charges=(AccountCharge("2026-07", Decimal("40")),),

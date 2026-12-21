@@ -53,6 +53,7 @@ from .records import (
     read_service,
     require_household_status,
     required_name,
+    retired_provider_interval,
 )
 from .reporting_month import earliest_desktop_month
 from .saved_state import has_saved_charges
@@ -294,7 +295,7 @@ class CatalogueOperations(HouseholdTransactions):
                 points.update(next_month(m) for m in frozen if m != '9999-12')
                 by_provider: dict[str, ProviderAvailabilityNotice] = {}
                 for month in sorted(points):
-                    if month < horizon:
+                    if month < horizon or retired_provider_interval(conn, household_id, service, month):
                         continue
                     cutoff = assignment_cutoff(conn, household_id, service, month, cutoffs)
                     if cutoff is None or month < cutoff:

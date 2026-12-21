@@ -64,6 +64,9 @@ class MigrationV3Tests(MigrationFixture):
             snapshot = inventory(self.conn)
             self.assertEqual(source, snapshot.source_digest)
             self.assertEqual(snapshot.archived_households, (self.household,))
+            tables = {table.name: table.count for table in snapshot.tables}
+            self.assertEqual(tables['household_terminal_settlements'], 0)
+            self.assertEqual(tables['household_partial_periods'], 0)
 
     def v3_manifest(self):
         data = self.raw
@@ -302,7 +305,8 @@ class MigrationV3Tests(MigrationFixture):
     def test_cutover_dashboard_skips_previous_editor_and_retains_future_notice(self):
         manifest = self.v3_manifest()
         apply(self.conn, manifest, preview(self.conn, manifest))
-        workflow = build_desktop_workflow(self.factory, clock=lambda: datetime(2026, 9, 15))
+        now = [datetime(2026, 9, 15)]
+        workflow = build_desktop_workflow(self.factory, clock=lambda: now[0])
         workflow.select_household(self.household)
         service = next(item for item in manifest.services if item.source_service_key == 'gas')
         cutoff = ProviderCutoff('v3-provider', service.catalog_service_id, '2026-10')
@@ -323,6 +327,7 @@ class MigrationV3Tests(MigrationFixture):
             item.service_id: str(20 + index)
             for index, item in enumerate(manifest.services) if item.cutover_active
         }
+        now[0] = datetime(2026, 10, 15)
         september = workflow.period_form('2026-09')
         workflow.submit_period(september.submission({
             f'{identity}.billed': amount for identity, amount in september_amounts.items()
@@ -330,6 +335,7 @@ class MigrationV3Tests(MigrationFixture):
         preceding = charges_before('2026-10')
         october_amounts = {identity: '35' for identity in september_amounts if identity != service.service_id}
         self.assertIn('service-electricity', october_amounts)
+        now[0] = datetime(2026, 11, 15)
         october = workflow.period_form('2026-10')
         workflow.submit_period(october.submission({
             f'{identity}.billed': amount for identity, amount in october_amounts.items()

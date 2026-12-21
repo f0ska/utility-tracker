@@ -353,12 +353,15 @@ class HouseholdCases(HouseholdFixture):
         self.assertIn('Лічильника немає', self.rendered(meters.state))
         self.assertEqual(0, self.conn.execute('SELECT count(*) FROM metering_activations').fetchone()[0])
 
+    def end_service(self, page, service_id, month, *, shared=False):
+        editor = self.open(page, (service_id, 'disable'))
+        self.submit(editor, month=month)
+        self.submit(editor)
+
     def test_services_disable_gap_resume_and_shared_stream_continuity(self):
         page = self.make_page('services')
         service_id = self.services[self.a].service_id
-        disable = self.open(page, (service_id, 'disable'))
-        self.submit(disable, month='2026-01')
-        self.submit(disable)
+        self.end_service(page, service_id, '2026-01')
         self.assertFalse(self.workflow.resolve_service(service_id, '2026-02').activity.active)
         self.now = datetime(2026, 4, 21)
         resume = self.open(page, (service_id, 'resume'))
@@ -375,9 +378,7 @@ class HouseholdCases(HouseholdFixture):
         shared = self.workflow.create_service(self.workflow.context, 'water', 'Shared consumer', '2026-04', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
         page.refresh()
         self.now = datetime(2026, 5, 21)
-        disable = self.open(page, (shared.service_id, 'disable'))
-        self.submit(disable, month='2026-04')
-        self.submit(disable)
+        self.end_service(page, shared.service_id, '2026-04', shared=True)
         self.now = datetime(2026, 6, 21)
         resume = self.open(page, (shared.service_id, 'resume'))
         self.submit(resume, month='2026-06')
@@ -581,9 +582,7 @@ class HouseholdCases(HouseholdFixture):
             self.workflow.submit_meter(self.workflow.meter_form(stream, 'install'), (ChannelValue('main', Decimal('100')),))
         services = self.make_page('services')
         self.now = datetime(2026, 3, 21)
-        disable = self.open(services, (mixed.service_id, 'disable'))
-        self.submit(disable, month='2026-02')
-        self.submit(disable)
+        self.end_service(services, mixed.service_id, '2026-02', shared=True)
         period = self.workflow.period_form('2026-02')
         self.workflow.submit_period(period.submission({f.key: '110' for g in period.groups for f in g.fields if f.editable}))
         continuous = next(s for s in self.workflow.list_streams() if s.stream.stream_id == streams['night'])

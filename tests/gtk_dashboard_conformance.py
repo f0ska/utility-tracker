@@ -127,9 +127,11 @@ class GtkDashboardConformanceTests(unittest.TestCase):
 
     def test_real_household_fixed_credit_card(self):
         from application.desktop.contract import SubmitHouseholdFinancial
+        from composition import build_desktop_workflow
         from core.catalog import TariffRateDefinition
         from core.period_workflow import UtilityPeriodInput
         from tests.test_household_desktop import HouseholdDesktopTests
+        from tests.test_household_periods import reporting_day
 
         fixture = HouseholdDesktopTests('test_household_dashboard_ordinary_saved_charge')
         fixture.setUp()
@@ -138,8 +140,9 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         account = fixture.store.create_account(household, 'Waste account')
         plan = fixture.store.create_plan('garbage', 'Waste rate', rates={'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
         service = fixture.store.create_service(household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
-        fixture.periods.save(fixture.periods.editor(household, '2026-02'), (UtilityPeriodInput(service.service_id),))
-        workflow = fixture.build()
+        with fixture.reporting_clock('2026-02'):
+            fixture.periods.save(fixture.periods.editor(household, '2026-02'), (UtilityPeriodInput(service.service_id),))
+        workflow = build_desktop_workflow(fixture.store.connection_factory, clock=lambda: reporting_day('2026-02'))
         workflow.select_household(household)
         form = workflow.financial_form('2026-01', account_id=account.account_id)
         workflow.submit_financial(SubmitHouseholdFinancial(form, 'adjustment', Decimal('377.42'), reason='Opening credit'))

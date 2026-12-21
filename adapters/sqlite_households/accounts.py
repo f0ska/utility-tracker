@@ -22,6 +22,7 @@ from .records import (
     read_service,
     require_household_status,
     required_name,
+    retired_provider_interval,
 )
 from .transactions import HouseholdTransactions
 
@@ -81,7 +82,8 @@ def correction_state(conn, household_id, account_id, month):
             (event for event in activity if event.effective_month <= month),
             key=lambda event: event.effective_month, default=None,
         )
-        if effective_activity is not None and effective_activity.active:
+        if (effective_activity is not None and effective_activity.active
+                and not retired_provider_interval(conn, household_id, service_id, month)):
             active_services.add(service_id)
         current = max((a.effective_month for a in assignments if a.effective_month <= month), default=None)
         for a in assignments:

@@ -32,6 +32,7 @@ from core.metering import (
 from core.period_workflow import UtilityPeriodInput
 from presentation.quick_report import build_quick_report
 from tests import test_normalized_periods
+from tests.test_household_periods import reporting_day
 from tests.test_normalized_periods import SourcePeriodFixtureReader
 
 
@@ -157,6 +158,7 @@ class MigrationTests(MigrationFixture):
         historical = periods.read(self.household, '2026-06')
         gas_settlement = HouseholdLedger(self.store, self.household).get('account-gas')
         for month in ('2026-11', '2026-12'):
+            self.store._desktop_clock = lambda: reporting_day(month)
             editor = periods.editor(self.household, month)
             self.assertIsNone(editor.period_revision)
             for projected in editor.quantity_values:
@@ -182,6 +184,7 @@ class MigrationTests(MigrationFixture):
         # Empty future fallback belongs to the explicitly designated household.
         empty = periods.editor('empty', '2026-10')
         self.assertIsNone(empty.period_revision)
+        self.store._desktop_clock = lambda: reporting_day(empty.month)
         self.assertEqual(1, periods.save(empty, ()).revision)
         account = self.store.create_account('empty', 'new')
         plan = self.store.create_plan('garbage', 'new', None, {})
@@ -437,6 +440,7 @@ class MigrationTests(MigrationFixture):
         manifest = self.manifest()
         apply(self.conn,manifest,preview(self.conn,manifest))
         periods = HouseholdPeriods(self.store)
+        self.store._desktop_clock = lambda: reporting_day('2026-12')
         for household in ('second', self.household):
             editor = periods.editor(household, '2026-12')
             self.assertIsNone(editor.period_revision)

@@ -33,6 +33,7 @@ from application.desktop.read_workflow import DesktopReadWorkflow
 from application.desktop.settings_workflow import DesktopHouseholdSettingsWorkflow
 from application.household_storage import (
     HouseholdPeriodDetails,
+    HouseholdStreamInput,
     MeterBindingForm,
     MeterInstallation,
     MeterMetadata,
@@ -45,6 +46,7 @@ from core.catalog import ChargeKind
 from core.households import (
     HouseholdAccount,
     HouseholdContext,
+    HouseholdError,
     HouseholdService,
     MeasurementBinding,
 )
@@ -165,9 +167,9 @@ class DesktopWorkflow:
         self._check_command(command)
         return self._billing_call('cancel_balance_adjustment', command)
 
-    def period_form(self, period: str | None = None, *, installation_labels: bool = False) -> PeriodForm:
+    def period_form(self, period: str | None = None, *, installation_labels: bool = False, amend: bool = False) -> PeriodForm:
         self._selected_household()
-        return self._period.period_form(period, installation_labels=installation_labels)
+        return self._period.period_form(period, installation_labels=installation_labels, amend=amend)
 
     def submit_period(self, command: SubmitPeriod) -> MutationResult:
         self._check_command(command)
@@ -329,10 +331,22 @@ class DesktopWorkflow:
 
     def prepare_service(self, command: ServiceSetup | ServiceChange) -> ServiceConfigurationPreparation:
         self.household.validate_service_edit(command)
+        if isinstance(command, ServiceChange) and command.dated_handoff is not None:
+            if self.household.periods is None:
+                raise HouseholdError('Немає доступу до обліку показників')
+            return self.household.periods.prepare_provider_handoff(command)
         return self.household.storage.prepare_service(command)
 
-    def commit_service(self, expected: ServiceConfigurationPreparation) -> HouseholdService:
+    def commit_service(
+        self, expected: ServiceConfigurationPreparation, *, readings: tuple[HouseholdStreamInput, ...] = (),
+    ) -> HouseholdService:
         self.household.validate_service_edit(expected)
+        if isinstance(expected.command, ServiceChange) and expected.command.dated_handoff is not None:
+            if self.household.periods is None:
+                raise HouseholdError('Немає доступу до обліку показників')
+            return self.household.periods.commit_provider_handoff(expected, readings)
+        if readings:
+            raise HouseholdError('Кінцеві показники потрібні лише для датованої зміни постачальника')
         return self.household.storage.commit_service(expected)
 
     def list_service_types(self) -> tuple[ServiceType, ...]:
@@ -495,6 +509,12 @@ class DesktopWorkflow:
 
     def activity_form(self, service_id, month, *, active):
         return self.household.activity_form(service_id, month, active=active)
+
+    def terminal_form(self, service_id, closure_date, *, resource_stop):
+        return self.household.terminal_form(service_id, closure_date, resource_stop=resource_stop)
+
+    def submit_terminal(self, form, readings):
+        return self.household.submit_terminal(form, readings)
 
     def disconnection_form(self, service_id, final_month):
         return self.household.disconnection_form(service_id, final_month)

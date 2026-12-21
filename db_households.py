@@ -2,9 +2,14 @@
 import sqlite3
 
 from core.household_migration.families import (
+    CLOSED_ACCOUNT_MONTH_TABLE,
     DISPLACED_ACCOUNT_TABLE,
     HOUSEHOLD_ARCHIVE_TABLE,
     METER_INSTALLATION_FAMILIES,
+    PARTIAL_PERIOD_TABLE,
+    PROVIDER_HANDOFF_TABLE,
+    RESOURCE_STOP_TABLE,
+    TERMINAL_SETTLEMENT_TABLE,
 )
 from core.households import HouseholdError
 
@@ -18,6 +23,35 @@ _REVISION = 'revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0)'
 _SERVICE = 'FOREIGN KEY(household_id,service_id) REFERENCES household_services(household_id,service_id)'
 _ACCOUNT = 'FOREIGN KEY(household_id,account_id) REFERENCES household_accounts(household_id,account_id)'
 _CHARGE = 'FOREIGN KEY(household_id,month,service_id) REFERENCES household_charges(household_id,month,service_id)'
+_TERMINAL_SCHEMAS = {
+    CLOSED_ACCOUNT_MONTH_TABLE: f'''CREATE TABLE {CLOSED_ACCOUNT_MONTH_TABLE} (
+        household_id TEXT NOT NULL, account_id TEXT NOT NULL, {_month('month')},
+        PRIMARY KEY(household_id,account_id,month), {_ACCOUNT})''',
+    PROVIDER_HANDOFF_TABLE: f'''CREATE TABLE {PROVIDER_HANDOFF_TABLE} (
+        household_id TEXT NOT NULL, retiring_service_id TEXT NOT NULL, successor_service_id TEXT NOT NULL,
+        {_month('month')}, switch_date TEXT NOT NULL CHECK(length(switch_date)=10
+            AND substr(switch_date,1,7)=month AND substr(switch_date,9,2)>'01'
+            AND date(switch_date,'+0 days') IS NOT NULL AND date(switch_date,'+0 days')=switch_date),
+        PRIMARY KEY(household_id,retiring_service_id), UNIQUE(household_id,successor_service_id),
+        CHECK(retiring_service_id<>successor_service_id),
+        FOREIGN KEY(household_id,retiring_service_id) REFERENCES household_services(household_id,service_id),
+        FOREIGN KEY(household_id,successor_service_id) REFERENCES household_services(household_id,service_id))''',
+    RESOURCE_STOP_TABLE: f'''CREATE TABLE {RESOURCE_STOP_TABLE} (
+        household_id TEXT NOT NULL, service_id TEXT NOT NULL, {_month('month')},
+        closure_date TEXT NOT NULL CHECK(length(closure_date)=10 AND substr(closure_date,1,7)=month
+            AND date(closure_date,'+0 days') IS NOT NULL AND date(closure_date,'+0 days')=closure_date),
+        scope TEXT NOT NULL CHECK(json_valid(scope)),
+        PRIMARY KEY(household_id,service_id,month), {_SERVICE})''',
+    TERMINAL_SETTLEMENT_TABLE: f'''CREATE TABLE {TERMINAL_SETTLEMENT_TABLE} (
+        household_id TEXT NOT NULL, {_month('month')}, service_id TEXT NOT NULL,
+        closure_date TEXT NOT NULL CHECK(length(closure_date)=10 AND substr(closure_date,1,7)=month
+            AND date(closure_date,'+0 days') IS NOT NULL AND date(closure_date,'+0 days')=closure_date),
+        payload TEXT NOT NULL CHECK(json_valid(payload)),
+        PRIMARY KEY(household_id,month,service_id), {_CHARGE})''',
+    PARTIAL_PERIOD_TABLE: f'''CREATE TABLE {PARTIAL_PERIOD_TABLE} (
+        household_id TEXT NOT NULL, {_month('month')}, PRIMARY KEY(household_id,month),
+        FOREIGN KEY(household_id,month) REFERENCES household_periods(household_id,month))''',
+}
 _TABLES = {
     'write_scope': f'''household_id TEXT NOT NULL REFERENCES metering_households(household_id), {_month('month')}, service_id TEXT NOT NULL,
         purpose TEXT NOT NULL CHECK(purpose IN ('period_save','correction')),
@@ -212,6 +246,15 @@ def initialize(connection: sqlite3.Connection) -> None:
                 raise HouseholdError('Invalid household meter ownership: ' + table)
         if connection.execute('SELECT 1 FROM household_write_scope').fetchone() is not None:
             raise HouseholdError('Persisted household write scope is invalid')
+        for table, schema in _TERMINAL_SCHEMAS.items():
+            if table not in tables:
+                connection.execute(schema)
+            else:
+                actual = connection.execute(
+                    "SELECT sql FROM sqlite_master WHERE name=? AND type='table'", (table,),
+                ).fetchone()[0]
+                if actual != schema or connection.execute(f'PRAGMA foreign_key_check({table})').fetchone():
+                    raise HouseholdError('Incompatible terminal settlement schema or data: ' + table)
         from db_household_migration import initialize as initialize_migration
         initialize_migration(connection)
         from db_utility_configuration import initialize as initialize_configuration

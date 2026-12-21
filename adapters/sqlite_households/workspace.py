@@ -17,8 +17,12 @@ from core.metering_records import (
     StreamSnapshot,
 )
 
-from .collection import pending_final_reading, subscription_streams
-from .records import require_household_status, required_name
+from .collection import (
+    pending_final_reading,
+    pending_final_readings,
+    subscription_streams,
+)
+from .records import require_household_status, required_name, retired_provider_interval
 from .transactions import HouseholdTransactions
 
 
@@ -67,6 +71,8 @@ class WorkspaceOperations(HouseholdTransactions):
             (household_id,),
         ))
         for service, title in services:
+            if retired_provider_interval(conn, household_id, service, month):
+                continue
             current = conn.execute(
                 'SELECT active FROM household_activity WHERE household_id=? AND service_id=? '
                 'AND effective_month<=? ORDER BY effective_month DESC LIMIT 1',
@@ -80,7 +86,9 @@ class WorkspaceOperations(HouseholdTransactions):
                 raise HouseholdArchiveError(f'Спочатку припиніть активну або заплановану послугу «{title}»', household_id)
         streams = {stream for service, _ in services for stream in subscription_streams(conn, household_id, service)}
         for stream in sorted(streams):
-            pending = pending_final_reading(self._desktop_clock, conn, SQLiteMetering._load(conn, stream))
+            pending = next(iter(pending_final_readings(
+                self._desktop_clock, conn, SQLiteMetering._load(conn, stream), include_closed=True,
+            )), None)
             if pending is None:
                 continue
             label = conn.execute('SELECT name FROM utility_meter_metadata WHERE stream_id=?', (stream,)).fetchone()

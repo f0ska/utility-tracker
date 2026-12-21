@@ -1,4 +1,5 @@
 """Household service creation, subscription configuration and lifecycle."""
+from datetime import date
 from uuid import uuid4
 
 import db_utility_configuration as configuration
@@ -26,7 +27,9 @@ from core.service_catalogue import ServiceType
 from core.service_presets import BUILT_IN_PRESETS
 
 from .collection import (
+    assert_outstanding_service_intervals,
     finish_collection_change,
+    outstanding_service_intervals,
     subscription_collection_before,
 )
 from .records import (
@@ -36,6 +39,7 @@ from .records import (
     require_revision,
     required_name,
     retain_displaced_account,
+    retired_provider_interval,
 )
 from .reporting_month import earliest_desktop_month
 from .resolution import (
@@ -53,6 +57,14 @@ from .saved_state import (
 )
 from .subscription_configuration import commit_subscription, prepare_subscription
 from .transactions import HouseholdTransactions
+
+
+def write_activity_boundary(conn, service: HouseholdService, effective_month: str, active: bool) -> None:
+    household_id, service_id = service.household_id, service.service_id
+    revision = service.revision + 1
+    conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET active=excluded.active,revision=excluded.revision', (household_id, service_id, effective_month, int(active), revision))
+    conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household_id, service_id))
+    configuration.sync_service(conn, household_id, service_id, mutation='activity', effective_month=effective_month)
 
 
 class SubscriptionOperations(HouseholdTransactions):
@@ -128,6 +140,8 @@ class SubscriptionOperations(HouseholdTransactions):
         validate_month(effective_month)
         with self.transaction(write=True) as conn:
             require_household_status(conn, household_id, archived=False)
+            if retired_provider_interval(conn, household_id, service_id, effective_month):
+                raise HouseholdError('Цю угоду вже завершено зміною постачальника')
             from db_household_migration import assert_cutover
             assert_cutover(conn, household_id, effective_month)
             service = read_service(conn, household_id, service_id)
@@ -142,11 +156,14 @@ class SubscriptionOperations(HouseholdTransactions):
             following = min((a.effective_month for a in assignments if a.effective_month > effective_month), default=None)
             if has_saved_charges(conn, household_id, service_id, effective_month, following):
                 raise HouseholdError('Assignment would change a saved charge')
+            today = (self._desktop_clock or date.today)()
+            outstanding = outstanding_service_intervals(conn, household_id, service_id, today)
             revision = service.revision + 1
             retain_displaced_account(conn, household_id, service_id, effective_month, account_id)
             conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET account_id=excluded.account_id,submission_supplier_account_id=excluded.submission_supplier_account_id,plan_id=excluded.plan_id,revision=excluded.revision', (household_id, service_id, effective_month, account_id, submission_supplier_account_id, plan_id, revision))
             conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household_id, service_id))
             configuration.sync_service(conn, household_id, service_id, mutation='assignment', effective_month=effective_month)
+            assert_outstanding_service_intervals(conn, household_id, service_id, today, outstanding)
             return read_service(conn, household_id, service_id)
 
     def set_activity(self, household_id: str, service_id: str, effective_month: str, active: bool, *,
@@ -156,6 +173,8 @@ class SubscriptionOperations(HouseholdTransactions):
             raise HouseholdError('Activity must be boolean')
         with self.transaction(write=True) as conn:
             require_household_status(conn, household_id, archived=False)
+            if retired_provider_interval(conn, household_id, service_id, effective_month):
+                raise HouseholdError('Цю угоду вже завершено зміною постачальника')
             from db_household_migration import assert_cutover
             assert_cutover(conn, household_id, effective_month)
             service = read_service(conn, household_id, service_id)
@@ -174,10 +193,7 @@ class SubscriptionOperations(HouseholdTransactions):
             prior_collection = (subscription_collection_before(conn, household_id, service_id, effective_month)
                                 if not active else {})
             earliest = earliest_desktop_month(self._desktop_clock) if not active else None
-            revision = service.revision + 1
-            conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,?) ON CONFLICT(household_id,service_id,effective_month) DO UPDATE SET active=excluded.active,revision=excluded.revision', (household_id, service_id, effective_month, int(active), revision))
-            conn.execute('UPDATE household_services SET revision=? WHERE household_id=? AND service_id=?', (revision, household_id, service_id))
-            configuration.sync_service(conn, household_id, service_id, mutation='activity', effective_month=effective_month)
+            write_activity_boundary(conn, service, effective_month, active)
             finish_collection_change(conn, household_id, prior_collection, earliest)
             return read_service(conn, household_id, service_id)
 

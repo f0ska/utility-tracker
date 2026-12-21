@@ -9,6 +9,7 @@ from application.household_storage import (
     HouseholdMeterPreparation,
     HouseholdPeriodEditor,
     HouseholdResumePreparation,
+    HouseholdTerminalPreparation,
     NewPaymentAccount,
     UtilityConfigurationPreparation,
 )
@@ -67,9 +68,16 @@ class HouseholdActivityForm:
 
 
 @dataclass(frozen=True)
+class HouseholdTerminalForm:
+    context: HouseholdContext
+    preparation: HouseholdTerminalPreparation
+
+
+@dataclass(frozen=True)
 class HouseholdMonthForm:
     context: HouseholdContext
     editor: HouseholdPeriodEditor
+    amend: bool = False
 
 
 @dataclass(frozen=True)

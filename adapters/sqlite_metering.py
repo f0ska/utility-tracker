@@ -10,6 +10,7 @@ import db_utility_configuration as configuration
 from adapters.metering_authority import completed_stream_migration, reject_activated
 from adapters.provider_availability import (
     ended_canonical_stream,
+    household_endpoint_owned,
     terminal_month_before_write,
 )
 from core.metering import (
@@ -35,6 +36,30 @@ from core.metering_records import (
 from db_metering import enabled, initialize
 
 
+def assert_dated_observation_order(
+    conn: sqlite3.Connection, household: str, stream: str, episode: str, day: str,
+    values: tuple[ChannelValue, ...],
+) -> None:
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='household_terminal_settlements'",
+    ).fetchone():
+        return
+    by_channel = {value.channel_id: value.value for value in values}
+    for channel, observed_day, raw in conn.execute(
+        "SELECT json_extract(o.value,'$.channel_id'),json_extract(o.value,'$.date'),json_extract(o.value,'$.value') "
+        "FROM household_terminal_settlements t,json_each(t.payload,'$.observations') o "
+        "WHERE t.household_id=? AND json_extract(o.value,'$.stream_id')=? "
+        "AND json_extract(o.value,'$.episode_id')=?",
+        (household, stream, episode),
+    ):
+        value = by_channel.get(channel)
+        if value is not None and (
+            (observed_day <= day and Decimal(raw) > value)
+            or (observed_day >= day and Decimal(raw) < value)
+        ):
+            raise MeteringStorageError('Reading conflicts with a dated terminal observation')
+
+
 def _text(value: str) -> None:
     if not isinstance(value, str) or not value.strip():
         raise MeteringStorageError('Identities, names, roles and units must be nonempty strings')
@@ -46,8 +71,12 @@ def _revision(value: int) -> None:
 
 
 class SQLiteMetering:
-    def __init__(self, connection_factory: Callable[[], AbstractContextManager[sqlite3.Connection]] = db.get_connection):
+    def __init__(
+        self, connection_factory: Callable[[], AbstractContextManager[sqlite3.Connection]] = db.get_connection,
+        *, household_monthly_guard: Callable[[sqlite3.Connection, StreamSnapshot, str, MonthlyReading], Callable[[], None]] | None = None,
+    ):
         self.connection_factory = connection_factory
+        self._household_monthly_guard = household_monthly_guard
 
     @contextmanager
     def _transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -280,11 +309,17 @@ class SQLiteMetering:
     def remove(self, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], *, expected_revision: int) -> StreamSnapshot:
         with self._transaction(write=True) as conn:
             reject_activated(conn, stream_id)
-            self._require_terminal_endpoint(conn, self._load(conn, stream_id), month, episode_id)
+            snapshot = self._load(conn, stream_id)
+            self._require_terminal_endpoint(conn, snapshot, month, episode_id)
+            if household_endpoint_owned(conn, snapshot.stream.household_id, stream_id) and any(
+                reading.month == month for episode in snapshot.episodes if episode.episode_id == episode_id
+                for reading in episode.readings
+            ):
+                raise MeteringStorageError('Household endpoints require the household meter workflow')
             self._require_household_cutoff_authority(conn, stream_id, month)
             return self._remove(conn, stream_id, episode_id, month, values, expected_revision)
 
-    def _remove(self, conn: sqlite3.Connection, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], expected_revision: int) -> StreamSnapshot:
+    def _remove(self, conn: sqlite3.Connection, stream_id: str, episode_id: str, month: str, values: tuple[ChannelValue, ...], expected_revision: int, *, observed_on: str | None = None) -> StreamSnapshot:
         self._mutable_month(conn, stream_id, month)
         old = self._expected(conn, stream_id, expected_revision)
         episode = next((item for item in old.episodes if item.episode_id == episode_id and item.closing is None), None)
@@ -293,6 +328,7 @@ class SQLiteMetering:
         boundary = self._boundary(old, month)
         closed = replace(episode, closing=boundary, closing_values=values, readings=tuple(reading for reading in episode.readings if reading.month != month))
         candidate = self._candidate(old, tuple(closed if item.episode_id == episode_id else item for item in old.episodes), month)
+        assert_dated_observation_order(conn, old.stream.household_id, stream_id, episode_id, observed_on or month + '-32', values)
         final = {value.channel_id: value.value for value in values}
         for reading in episode.readings:
             if reading.month == month:
@@ -309,9 +345,18 @@ class SQLiteMetering:
     def save_monthly_reading(self, stream_id: str, episode_id: str, reading: MonthlyReading, *, expected_revision: int) -> StreamSnapshot:
         with self._transaction(write=True) as conn:
             reject_activated(conn, stream_id)
-            self._require_terminal_endpoint(conn, self._load(conn, stream_id), reading.month, episode_id)
-            self._require_household_cutoff_authority(conn, stream_id, reading.month)
-            return self._save_monthly_reading(conn, stream_id, episode_id, reading, expected_revision)
+            snapshot = self._expected(conn, stream_id, expected_revision)
+            self._require_terminal_endpoint(conn, snapshot, reading.month, episode_id)
+            before_commit = None
+            if household_endpoint_owned(conn, snapshot.stream.household_id, stream_id):
+                if self._household_monthly_guard is None:
+                    self._require_household_cutoff_authority(conn, stream_id, reading.month)
+                    raise MeteringStorageError('Household readings require the trusted household workflow')
+                before_commit = self._household_monthly_guard(conn, snapshot, episode_id, reading)
+            saved = self._save_monthly_reading(conn, stream_id, episode_id, reading, expected_revision)
+            if before_commit is not None:
+                before_commit()
+            return saved
 
     def _save_monthly_reading(self, conn: sqlite3.Connection, stream_id: str, episode_id: str, reading: MonthlyReading, expected_revision: int) -> StreamSnapshot:
         self._mutable_month(conn, stream_id, reading.month)
@@ -321,6 +366,7 @@ class SQLiteMetering:
             raise MeteringUnknownIdentityError('Unknown episode for stream')
         updated = replace(episode, readings=tuple(sorted(tuple(item for item in episode.readings if item.month != reading.month) + (reading,), key=lambda item: item.month)))
         candidate = self._candidate(old, tuple(updated if item.episode_id == episode_id else item for item in old.episodes), reading.month)
+        assert_dated_observation_order(conn, old.stream.household_id, stream_id, episode_id, reading.month + '-32', reading.values)
         conn.execute('DELETE FROM metering_episode_values WHERE episode_id = ? AND kind = ? AND month = ?', (episode_id, 'monthly', reading.month))
         conn.execute('INSERT OR IGNORE INTO metering_reading_months VALUES (?, ?)', (episode_id, reading.month))
         self._write_values(conn, updated, 'monthly', reading.month, reading.values)

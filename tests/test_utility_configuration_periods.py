@@ -49,6 +49,7 @@ from core.service_catalogue import (
     TariffPlan,
 )
 from db_migrations import _create_schema
+from tests.test_household_periods import reporting_day
 
 
 class UtilityConfigurationPeriodTests(unittest.TestCase):
@@ -112,10 +113,14 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         for stream in ('cold', 'hot'):
             self.meters.commit(self.meters.prepare(self.h, stream, 'install'), self.values('100'))
 
+    def save_period(self, editor, inputs, readings=()):
+        with patch.object(self.periods.households, '_desktop_clock', lambda: reporting_day(editor.month)):
+            return self.periods.save(editor, inputs, readings)
+
     def save(self, month, values=None):
         editor = self.periods.editor(self.h, month)
         readings = tuple(HouseholdStreamInput(s.stream.stream_id, next(e.episode_id for e in s.episodes if e.closing is None), self.values(values[s.stream.stream_id])) for s in editor.streams) if values else ()
-        return self.periods.save(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
+        return self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
 
     def snapshot(self):
         return tuple(self.conn.iterdump())
@@ -147,8 +152,17 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         tariffs.confirm(context, preview.token, True)
         corrected = self.periods.read(self.h, '2026-01')
         self.assertEqual(next(c for c in corrected.charges if c.plan_id == 'water-plan').calculated, Decimal('46'))
-        ledger.append_account_payment(self.account.account_id, '2026-01', Decimal('51'), '2026-02-01')
-        self.assertEqual(ledger.get(self.account.account_id).periods[0].amount, Decimal('51'))
+        editor = self.periods.reading_editor(self.h, '2026-01', amend=True)
+        hot = next(reading for reading in editor.saved_readings if reading.stream_id == 'hot')
+        assert hot.episode_id is not None
+        with patch.object(self.store, '_desktop_clock', lambda: date(2026, 2, 15)):
+            amended = self.periods.amend(editor, (HouseholdStreamInput('hot', hot.episode_id, self.values('104')),))
+        self.assertEqual({'water-plan': Decimal(50), 'second': Decimal(5)},
+                         {charge.plan_id: charge.calculated for charge in amended.charges})
+        self.assertEqual(next(c for c in corrected.charges if c.plan_id == 'second'),
+                         next(c for c in amended.charges if c.plan_id == 'second'))
+        ledger.append_account_payment(self.account.account_id, '2026-01', Decimal('55'), '2026-02-01')
+        self.assertEqual(ledger.get(self.account.account_id).periods[0].amount, Decimal('55'))
         self.assertEqual(len(ledger.list_payments(self.account.account_id)), 1)
 
     def test_explicit_final_closure_empty_gap_resume_equal_and_lower(self):
@@ -342,7 +356,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         editor = self.periods.editor(self.h, '2026-01')
         readings = tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, (ChannelValue('register', Decimal(100 + 2 * i)),)) for i in (1, 2, 3) for s in editor.streams if s.stream.stream_id == f'zone-{i}')
         readings += tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, self.values('100')) for s in editor.streams if s.stream.stream_id in ('cold', 'hot'))
-        saved = self.periods.save(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
+        saved = self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
         amounts = {c.service_id: c.calculated for c in saved.charges}
         self.assertEqual([amounts[identities[i]] for i in (1, 2, 3)], [Decimal('2'), Decimal('10'), Decimal('28')])
         self.store.create_service_type(ServiceType('gas-type', 'Gas', 'volume'))
@@ -358,7 +372,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         editor = self.periods.editor(self.h, '2026-02')
         readings = tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, (ChannelValue('register', Decimal(110)),)) for s in editor.streams if s.stream.stream_id.startswith('zone-'))
         readings += tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, self.values('100')) for s in editor.streams if s.stream.stream_id in ('cold', 'hot'))
-        saved = self.periods.save(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
+        saved = self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
         gas = {c.plan_id: (c.account_id, c.calculated) for c in saved.charges if c.plan_id in ('consumption', 'distribution')}
         self.assertEqual(gas, {'consumption': (self.account.account_id, Decimal('7')), 'distribution': (second.account_id, Decimal('3'))})
         ledger = HouseholdLedger(self.store, self.h)

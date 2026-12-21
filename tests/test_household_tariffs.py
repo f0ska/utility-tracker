@@ -8,6 +8,7 @@ from adapters.household_tariffs import HouseholdTariffs
 from application.desktop.household_contract import SharedRateEdit
 from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from application.desktop.settings_workflow import DesktopHouseholdSettingsWorkflow
+from application.household_storage import HouseholdStreamInput
 from core.households import HouseholdConflictError, HouseholdError
 from core.service_presets import BUILT_IN_PRESETS
 from tests.test_household_periods import HouseholdFixture
@@ -67,6 +68,37 @@ class HouseholdTariffTests(HouseholdFixture):
         self.assertEqual(self.periods.read(self.a, '2026-02'), before_current)
         self.assertEqual({t: self.snapshot(t) for t in preserved}, preserved)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM household_write_scope').fetchone()[0], 0)
+
+    def test_reading_corrections_use_saved_rates_in_both_orders(self):
+        self.workflow.confirm_plan(self.preview())
+        self.edits = (SharedRateEdit('supply', '2026-01-01', Decimal(30)),)
+        old_rates = self.preview()
+
+        def prepare():
+            return self.periods.reading_editor(self.a, '2026-01', amend=True)
+
+        def amend(editor, value):
+            reading, = editor.saved_readings
+            assert reading.episode_id is not None
+            with self.reporting_clock(editor.month):
+                return self.periods.amend(editor, (
+                    HouseholdStreamInput('a', reading.episode_id, self.values(value)),
+                ))
+
+        original = prepare()
+        self.assertEqual(Decimal(147), amend(original, '112').charges[0].calculated)
+        with self.assertRaises(HouseholdConflictError):
+            self.workflow.confirm_plan(old_rates, True)
+        stale = prepare()
+        self.workflow.confirm_plan(self.preview(), True)
+        self.assertEqual(Decimal(387), self.periods.read(self.a, '2026-01').charges[0].calculated)
+        with self.assertRaises(HouseholdConflictError):
+            amend(stale, '115')
+        corrected = amend(prepare(), '115').charges[0]
+        self.assertEqual(Decimal(483), corrected.calculated)
+        self.assertEqual([{'plan_revision': 2, 'trusted_month': '2026-02'}],
+                         json.loads(corrected.provenance)['corrections'])
+        self.assertEqual(corrected, amend(prepare(), '115').charges[0])
 
     def test_archiving_consumer_requires_new_preview_and_keeps_saved_charge(self):
         previous = self.preview()

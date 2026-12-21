@@ -16,8 +16,8 @@ gi.require_version('Gdk', '4.0')
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk
 
+from adapters.household_metering import HouseholdMetering
 from adapters.sqlite_households import SQLiteHouseholds
-from adapters.sqlite_metering import SQLiteMetering
 from application.catalogue_storage import CatalogServiceCommand
 from application.household_storage import (
     ServiceChange,
@@ -95,7 +95,6 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
     def save_native_absent_bill(self, workflow, month, service_id):
         from gtk_ui.billing_forms import GtkBilledForm
         from gtk_ui.period_form import GtkPeriodForm
-
         saved = []
         period = GtkPeriodForm(workflow.period_form(month), lambda command: saved.append(workflow.submit_period(command)), lambda: None)
         self.assertEqual({}, period._entries)
@@ -109,10 +108,13 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         database, now, desktop, home, _, service, stream, first, second = self.provider_gap_fixture(late=True)
         workflow = desktop.workflows
         original, = workflow.list_streams()
-        SQLiteMetering(connection_factory(database)).save_monthly_reading(
+        now[0] = datetime(2026, 2, 1)
+        meters = HouseholdMetering(SQLiteHouseholds(connection_factory(database), desktop_clock=lambda: now[0])).meters
+        meters.save_monthly_reading(
             stream, original.episodes[0].episode_id, MonthlyReading('2026-01', self.values('110')),
             expected_revision=original.revision,
         )
+        now[0] = datetime(2026, 1, 21)
         cutoff = ProviderCutoff(first, 'water', '2026-02')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
         closed, = workflow.list_streams()
@@ -135,8 +137,6 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.assertEqual(('2026-04', self.values('300')), (fresh.opening.month, fresh.opening_values))
 
     def test_native_absent_bill_preserves_earlier_closed_final_reading(self):
-        from gtk_ui.period_form import GtkPeriodForm
-
         database, now, desktop, home, _, service, stream, _, second = self.provider_gap_fixture(
             cutoff_month='2026-03', replacement_month='2026-04',
         )
@@ -159,26 +159,19 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.save_native_absent_bill(workflow, '2026-04', service.service_id)
         app.refresh_meters()
         self.assertEqual(1, len(shortcuts()))
-        forms = []
-
-        def capture(*args):
-            period = GtkPeriodForm(*args)
-            forms.append(period)
-            return period
-
-        with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture):
-            self.click(shortcuts()[0])
-        period, = forms
-        self.assertEqual('2026-02', period._period_entry.get_text())
-        self.assertEqual([f'stream.{stream}.2026-01.main'], list(period._entries))
-        self.fill(next(iter(period._entries.values())), '110')
-        self.click(period._save)
+        self.click(shortcuts()[0])
+        form = app.meters.dialogs[-1]
+        self.assertEqual('2026-02-28', form.text('closure_date'))
+        self.click(form.prepare)
+        self.assertEqual("", form.error.get_text())
+        self.assertEqual(['closure_date'], list(form.entries))
+        self.click(form.save)
         with closing(connect(database)) as reopened:
             final, absent = reopened.execute(
                 'SELECT month,calculated,billed FROM household_charges WHERE household_id=? AND service_id=? ORDER BY month',
                 (home.household_id, service.service_id),
             ).fetchall()
-            self.assertEqual(('2026-02', Decimal('20'), None), (final[0], Decimal(final[1]), final[2]))
+            self.assertEqual(('2026-02', Decimal('40'), None), (final[0], Decimal(final[1]), final[2]))
             self.assertEqual(('2026-04', None, '42'), absent)
             self.assertEqual((second,), reopened.execute(
                 'SELECT provider_id FROM household_charges WHERE household_id=? AND month=?',
@@ -205,12 +198,12 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.click(self.find_button(dialog, 'Підтвердити припинення'))
 
     def test_native_late_cutoff_bills_closed_final_month_with_successor(self):
-        from gtk_ui.period_form import GtkPeriodForm
 
         database, now, desktop, home, _, service, stream, first, _ = self.provider_gap_fixture(late=True)
         workflow = desktop.workflows
         original, = workflow.list_streams()
-        meters = SQLiteMetering(connection_factory(database))
+        now[0] = datetime(2026, 2, 1)
+        meters = HouseholdMetering(SQLiteHouseholds(connection_factory(database), desktop_clock=lambda: now[0])).meters
         meters.save_monthly_reading(
             stream, original.episodes[0].episode_id, MonthlyReading('2026-01', self.values('110')),
             expected_revision=original.revision,
@@ -237,19 +230,13 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.assertEqual('2026-03', successor.opening.month)
         app.refresh_meters()
         self.assertEqual(1, len(shortcuts()))
-        forms = []
-
-        def capture(*args):
-            form = GtkPeriodForm(*args)
-            forms.append(form)
-            return form
-
-        with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture):
-            self.click(shortcuts()[0])
-        period, = forms
-        self.assertEqual('2026-01', period._period_entry.get_text())
-        self.assertEqual({}, period._entries)
-        self.click(period._save)
+        self.click(shortcuts()[0])
+        form = app.meters.dialogs[-1]
+        self.assertEqual('2026-01-31', form.text('closure_date'))
+        self.click(form.prepare)
+        self.assertEqual("", form.error.get_text())
+        self.assertEqual(['closure_date'], list(form.entries))
+        self.click(form.save)
         with closing(connect(database)) as reopened:
             row, = reopened.execute(
                 'SELECT service_id,calculated FROM household_charges WHERE household_id=? AND month=?',
@@ -356,32 +343,32 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         removal.window.destroy()
         self.assertEqual(before, persisted())
         stale, = shortcuts()
-        forms = []
-
-        def capture(*args):
-            form = GtkPeriodForm(*args)
-            forms.append(form)
-            return form
-
-        with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture):
-            self.choose(self.shell_selector(app), other.household_id)
-            self.choose(self.shell_selector(app), home.household_id)
-            self.click(stale)
-            self.assertEqual([], forms)
-            self.assertEqual(before, persisted())
-            current, = shortcuts()
-            now[0] = datetime(2026, 1, 21)
-            self.click(current)
-            self.assertEqual([], forms)
-            self.assertEqual(before, persisted())
-            now[0] = datetime(2026, 4, 21)
-            self.click(current)
-        period, = forms
-        self.assertEqual('2026-01', period._period_entry.get_text())
+        previous_dialogs = len(page.dialogs)
+        self.choose(self.shell_selector(app), other.household_id)
+        self.choose(self.shell_selector(app), home.household_id)
+        self.click(stale)
+        self.assertEqual(previous_dialogs, len(page.dialogs))
         self.assertEqual(before, persisted())
-        self.assertEqual([f'stream.{stream}.2026-01.main'], list(period._entries))
-        self.fill(next(iter(period._entries.values())), '110')
-        self.click(period._save)
+        current, = shortcuts()
+        now[0] = datetime(2026, 1, 21)
+        self.click(current)
+        self.assertEqual(previous_dialogs, len(page.dialogs))
+        self.assertEqual(before, persisted())
+        now[0] = datetime(2026, 4, 21)
+        self.click(current)
+        form = page.dialogs[-1]
+        self.assertEqual('2026-01-31', form.text('closure_date'))
+        self.click(form.prepare)
+        self.assertEqual("", form.error.get_text())
+        self.assertEqual(before, persisted())
+        endpoint, = (entry for key, entry in form.entries.items() if key != 'closure_date')
+        self.fill(endpoint, 'invalid')
+        self.click(form.save)
+        self.assertTrue(form.error.get_text())
+        self.assertEqual('invalid', endpoint.get_text())
+        self.assertEqual(before, persisted())
+        self.fill(endpoint, '110')
+        self.click(form.save)
         archive, charges, _, _ = persisted()
         self.assertEqual((), archive)
         self.assertEqual((('2026-01', service.service_id),), charges)
@@ -408,3 +395,18 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         history = self.open(page, (resumed.installation_id, 'history'))
         self.assertIn('2026-03', self.rendered(history.box))
         self.assertIn('2026-01', self.rendered(history.box))
+        history.window.close()
+        app.services.show_list()
+        self.click(app.services.controls[service.service_id, 'open'])
+        self.pages.append(app.services)
+        stop = self.open(app.services, (service.service_id, 'cease'))
+        self.fill(stop.entries['closure_date'], '2026-04-21')
+        self.click(stop.prepare)
+        self.assertEqual('', stop.error.get_text())
+        self.assertIn('Вода', self.rendered(stop.box))
+        endpoint, = (entry for key, entry in stop.entries.items() if key != 'closure_date')
+        self.fill(endpoint, '310')
+        self.click(stop.save)
+        self.assertFalse(stop.window.get_visible())
+        self.assertFalse(reopened.resolve_service(service.service_id, '2026-05').activity.active)
+        self.assertEqual((('2026-01', service.service_id), ('2026-04', service.service_id)), persisted()[1])

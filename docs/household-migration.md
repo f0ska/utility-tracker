@@ -49,7 +49,7 @@ by the first day of the earliest saved charge month. If the service has no saved
 the rate must be effective by the first day of cutover.
 
 The household assignment history shows the configured fixed plan starting in that month.
-Cutover still controls service activity and editability. Saved charges, their original
+Cutover still controls live service activity and configuration changes. Saved charges, their original
 tariff and lines, and the source reconciliation records are preserved. Omit the field to
 keep the original assignment history and apply the fixed plan at cutover, even if the
 schedule has an earlier rate. Manifest versions 1 and 2 keep their existing schemas.
@@ -84,8 +84,12 @@ completed migration owns its exact household/month identity, its revision is zer
 and it has no household charges. Its first ordinary public save uses current
 defaults and atomically advances that same period to revision one. Failed saves
 leave it retryable; successful saves, including an empty active-service set, prevent
-a second initial save. Existing saved snapshots and pre-cutover months retain their
-write guards.
+a second initial save. Confirmed saved readings have the same preceding-calendar-month correction
+window as native readings. A correction requires identifiable saved observations,
+confirmed measurement coverage and the same dependency and financial checks.
+Archived source facts and reconciliation records retain their original values.
+The additive household schema retains established month-only payment restrictions
+on frozen accounts across upgrades and restores, alongside dedicated settlement evidence.
 
 Production publication, rollback selection and execution require a separately reviewed operational action;
 this CLI has no publication command.
@@ -113,8 +117,9 @@ must be complete, nonoverlapping and compatible. Missing, conflicting, negative 
 nonfinite quantities, negative derived openings and conflicting real episode evidence
 reject the derived mode. Raw readings without saved quantities reject only that mode;
 `earliest_saved` and `manual` remain explicit alternatives, with no automatic fallback.
-All three options preserve the same saved financial outputs; measurement availability
-never authorizes historical financial recalculation. No option invents replacements,
+All three options preserve the same saved financial outputs; migration performs no
+financial recalculation. A later eligible correction updates the affected
+reporting-month calculations under the ordinary reading rules. No option invents replacements,
 installation dates or missing intermediate endpoints. Manifest v1 remains cutover-only.
 
 ## Retention and cleanup

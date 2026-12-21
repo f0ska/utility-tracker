@@ -17,6 +17,8 @@ from core.service_catalogue import (
     effective_provider_cutoff,
 )
 
+from .records import provider_interval_bounds, retired_provider_interval
+
 
 def require_available_provider_service(conn, provider_id, catalog_service_id, month=None):
     p = conn.execute('SELECT supplier_id,name FROM metering_suppliers WHERE supplier_id=?', (provider_id,)).fetchone()
@@ -32,7 +34,15 @@ def require_available_provider_service(conn, provider_id, catalog_service_id, mo
     return s
 
 
-def service_collecting(conn, household, service, month):
+def service_collecting(conn, household, service, month, *, include_retiring=False, observed_on=None):
+    if observed_on is not None:
+        starts, ends = provider_interval_bounds(conn, household, service)
+        if starts is not None and observed_on < starts:
+            return False
+        if ends is not None and observed_on >= ends:
+            return False
+    elif not include_retiring and retired_provider_interval(conn, household, service, month):
+        return False
     activity = conn.execute(
         'SELECT active FROM household_activity WHERE household_id=? AND service_id=? '
         'AND effective_month<=? ORDER BY effective_month DESC LIMIT 1',

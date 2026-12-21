@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import cast
 from zoneinfo import ZoneInfo
 
+from application.desktop.contract import ValidationError
 from application.desktop.household_contract import (
     AccountCorrectionForm,
     AccountReplacementPreview,
@@ -15,8 +16,10 @@ from application.desktop.household_contract import (
     HouseholdMeterForm,
     HouseholdMonthForm,
     HouseholdResumeForm,
+    HouseholdTerminalForm,
     HouseholdUtilityForm,
 )
+from application.desktop.support import previous_period
 from application.household_storage import (
     AccountCorrectionState,
     HouseholdMeterConfiguration,
@@ -118,7 +121,10 @@ class DesktopHouseholdWorkflow:
             if isinstance(edit, ServiceConfigurationPreparation):
                 raise HouseholdError('Foreign service preparation')
             raise HouseholdError('Foreign service command')
-        self._require_editable_month(command.effective_month)
+        if not isinstance(command, ServiceChange) or command.dated_handoff is None:
+            self._require_editable_month(command.effective_month)
+        elif command.installation_context is None:
+            raise HouseholdError('Відкрийте форму послуги знову')
 
     def utility_form(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> HouseholdUtilityForm:
         if command.household_id != self.require_context(self.context):
@@ -164,11 +170,28 @@ class DesktopHouseholdWorkflow:
         return self.storage.set_activity(household_id, form.service_id, form.effective_month, form.active, expected_revision=form.expected_revision, protect_saved_periods=True)
 
 
-    def month_form(self, month: str) -> HouseholdMonthForm:
+    def terminal_form(self, service_id: str, closure_date: date, *, resource_stop: bool) -> HouseholdTerminalForm:
+        household = self.require_context(self.context)
+        if self.periods is None:
+            raise HouseholdError('Облік оселі недоступний')
+        return HouseholdTerminalForm(
+            self.context, self.periods.prepare_terminal(household, service_id, closure_date, resource_stop=resource_stop),
+        )
+
+    def submit_terminal(self, form: HouseholdTerminalForm, readings: tuple[HouseholdStreamInput, ...]) -> None:
+        household = self.require_context(form.context)
+        if self.periods is None or household != form.preparation.household_id:
+            raise HouseholdConflictError('Стан оселі змінився. Відкрийте форму знову')
+        self.periods.commit_terminal(form.preparation, readings)
+
+    def month_form(self, month: str, *, amend: bool = False) -> HouseholdMonthForm:
         household = self.require_context(self.context)
         if self.periods is None:
             raise HouseholdError('Household period storage is unavailable')
-        return HouseholdMonthForm(self.context, self.periods.editor(household, month))
+        editor = self.periods.reading_editor(household, month, amend=amend)
+        if editor.period_revision is None and editor.unavailable_reason is None and month != previous_period(self._clock()):
+            raise ValidationError('Показники можна подавати лише за попередній календарний місяць')
+        return HouseholdMonthForm(self.context, editor, amend)
 
     def submit_month(self, form: HouseholdMonthForm, inputs: tuple[UtilityPeriodInput, ...], readings: tuple[HouseholdStreamInput, ...] = ()) -> HouseholdPeriodSnapshot:
         household = self.require_context(form.context)
@@ -176,8 +199,16 @@ class DesktopHouseholdWorkflow:
             raise HouseholdError('Foreign period editor')
         if self.periods is None:
             raise HouseholdError('Household period storage is unavailable')
+        if form.editor.month != previous_period(self._clock()):
+            raise ValidationError('Показники можна подавати лише за попередній календарний місяць')
         return self.periods.save(form.editor, inputs, readings)
 
+
+    def amend_month(self, form: HouseholdMonthForm, readings: tuple[HouseholdStreamInput, ...]) -> HouseholdPeriodSnapshot:
+        household = self.require_context(form.context)
+        if self.periods is None or not form.amend or household != form.editor.household_id:
+            raise HouseholdConflictError('Стан оселі змінився. Відкрийте форму знову')
+        return self.periods.amend(form.editor, readings)
 
     def meter_form(self, stream_id: str, action: str) -> HouseholdMeterForm:
         household = self.require_context(self.context)

@@ -52,12 +52,11 @@ def _outstanding_amount(account, through_period, today):
     )
     if (
         settlement is None
-        or settlement.balance_as_of_period >= 0
         or today <= payment_due_date(through_period)
         or not _has_outstanding_through(account, through_period)
     ):
         return None
-    return -settlement.balance_as_of_period
+    return settlement.outstanding_through_period
 
 
 def _account_refresh():

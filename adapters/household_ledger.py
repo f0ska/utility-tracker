@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
+from adapters.sqlite_households.collection import closed_account_month, terminal_today
 from core.account_ledger import (
     HouseholdHistoryAccount,
     HouseholdHistoryCharge,
@@ -23,10 +24,37 @@ from core.settlement import (
 )
 
 
+def assert_reading_financially_mutable(conn, household, month, service):
+    assert_reading_account_mutable(
+        conn, household, month, service.service.service_id, service.assignment.account_id,
+    )
+
+
+def assert_reading_account_mutable(conn, household, month, identity, account):
+    charge = conn.execute(
+        'SELECT account_id,billed FROM household_charges WHERE household_id=? AND month=? AND service_id=?',
+        (household, month, identity),
+    ).fetchone()
+    if charge is not None:
+        account, billed = charge
+        if billed is not None:
+            raise HouseholdError('Показник має нарахування постачальника')
+    payments = conn.execute(
+        'SELECT p.amount FROM household_payments p LEFT JOIN household_payment_reversals r '
+        'USING(household_id,account_id,fact_id) WHERE p.household_id=? AND r.fact_id IS NULL AND '
+        '((p.source_month=? AND p.source_service_id=?) OR '
+        '(p.account_id=? AND p.effective_month=? AND p.source_service_id IS NULL))',
+        (household, month, identity, account, month),
+    )
+    if any(Decimal(amount) != 0 for (amount,) in payments):
+        raise HouseholdError('Показник має чинну оплату')
+
+
 class HouseholdLedger:
-    def __init__(self, households, household_id: str):
+    def __init__(self, households, household_id: str, *, clock=None):
         self.households = households
         self.household_id = household_id
+        self._clock = clock or getattr(households, '_desktop_clock', None)
 
     def _account(self, conn, account_id):
         if not conn.execute('SELECT 1 FROM household_accounts WHERE household_id=? AND account_id=?', (self.household_id, account_id)).fetchone():
@@ -65,6 +93,7 @@ class HouseholdLedger:
                 raise ValueError
         except (ValueError, TypeError) as error:
             raise HouseholdError('Invalid payment date') from error
+        source_month = month if service_id is not None else None
         fact_id = uuid4().hex
         with self.households.transaction(write=True) as conn:
             if service_id is not None:
@@ -72,7 +101,16 @@ class HouseholdLedger:
                 if self._skipped(conn, month, service_id):
                     raise HouseholdError('Charge is skipped')
             self._account(conn, account_id)
-            conn.execute('INSERT INTO household_payments(fact_id,household_id,account_id,effective_month,amount,paid_date,source_month,source_service_id) VALUES (?,?,?,?,?,?,?,?)', (fact_id, self.household_id, account_id, month, value, paid_date, month if service_id else None, service_id))
+            today = terminal_today(self._clock)
+            closed_month = closed_account_month(conn, self.household_id, account_id, today)
+            if closed_month is not None:
+                paid_month = paid_date[:7]
+                if paid_date != today.isoformat() or paid_month <= closed_month:
+                    raise HouseholdError('Payment requires today and a month after closure')
+                if source_month is None and month != paid_month:
+                    raise HouseholdError('Payment month must match payment date')
+                month = paid_month
+            conn.execute('INSERT INTO household_payments(fact_id,household_id,account_id,effective_month,amount,paid_date,source_month,source_service_id) VALUES (?,?,?,?,?,?,?,?)', (fact_id, self.household_id, account_id, month, value, paid_date, source_month, service_id))
         return fact_id
 
     def append_payment(self, month, service_id, amount, paid_date):
@@ -154,7 +192,10 @@ class HouseholdLedger:
                 skipped = False
             grouped[row['month']] = amount, skipped, alternatives
         charges = tuple(AccountCharge(month, amount, skipped, tuple(sorted(alternatives - {amount}))) for month, (amount, skipped, alternatives) in grouped.items())
-        payments = tuple(AccountPayment(r['effective_month'], Decimal(r['amount'])) for r in self._facts(conn, 'payment', account_id))
+        payments = tuple(
+            AccountPayment(row['effective_month'], Decimal(row['amount']))
+            for row in self._facts(conn, 'payment', account_id)
+        )
         adjustments = tuple(AccountAdjustment(r['effective_month'], Decimal(r['amount'])) for r in self._facts(conn, 'adjustment', account_id))
         return settle_account(charges, payments, adjustments)
 
@@ -284,7 +325,7 @@ class HouseholdLedger:
                                         (self.household_id, form.account_id, fact.fact_id)).fetchone()
                 if original is None or fact.reversal is not None or self._history_fact(conn, original, fact.kind) != fact:
                     raise HouseholdConflictError('Reversal target changed')
-            local = HouseholdLedger(_TransactionView(conn), self.household_id)
+            local = HouseholdLedger(_TransactionView(conn), self.household_id, clock=self._clock)
             action = command.action
             if action == 'payment':
                 if form.service_id is None:

@@ -11,7 +11,7 @@ def multi_stream_fixture(case):
     case.install(case.a, 'a')
     case.save(case.a, '2026-01', '110')
     snapshot = case.meters.owned(case.conn, case.a, 'a')
-    case.meters.meters.save_monthly_reading('a', snapshot.episodes[0].episode_id,
+    case.save_reading('a', snapshot.episodes[0].episode_id,
         MonthlyReading('2026-02', case.values('120')), expected_revision=snapshot.revision)
     for stream in ('second', 'third', 'complete', 'inactive'):
         case.meters.create_stream(MeasurementStream(stream, case.a, (MeasurementChannel('main', 'main', 'м³'),)))
@@ -49,17 +49,17 @@ def multi_stream_fixture(case):
         snapshot = case.install(case.a, stream)
         if stream == 'complete':
             for month, value in (('2026-02', '110'), ('2026-03', '120')):
-                snapshot = case.meters.meters.save_monthly_reading(stream, snapshot.episodes[0].episode_id,
+                snapshot = case.save_reading(stream, snapshot.episodes[0].episode_id,
                     MonthlyReading(month, case.values(value)), expected_revision=snapshot.revision)
     case.store.set_activity(case.a, inactive.service_id, '2026-03', False, expected_revision=inactive.revision)
     case.install(case.b, 'b')
     return ('Water: потрібні показники за 2026-03\n'
-        'Second: потрібні показники за 2026-02, 2026-03\n'
-        'Third: потрібні показники за 2026-02, 2026-03\n'
+        'Second: потрібні показники за 2026-03\n'
+        'Third: потрібні показники за 2026-03\n'
         'Shared: потрібні показники за 2026-03\n'
-        'Combined: потрібні показники за 2026-02, 2026-03\n'
-        'Same: потрібні показники за 2026-02, 2026-03\n'
-        'Same: потрібні показники за 2026-02, 2026-03')
+        'Combined: потрібні показники за 2026-03\n'
+        'Same: потрібні показники за 2026-03\n'
+        'Same: потрібні показники за 2026-03')
 
 
 class HouseholdReminderTests(HouseholdFixture):
@@ -94,9 +94,11 @@ class HouseholdReminderTests(HouseholdFixture):
         self.assert_explanation(self.reminders(), '2026-02')
         self.assertEqual(before, self.periods.read(self.a, '2026-01'))
 
-    def test_missing_previous_baseline_names_both_endpoint_months(self):
+    def test_skipped_month_does_not_request_historical_reading(self):
         self.install(self.a, 'a')
-        self.assert_explanation(self.reminders('2026-04'), '2026-02', '2026-03')
+        reminders = self.reminders('2026-04')
+        self.assert_explanation(reminders, '2026-03')
+        self.assertNotIn('2026-02', reminders[0].message)
 
     def test_absent_meter_has_no_reading_prompt(self):
         self.assertEqual((), self.reminders())
@@ -126,7 +128,7 @@ class HouseholdReminderTests(HouseholdFixture):
         snapshot = self.install(self.a, 'a')
         episode = snapshot.episodes[0].episode_id
         for month, value in (('2026-01', '110'), ('2026-02', '120')):
-            snapshot = self.meters.meters.save_monthly_reading('a', episode, MonthlyReading(month, self.values(value)), expected_revision=snapshot.revision)
+            snapshot = self.save_reading('a', episode, MonthlyReading(month, self.values(value)), expected_revision=snapshot.revision)
         self.assertEqual((), self.reminders())
         self.assertEqual((), HouseholdPeriodReader(self.periods, self.a).list_periods())
 
@@ -142,6 +144,7 @@ class HouseholdReminderTests(HouseholdFixture):
         ):
             with self.subTest(today=today):
                 reminders = reader.get_reminders(datetime.fromisoformat(today))
-                self.assert_explanation(reminders, preceding_month, due_month)
+                self.assert_explanation(reminders, due_month)
+                self.assertNotIn(preceding_month, reminders[0].message)
                 self.assertNotIn(today[:7], reminders[0].message)
                 self.assertEqual(before, tuple(self.conn.iterdump()))

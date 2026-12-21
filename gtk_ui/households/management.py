@@ -5,6 +5,7 @@ from collections.abc import Callable
 from application.desktop.interfaces import DesktopWorkflows
 from core.households import (
     HouseholdArchiveError,
+    PendingFinalReading,
 )
 from gtk_ui.controls import label
 from gtk_ui.form_style import (
@@ -19,7 +20,7 @@ from .workspace import add_household_editor
 class GtkHouseholdManagement(HouseholdPage):
     def __init__(
         self, workflows: DesktopWorkflows, on_success: Callable[[], None], *,
-        open_final_period: Callable[[str, str], None] | None = None,
+        open_final_period: Callable[[PendingFinalReading], None] | None = None,
     ):
         super().__init__(workflows, on_success, scrollable=False)
         self.open_final_period = open_final_period
@@ -62,7 +63,7 @@ class GtkHouseholdManagement(HouseholdPage):
             if not editor.window.get_visible() or pending is None or self.open_final_period is None:
                 return
             self.workflows.validate_archive_final_reading(context, pending)
-            self.open_final_period(pending.household_id, pending.month)
+            self.open_final_period(pending)
             editor.window.destroy()
 
         readings = editor.action('Відкрити показники', navigate, close=False)
@@ -77,7 +78,7 @@ class GtkHouseholdManagement(HouseholdPage):
             try:
                 self.workflows.archive_household(context, household.household_id)
             except HouseholdArchiveError as error:
-                if error.household_id == household.household_id and error.pending is not None and error.pending.actionable:
+                if error.household_id == household.household_id and error.pending is not None and error.pending.actionable and error.pending.service_id:
                     pending = error.pending
                     readings.set_label(f'Відкрити показники за {pending.month}')
                     readings.set_visible(self.open_final_period is not None)

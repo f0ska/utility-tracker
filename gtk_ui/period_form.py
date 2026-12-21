@@ -18,6 +18,8 @@ class GtkPeriodForm:
         form: PeriodForm,
         on_submit: Callable[[SubmitPeriod], None],
         on_cancel: Callable[[], None],
+        *,
+        switch_action: tuple[str, Callable[[], None]] | None = None,
     ):
         self._form = form
         self._on_submit = on_submit
@@ -42,6 +44,8 @@ class GtkPeriodForm:
         self._root = self._page.body
         period_group = self._page.add_section()
         self._period_entry = entry_row(period_group, 'Період (РРРР-ММ):', form.period, editable=False)
+        if form.unavailable_reason:
+            self._page.add_section(description=form.unavailable_reason)
         for group in form.groups:
             self._group = self._page.add_section(group.title, group.reading_status or None)
             self._visible_hints = {group.reading_status} if group.reading_status else set()
@@ -49,12 +53,19 @@ class GtkPeriodForm:
                 self._append_field(field)
 
         buttons = self._page.add_actions()
+        if switch_action is not None:
+            caption, switch = switch_action
+            other_readings = action_button(caption)
+            other_readings.connect("clicked", lambda _button: switch())
+            buttons.append(other_readings)
         cancel = action_button("Скасувати")
         cancel.connect("clicked", lambda _button: self._on_cancel())
         buttons.append(cancel)
         self._save = action_button("Зберегти", "btn-primary")
         if form.context is not None and form.context.household_id is not None:
-            self._save.set_sensitive(form.mode is PeriodFormMode.CREATE)
+            self._save.set_sensitive(
+                form.mode is PeriodFormMode.CREATE or any(group.can_edit for group in form.groups)
+            )
         self._save.connect("clicked", self._submit)
         buttons.append(self._save)
 

@@ -1,6 +1,6 @@
 """Validated frozen legacy projections and correction inputs for imported bills."""
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 from enum import Enum
 from typing import Literal, overload
@@ -86,8 +86,12 @@ def encode_imported_history(details, definition, period_input, *, previous_readi
 
 def decode_imported_history(raw, month):
     try:
-        data = _keys(json.loads(raw), 'source_kind version detail correction raw_source calculated_eligible corrections')
-        if data['source_kind'] != SOURCE_KIND or type(data['version']) is not int or data['version'] != 1 or type(data['calculated_eligible']) is not bool:
+        data = json.loads(raw)
+        fields = 'source_kind version detail correction raw_source calculated_eligible corrections'
+        if isinstance(data, dict) and data.get('version') == 2:
+            fields += ' reading_amendments'
+        _keys(data, fields)
+        if data['source_kind'] != SOURCE_KIND or type(data['version']) is not int or data['version'] not in (1, 2) or type(data['calculated_eligible']) is not bool:
             raise ValueError('Unsupported imported provenance')
         detail = _keys(data['detail'], 'billing_mode calculation_details readings active_channel_keys reading_account_key episode quick_report_context')
         report = _keys(detail['quick_report_context'], 'service_key preset_key account_key submission_account_explicit')
@@ -103,6 +107,14 @@ def decode_imported_history(raw, month):
                 raise ValueError('Invalid imported reading')
             _number(reading['value'])
             _number(reading['previous'], True)
+        if data['version'] == 2:
+            amendments = data['reading_amendments']
+            if not isinstance(amendments, dict) or not amendments:
+                raise ValueError('Invalid reading amendments')
+            readings = {reading['channel_key']: reading['value'] for reading in detail['readings']}
+            for channel, value in amendments.items():
+                if channel not in readings or _number(value) != _number(readings[channel]):
+                    raise ValueError('Invalid amended reading')
         if detail['episode'] is not None:
             decode_episode(detail['episode'], month)
         correction = _keys(data['correction'], 'billing_mode channels components readings previous_readings quantities metered_quantities')
@@ -160,6 +172,175 @@ def imported_details(charge):
         preset_key=charge.preset_key, household_id=charge.household_id, plan_id=charge.plan_id, quick_report_context=QuickReportContext(**data['quick_report_context']))
 
 
+
+@dataclass(frozen=True)
+class ImportedReadingSource:
+    stream_id: str | None
+    channel_id: str | None
+    episode_id: str | None
+    historical_episode: bool
+    existing_stream: bool
+    has_baseline: bool
+    baseline_month: str | None
+    cutover_opening_month: str | None
+    label: str
+    unit: str
+    source_key: str
+    value: Decimal
+    role: str | None = None
+
+
+def imported_reading_sources(conn, charge):
+    """Translate frozen detail aliases through the exact completed migration."""
+    payload = decode_imported_history(charge.provenance, charge.month)
+    unavailable = tuple(ImportedReadingSource(
+        None, None, None, False, False, False, None, None, reading['title'], reading['unit'],
+        reading['channel_key'], _number(reading['value']),
+    ) for reading in payload['detail']['readings'])
+    try:
+        manifest = json.loads(payload['raw_source']['manifest'])
+        source_service = payload['detail']['quick_report_context']['service_key']
+        mapping = next(service for service in manifest['services']
+                       if service['service_id'] == charge.service_id
+                       and service['household_id'] == charge.household_id
+                       and service['source_service_key'] == source_service)
+        migration = manifest['migration_id']
+    except (KeyError, StopIteration, ValueError, TypeError):
+        return unavailable
+    approved = conn.execute(
+        'SELECT 1 FROM household_migration_charge_facts f JOIN household_migration_runs r USING(migration_id) '
+        'WHERE r.completed=1 AND f.migration_id=? AND f.household_id=? AND f.month=? AND f.service_id=?',
+        (migration, charge.household_id, charge.month, charge.service_id),
+    ).fetchone()
+    if approved is None:
+        return unavailable
+    streams = {
+        str(legacy): (stream['stream_id'], target, stream['mode'], stream.get('historical_episode'))
+        for stream in manifest['streams'] if stream['household_id'] == charge.household_id
+        for legacy, target in stream['channels'].items()
+    }
+    correction = payload['correction']
+    keys = {component['key']: component['channel_key'] for component in correction['components']
+            if component['kind'] == 'metered'}
+    values = {item['key']: _number(item['value'], True) for item in correction['readings']}
+    previous = {item['key']: _number(item['value'], True) for item in correction['previous_readings']}
+    aliases = {}
+    for component, channel, alias in conn.execute(
+        'SELECT c.id,c.channel_id,m.key FROM tariff_components c '
+        'JOIN meter_channels m ON m.id=c.channel_id WHERE c.service_key=?',
+        (source_service,),
+    ):
+        role = keys.get(mapping['component_map'].get(str(component)))
+        if role is not None and str(channel) in streams:
+            source = streams[str(channel)]
+            aliases.setdefault(alias, set()).add((str(channel), role, source[0], source[1]))
+    result = []
+    for reading in payload['detail']['readings']:
+        value = _number(reading['value'])
+        matches = aliases.get(reading['channel_key'], set())
+        if len(matches) != 1:
+            result.append(ImportedReadingSource(
+                None, None, None, False, False, False, None, None,
+                reading['title'], reading['unit'], reading['channel_key'], value,
+            ))
+            continue
+        legacy, role, stream, channel = next(iter(matches))
+        _, _, mode, historical = streams[legacy]
+        episode_evidence = payload['detail']['episode']
+        episode_id = None
+        if episode_evidence:
+            evidence = decode_episode(episode_evidence, charge.month)
+            if evidence.stream.stream_id == stream and evidence.household_id == charge.household_id:
+                episode_id = evidence.submission_episode_id
+        baseline = previous.get(role) is not None or correction['metered_quantities'] is not None
+        prior, latest = conn.execute(
+            'SELECT max(CASE WHEN period<? THEN period END),max(period) '
+            'FROM meter_readings WHERE channel_id=?',
+            (charge.month, legacy),
+        ).fetchone()
+        stream_mapping = next(item for item in manifest['streams'] if item['stream_id'] == stream)
+        original = conn.execute(
+            'SELECT value FROM meter_readings WHERE channel_id=? AND period=?', (legacy, charge.month),
+        ).fetchone()
+        confirmed_opening = stream_mapping['baseline_confirmed'] and latest == charge.month
+        opening_value = stream_mapping['opening_values'].get(channel)
+        cutover_opening = manifest['cutover_month'] if (
+            confirmed_opening and opening_value is not None and original is not None and Decimal(opening_value) == Decimal(original[0])
+        ) else None
+        result.append(ImportedReadingSource(
+            stream, channel, episode_id, historical is not None, mode == 'existing',
+            baseline and (values.get(role) == value or episode_id is not None),
+            prior if previous.get(role) is not None else None,
+            cutover_opening, reading['title'], reading['unit'], reading['channel_key'], value, role,
+        ))
+    return tuple(result)
+
+def amend_imported_history(conn, charge, payload, changes):
+    correction = payload['correction']
+    detail = payload['detail']
+    sources = imported_reading_sources(conn, charge)
+    quantities = {}
+    explicit = {q['key']: q for q in correction['metered_quantities'] or ()}
+    previous = {q['key']: _number(q['value'], True) for q in correction['previous_readings']}
+    for reading, value in changes.items():
+        source = next(source for source in sources
+                      if (source.stream_id, source.channel_id) == (reading.stream_id, reading.channel_id))
+        saved = next(item for item in detail['readings'] if item['channel_key'] == source.source_key)
+        baseline = previous.get(source.role)
+        if baseline is None:
+            baseline = _number(saved['previous'], True)
+        components = {c['key'] for c in correction['components']
+                      if c['kind'] == 'metered' and c['channel_key'] == source.role}
+        if baseline is None and components - explicit.keys():
+            # Existing-format imports can prove a delta with saved metered lines.
+            quantities_by_key = {key: [] for key in components}
+            for line in charge.lines:
+                if line.component_key in quantities_by_key and line.quantity is not None:
+                    quantities_by_key[line.component_key].append(line.quantity)
+            totals = {sum(items, Decimal(0)) for items in quantities_by_key.values() if items}
+            if reading.episode_id is None or not all(quantities_by_key.values()) or len(totals) != 1:
+                raise HouseholdError('Missing or conflicting imported consumption baseline')
+            baseline = reading.value - totals.pop()
+            previous_item = next(item for item in correction['previous_readings'] if item['key'] == source.role)
+            previous_item['value'] = str(baseline)
+            saved['previous'] = str(baseline)
+        if baseline is not None and value < baseline:
+            raise HouseholdError('Reading precedes its baseline')
+        saved['value'] = str(value)
+        payload.setdefault('reading_amendments', {})[source.source_key] = str(value)
+        for item in correction['readings']:
+            if item['key'] == source.role:
+                item['value'] = str(value)
+        for key in components:
+            if key in explicit:
+                quantity = _number(explicit[key]['value']) + value - reading.value
+                explicit[key]['value'] = str(quantity)
+            elif baseline is not None:
+                quantity = value - baseline
+            else:
+                raise HouseholdError('Missing imported consumption baseline')
+            if quantity < 0:
+                raise HouseholdError('Invalid corrected consumption')
+            quantities[key] = quantity
+        if detail['episode'] is not None:
+            frozen = json.loads(detail['episode'])
+            episode = next(e for e in frozen['episodes'] if e['episode_id'] == source.episode_id)
+            endpoints = next(r['values'] for r in episode['readings'] if r['month'] == charge.month)
+            next(v for v in endpoints if v['channel_id'] == reading.channel_id)['value'] = str(value)
+            next(v for v in frozen['submission_readings'] if v['channel_key'] == source.source_key)['value'] = str(value)
+            delta = value - reading.value
+            channel_quantity = next(q for q in frozen['channel_quantities'] if q['key'] == reading.channel_id)
+            channel_quantity['value'] = str(_number(channel_quantity['value']) + delta)
+            components = {component[1] for component in frozen['components'] if component[4] == reading.channel_id}
+            for item in frozen['metered_quantities']:
+                if item['key'] in components:
+                    item['value'] = str(_number(item['value']) + delta)
+            detail['episode'] = json.dumps(frozen, sort_keys=True, separators=(',', ':'))
+    payload['version'] = 2
+    decode_imported_history(json.dumps(payload), charge.month)
+    return quantities
+
+
 def imported_calculation(row, proposed, raw):
     payload = decode_imported_history(raw, row['month'])
     frozen = payload['correction']
@@ -191,6 +372,29 @@ def imported_projection(charge):
         description = saved['description']
         mode = BillingMode(saved['billing_mode'])
         reading_key = saved['reading_account_key']
+    if payload['version'] == 2:
+        from core.service_presets import BUILT_IN_PRESETS
+
+        details = imported_details(charge)
+        preset = next((item for item in BUILT_IN_PRESETS.all()
+                       if item.key == payload['detail']['quick_report_context']['service_key']), None)
+        if details.episode_provenance is not None:
+            provenance = details.episode_provenance
+            units = {channel.channel_id: channel.unit for channel in provenance.stream.channels}
+            values = [f'{q.value} {units[q.key]}' for q in provenance.channel_quantities]
+        else:
+            channels = {channel.key: channel for channel in preset.channels} if preset else {}
+            values = []
+            for reading in details.readings:
+                channel = channels.get(reading.channel_key)
+                label = f'{reading.title} ' if len(details.active_channel_keys) > 1 else ''
+                unit = f' {reading.unit}' if channel is not None and channel.show_unit else ''
+                values.append(f'{label}{reading.value}{unit}')
+            components = {c['key']: c for c in payload['correction']['components']}
+            for quantity in payload['correction']['quantities']:
+                unit = components[quantity['key']]['unit']
+                values.append(f"{quantity['value']} {unit}".rstrip())
+        description = ' '.join(part for part in (preset.reading_caption if preset else 'Показники:', ' | '.join(values)) if part)
     return PeriodUtility(charge.service_id, charge.title, description,
         charge.payment_account_text or '', charge.account_id, charge.calculated,
         charge.billed, mode, charge.submission_account_text or '', reading_key)

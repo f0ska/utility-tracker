@@ -20,7 +20,7 @@ from core.households import (
     ServiceActivity,
     ServiceAssignment,
 )
-from core.metering import ChannelValue, MeasurementStream
+from core.metering import ChannelValue, MeasurementStream, MissingEndpoint
 from core.metering_records import (
     Household,
     HouseholdManagementRow,
@@ -119,6 +119,21 @@ class HouseholdServiceQuantities:
 
 
 @dataclass(frozen=True)
+class HouseholdSavedReading:
+    stream_id: str
+    episode_id: str | None
+    channel_id: str
+    label: str
+    unit: str
+    value: Decimal
+    service_ids: tuple[str, ...]
+    observation_kind: str
+    lock_reason: str | None = None
+    cutover_opening_month: str | None = None
+    dependent_accounts: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class HouseholdPeriodEditor:
     household_id: str
     month: str
@@ -127,6 +142,10 @@ class HouseholdPeriodEditor:
     period_revision: int | None
     quantity_values: tuple[HouseholdServiceQuantities, ...]
     terminal_blockers: tuple[tuple[str, str], ...] = ()
+    saved_readings: tuple[HouseholdSavedReading, ...] = ()
+    saved_charges: tuple['HouseholdChargeSnapshot', ...] = ()
+    stream_revisions: tuple[tuple[str, int], ...] = ()
+    unavailable_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -179,9 +198,35 @@ class HouseholdMeterPreparation:
     previous_closed: bool
 
 
+@dataclass(frozen=True)
+class HouseholdTerminalPreparation:
+    household_id: str
+    service_id: str
+    month: str
+    closure_date: date
+    resource_stop: bool
+    services: tuple[tuple[HouseholdService, str, tuple[str, ...]], ...]
+    endpoints: tuple[tuple[str, MissingEndpoint], ...]
+    actionable: bool
+    authority: tuple[object, ...]
+
+
 class HouseholdPeriodStorage(Protocol):
+    def prepare_provider_handoff(self, command: 'ServiceChange') -> 'ServiceConfigurationPreparation': ...
+    def commit_provider_handoff(
+        self, expected: 'ServiceConfigurationPreparation', readings: tuple[HouseholdStreamInput, ...],
+    ) -> HouseholdService: ...
+    def prepare_terminal(
+        self, household_id: str, service_id: str, closure_date: date, *, resource_stop: bool,
+    ) -> HouseholdTerminalPreparation: ...
+    def commit_terminal(
+        self, expected: HouseholdTerminalPreparation, readings: tuple[HouseholdStreamInput, ...],
+    ) -> None: ...
     def editor(self, household_id: str, month: str) -> HouseholdPeriodEditor: ...
+
+    def reading_editor(self, household_id: str, month: str, *, amend: bool) -> HouseholdPeriodEditor: ...
     def save(self, expected: HouseholdPeriodEditor, inputs: tuple[UtilityPeriodInput, ...], readings: tuple[HouseholdStreamInput, ...] = ()) -> HouseholdPeriodSnapshot: ...
+    def amend(self, expected: HouseholdPeriodEditor, readings: tuple[HouseholdStreamInput, ...]) -> HouseholdPeriodSnapshot: ...
     def read(self, household_id: str, month: str) -> HouseholdPeriodSnapshot: ...
     def list_periods(self, household_id: str) -> tuple[str, ...]: ...
     def definitions(self, household_id: str, month: str) -> tuple[UtilityDefinition, ...]: ...
@@ -411,6 +456,7 @@ class ServiceChange:
     catalog_service_id: str | None = None
     # Captured workspace for a connection or switch using physical meter selection.
     installation_context: HouseholdContext | None = None
+    switch_date: date | None = None
 
     def __post_init__(self):
         from core.households import HouseholdError, validate_month
@@ -419,7 +465,16 @@ class ServiceChange:
             raise HouseholdError('Incomplete service configuration')
         if self.catalog_service_id is not None and not self.catalog_service_id.strip():
             raise HouseholdError('Catalogue service identity must be nonempty')
+        if self.switch_date is not None and (
+            type(self.switch_date) is not date or self.switch_date.isoformat()[:7] != self.effective_month
+            or self.billing_method != 'metered'
+        ):
+            raise HouseholdError('Дата зміни має належати місяцю зміни постачальника облікованої послуги')
         _validate_service_command(self.billing_method, self.plan_id, self.bindings)
+
+    @property
+    def dated_handoff(self) -> date | None:
+        return self.switch_date if self.switch_date is not None and self.switch_date.day > 1 else None
 
 
 @dataclass(frozen=True)
@@ -427,6 +482,7 @@ class ServiceConfigurationPreparation:
     command: ServiceSetup | ServiceChange
     service_revision: int | None
     configuration: tuple[tuple[object, ...], ...]
+    handoff: HouseholdTerminalPreparation | None = None
 
 
 @dataclass(frozen=True)

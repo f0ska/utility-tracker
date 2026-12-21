@@ -80,7 +80,7 @@ class GtkHouseholdMeters(HouseholdPage):
                 panel.append(self.meter_card(context, item, titles[item.installation_id]))
             if not cards:
                 panel.append(label('Встановлених лічильників немає' if installed else 'Знятих лічильників немає'))
-            tabs.append_page(panel, label(title))
+            tabs.append_page(panel, Gtk.Label(label=title))
         tabs.set_current_page(self.selected_tab)
         tabs.connect('switch-page', self.keep_tab)
 
@@ -120,16 +120,19 @@ class GtkHouseholdMeters(HouseholdPage):
                 card.append(label(f'{prefix}{value} {channel.unit}' if value is not None else f'{prefix}—'))
         self.content = card
         for pending in item.pending_finals:
-            if pending.actionable and self.open_final_period is not None:
-                self.add((identity, 'final-readings', pending.episode_id), f'Відкрити показники за {pending.month}',
+            if pending.actionable and pending.service_id and self.open_final_period is not None:
+                self.add((identity, 'final-readings', pending), f'Відкрити показники за {pending.month}',
                          lambda target=pending: self.navigate_final(context, identity, target))
         return card
 
     def navigate_final(self, context, identity, pending):
-        fresh = self.workflows.meter_installations(context)
-        if not any(item.installation_id == identity and pending in item.pending_finals for item in fresh):
-            raise ValueError('Стан обліку змінився. Відкрийте розділ знову.')
-        self.open_final_period(pending.month)
+        def revalidate():
+            fresh = self.workflows.meter_installations(context)
+            if not any(item.installation_id == identity and pending in item.pending_finals for item in fresh):
+                raise ValueError('Стан обліку змінився. Відкрийте розділ знову.')
+
+        revalidate()
+        self.open_final_period(context, pending, revalidate)
 
     def history(self, item, title):
         editor = self.editor(f'Історія показників · {title}')

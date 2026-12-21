@@ -51,6 +51,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
     values = staticmethod(fixtures.UtilityConfigurationPeriodTests.values)
     install = fixtures.UtilityConfigurationPeriodTests.install
     save = fixtures.UtilityConfigurationPeriodTests.save
+    save_period = fixtures.UtilityConfigurationPeriodTests.save_period
 
     def rows(self):
         return {r[0]: tuple(tuple(v) for v in self.conn.execute('SELECT * FROM "' + r[0] + '" ORDER BY rowid'))
@@ -334,13 +335,14 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         self.assertEqual(1, self.conn.execute("SELECT count(*) FROM metering_episodes WHERE stream_id='unused'").fetchone()[0])
         self.assertEqual(old, tuple(tuple(r) for r in self.conn.execute("SELECT * FROM household_charge_provenance WHERE month='2026-01'")))
 
-    def test_sum_missing_installed_baseline_rolls_back_current_endpoint_even_when_billed(self):
+    def test_sum_missing_target_endpoint_rolls_back_other_endpoint_even_when_billed(self):
         self.meters.commit(self.meters.prepare(self.h, 'cold', 'install'), self.values('100'))
+        self.meters.commit(self.meters.prepare(self.h, 'hot', 'install'), self.values('100'))
         editor = self.periods.editor(self.h, '2026-02')
         episode = self.conn.execute("SELECT episode_id FROM metering_episodes WHERE stream_id='cold'").fetchone()[0]
         before = self.rows()
         with self.assertRaisesRegex(HouseholdError, 'endpoints required'):
-            self.periods.save(editor, (UtilityPeriodInput(self.service.service_id, billed=AmountUpdate(Decimal('42'))),),
+            self.save_period(editor, (UtilityPeriodInput(self.service.service_id, billed=AmountUpdate(Decimal('42'))),),
                               (HouseholdStreamInput('cold', episode, self.values('105')),))
         self.assertEqual(before, self.rows())
 
@@ -358,9 +360,8 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
                 self.assertEqual(closing, cold_episode.closing.month if cold_episode.closing else None)
                 hot_episode, = hot.episodes
                 editor = self.periods.editor(self.h, '2026-02')
-                saved = self.periods.save(
+                saved = self.save_period(
                     editor, (UtilityPeriodInput(self.service.service_id),), (
-                        HouseholdStreamInput('hot', hot_episode.episode_id, self.values('105'), '2026-01'),
                         HouseholdStreamInput('hot', hot_episode.episode_id, self.values('110'), '2026-02'),
                     ),
                 )
@@ -385,13 +386,12 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         self.assertIsNone(resolved.plan.supplier_id)
         editor = self.periods.editor(self.h, '2026-02')
         readings = tuple(
-            HouseholdStreamInput(stream.stream.stream_id, stream.episodes[0].episode_id, self.values(value), month)
+            HouseholdStreamInput(stream.stream.stream_id, stream.episodes[0].episode_id, self.values('110'))
             for stream in editor.streams if stream.stream.stream_id in ('cold', 'hot')
-            for month, value in (('2026-01', '105'), ('2026-02', '110'))
         )
         before = self.rows()
         with self.assertRaisesRegex(HouseholdError, 'opening'):
-            self.periods.save(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
+            self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
         self.assertEqual(before, self.rows())
 
     def test_later_assignment_bounds_change_before_unaffected_saved_month(self):
@@ -501,7 +501,7 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
         bindings = tuple(MeasurementBinding(self.service.service_id, key, key, '2026-02', (MeterCapability(identity, 'main', 'м³'),), 'single') for key in ('supply', 'drainage'))
         workflow.submit_utility(workflow.utility_form(UtilityAgreementChange(self.h, self.service.service_id, '2026-02', self.account.account_id, 'water-plan', 'offer', bindings)))
         installed = workflow.submit_meter(workflow.meter_form(identity, 'install'), self.values('10'))
-        result = self.periods.save(self.periods.editor(self.h, '2026-02'), (UtilityPeriodInput(self.service.service_id),), (HouseholdStreamInput(identity, installed.episodes[0].episode_id, self.values('15')),))
+        result = self.save_period(self.periods.editor(self.h, '2026-02'), (UtilityPeriodInput(self.service.service_id),), (HouseholdStreamInput(identity, installed.episodes[0].episode_id, self.values('15')),))
         self.assertEqual(Decimal('29'), result.charges[0].calculated)
         for table, facts in saved_facts.items():
             self.assertEqual(facts, tuple(row for row in self.rows()[table] if row in facts))

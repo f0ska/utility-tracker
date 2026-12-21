@@ -50,6 +50,7 @@ def require_assignment_open(conn: sqlite3.Connection, household_id: str, service
 
 def _stream_consumers(conn: sqlite3.Connection, stream_id: str, month: str) -> tuple[tuple[str, str, bool], ...]:
     """Find the effective metered sources for each consumer, even during local inactivity."""
+    from adapters.sqlite_households.records import retired_provider_interval
     from adapters.sqlite_households.resolution import measurement_bindings
 
     owned = conn.execute('SELECT household_id FROM metering_streams WHERE stream_id=?', (stream_id,)).fetchone()
@@ -58,6 +59,8 @@ def _stream_consumers(conn: sqlite3.Connection, stream_id: str, month: str) -> t
     household = owned[0]
     result = []
     for consumer in source_consumers(conn, household, stream_id):
+        if retired_provider_interval(conn, household, consumer, month):
+            continue
         assignment = conn.execute(
             'SELECT billing_method FROM household_assignments WHERE household_id=? AND service_id=? AND effective_month<=? '
             'ORDER BY effective_month DESC LIMIT 1', (household, consumer, month),
@@ -102,6 +105,21 @@ def source_consumers(conn: sqlite3.Connection, household_id: str, stream_id: str
         UNION SELECT b.service_id FROM household_manual_meter_bindings b, json_each(b.sources) t
         WHERE b.household_id=? AND json_extract(t.value,'$[0]')=? ORDER BY service_id
     """, (household_id, stream_id, household_id, stream_id, household_id, stream_id)))
+
+
+def household_endpoint_owned(conn: sqlite3.Connection, household: str, stream: str) -> bool:
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='household_stream_collection'",
+    ).fetchone():
+        return False
+    return bool(source_consumers(conn, household, stream) or conn.execute(
+        "SELECT 1 FROM household_stream_collection WHERE household_id=? AND stream_id=? "
+        "UNION ALL SELECT 1 FROM household_meter_installations i JOIN metering_episodes e USING(episode_id) "
+        "WHERE i.household_id=? AND e.stream_id=? "
+        "UNION ALL SELECT 1 FROM household_charge_provenance p,json_each(p.payload,'$.streams') s "
+        "WHERE p.household_id=? AND json_extract(s.value,'$.stream.stream_id')=? LIMIT 1",
+        (household, stream, household, stream, household, stream),
+    ).fetchone())
 
 
 def source_events(conn: sqlite3.Connection, household_id: str, stream_id: str) -> tuple[str, ...]:

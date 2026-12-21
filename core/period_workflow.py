@@ -181,6 +181,7 @@ def calculate_utility_period(
     previous_readings: tuple[NamedValue, ...] = (),
     *,
     metered_quantities: tuple[NamedValue, ...] | None = None,
+    agreement_interval: tuple[date, date] | None = None,
 ) -> BillCalculation | None:
     """Calculate one utility payment from catalog metadata and period values."""
     validate_period(period)
@@ -235,14 +236,26 @@ def calculate_utility_period(
             f"Unknown quantity components: {', '.join(sorted(unknown_quantities))}"
         )
 
+    year, month = map(int, period.split("-"))
+    month_start = date(year, month, 1)
+    month_days = monthrange(year, month)[1]
+    month_end = month_start + timedelta(days=month_days)
+    if agreement_interval is not None:
+        start, end = agreement_interval
+        if not month_start <= start < end <= month_end:
+            raise PeriodCalculationError("Agreement interval must lie within the billing month")
+    else:
+        start, end = month_start, month_end
+    partial = (start, end) != (month_start, month_end)
+
     metered: list[MeteredCharge] = []
     usage: list[UsageCharge] = []
     fixed: list[FixedCharge] = []
     split_lines: list[ChargeResult] = []
     for component in definition.components:
-        intervals = _rate_intervals(component.key, component.rates, period)
+        intervals = _rate_intervals(component.key, component.rates, period, start, end)
         rate = intervals[0][2]
-        split = len(intervals) > 1
+        split = partial or len(intervals) > 1
         if component.kind is ChargeKind.METERED:
             if not component.channel_key:
                 raise PeriodCalculationError(
@@ -274,7 +287,7 @@ def calculate_utility_period(
                 usage.append(UsageCharge(component.key, quantity, rate))
         else:
             if split:
-                split_lines.extend(_split_component(component.key, None, intervals, True))
+                split_lines.extend(_split_component(component.key, None, intervals, True, month_days=month_days))
             else:
                 fixed.append(FixedCharge(component.key, rate))
 
@@ -292,10 +305,9 @@ def _rate_intervals(
     component_key: str,
     rates: Sequence[TariffRateDefinition],
     period: str,
+    start: date,
+    end: date,
 ) -> list[RateInterval]:
-    year, month = map(int, period.split("-"))
-    start = date(year, month, 1)
-    end = date(year, month, monthrange(year, month)[1])
     normalized: list[tuple[str, Decimal | None]] = sorted(
         (normalize_effective_date(rate.effective_from), rate.value) for rate in rates
     )
@@ -309,7 +321,7 @@ def _rate_intervals(
     points: list[tuple[date, Decimal]] = [(start, initial_rate)]
     for when, value in normalized:
         changed = date.fromisoformat(when)
-        if start < changed <= end:
+        if start < changed < end:
             if value is None:
                 raise PeriodCalculationError(f"Tariff is unavailable for component {component_key} in {period}")
             if value == points[-1][1]:
@@ -317,7 +329,7 @@ def _rate_intervals(
             points.append((changed, value))
     result: list[RateInterval] = []
     for index, (begin, value) in enumerate(points):
-        finish = points[index + 1][0] if index + 1 < len(points) else end + timedelta(days=1)
+        finish = points[index + 1][0] if index + 1 < len(points) else end
         result.append((begin, finish, value))
     return result
 
@@ -327,6 +339,8 @@ def _split_component(
     quantity: Decimal | None,
     intervals: Sequence[RateInterval],
     fixed: bool,
+    *,
+    month_days: int | None = None,
 ) -> list[ChargeResult]:
     total_days = sum((finish - start).days for start, finish, _rate in intervals)
     result: list[ChargeResult] = []
@@ -334,7 +348,7 @@ def _split_component(
         days = (finish - start).days
         if fixed:
             allocated = None
-            raw = rate * Decimal(days) / Decimal(total_days)
+            raw = rate * Decimal(days) / Decimal(month_days or total_days)
         else:
             assert quantity is not None
             allocated = quantity * Decimal(days) / Decimal(total_days)

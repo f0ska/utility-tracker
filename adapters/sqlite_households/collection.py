@@ -1,13 +1,16 @@
 """Stream collection, terminal readings and saved meter endpoint protection."""
 import json
 import sqlite3
+from calendar import monthrange
 from collections.abc import Callable
-from dataclasses import replace
-from datetime import date, timedelta
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from adapters.provider_availability import (
+    assignment_cutoff,
     ended_canonical_stream,
     pending_terminal_month,
     source_consumers,
@@ -20,6 +23,7 @@ from core.catalog import (
     UtilityDefinition,
 )
 from core.households import (
+    HouseholdConflictError,
     HouseholdError,
     PendingFinalReading,
     ResolvedService,
@@ -28,8 +32,10 @@ from core.households import (
 )
 from core.metering import (
     ChannelValue,
+    MeterBoundary,
     MeterEpisode,
     MeteringError,
+    MissingEndpoint,
     MonthlyReading,
     calculate_monthly_consumption,
 )
@@ -48,9 +54,508 @@ from core.services import BillingMode
 
 from .availability import service_collecting
 from .installations import episode_owners, physical_installations
-from .records import read_histories
+from .records import read_histories, read_service
 from .resolution import measurement_bindings, resolve_subscription
 from .stream_ownership import assert_household_stream
+
+
+def replacement_snapshot(conn: sqlite3.Connection, snapshot: StreamSnapshot, month: str) -> StreamSnapshot:
+    """Include supplemental physical finals in the exact displaced episode."""
+    finals = dict(conn.execute(
+        'SELECT e.episode_id,i.physical_final FROM household_meter_installations i '
+        'JOIN metering_episodes e USING(episode_id) WHERE e.stream_id=? AND i.removed_month=? '
+        "AND json_extract(i.physical_final,'$[1]')='replacement-final'",
+        (snapshot.stream.stream_id, month),
+    ))
+    if not finals:
+        return snapshot
+    episodes = []
+    for episode in snapshot.episodes:
+        raw = finals.get(episode.episode_id)
+        if raw is not None:
+            assert episode.closing is not None and episode.closing_values is not None
+            _, _, raw_values = json.loads(raw)
+            episode = replace(
+                episode, closing=MeterBoundary(month, 0),
+                closing_values=tuple(ChannelValue(channel, Decimal(value)) for channel, value in raw_values),
+                readings=(*episode.readings, MonthlyReading(episode.closing.month, episode.closing_values)),
+            )
+        episodes.append(episode)
+    return replace(snapshot, episodes=tuple(episodes))
+
+
+@dataclass(frozen=True)
+class TerminalSource:
+    snapshot: StreamSnapshot
+    billing_snapshot: StreamSnapshot
+    episode_ids: tuple[str, ...]
+    channels: tuple[str, ...]
+    missing_endpoints: tuple[MissingEndpoint, ...]
+    installation_dates: tuple[tuple[str, str | None, str | None, int | None], ...]
+    accounting_close: bool = False
+    dated_values: tuple[tuple[str, ChannelValue, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class TerminalSettlement:
+    service: ResolvedService
+    month: str
+    closure_date: date | None
+    sources: tuple[TerminalSource, ...]
+    saved_charge: tuple[str, str, int, str | None] | None
+    covering_month: str | None
+    actionable: bool
+    agreement_interval: tuple[date, date] | None = None
+
+
+def terminal_today(desktop_clock: Callable[[], date] | None) -> date:
+    current = desktop_clock() if desktop_clock is not None else datetime.now(ZoneInfo('Europe/Kyiv'))
+    if isinstance(current, datetime):
+        if current.tzinfo is not None:
+            current = current.astimezone(ZoneInfo('Europe/Kyiv'))
+        return current.date()
+    return current
+
+
+def provider_handoff(conn, household, service, month):
+    row = conn.execute(
+        'SELECT successor_service_id,switch_date FROM household_provider_handoffs '
+        'WHERE household_id=? AND retiring_service_id=? AND month=?',
+        (household, service, month),
+    ).fetchone()
+    return (row[0], date.fromisoformat(row[1])) if row else None
+
+
+def retiring_handoff_snapshot(conn, snapshot, month, day):
+    owners = episode_owners(conn, snapshot)
+    episodes = []
+    for episode in snapshot.episodes:
+        if episode not in period_episodes(snapshot, month):
+            if episode.opening.month < month:
+                episodes.append(episode)
+            continue
+        metadata = conn.execute(
+            'SELECT installed_on,removed_on FROM household_meter_installations WHERE episode_id=?',
+            (owners[episode.episode_id],),
+        ).fetchone()
+        installed, removed = tuple(metadata) if metadata else (None, None)
+        if installed is not None and installed >= day:
+            continue
+        if removed is not None and removed > day and episode.closing and episode.closing.month == month:
+            episode = replace(episode, closing=None, closing_values=None)
+        episodes.append(episode)
+    return replace(snapshot, episodes=tuple(episodes))
+
+
+def prepare_terminal_settlement(
+    conn: sqlite3.Connection, household: str, service_id: str, month: str,
+    today: date, *, closure_date: date | None = None,
+    stopping: tuple[str, ...] = (), provider_switch: bool = False,
+) -> TerminalSettlement | None:
+    """Retain the exact interval evidence on the caller's transaction connection."""
+    from db_household_migration import assert_cutover
+
+    validate_month(month)
+    link = provider_handoff(conn, household, service_id, month)
+    if link is not None:
+        if closure_date is not None and closure_date != link[1]:
+            return None
+        closure_date = link[1]
+        provider_switch = True
+    if not service_collecting(conn, household, service_id, month, include_retiring=link is not None):
+        return None
+    resolved = resolve_subscription(conn, household, service_id, month)
+    agreement_interval = None
+    if provider_switch and closure_date is not None:
+        start = max(closure_date.replace(day=1), resolved.service.starts_on or closure_date.replace(day=1))
+        agreement_interval = (start, closure_date)
+    if resolved.assignment.billing_method != 'metered':
+        return None
+    saved = conn.execute(
+        'SELECT c.assignment_month,c.account_id,c.revision,p.payload FROM household_charges c '
+        'LEFT JOIN household_charge_provenance p USING(household_id,month,service_id) '
+        'WHERE c.household_id=? AND c.service_id=? AND c.month=?',
+        (household, service_id, month),
+    ).fetchone()
+    saved_charge = (saved[0], saved[1], saved[2], saved[3]) if saved is not None else None
+    frozen = json.loads(saved_charge[3]) if saved_charge is not None and saved_charge[3] is not None else {}
+    frozen_streams = {
+        recorded['stream']['stream_id']: recorded['episodes'] for recorded in frozen.get('streams', ())
+    }
+
+    if (closure_date is not None and closure_date.day < monthrange(closure_date.year, closure_date.month)[1]
+            and _uses_month_end_observation(frozen, month)):
+        raise HouseholdConflictError('Дата завершення передує показникам збереженого нарахування')
+
+    sources = []
+    for stream in sorted(set(frozen_streams) or {binding.stream_id for binding in resolved.bindings}):
+        snapshot = SQLiteMetering._load(conn, stream)
+        assert_household_stream(conn, household, stream)
+        billing = replacement_snapshot(conn, snapshot, month)
+        if provider_switch and closure_date is not None:
+            billing = retiring_handoff_snapshot(conn, billing, month, closure_date.isoformat())
+        episodes = period_episodes(billing, month)
+        if not episodes:
+            continue
+        accounting_close = not provider_switch and any(episode.closing is None for episode in episodes) and not stream_collecting(
+            conn, household, stream, next_month(month), excluding=stopping,
+        )
+        channels = tuple(sorted(
+            {channel.channel_id for channel in snapshot.stream.channels} if accounting_close else
+            {binding.channel_id for binding in resolved.bindings if binding.stream_id == stream}
+        ))
+        consumption = calculate_monthly_consumption(
+            billing.stream, billing.episodes, month, allow_reporting_gaps=True,
+        )
+        missing = tuple(endpoint for endpoint in consumption.missing_endpoints if endpoint.channel_id in channels)
+        dated_values = ()
+        if closure_date is not None:
+            dated_values = tuple(
+                (episode, ChannelValue(channel, Decimal(value)), kind)
+                for episode, channel, value, kind in conn.execute(
+                    "SELECT DISTINCT json_extract(o.value,'$.episode_id'),json_extract(o.value,'$.channel_id'),"
+                    "json_extract(o.value,'$.value'),json_extract(o.value,'$.observation_kind') "
+                    "FROM household_terminal_settlements t,"
+                    "json_each(t.payload,'$.observations') o WHERE t.household_id=? AND t.closure_date=? "
+                    "AND json_extract(o.value,'$.stream_id')=? ORDER BY 1,2,3",
+                    (household, closure_date.isoformat(), stream),
+                )
+                if channel in channels and any(item.episode_id == episode for item in episodes)
+            )
+        if closure_date is not None and (provider_switch or closure_date.day < monthrange(closure_date.year, closure_date.month)[1]):
+            missing = tuple(
+                MissingEndpoint(episode.episode_id, channel, month, 'current_month')
+                for episode in episodes if episode.closing is None or episode.closing.month != month
+                for channel in channels
+            )
+        already_dated = {(episode, value.channel_id) for episode, value, _ in dated_values}
+        missing = tuple(endpoint for endpoint in missing if (endpoint.episode_id, endpoint.channel_id) not in already_dated)
+        owners = episode_owners(conn, snapshot)
+        contribution_ids = (
+            tuple(episode['episode_id'] for episode in frozen_streams[stream]
+                  if _episode_intersects_month(
+                      episode['opening']['month'],
+                      episode['closing']['month'] if episode['closing'] is not None else None, month,
+                  ))
+            if stream in frozen_streams else tuple(episode.episode_id for episode in episodes)
+        )
+        dates = []
+        for owner in dict.fromkeys(owners[identity] for identity in contribution_ids):
+            row = conn.execute(
+                'SELECT installed_on,removed_on,removed_month,revision FROM household_meter_installations '
+                'WHERE household_id=? AND episode_id=?', (household, owner),
+            ).fetchone()
+            dates.append((owner, row[0], row[1] if row[2] == month and (not provider_switch or row[1] is None or (closure_date is not None and row[1] <= closure_date.isoformat())) else None, row[3]) if row else (owner, None, None, None))
+        sources.append(TerminalSource(
+            snapshot, billing, contribution_ids, channels,
+            missing,
+            tuple(dates), accounting_close, dated_values,
+        ))
+    if not sources:
+        return None
+    if provider_switch:
+        included = {source.snapshot.stream.stream_id for source in sources}
+        if resolved.measurement_bindings is not None:
+            bindings = tuple(replace(
+                binding, sources=tuple(source for source in binding.sources if source.stream_id in included),
+            ) for binding in resolved.measurement_bindings)
+        else:
+            bindings = None
+        resolved = replace(
+            resolved, bindings=tuple(binding for binding in resolved.bindings if binding.stream_id in included),
+            measurement_bindings=bindings,
+        )
+
+    actionable = month < today.isoformat()[:7] if closure_date is None else (
+        closure_date.isoformat()[:7] == month and closure_date <= today
+        and all(day <= closure_date.isoformat()
+                for source in sources for _, installed, removed, _ in source.installation_dates
+                for day in (installed, removed) if day is not None)
+    )
+    if actionable and saved_charge is None:
+        try:
+            assert_cutover(conn, household, month)
+            if any(requires_resumption_opening(conn, source.snapshot, month, (resolved,)) for source in sources):
+                raise HouseholdError('Terminal charge requires a resumption opening')
+            _validate_terminal_pricing(resolved, month, sources, agreement_interval)
+        except (HouseholdError, PeriodCalculationError):
+            actionable = False
+    if saved_charge is not None and saved_charge[0] != resolved.assignment.effective_month:
+        actionable = False
+    covering_month = None if saved_charge is not None else _covering_charge_month(
+        conn, household, service_id, month, sources,
+    )
+    return TerminalSettlement(
+        resolved, month, closure_date, tuple(sources), saved_charge, covering_month,
+        actionable and covering_month is None, agreement_interval,
+    )
+
+
+def _covering_charge_month(
+    conn: sqlite3.Connection, household: str, service: str, month: str, sources: list[TerminalSource],
+) -> str | None:
+    """Recognize a later frozen charge whose measurement already spans this interval."""
+    target = {source.snapshot.stream.stream_id: source for source in sources}
+    for later, raw in conn.execute(
+        'SELECT c.month,p.payload FROM household_charges c '
+        'JOIN household_charge_provenance p USING(household_id,month,service_id) '
+        'WHERE c.household_id=? AND c.service_id=? AND c.month>? AND c.calculated IS NOT NULL ORDER BY c.month',
+        (household, service, month),
+    ):
+        payload = json.loads(raw)
+        bound = {(binding['stream_id'], binding['channel_id']) for binding in payload.get('bindings', ())}
+        for stream in payload.get('streams', ()):
+            identity = stream['stream']['stream_id']
+            source = target.get(identity)
+            if source is None:
+                continue
+            for episode in stream['episodes']:
+                closing = episode['closing']
+                if (episode['episode_id'] not in source.episode_ids or episode['opening']['month'] > month
+                        or (closing is not None and closing['month'] < later)):
+                    continue
+                later_baselines = {value['channel_id'] for reading in episode['readings']
+                                   if month <= reading['month'] < later for value in reading['values']}
+                if any((identity, channel) in bound and channel not in later_baselines for channel in source.channels):
+                    return later
+    return None
+
+
+def _validate_terminal_pricing(
+    resolved: ResolvedService, month: str, sources: list[TerminalSource],
+    agreement_interval: tuple[date, date] | None = None,
+) -> None:
+    if resolved.plan is None:
+        raise HouseholdError('Terminal charge requires a tariff plan')
+    if {binding.stream_id for binding in resolved.bindings} != {source.snapshot.stream.stream_id for source in sources}:
+        raise HouseholdError('Terminal charge requires all measurement sources')
+    components = resolved.plan.components
+    service = resolved.service
+    mode = BillingMode.METERED
+    if service.preset_key is not None and not resolved.plan.structure_signature.startswith('utility:'):
+        mode = BillingMode(BUILT_IN_PRESETS.get(service.preset_key).catalog_mode)
+    definition = UtilityDefinition(service.service_id, service.title, mode, components=components)
+    quantities = tuple(NamedValue(component.key, Decimal(0)) for component in components
+                       if component.kind is ChargeKind.METERED)
+    if {quantity.key for quantity in quantities} != {binding.component_key for binding in resolved.bindings}:
+        raise HouseholdError('Terminal charge requires every metered component')
+    calculate_utility_period(month, definition, UtilityPeriodInput(service.service_id), metered_quantities=quantities,
+                             agreement_interval=agreement_interval)
+
+
+def _uses_month_end_observation(payload: dict[str, Any], month: str) -> bool:
+    if 'terminal_date' in payload:
+        return False
+    bindings = {(binding['stream_id'], binding['channel_id']) for binding in payload.get('bindings', ())}
+    return any(
+        (saved['stream']['stream_id'], value['channel_id']) in bindings
+        for saved in payload.get('streams', ())
+        for episode in saved['episodes']
+        for reading in episode['readings']
+        if reading['month'] == month
+        for value in reading['values']
+    )
+
+
+def terminal_boundary(conn: sqlite3.Connection, household: str, service: str, month: str) -> bool:
+    if provider_handoff(conn, household, service, month) is not None:
+        return True
+    if not service_collecting(conn, household, service, month):
+        return False
+    following = next_month(month)
+    if not service_collecting(conn, household, service, following,
+                              include_retiring=provider_handoff(conn, household, service, following) is not None):
+        return True
+    assignments, _ = read_histories(conn, household, service)
+    old = next((assignment for assignment in reversed(assignments) if assignment.effective_month <= month), None)
+    new = next((assignment for assignment in reversed(assignments) if assignment.effective_month <= following), None)
+    return (old is not None and new is not None
+            and old.provider_id is not None and new.provider_id is not None
+            and old.provider_id != new.provider_id)
+
+
+def retain_closed_account_months(conn: sqlite3.Connection, today: date) -> None:
+    """Preserve effective month-only closures before the configuration can change."""
+    candidates = conn.execute(
+        "SELECT c.household_id,c.account_id,c.month,c.service_id FROM household_charges c "
+        "LEFT JOIN household_charge_provenance p USING(household_id,month,service_id) "
+        "WHERE c.billing_method='metered' AND c.month<? "
+        "AND (c.billed IS NOT NULL OR c.calculated IS NOT NULL OR EXISTS ("
+        "SELECT 1 FROM json_each(p.payload,'$.streams') stream,"
+        "json_each(stream.value,'$.episodes') episode "
+        "WHERE json_extract(episode.value,'$.opening.month')<=c.month "
+        "AND coalesce(json_extract(episode.value,'$.closing.month'),c.month)>=c.month)) "
+        "AND NOT EXISTS (SELECT 1 FROM household_closed_account_months m "
+        "WHERE m.household_id=c.household_id AND m.account_id=c.account_id AND m.month=c.month)",
+        (today.isoformat()[:7],),
+    ).fetchall()
+    conn.executemany(
+        'INSERT OR IGNORE INTO household_closed_account_months VALUES (?,?,?)',
+        ((household, account, month) for household, account, month, service in candidates
+         if provider_handoff(conn, household, service, month) is None
+         and terminal_boundary(conn, household, service, month)),
+    )
+
+
+def closed_account_month(conn: sqlite3.Connection, household: str, account: str, today: date) -> str | None:
+    retain_closed_account_months(conn, today)
+    return conn.execute(
+        'SELECT MAX(month) FROM ('
+        'SELECT month FROM household_closed_account_months WHERE household_id=? AND account_id=? '
+        'UNION ALL SELECT t.month FROM household_terminal_settlements t '
+        'JOIN household_charges c USING(household_id,month,service_id) '
+        'WHERE t.household_id=? AND c.account_id=?)',
+        (household, account, household, account),
+    ).fetchone()[0]
+
+
+def pending_terminal_settlements(
+    conn: sqlite3.Connection, household: str, stream: str, today: date,
+) -> tuple[TerminalSettlement, ...]:
+    """Project unresolved agreement boundaries independent of the stream's latest episode."""
+    result = []
+    for service in source_consumers(conn, household, stream):
+        assignments, activity = read_histories(conn, household, service)
+        events = {state.effective_month for state in activity}
+        events.update(assignment.effective_month for assignment in assignments)
+        for assignment in assignments:
+            cutoff = assignment_cutoff(conn, household, service, assignment.effective_month)
+            if cutoff is not None:
+                events.add(cutoff)
+        events.update(next_month(row[0]) for row in conn.execute(
+            'SELECT month FROM household_provider_handoffs WHERE household_id=? AND retiring_service_id=?',
+            (household, service),
+        ))
+        for event in sorted(events - {'0001-01'}):
+            month = _previous_month(event)
+            if not terminal_boundary(conn, household, service, month):
+                continue
+            prepared = prepare_terminal_settlement(conn, household, service, month, today)
+            if prepared is not None and prepared.saved_charge is None and prepared.covering_month is None and any(
+                source.snapshot.stream.stream_id == stream for source in prepared.sources
+            ):
+                result.append(prepared)
+    return tuple(result)
+
+
+@dataclass(frozen=True)
+class ResourceStop:
+    service_ids: tuple[str, ...]
+    settlements: tuple[TerminalSettlement, ...]
+
+
+def prepare_resource_stop(
+    conn: sqlite3.Connection, household: str, service: str, month: str, today: date,
+    *, closure_date: date | None = None,
+) -> ResourceStop:
+    validate_month(month)
+    if not service_collecting(conn, household, service, month, observed_on=closure_date):
+        return ResourceStop((), ())
+    sources = {(source.stream_id, source.channel_id)
+               for binding in measurement_bindings(conn, household, service, month)
+               for source in binding.sources}
+    candidates = {consumer for stream, _ in sources for consumer in source_consumers(conn, household, stream)}
+    affected = tuple(
+        consumer for consumer in sorted(candidates | {service})
+        if service_collecting(conn, household, consumer, month, observed_on=closure_date)
+        and (consumer == service or any(
+            (source.stream_id, source.channel_id) in sources
+            for binding in measurement_bindings(conn, household, consumer, month)
+            for source in binding.sources
+        ))
+    )
+    if closure_date is not None and any(provider_handoff(conn, household, consumer, month) is not None for consumer in affected):
+        raise HouseholdError('Припинення обліку зачіпає заплановану зміну постачальника')
+    settlements = tuple(
+        settlement for consumer in affected
+        if (settlement := prepare_terminal_settlement(
+            conn, household, consumer, month, today, closure_date=closure_date, stopping=affected,
+        )) is not None
+    )
+    return ResourceStop(affected, settlements)
+
+
+def outstanding_service_intervals(conn, household: str, service: str, today: date):
+    return {
+        settlement.month: (
+            settlement.service.assignment,
+            tuple((source.snapshot.stream.stream_id, source.episode_ids, source.channels)
+                  for source in settlement.sources),
+        )
+        for stream in subscription_streams(conn, household, service)
+        for settlement in pending_terminal_settlements(conn, household, stream, today)
+        if settlement.service.service.service_id == service and settlement.month < today.isoformat()[:7]
+    }
+
+
+def assert_outstanding_service_intervals(conn, household, service, today, retained):
+    if retained and not retained.items() <= outstanding_service_intervals(conn, household, service, today).items():
+        raise HouseholdError('Зміна зачіпає незавершений облік попереднього постачальника')
+
+
+def scheduled_resource_stops(conn, household: str):
+    return tuple((service, month, date.fromisoformat(day), scope)
+                 for service, month, day, scope in conn.execute(
+                     'SELECT service_id,month,closure_date,scope FROM household_resource_stops '
+                     'WHERE household_id=? ORDER BY month,service_id', (household,),
+                 ))
+
+
+def resource_stop_scope(services, settlements):
+    return json.dumps({
+        'services': [(service.service_id, service.revision, account, resumptions)
+                     for service, account, resumptions in services],
+        'sources': [(terminal.service.service.service_id, [(source.snapshot.stream.stream_id, source.channels)
+                   for source in terminal.sources]) for terminal in settlements],
+    }, sort_keys=True)
+
+
+def assert_scheduled_resource_scopes(conn, today: date) -> None:
+    for (household,) in conn.execute('SELECT DISTINCT household_id FROM household_resource_stops'):
+        for root, month, day, retained in scheduled_resource_stops(conn, household):
+            impact = prepare_resource_stop(conn, household, root, month, today, closure_date=day)
+            services = []
+            for service in impact.service_ids:
+                assignments, activities = read_histories(conn, household, service)
+                account = next(assignment.account_id for assignment in reversed(assignments) if assignment.effective_month <= month)
+                resumptions = tuple(a.effective_month for a in activities if a.active and a.effective_month > next_month(month))
+                services.append((read_service(conn, household, service), account, resumptions))
+            if resource_stop_scope(services, impact.settlements) != retained:
+                raise HouseholdError('Зміна зачіпає заплановане припинення обліку')
+
+
+def pending_final_readings(
+    desktop_clock: Callable[[], date] | None, conn: sqlite3.Connection, snapshot: StreamSnapshot,
+    *, include_closed: bool = False, episode_id: str | None = None,
+) -> tuple[PendingFinalReading, ...]:
+    household, stream = snapshot.stream.household_id, snapshot.stream.stream_id
+    today = terminal_today(desktop_clock)
+    pending = []
+    for root, month, day, scope in scheduled_resource_stops(conn, household):
+        if not any(stream == source for _, sources in json.loads(scope)['sources'] for source, _ in sources):
+            continue
+        impact = prepare_resource_stop(conn, household, root, month, today, closure_date=day)
+        for terminal in impact.settlements:
+            for source in terminal.sources:
+                if source.snapshot.stream.stream_id == stream:
+                    pending.extend(PendingFinalReading(
+                        household, stream, episode, snapshot.revision, month,
+                        all(settlement.actionable for settlement in impact.settlements), root, day, True,
+                    ) for episode in source.episode_ids if episode_id in (None, episode))
+    for terminal in pending_terminal_settlements(conn, household, stream, today):
+        for source in terminal.sources:
+            if source.snapshot.stream.stream_id == stream:
+                pending.extend(PendingFinalReading(
+                    household, stream, episode, snapshot.revision, terminal.month, terminal.actionable,
+                    terminal.service.service.service_id,
+                    terminal.closure_date,
+                ) for episode in source.episode_ids if episode_id in (None, episode))
+    legacy = pending_final_reading(desktop_clock, conn, snapshot, include_closed=include_closed, episode_id=episode_id)
+    if legacy is not None and not any(
+        (item.episode_id, item.month) == (legacy.episode_id, legacy.month) for item in pending
+    ):
+        pending.append(legacy)
+    return tuple(dict.fromkeys(pending))
 
 
 def pending_final_reading(
@@ -87,7 +592,7 @@ def _final_reading_actionable(desktop_clock: Callable[[], date] | None, conn: sq
     from db_household_migration import assert_cutover, is_imported_placeholder
 
     household, stream = snapshot.stream.household_id, snapshot.stream.stream_id
-    today = (desktop_clock or date.today)()
+    today = terminal_today(desktop_clock)
     previous_reporting_month = (today.replace(day=1) - timedelta(days=1)).isoformat()[:7]
     if month > previous_reporting_month:
         return False
@@ -195,10 +700,9 @@ def _final_stream_saveable(
         return False
     if terminal_month_before_write(conn, snapshot, month, relevant.episode_id):
         return False
-    consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month)
+    consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month, allow_reporting_gaps=True)
     for missing in consumption.missing_endpoints:
-        if (missing.month not in (month, previous)
-                or terminal_month_before_write(conn, snapshot, missing.month, missing.episode_id)
+        if (terminal_month_before_write(conn, snapshot, missing.month, missing.episode_id)
                 or (ended_canonical_stream(conn, stream, missing.month)
                     and not stream_collecting(conn, household, stream, missing.month))):
             return False
@@ -245,7 +749,7 @@ def assert_monthly_endpoint_mutable(
 
 def assert_stream_mutable(
     conn: sqlite3.Connection, household_id: str, stream_id: str, month: str,
-    *, additive_episode: str | None = None,
+    *, additive_episode: str | None = None, physical_date: date | None = None,
 ) -> None:
     from db_household_migration import assert_cutover
     assert_cutover(conn, household_id, month)
@@ -255,6 +759,12 @@ def assert_stream_mutable(
     ):
         payload = json.loads(raw)
         if 'source_kind' in payload:
+            continue
+        if additive_episode is not None and month == charge_month and 'terminal_date' in payload:
+            continue
+        interval = payload.get('agreement_interval')
+        if (physical_date is not None and interval and 'terminal_date' in payload
+                and charge_month == month and physical_date.isoformat() > interval[1]):
             continue
         for saved in payload.get('streams', ()):
             if saved['stream']['stream_id'] != stream_id:
@@ -294,7 +804,7 @@ def streams_collection_before(conn, household, streams, month):
     return result
 
 
-def finish_collection_change(conn, household, before, earliest, *, provider_cutoff=False, desktop_clock: Callable[[], date] | None = None):
+def finish_collection_change(conn, household, before, earliest, *, provider_cutoff=False, desktop_clock: Callable[[], date] | None = None, defer_closure=False):
     ready = []
     for stream, (snapshot, history) in before.items():
         losses = [month for month, collected in history.items()
@@ -304,7 +814,7 @@ def finish_collection_change(conn, household, before, earliest, *, provider_cuto
                                 episode.closing.month if episode.closing else episode.opening.month)
             if any(episode.opening.month <= month <= last_recorded for month in losses):
                 raise HouseholdError(f'Change interrupts recorded meter history for {stream}')
-            if episode.closing is not None:
+            if episode.closing is not None or defer_closure:
                 continue
             for gap in losses:
                 final = _previous_month(gap)
@@ -460,14 +970,14 @@ def _previous_month(month: str) -> str:
 
 
 def stream_collecting(conn: sqlite3.Connection, household_id: str, stream_id: str, month: str,
-                      *, include_continuation: bool = True) -> bool:
+                      *, include_continuation: bool = True, excluding: tuple[str, ...] = ()) -> bool:
     validate_month(month)
     migrated = conn.execute('SELECT s.cutover_month FROM household_migration_streams s JOIN household_migration_runs r USING(migration_id) WHERE s.household_id=? AND s.stream_id=? AND r.completed=1', (household_id, stream_id)).fetchone()
     if include_continuation and migrated and migrated[0] != '0001-01' and month == _previous_month(migrated[0]):
         # The imported continuation owns the boundary preceding new activity.
         return True
     for service_id in source_consumers(conn, household_id, stream_id):
-        if service_collecting(conn, household_id, service_id, month):
+        if service_id not in excluding and service_collecting(conn, household_id, service_id, month):
             if any(source.stream_id == stream_id for b in measurement_bindings(conn, household_id, service_id, month) for source in b.sources):
                 return True
     return False
@@ -527,18 +1037,31 @@ def continue_contiguous_stream(conn: sqlite3.Connection, snapshot: StreamSnapsho
     if {v.channel_id for v in episode.closing_values or ()} != {c.channel_id for c in snapshot.stream.channels}:
         return
     SQLiteMetering._mutable_month(conn, snapshot.stream.stream_id, previous)
-    readings = episode.readings + (MonthlyReading(previous, episode.closing_values or ()),)
+    terminal = tuple(conn.execute(
+        "SELECT json_extract(o.value,'$.channel_id'),json_extract(o.value,'$.ordinary_value') "
+        "FROM household_terminal_settlements t,json_each(t.payload,'$.observations') o "
+        "WHERE t.household_id=? AND t.month=? AND json_extract(o.value,'$.stream_id')=? "
+        "AND json_extract(o.value,'$.episode_id')=? AND json_extract(o.value,'$.accounting_close')",
+        (snapshot.stream.household_id, previous, snapshot.stream.stream_id, episode.episode_id),
+    ))
+    values = tuple(ChannelValue(channel, Decimal(value)) for channel, value in dict(terminal).items()
+                   if value is not None) if terminal else episode.closing_values or ()
+    readings = episode.readings + ((MonthlyReading(previous, values),) if values else ())
     continued = replace(episode, closing=None, closing_values=None, readings=readings)
     candidate = SQLiteMetering._candidate(snapshot, snapshot.episodes[:-1] + (continued,), previous)
     conn.execute("DELETE FROM metering_episode_values WHERE episode_id=? AND kind='closing'", (episode.episode_id,))
     conn.execute('UPDATE metering_episodes SET closing_month=NULL,closing_sequence=NULL WHERE episode_id=?', (episode.episode_id,))
-    conn.execute('INSERT INTO metering_reading_months VALUES (?,?)', (episode.episode_id, previous))
-    SQLiteMetering._write_values(conn, continued, 'monthly', previous, episode.closing_values or ())
+    if values:
+        conn.execute('INSERT INTO metering_reading_months VALUES (?,?)', (episode.episode_id, previous))
+        SQLiteMetering._write_values(conn, continued, 'monthly', previous, values)
     SQLiteMetering._advance(conn, candidate)
     conn.execute('UPDATE household_stream_collection SET dormant_after_month=NULL,revision=revision+1 WHERE stream_id=?', (snapshot.stream.stream_id,))
 
 
-def close_dormant_stream(conn: sqlite3.Connection, household_id: str, stream_id: str, final_month: str) -> StreamSnapshot:
+def close_dormant_stream(
+    conn: sqlite3.Connection, household_id: str, stream_id: str, final_month: str,
+    *, final_values: tuple[ChannelValue, ...] | None = None, observed_on: str | None = None,
+) -> StreamSnapshot:
     """Shared SQL mechanism for lifecycle and period transaction owners."""
     snapshot = SQLiteMetering._load(conn, stream_id)
     if snapshot.stream.household_id != household_id:
@@ -550,9 +1073,10 @@ def close_dormant_stream(conn: sqlite3.Connection, household_id: str, stream_id:
     if opened is None:
         return snapshot
     reading = next((r for r in opened.readings if r.month == final_month), None)
-    if reading is None or {v.channel_id for v in reading.values} != {c.channel_id for c in snapshot.stream.channels}:
+    values = final_values if final_values is not None else (reading.values if reading is not None else ())
+    if {v.channel_id for v in values} != {c.channel_id for c in snapshot.stream.channels}:
         raise HouseholdError('Final active endpoints required before resumption')
     meters = SQLiteMetering()
-    snapshot = meters._remove(conn, stream_id, opened.episode_id, final_month, reading.values, snapshot.revision)
+    snapshot = meters._remove(conn, stream_id, opened.episode_id, final_month, values, snapshot.revision, observed_on=observed_on)
     conn.execute('INSERT INTO household_stream_collection(stream_id,household_id,last_active_month,dormant_after_month) VALUES (?,?,?,?) ON CONFLICT(stream_id) DO UPDATE SET last_active_month=excluded.last_active_month,dormant_after_month=excluded.dormant_after_month,revision=revision+1', (stream_id, household_id, final_month, final_month))
     return snapshot

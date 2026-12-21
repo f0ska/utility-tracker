@@ -1,11 +1,14 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
 from application.desktop.contract import FieldProblem, ValidationError
 
 
 def previous_period(now):
-    return (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    if isinstance(now, datetime) and now.tzinfo is not None:
+        now = now.astimezone(ZoneInfo('Europe/Kyiv'))
+    return (now.replace(day=1) - timedelta(days=1)).isoformat()[:7]
 
 
 def payment_due_date(period):

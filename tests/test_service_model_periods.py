@@ -3,6 +3,7 @@ import json
 import sqlite3
 import unittest
 from contextlib import contextmanager
+from datetime import date
 from decimal import Decimal
 from typing import cast
 from unittest.mock import Mock, patch
@@ -54,7 +55,8 @@ class MonthlyAmountTests(unittest.TestCase):
         @contextmanager
         def connection():
             yield self.conn
-        self.store = SQLiteHouseholds(connection)
+        self.today = date(2026, 2, 15)
+        self.store = SQLiteHouseholds(connection, desktop_clock=lambda: self.today)
         self.periods = HouseholdPeriods(self.store)
         self.resolved = ResolvedService(HouseholdService('s','h',None,None,'Subscription title',catalog_service_id='c'), ServiceAssignment('h','s','2026-01','a',None,billing_method='monthly_amount',provider_id='p'), ServiceActivity('h','s','2026-01',True), None, (), ())
         self.patcher = patch.object(self.periods, '_resolved', return_value=(self.resolved,))
@@ -75,6 +77,7 @@ class MonthlyAmountTests(unittest.TestCase):
         self.assertEqual(json.loads(self.periods.read('h','2026-01').charges[0].provenance)['catalog_service_title'], 'Catalogue title')
         history_charge = HouseholdLedger(self.store, 'h').history_snapshot().charges[0]
         self.assertEqual((history_charge.catalog_service_id, history_charge.catalog_service_title, history_charge.service_type_id), ('c', 'Catalogue title', None))
+        self.today = date(2026, 3, 15)
         editor = self.periods.editor('h','2026-02')
         with self.assertRaises(PeriodCalculationError):
             self.periods.save(editor, (UtilityPeriodInput('s'),))

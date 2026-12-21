@@ -1,6 +1,7 @@
 """Connection-level household, service and history queries."""
 import sqlite3
 from dataclasses import replace
+from datetime import date
 
 from core.households import (
     HouseholdConflictError,
@@ -39,12 +40,29 @@ def require_household_status(conn: sqlite3.Connection, household_id: str, *, arc
         raise HouseholdConflictError('Стан оселі змінився. Відкрийте форму знову')
 
 
+def retired_provider_interval(conn, household, service, month):
+    return conn.execute(
+        'SELECT 1 FROM household_provider_handoffs WHERE household_id=? AND retiring_service_id=? AND month<=?',
+        (household, service, month),
+    ).fetchone() is not None
+
+
+def provider_interval_bounds(conn, household_id, service_id) -> tuple[date | None, date | None]:
+    boundaries = conn.execute(
+        'SELECT (SELECT switch_date FROM household_provider_handoffs WHERE household_id=? AND successor_service_id=?), '
+        '(SELECT switch_date FROM household_provider_handoffs WHERE household_id=? AND retiring_service_id=?)',
+        (household_id, service_id, household_id, service_id),
+    ).fetchone()
+    starts, ends = (date.fromisoformat(value) if value else None for value in boundaries)
+    return starts, ends
+
+
 def read_service(conn: sqlite3.Connection, household_id: str, service_id: str) -> HouseholdService:
     row = conn.execute('SELECT service_id,household_id,preset_key,preset_version,title,sort_order,revision,catalog_service_id FROM household_services WHERE household_id=? AND service_id=?', (household_id, service_id)).fetchone()
     if row is None:
         raise HouseholdError('Unknown or foreign service')
-    return HouseholdService(*row)
-
+    starts, ends = provider_interval_bounds(conn, household_id, service_id)
+    return HouseholdService(*row, starts_on=starts, ends_on=ends)
 
 def read_histories(conn: sqlite3.Connection, household_id: str, service_id: str) -> tuple[tuple[ServiceAssignment, ...], tuple[ServiceActivity, ...]]:
     assignments = tuple(ServiceAssignment(*r) for r in conn.execute('SELECT household_id,service_id,effective_month,account_id,plan_id,submission_supplier_account_id,revision,billing_method,provider_id FROM household_assignments WHERE household_id=? AND service_id=? ORDER BY effective_month', (household_id, service_id)))

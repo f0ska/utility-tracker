@@ -1,7 +1,7 @@
 """Household service configuration."""
 # pyright: reportMissingImports=false
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from gi.repository import Gtk
@@ -43,8 +43,15 @@ from presentation.household_display import (
 
 from .accounts import account_labels, balance_label, supplier_account_labels
 from .meter_labels import meter_captions
-from .meters import REGISTER_NAMES, RESOURCES, GtkHouseholdMeters, meter_title
+from .meters import (
+    REGISTER_NAMES,
+    RESOURCES,
+    GtkHouseholdMeters,
+    meter_title,
+    physical_date,
+)
 from .page import HouseholdPage, details_section, has_selected_household
+from .terminal import endpoint_fields, endpoint_readings, terminal_editor
 
 SERVICES_TITLE = 'Послуги оселі'
 ACCOUNT_DIRECTORY_TITLE = 'Рахунки оселі'
@@ -84,10 +91,13 @@ class GtkHouseholdServices(HouseholdPage):
         self.add('new', 'Додати послугу',
                  lambda: self._open_retained(context, self.connect_catalogue),
                  style='btn-primary')
-        month = kyiv_clock().strftime('%Y-%m')
+        today = kyiv_clock().date()
+        month = today.strftime('%Y-%m')
         accounts = self.workflows.list_accounts()
         captions = account_labels(self.workflows, accounts)
-        names = distinct_labels([(service.service_id, service.title) for service in services])
+        visible = [item for item in services if (item.starts_on is None or item.starts_on <= today)
+                   and (item.ends_on is None or today < item.ends_on)]
+        names = distinct_labels([(item.service_id, item.title) for item in visible])
         providers = distinct_labels([(p.supplier_id, p.name) for p in self.workflows.list_suppliers()])
         links = {link.supplier_account_id: link.supplier_id for link in self.workflows.list_supplier_accounts()}
         account_providers = {a.account_id: links.get(a.supplier_account_id) for a in accounts}
@@ -108,9 +118,9 @@ class GtkHouseholdServices(HouseholdPage):
         service = next((s for s in services if s.service_id == self.service_id), None)
         if service is None:
             self.add('accounts', 'Усі рахунки', lambda: self.show_directory(context))
-            if not services:
+            if not visible:
                 self.content.append(label('Підключень ще немає'))
-            for item in services:
+            for item in visible:
                 assignment = current[item.service_id]
                 summary = 'На поточний місяць послугу не налаштовано'
                 if assignment:
@@ -123,9 +133,12 @@ class GtkHouseholdServices(HouseholdPage):
                     provider = providers.get(assignment.provider_id or account_providers[assignment.account_id] or '', 'Без постачальника')
                     summary = f'{provider} · {status}'
                 self.service_card(context, item.service_id, names[item.service_id], summary)
+            for item in services:
+                if item.ends_on is not None and item.ends_on <= today:
+                    self._add_pending_finals(context, item)
             return
 
-        service_title = names[service.service_id]
+        service_title = names.get(service.service_id, service.title)
         self.start(service_title, parent_title=SERVICES_TITLE)
         account_parent = self.account_parent(service_title)
         self.add('back', '← Назад', self.show_list)
@@ -183,11 +196,20 @@ class GtkHouseholdServices(HouseholdPage):
         if canonical or preset_service:
             self.add((service.service_id, 'binding'), 'Прив’язати лічильники',
                      lambda: self.meter_bindings(context, service, month), menu=menu)
-        if canonical:
+        if canonical and (service.ends_on is None or today < service.ends_on):
             self.add((service.service_id, 'switch'), 'Змінити постачальника',
                      lambda s=service: self._catalogue_editor(context, s), menu=menu)
-            self.add((service.service_id, 'cease'), 'Припинити послугу',
+            self.add((service.service_id, 'cease'),
+                     'Припинити споживання ресурсу' if assignment and assignment.billing_method == 'metered' else 'Припинити послугу',
                      lambda s=service: self._cease(context, s), style='btn-danger', menu=menu)
+        if not canonical and assignment is not None and assignment.billing_method == 'metered':
+            self.add((service.service_id, 'cease'), 'Припинити споживання ресурсу',
+                     lambda: self._cease(context, service), menu=menu, style='btn-danger')
+        if service.starts_on is not None:
+            card.append(label(f'Постачання з {service.starts_on:%Y-%m-%d}'))
+        if service.ends_on is not None:
+            card.append(label(f'Постачання до {service.ends_on - timedelta(days=1):%Y-%m-%d} включно'))
+        self._add_pending_finals(context, service)
         for action, caption, callback in (
             ('assignment', 'Рахунок і план з місяця', self.assignment),
             ('disable', 'Останній активний місяць', self.disable),
@@ -197,7 +219,7 @@ class GtkHouseholdServices(HouseholdPage):
         ):
             if action in ('assignment', 'defaults') and not preset_service:
                 continue
-            if action == 'disable' and canonical:
+            if action == 'disable' and (canonical or (assignment and assignment.billing_method == 'metered')):
                 continue
             self.add((service.service_id, action), caption, lambda c=callback: self._open_retained(context, c, service.service_id), menu=menu)
 
@@ -471,8 +493,41 @@ class GtkHouseholdServices(HouseholdPage):
             return f'Пропозиція постачальника недоступна з {message.rsplit(" ", 1)[-1]}. Оберіть іншого постачальника.'
         return message
 
+    def _add_pending_finals(self, context, service):
+        def pending_finals():
+            return {pending for item in self.workflows.meter_installations(context) for pending in item.pending_finals
+                    if pending.service_id == service.service_id and pending.actionable}
+
+        def open_final(pending):
+            def validate():
+                if pending not in pending_finals():
+                    raise ValueError('Стан обліку змінився. Відкрийте розділ знову.')
+
+            validate()
+            return terminal_editor(self, context, service.service_id, pending=pending, revalidate=validate)
+
+        unique = {}
+        for pending in sorted(pending_finals(), key=lambda row: (row.stream_id, row.episode_id)):
+            unique.setdefault((pending.month, pending.resource_stop), pending)
+        for key, pending in sorted(unique.items()):
+            caption = f'Кінцеві показники за {pending.month}'
+            if service.ends_on is not None and pending.closure_date == service.ends_on:
+                caption = f'{service.title} · Передати показники за {pending.closure_date:%Y-%m-%d}'
+            self.add((service.service_id, 'final-readings', key), caption,
+                     lambda target=pending: open_final(target))
+
     def _cease(self, context, captured, initial_month=''):
         self._require_service(context, captured)
+        history, _ = self.workflows.service_histories(captured.service_id)
+        initial_date = None
+        if initial_month:
+            cutoff = date.fromisoformat(initial_month + '-01')
+            initial_date = cutoff - timedelta(days=1)
+        month = initial_date.isoformat()[:7] if initial_date else kyiv_clock().strftime('%Y-%m')
+        assignment = next((row for row in reversed(history) if row.effective_month <= month), None)
+        if assignment is not None and assignment.billing_method == 'metered':
+            return terminal_editor(self, context, captured.service_id, initial_date=initial_date,
+                                   revalidate=lambda: self._require_service(context, captured))
         editor = self.editor('Припинити послугу')
         editor.box.append(label(captured.title))
         month = editor.entry('month', 'Перший неактивний місяць РРРР-ММ', initial_month)
@@ -567,6 +622,12 @@ class GtkHouseholdServices(HouseholdPage):
         editor.box.append(plan_row)
         plan = editor.choice('plan', 'Тариф', [], group=plan_row)
         month_entry = editor.entry('month', 'Перший місяць РРРР-ММ', initial_month or date.today().strftime('%Y-%m'))
+        switch_day_group = None
+        if captured is not None:
+            switch_day_group = section()
+            editor.box.add(switch_day_group)
+            editor.entry('switch_date', 'Дата зміни РРРР-ММ-ДД (необов’язково)', group=switch_day_group)
+            switch_day_group.set_visible(False)
         month_warning = FormFeedback()
         month_warning.add_css_class('form-error')
         month_warning.set_visible(False)
@@ -611,6 +672,7 @@ class GtkHouseholdServices(HouseholdPage):
         missing_meters = ''
         can_install = False
         draft_month = None
+        incumbent_metered = False
         projected_catalogue_id = None
         intended_provider = None
         provider_options = ()
@@ -651,6 +713,9 @@ class GtkHouseholdServices(HouseholdPage):
                 draft_sources[key] = control.get_selected_key()
 
         def update_submit():
+            if switch_day_group is not None:
+                switch_day_group.set_visible(draft_month is not None and incumbent_metered
+                                             and method.get_selected_key() == 'metered')
             selected = [editor.key(key) if editor.choices[key].get_selected_key() else ()
                         for key in source_fields]
             members = [member for identities in selected for member in identities]
@@ -766,6 +831,7 @@ class GtkHouseholdServices(HouseholdPage):
 
         def refresh_service():
             nonlocal retained, previous_plan, draft_month, projected_catalogue_id, provider_options, intended_provider
+            nonlocal incumbent_metered
             month = editor.text('month').strip()
             service_id = catalogue_id()
             draft_month = None
@@ -790,6 +856,7 @@ class GtkHouseholdServices(HouseholdPage):
                     incumbent.set_text('')
                     refresh_sources()
                     return
+                incumbent_metered = current.assignment.billing_method == 'metered'
                 current_provider = current.assignment.provider_id
                 incumbent.set_text(f'Чинний постачальник: {provider_names.get(current_provider or "", "—")}')
                 retained = current.measurement_bindings or ()
@@ -852,15 +919,23 @@ class GtkHouseholdServices(HouseholdPage):
                                        submission_supplier_account_id=submission_id, bindings=tuple(bindings),
                                        installation_context=context)
             else:
+                switch_date = None
+                if switch_day_group is not None and switch_day_group.get_visible():
+                    switch_date = physical_date(editor, 'switch_date')
                 command = ServiceChange(context.household_id, captured.service_id, provider_id, account_id,
                                         billing_method, month, plan_id=plan_id,
                                         submission_supplier_account_id=submission_id, bindings=tuple(bindings),
-                                       installation_context=context)
+                                       installation_context=context, switch_date=switch_date)
             try:
                 prepared = self.workflows.prepare_service(command)
                 if captured is not None and prepared.service_revision != captured.revision:
                     raise ValueError('Послуга змінилася. Відкрийте форму знову.')
+                if prepared.handoff is not None:
+                    self._confirm_provider_handoff(editor, context, captured, prepared, accounts)
+                    return
                 self.workflows.commit_service(prepared)
+                self.changed()
+                editor.window.destroy()
             except HouseholdError as error:
                 raise ValueError(self._lifecycle_message(error)) from error
 
@@ -909,9 +984,43 @@ class GtkHouseholdServices(HouseholdPage):
         submission.connect('notify::selected', submission_changed)
         rebuild(refresh_service)
         button(editor.actions, 'Скасувати', editor.window.destroy)
-        editor.action('Підключити' if captured is None else 'Зберегти зміну постачальника', save)
+        editor.action('Підключити' if captured is None else 'Зберегти зміну постачальника',
+                      save, close=False, style='btn-primary')
         update_submit()
         return editor
+
+    def _confirm_provider_handoff(self, parent, context, service, prepared, accounts):
+        handoff = prepared.handoff
+        assert handoff is not None
+        day = handoff.closure_date
+        captions = account_labels(self.workflows, accounts)
+        old_account = handoff.services[0][1]
+        editor = self.editor('Передача показників новому постачальнику')
+        editor.window.set_transient_for(parent.window)
+        editor.window.set_modal(True)
+        editor.box.append(label(f'До {day - timedelta(days=1):%Y-%m-%d} включно · {captions[old_account]}'))
+        editor.box.append(label(f'З {day:%Y-%m-%d} · {captions[prepared.command.account_id]}'))
+        keys = ()
+        if handoff.actionable:
+            readings = editor.page.add_section('Показники на дату зміни')
+            editor.page.body.reorder_child_after(editor.actions, readings)
+            keys = endpoint_fields(editor, readings, self.workflows, context, handoff.endpoints, {})
+            if not keys:
+                readings.append(label('Усі потрібні показники вже збережені.'))
+        else:
+            editor.box.append(label('Показники можна буде внести з дати зміни постачальника.'))
+
+        def submit():
+            if not parent.window.get_visible():
+                raise ValueError('Відкрийте форму зміни постачальника знову.')
+            self._require_service(context, service)
+            successor = self.workflows.commit_service(prepared, readings=endpoint_readings(editor, keys))
+            self.service_id = successor.service_id if handoff.actionable else service.service_id
+            parent.window.destroy()
+
+        button(editor.actions, 'Назад', editor.window.destroy)
+        editor.action('Підтвердити передачу' if handoff.actionable else 'Запланувати зміну', submit)
+        editor.window.present()
 
     def _month_confirmation(self, editor, prepare, prepare_caption, confirm_caption, *, style=None):
         active = None

@@ -6,6 +6,7 @@ import tempfile
 from collections import Counter
 from dataclasses import replace
 
+import db_households
 from adapters.household_migration import apply, inventory, preview
 from core.household_migration import (
     MIGRATION_FAMILIES,
@@ -112,12 +113,16 @@ class SchemaCompatibilityTests(MigrationFixture):
         actual = inventory(upgraded)
         last = inventory(self.conn)
         self.assertEqual(first, last)
-        upgraded.execute('DROP TABLE household_displaced_accounts')
+        missing_extensions = {'household_displaced_accounts', 'household_terminal_settlements', 'household_partial_periods'}
+        for extension in sorted(missing_extensions):
+            upgraded.execute(f'DROP TABLE {extension}')
         upgraded.commit()
         without_extension = inventory(upgraded)
         self.assertEqual(actual.source_digest, without_extension.source_digest)
-        self.assertEqual(tuple(t for t in actual.tables if t.name != 'household_displaced_accounts'),
+        self.assertEqual(tuple(t for t in actual.tables if t.name not in missing_extensions),
                          without_extension.tables)
+        db_households.initialize(upgraded)
+        self.assertEqual(actual, inventory(upgraded))
         expected_names = SOURCE_FAMILIES + TARGET_FAMILIES + MIGRATION_FAMILIES + UTILITY_CONFIGURATION_FAMILIES + PROVIDER_AVAILABILITY_FAMILIES + (
             'household_archive_status', *OPTIONAL_TARGET_FAMILIES,
         )

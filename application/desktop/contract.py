@@ -115,6 +115,8 @@ class PeriodForm:
     expected_metering_context: tuple[object, ...] | None = None
     context: HouseholdContext | None = None
 
+    unavailable_reason: str | None = None
+
     def submission(self, values: Mapping[str, str]) -> SubmitPeriod:
         return SubmitPeriod(
             self.period, self.mode, MappingProxyType(dict(values)), self.expected_metering_context, self.context,

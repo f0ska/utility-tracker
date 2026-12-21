@@ -128,12 +128,14 @@ def _previous_month(month: str) -> str:
 
 
 def calculate_monthly_consumption(
-    stream: MeasurementStream, episodes: tuple[MeterEpisode, ...], month: str
+    stream: MeasurementStream, episodes: tuple[MeterEpisode, ...], month: str,
+    *, allow_reporting_gaps: bool = False,
 ) -> MonthlyConsumption:
     """Validate the complete supplied stream history, then sum local deltas.
 
     Gaps carry no inferred quantity. Missing immediately preceding baselines or
-    current readings make only the affected channel incomplete.
+    current readings make only the affected channel incomplete. Household reporting
+    can instead use each channel's last actual observation within the episode.
     """
     _month(month)
     _identity(stream.stream_id)
@@ -226,6 +228,12 @@ def calculate_monthly_consumption(
             if episode.opening.month == month
             else readings.get(baseline_month, {})
         )
+        if allow_reporting_gaps:
+            start = opening.copy()
+            for observed_month in sorted(readings):
+                if observed_month >= month:
+                    break
+                start.update(readings[observed_month])
         end = (
             closing
             if episode.closing is not None and episode.closing.month == month

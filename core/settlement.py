@@ -24,6 +24,7 @@ class AccountCharge:
 class AccountPayment:
     period: str
     amount: Decimal
+    matching_period: str | None = None
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class PeriodSettlement:
     credit_applied: Decimal
     balance_as_of_period: Decimal
     status: SettlementStatus
+    outstanding_through_period: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -76,14 +78,19 @@ def settle_account(
 ) -> AccountSettlement:
     """Settle one account chronologically, carrying credit into later periods."""
     payment_by_period: dict[str, Decimal] = {}
+    matching_payments: dict[str, Decimal] = {}
     for payment in payments:
+        matching_period = payment.matching_period or payment.period
+        matching_payments[matching_period] = (
+            matching_payments.get(matching_period, Decimal("0")) + payment.amount
+        )
         payment_by_period[payment.period] = (
             payment_by_period.get(payment.period, Decimal("0")) + payment.amount
         )
     ordered_charges = sorted(charges, key=lambda item: item.period)
     effective_amounts = tuple(
         _effective_obligation(
-            charge, payment_by_period.get(charge.period, Decimal("0"))
+            charge, matching_payments.get(charge.period, Decimal("0"))
         )
         for charge in ordered_charges
     )
@@ -109,7 +116,8 @@ def settle_account(
     )
     negative_index = 0
 
-    allocations: list[tuple[Decimal, Decimal, Decimal]] = []
+    allocations: list[tuple[Decimal, Decimal, Decimal, Decimal]] = []
+    outstanding_through = Decimal("0")
     for charge, effective_amount in zip(ordered_charges, effective_amounts):
         while (
             negative_index < len(negative_adjustments)
@@ -122,6 +130,7 @@ def settle_account(
                     continue
                 lot.available -= applied
                 debt_remaining -= applied
+            outstanding_through += debt_remaining
             negative_index += 1
         remaining = effective_amount
         direct_payments = Decimal("0")
@@ -136,7 +145,8 @@ def settle_account(
                 direct_payments += applied
             remaining -= applied
             lot.available -= applied
-        allocations.append((direct_payments, credit_applied, remaining))
+        outstanding_through += remaining
+        allocations.append((direct_payments, credit_applied, remaining, outstanding_through))
 
     balance = Decimal("0")
     ordered_payments = sorted(payments, key=lambda item: item.period)
@@ -144,15 +154,27 @@ def settle_account(
     payment_index = 0
     adjustment_index = 0
     periods: list[PeriodSettlement] = []
+    historical_matches: dict[str, Decimal] = {}
+    historical_charges: dict[str, list[AccountCharge]] = {}
     for charge, effective_amount, allocation in zip(
         ordered_charges, effective_amounts, allocations
     ):
-        allocated_payments, credit_applied, remaining = allocation
+        allocated_payments, credit_applied, remaining, outstanding_through = allocation
         while (
             payment_index < len(ordered_payments)
             and ordered_payments[payment_index].period <= charge.period
         ):
-            balance += ordered_payments[payment_index].amount
+            payment = ordered_payments[payment_index]
+            matching_period = payment.matching_period or payment.period
+            old_match = historical_matches.get(matching_period, Decimal("0"))
+            new_match = old_match + payment.amount
+            historical_matches[matching_period] = new_match
+            balance += payment.amount
+            for earlier_charge in historical_charges.get(matching_period, []):
+                balance += (
+                    _effective_obligation(earlier_charge, old_match)
+                    - _effective_obligation(earlier_charge, new_match)
+                )
             payment_index += 1
         while (
             adjustment_index < len(ordered_adjustments)
@@ -160,7 +182,10 @@ def settle_account(
         ):
             balance += ordered_adjustments[adjustment_index].amount
             adjustment_index += 1
-        balance -= effective_amount
+        balance -= _effective_obligation(
+            charge, historical_matches.get(charge.period, Decimal("0"))
+        )
+        historical_charges.setdefault(charge.period, []).append(charge)
         if charge.skipped:
             status = SettlementStatus.SKIPPED
         elif effective_amount == 0:
@@ -179,6 +204,7 @@ def settle_account(
             credit_applied,
             balance,
             status,
+            outstanding_through,
         ))
     final_balance = sum(
         (payment.amount for payment in payments), Decimal("0")

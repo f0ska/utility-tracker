@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from decimal import Decimal
 
 from core.catalog import (
@@ -76,6 +77,39 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
             (line.name, line.amount, line.interval_start, line.interval_end)
             for line in result.lines
         ])
+    def test_provider_agreement_prices_only_its_interval(self):
+        definition = UtilityDefinition(
+            key="electricity", title="Electricity", billing_mode=BillingMode.METERED,
+            components=(
+                TariffComponentDefinition(
+                    "energy", "Energy", ChargeKind.METERED, channel_key="main",
+                    rates=(
+                        TariffRateDefinition("2026-02-15", Decimal("2")),
+                        TariffRateDefinition("2026-02-22", Decimal("4")),
+                    ),
+                ),
+                TariffComponentDefinition(
+                    "monthly", "Monthly", ChargeKind.FIXED,
+                    rates=(TariffRateDefinition("2026-02-15", Decimal("28")),),
+                ),
+            ),
+        )
+        result = calculate_utility_period(
+            "2026-02", definition, UtilityPeriodInput("electricity"),
+            metered_quantities=(NamedValue("energy", Decimal("30")),),
+            agreement_interval=(date(2026, 2, 15), date(2026, 3, 1)),
+        )
+        assert result is not None
+        self.assertEqual(Decimal("104.00"), result.total)
+        self.assertEqual([
+            ("energy", Decimal("15"), Decimal("30.00"), "2026-02-15", "2026-02-21"),
+            ("energy", Decimal("15"), Decimal("60.00"), "2026-02-22", "2026-02-28"),
+            ("monthly", None, Decimal("14.00"), "2026-02-15", "2026-02-28"),
+        ], [
+            (line.name, line.consumption, line.amount, line.interval_start, line.interval_end)
+            for line in result.lines
+        ])
+
     def test_calculates_arbitrary_zones_and_fixed_charge(self):
         definition = UtilityDefinition(
             key="electricity", title="Electricity",

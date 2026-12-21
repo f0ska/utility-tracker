@@ -1,4 +1,5 @@
 """Real Qt household controls share the GTK observation scenarios."""
+from datetime import datetime
 from decimal import Decimal
 from unittest.mock import Mock
 
@@ -244,6 +245,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
     def test_native_period_validation_recovery(self):
         from unittest.mock import patch
         self.prepare_native_recovery()
+        self.now = datetime(2026, 3, 21)
         shell, dialogs, _ = self.shell()
         shell.open_period_form('2026-02')
         dialog = shell._dialogs_in_use[-1]
@@ -251,6 +253,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
             self.exercise_native_period_recovery(dialog, lambda: dialogs.show_error.called, lambda: refreshed.called)
 
     def test_empty_month_shell_save_and_stale_dialog(self):
+        self.now = datetime(2026, 3, 21)
         shell, dialogs, _ = self.shell()
         new = self.open(shell.household_shell, 'new')
         self.submit(new, name='Empty')
@@ -266,6 +269,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         locked = shell._dialogs_in_use[-1]
         assert isinstance(locked, QtPeriodForm)
         self.assertFalse(locked._save.isEnabled())
+        self.now = datetime(2026, 4, 21)
         shell.open_period_form('2026-03')
         retained = shell._dialogs_in_use[-1]
         assert isinstance(retained, QtPeriodForm)
@@ -366,6 +370,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.choose(meters.streams, identity)
         self.click(meters.controls['absent'])
         self.assertIn('Лічильника немає', meters.state.text())
+        self.now = datetime(2026, 3, 21)
         form = self.workflow.period_form('2026-02')
         def submit_period(command):
             self.workflow.submit_period(command)

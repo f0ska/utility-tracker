@@ -1,5 +1,5 @@
 """Run GTK shell dialogs and submit their retained commands."""
-from application import DesktopWorkflowError, ValidationError
+from application import DesktopWorkflowError, RefreshTarget, ValidationError
 from application.desktop.contract import ConflictError, PeriodFormMode
 from gtk_ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from gtk_ui.dialogs import ModalWindow
@@ -13,14 +13,13 @@ from gtk_ui.reporting_forms import GtkExportForm, GtkQuickReport
 
 class GtkShellActions:
     def __init__(
-        self, *, parent, workflows, effects, refresh, refresh_meters,
+        self, *, parent, workflows, effects, refresh,
         validate_context, show_success, show_error,
     ):
         self._parent = parent
         self._workflows = workflows
         self._effects = effects
         self._apply_refreshes = refresh
-        self._refresh_meters = refresh_meters
         self._validate_retained_context = validate_context
         self.show_success_dialog = show_success
         self.show_error_dialog = show_error
@@ -32,7 +31,7 @@ class GtkShellActions:
     def show_readings_entry_dialog(self, period=None, *, require_editable=False):
         title = "Редагування показників" if period else "Зареєструвати показники"
         try:
-            form = self.workflows.period_form(period, installation_labels=True)
+            form = self.workflows.period_form(period, installation_labels=True, amend=not require_editable)
         except DesktopWorkflowError as error:
             if require_editable:
                 raise
@@ -41,9 +40,19 @@ class GtkShellActions:
         if require_editable and form.mode is not PeriodFormMode.CREATE:
             raise ValueError("Цей період уже збережено. Оновіть дані та спробуйте знову.")
 
-        dialog = ModalWindow(title=title, transient_for=self._parent(), modal=True)
+        create_form = None
+        if not require_editable and form.mode is PeriodFormMode.AMEND:
+            try:
+                candidate = self.workflows.period_form(form.period, installation_labels=True)
+            except ValidationError:
+                candidate = None
+            if candidate is not None and candidate.mode is PeriodFormMode.CREATE:
+                create_form = candidate
 
+        dialog = ModalWindow(title=title, transient_for=self._parent(), modal=True)
+        content = dialog.get_content_area()
         period_form = None
+        active_form = form
 
         def submit(command):
             try:
@@ -57,17 +66,36 @@ class GtkShellActions:
                             break
                 self.show_error_dialog("Помилка", str(error))
                 return
-            self._apply_refreshes(result.refresh)
-            if require_editable:
-                self._refresh_meters()
+            targets = result.refresh
+            if active_form.context is not None and active_form.context.household_id is not None:
+                targets |= {RefreshTarget.ACCOUNTS, RefreshTarget.METERS}
+            elif require_editable:
+                targets |= {RefreshTarget.METERS}
+            self._apply_refreshes(targets)
             dialog.destroy()
 
-        period_form = GtkPeriodForm(
-            form,
-            submit,
-            dialog.destroy,
-        )
-        dialog.get_content_area().append(period_form.widget)
+        def switch_to(target, widget):
+            nonlocal active_form, period_form
+            period_form.widget.set_visible(False)
+            active_form, period_form = target, widget
+            period_form.widget.set_visible(True)
+
+        if create_form is None:
+            period_form = GtkPeriodForm(form, submit, dialog.destroy)
+            content.append(period_form.widget)
+        else:
+            saved = GtkPeriodForm(
+                form, submit, dialog.destroy,
+                switch_action=("Нові показники", lambda: switch_to(create_form, ordinary)),
+            )
+            ordinary = GtkPeriodForm(
+                create_form, submit, dialog.destroy,
+                switch_action=("Збережені показники", lambda: switch_to(form, saved)),
+            )
+            saved.widget.set_visible(False)
+            content.append(saved.widget)
+            content.append(ordinary.widget)
+            active_form, period_form = create_form, ordinary
         dialog.present()
 
     def on_enter_billed_clicked(self, period, service):

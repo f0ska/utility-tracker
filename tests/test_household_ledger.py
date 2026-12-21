@@ -1,9 +1,10 @@
 """Ledger command population, isolation and historical-account observations."""
+from datetime import date
 from decimal import Decimal
 
 from adapters.household_ledger import HouseholdLedger
 from application.desktop.billing_workflow import DesktopHouseholdBillingWorkflow
-from application.desktop.contract import SubmitHouseholdFinancial
+from application.desktop.contract import SubmitHouseholdFinancial, ValidationError
 from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from core.households import HouseholdError
 from tests.test_household_periods import HouseholdFixture
@@ -104,3 +105,113 @@ class HouseholdLedgerTests(HouseholdFixture):
         self.assertEqual(workflow.account_payments(selection.context, self.account)[0].fact_id, fact)
         workflow.submit_financial(SubmitHouseholdFinancial(form, 'reverse_payment', fact_id=fact, reason='Undo'))
         self.assertEqual(self.ledger.list_payments(self.account), ())
+
+
+    def test_closed_account_validates_retained_payments_and_keeps_source_month(self):
+        today = date(2026, 1, 25)
+
+        def ledger_for(household):
+            return HouseholdLedger(self.store, household, clock=lambda: today)
+
+        ledger = ledger_for(self.a)
+        selection = DesktopHouseholdWorkflow(self.store)
+        selection.select_household(self.a)
+        workflow = DesktopHouseholdBillingWorkflow(selection, ledger_for)
+        charge = workflow.financial_form('2026-01', service_id=self.service)
+        old_account = workflow.financial_form('2026-01', account_id=self.account)
+        april_account = workflow.financial_form('2026-04', account_id=self.account)
+        original = ledger.append_payment('2026-01', self.service, Decimal(10), '2026-01-10')
+        self.conn.execute(
+            'INSERT INTO household_terminal_settlements '
+            '(household_id,month,service_id,closure_date,payload) VALUES (?,?,?,?,?)',
+            (self.a, '2026-01', self.service, '2026-01-20', '{}'),
+        )
+        self.conn.commit()
+        with self.assertRaises(HouseholdError):
+            ledger.append_payment('2026-01', self.service, Decimal(1), '2026-01-25')
+        today = date(2026, 4, 12)
+        for form, paid_date in (
+            (charge, '2026-01-24'),
+            (old_account, '2026-04-12'),
+            (april_account, '2026-04-11'),
+        ):
+            with self.subTest(form=form, paid_date=paid_date), self.assertRaises(ValidationError):
+                workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal(1), paid_date))
+
+        payment = workflow.submit_financial(SubmitHouseholdFinancial(charge, 'payment', Decimal(40), '2026-04-12'))
+        partial = ledger.get(self.account).periods[0]
+        self.assertEqual(partial.outstanding_through_period, Decimal(73))
+        self.assertEqual(partial.balance_as_of_period, Decimal(-113))
+        self.assertEqual(partial.recorded_payments, Decimal(10))
+        account_payment = ledger.append_account_payment(self.account, '2026-04', Decimal(73), '2026-04-12')
+        reloaded = ledger_for(self.a)
+        self.assertEqual(reloaded.get(self.account).balance, Decimal(0))
+        facts = {fact.fact_id: fact for fact in reloaded.list_payments(self.account)}
+        self.assertEqual(facts[original].month, '2026-01')
+        self.assertEqual(facts[payment].month, '2026-04')
+        self.assertEqual(facts[payment].source_month, '2026-01')
+        self.assertEqual(facts[payment].service_id, self.service)
+        self.assertIsNone(facts[account_payment].source_month)
+        workflow.submit_financial(SubmitHouseholdFinancial(charge, 'reverse_payment', fact_id=payment, reason='Undo'))
+        self.assertEqual(reloaded.get(self.account).balance, Decimal(-40))
+        self.assertEqual(reloaded.get(self.account).periods[0].balance_as_of_period, Decimal(-113))
+
+        self.other.append_payment('2026-01', self.services[self.b].service_id, Decimal(20), '2026-01-10')
+        self.assertEqual(self.other.get(self.accounts[self.b].account_id).balance, Decimal(-67))
+
+    def test_sibling_charge_uses_frozen_closed_account_and_paid_month(self):
+        sibling = self.add_service(self.a, 'a', 'Hot water')
+        self.save(self.a, '2026-02', '120')
+        self.conn.execute(
+            'INSERT INTO household_terminal_settlements '
+            '(household_id,month,service_id,closure_date,payload) VALUES (?,?,?,?,?)',
+            (self.a, '2026-01', self.service, '2026-01-20', '{}'),
+        )
+        self.conn.commit()
+        ledger = HouseholdLedger(self.store, self.a, clock=lambda: date(2026, 4, 12))
+        self.store.assign_service(
+            self.a, sibling.service_id, '2026-03',
+            self.store.create_account(self.a, 'New account').account_id,
+            self.plan.plan_id, expected_revision=0,
+        )
+
+        with self.assertRaises(HouseholdError):
+            ledger.append_payment('2026-02', sibling.service_id, Decimal(10), '2026-02-28')
+        fact_id = ledger.append_payment('2026-02', sibling.service_id, Decimal(10), '2026-04-12')
+        fact, = ledger.list_payments(self.account)
+        self.assertEqual((fact.fact_id, fact.month, fact.source_month, fact.service_id),
+                         (fact_id, '2026-04', '2026-02', sibling.service_id))
+
+    def test_late_charge_payment_matches_effective_month_alternative(self):
+        self.ledger.update_billed('2026-01', self.service, Decimal(90))
+        self.save(self.a, '2026-04', '120')
+        self.ledger.update_billed('2026-04', self.service, Decimal(90))
+        self.conn.execute(
+            'INSERT INTO household_terminal_settlements VALUES (?,?,?,?,?)',
+            (self.a, '2026-01', self.service, '2026-01-31', '{}'),
+        )
+        self.conn.commit()
+        ledger = HouseholdLedger(self.store, self.a, clock=lambda: date(2026, 4, 30))
+        for by_charge in (False, True):
+            with self.subTest(by_charge=by_charge):
+                fact = (ledger.append_payment('2026-01', self.service, Decimal(90), '2026-04-30')
+                        if by_charge else ledger.append_account_payment(
+                            self.account, '2026-04', Decimal(90), '2026-04-30',
+                        ))
+                settlement = ledger.get(self.account)
+                self.assertEqual(settlement.balance, Decimal(-123))
+                self.assertEqual(settlement.periods[0].outstanding_through_period, Decimal(33))
+                self.assertEqual(settlement.periods[0].balance_as_of_period, Decimal(-123))
+                ledger.reverse_payment(self.account, fact, 'Undo')
+
+    def test_effective_month_closure_survives_contiguous_resumption(self):
+        self.store._desktop_clock = lambda: date(2026, 2, 15)
+        disabled = self.store.disconnect_service(self.a, self.service, '2026-01', expected_revision=0)
+        self.meters.resume(self.a, self.service, '2026-02', (), expected_revision=disabled.revision)
+        ledger = HouseholdLedger(self.store, self.a, clock=lambda: date(2026, 4, 12))
+        with self.assertRaisesRegex(HouseholdError, 'month after closure'):
+            ledger.append_payment('2026-01', self.service, Decimal(1), '2026-01-31')
+        with self.assertRaisesRegex(HouseholdError, 'month after closure'):
+            ledger.append_account_payment(self.account, '2026-01', Decimal(1), '2026-01-31')
+        ledger.append_payment('2026-01', self.service, Decimal(1), '2026-04-12')
+        self.assertEqual(ledger.list_payments(self.account)[0].month, '2026-04')

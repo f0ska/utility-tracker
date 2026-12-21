@@ -93,6 +93,25 @@ class MonthlyMeteringTests(unittest.TestCase):
             [("2026-07", "previous_month")],
         )
 
+    def test_household_reporting_gaps_use_independent_channel_baselines(self):
+        stream = MeasurementStream("power", "home", (
+            MeasurementChannel("day", "day", "kWh"),
+            MeasurementChannel("night", "night", "kWh"),
+        ))
+        meter = MeterEpisode(
+            "meter", "power", MeterBoundary("2026-01", 0), values(day="80", night="20"),
+            readings=(
+                MonthlyReading("2026-02", values(day="100")),
+                MonthlyReading("2026-04", values(day="250", night="75")),
+                MonthlyReading("2026-07", values(day="270", night="90")),
+            ),
+        )
+        for month, expected in (("2026-04", ("150", "55")), ("2026-07", ("20", "15"))):
+            with self.subTest(month=month):
+                result = calculate_monthly_consumption(stream, (meter,), month, allow_reporting_gaps=True)
+                self.assertEqual(tuple(map(Decimal, expected)), tuple(c.quantity for c in result.channels))
+                self.assertEqual((), result.missing_endpoints)
+
     def test_missing_current_is_distinct_from_absence(self):
         result = self.calculate(episode("active", "10"))
         self.assertEqual(result.active_episode_id, "active")

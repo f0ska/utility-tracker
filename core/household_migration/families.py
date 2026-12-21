@@ -5,7 +5,15 @@ HOUSEHOLD_ARCHIVE_TABLE = 'household_archive_status'
 DISPLACED_ACCOUNT_TABLE = 'household_displaced_accounts'
 
 METER_INSTALLATION_FAMILIES = ('household_meter_installations', 'household_manual_meter_bindings')
-OPTIONAL_TARGET_FAMILIES = (DISPLACED_ACCOUNT_TABLE, *METER_INSTALLATION_FAMILIES)
+TERMINAL_SETTLEMENT_TABLE = 'household_terminal_settlements'
+CLOSED_ACCOUNT_MONTH_TABLE = 'household_closed_account_months'
+PARTIAL_PERIOD_TABLE = 'household_partial_periods'
+RESOURCE_STOP_TABLE = 'household_resource_stops'
+PROVIDER_HANDOFF_TABLE = 'household_provider_handoffs'
+OPTIONAL_TARGET_FAMILIES = (
+    DISPLACED_ACCOUNT_TABLE, *METER_INSTALLATION_FAMILIES, TERMINAL_SETTLEMENT_TABLE, PARTIAL_PERIOD_TABLE,
+    RESOURCE_STOP_TABLE, PROVIDER_HANDOFF_TABLE, CLOSED_ACCOUNT_MONTH_TABLE,
+)
 
 SOURCE_FAMILIES = (
     'readings', 'tariffs', 'accounts', 'schema_migrations', 'normalized_state',

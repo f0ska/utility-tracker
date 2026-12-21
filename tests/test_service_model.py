@@ -148,6 +148,8 @@ class SharedServices(unittest.TestCase):
         plan('other-zone', self.other, 'electric', '3')
         plan('water-zone', self.provider, 'water', '2')
         meters = HouseholdMetering(self.store, lambda: date(2026, 2, 15))
+        now = [date(2026, 2, 15)]
+        self.store._desktop_clock = lambda: now[0]
         periods = HouseholdPeriods(self.store)
         services = []
         bindings = []
@@ -180,6 +182,7 @@ class SharedServices(unittest.TestCase):
                                'metered', '2026-02', plan_id='other-zone', bindings=(
                                    MeasurementBinding(services[0].service_id, 'energy', 'energy', '2026-02', bindings[0].sources),))
         self.store.commit_service(self.store.prepare_service(change))
+        now[0] = date(2026, 3, 15)
         second_a = save(0, '2026-02', '115')
         second_b = save(1, '2026-02', '125')
         self.assertEqual((second_a.calculated, second_b.calculated), (Decimal('15'), Decimal('10')))

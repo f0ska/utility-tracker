@@ -90,7 +90,12 @@ class HouseholdTariffs:
         definition = UtilityDefinition(row['service_id'], row['title'], BillingMode.METERED, components=components)
         quantities = tuple(NamedValue(r[0], Decimal(r[1])) for r in conn.execute('SELECT component_key,value FROM household_charge_inputs WHERE household_id=? AND month=? AND service_id=? ORDER BY component_key', identity))
         metered = tuple(NamedValue(q['key'], Decimal(q['value'])) for q in payload['metered_quantities'])
-        calculation = calculate_utility_period(row['month'], definition, UtilityPeriodInput(row['service_id'], quantities=quantities), metered_quantities=metered)
+        bounds = payload.get('agreement_interval')
+        interval = (date.fromisoformat(bounds[0]), date.fromisoformat(bounds[1])) if bounds else None
+        calculation = calculate_utility_period(
+            row['month'], definition, UtilityPeriodInput(row['service_id'], quantities=quantities),
+            metered_quantities=metered, agreement_interval=interval,
+        )
         if calculation is None:
             raise HouseholdError('Saved calculated charge has no calculation')
         return calculation, payload

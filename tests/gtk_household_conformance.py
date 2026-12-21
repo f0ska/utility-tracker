@@ -503,8 +503,11 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
 
         self.click(app.btn_dash)
         retained_switch = self.find_button(dashboard, 'Змінити постачальника')
+        notice_day = self.now
+        self.now = datetime(2026, 5, 21)
         month = workflow.period_form('2026-04')
         workflow.submit_period(month.submission({}))
+        self.now = notice_day
         self.assertEqual([unaffected.service_id], [row.service_id for row in self.periods.read(home, '2026-04').charges])
         with patch.object(app, 'show_error_dialog') as error:
             retained_switch.emit('clicked')
@@ -567,8 +570,6 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                             for widget in descendants(empty_switch.box)))
 
     def test_archive_opens_late_final_readings_for_exact_household_and_month(self):
-        from gtk_ui.period_form import GtkPeriodForm
-
         directory = self.enterContext(TemporaryDirectory())
         database = Path(directory) / 'archive.sqlite'
         now = [datetime(2026, 2, 21)]
@@ -624,9 +625,12 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.choose(self.shell_selector(app), home.household_id)
         self.click(self.find_button(app.dashboard.widget, 'Припинити послугу'))
         cease = app.services.dialogs[-1]
-        self.assertEqual('2026-02', cease.text('month'))
-        self.click(self.find_button(cease.box, 'Перевірити'))
-        self.click(cease.save)
+        self.assertEqual('2026-01-31', cease.text('closure_date'))
+        self.click(cease.prepare)
+        self.assertIn('Вода', self.rendered(cease.box))
+        self.assertIn('Спільний облік', self.rendered(cease.box))
+        cease.window.close()
+        workflow.submit_activity(workflow.activity_form(affected.service_id, '2026-02', active=False))
         self.assertFalse(workflow.resolve_service(affected.service_id, '2026-02').activity.active)
         self.assertIsNone(workflow.list_streams()[0].episodes[0].closing)
         now[0] = datetime(2026, 3, 21)
@@ -662,23 +666,17 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         stale.window.destroy()
 
         editor = rejected_archive()
-        forms = []
-
-        def capture(*args):
-            form = GtkPeriodForm(*args)
-            forms.append(form)
-            return form
-
-        with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture):
-            self.click(self.find_button(editor.box, 'Відкрити показники за 2026-02'))
+        self.click(self.find_button(editor.box, 'Відкрити показники за 2026-02'))
         self.assertEqual(home.household_id, self.workspace(workflow).household_id)
         self.assertEqual(home.household_id, self.shell_selector(app).get_selected_key())
-        period, = forms
-        self.assertEqual('2026-02', period._period_entry.get_text())
+        form = app.meters.dialogs[-1]
+        self.assertEqual('2026-02-28', form.text('closure_date'))
+        self.click(form.prepare)
+        self.assertEqual('', form.error.get_text())
         self.assertEqual(before, persisted())
-        self.assertEqual([f'stream.{stream}.2026-02.main'], list(period._entries))
-        self.fill(next(iter(period._entries.values())), '120')
-        self.click(period._save)
+        endpoint, = (entry for key, entry in form.entries.items() if key != 'closure_date')
+        self.fill(endpoint, '120')
+        self.click(form.save)
         archive, charges, _ = persisted()
         self.assertEqual((), archive)
         self.assertEqual([shared.service_id], [key for _, month, key in charges if month == '2026-02'])
@@ -777,6 +775,155 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
 
     def test_native_canonical_provider_switch_retains_explicit_sum_and_authority(self):
         self._native_provider_switch_retains_sum('water', 'volume')
+
+    def test_native_dated_provider_switch_uses_one_handoff_and_two_accounts(self):
+        from tests.gtk_surface_routes_conformance import capture_modal_widths
+
+        workflow = self.workflow
+        context = self.workspace(workflow)
+        self.now = datetime(2026, 2, 15)
+        old = workflow.create_provider('Старий постачальник').supplier_id
+        new = workflow.create_provider('Новий постачальник').supplier_id
+        workflow.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('dated-water', 'Облік води')), (old, new), (),
+        )
+        accounts = {}
+        for provider, key in ((old, 'old'), (new, 'new')):
+            workflow.create_service_tariff_plan(ServiceTariffPlan(
+                key, provider, 'dated-water', key,
+                (TariffComponentDefinition('volume', 'Обсяг', ChargeKind.METERED, 'м³', 'water',
+                                           (TariffRateDefinition('2026-01-01', Decimal('2')),)),),
+                (TariffMeasurementRole('water', 'Обсяг', 'м³'),),
+            ))
+            personal = workflow.create_supplier_account(context, provider, key)
+            accounts[provider] = workflow.create_account(context, key, personal.supplier_account_id).account_id
+        meters = self.make_page('meters')
+        install = self.open(meters, 'named')
+        self.choose(install.choices['resource'], 'water')
+        self.fill(install.entries['value', 0], '100')
+        self.submit(install, name='Водомір передачі', month='2026-02')
+        meter = next(item for item in workflow.meter_installations(context) if item.metadata.name == 'Водомір передачі')
+        stream = meter.snapshot.stream.stream_id
+
+        def connect(title):
+            command = ServiceSetup(
+                self.a, old, accounts[old], 'metered', '2026-02', 'dated-water', title, 'old',
+                bindings=(MeasurementBinding('new', 'volume', 'water', '2026-02',
+                                             (MeterCapability(stream, 'main', 'м³'),)),),
+            )
+            return workflow.commit_service(workflow.prepare_service(command)).service_id
+
+        retiring = connect('Питна вода')
+        shared = connect('Спільний споживач')
+        app = self.open_services_from_shell()
+        page = app.services
+        self.click(page.controls[retiring, 'open'])
+
+        def preview(service_id=retiring, provider=new, plan='new', day='2026-02-15'):
+            draft = self.open(page, (service_id, 'switch'))
+            self.fill(draft.entries['month'], day[:7])
+            self.choose(draft.choices['provider'], provider)
+            self.choose(draft.choices['account'], accounts[provider])
+            self.choose(draft.choices['plan'], plan)
+            self.choose(draft.choices['source', ''], (meter.installation_id,))
+            self.fill(draft.entries['switch_date'], day)
+            if environ.get('GTK_FORM_RENDER_DIR') and service_id == retiring:
+                capture_modal_widths(self, draft.window, 'dated-provider-switch')
+            self.click(draft.save)
+            confirmation = page.dialogs[-1]
+            self.assertIsNot(draft, confirmation, draft.error.get_text())
+            return draft, confirmation
+
+        draft, confirmation = preview()
+        self.assertIn('До 2026-02-14 включно · old · Старий постачальник', self.rendered(confirmation.window))
+        self.assertIn('З 2026-02-15 · new · Новий постачальник', self.rendered(confirmation.window))
+        endpoint, = confirmation.entries.values()
+        self.fill(endpoint, 'помилка')
+        self.click(confirmation.save)
+        self.assertIn('числові показники', confirmation.error.get_text())
+        self.assertEqual('помилка', endpoint.get_text())
+        self.assertEqual(('2026-01',), self.periods.list_periods(self.a))
+        if environ.get('GTK_FORM_RENDER_DIR'):
+            capture_modal_widths(self, confirmation.window, 'dated-provider-invalid-reading')
+        self.fill(endpoint, '150')
+        workflow.select_household(self.b)
+        workflow.select_household(self.a)
+        self.click(confirmation.save)
+        self.assertIn('Робочий простір змінився', confirmation.error.get_text())
+        self.assertEqual(('2026-01',), self.periods.list_periods(self.a))
+        confirmation.window.destroy()
+        draft.window.destroy()
+        page.refresh()
+
+        _, confirmation = preview()
+        if environ.get('GTK_FORM_RENDER_DIR'):
+            capture_modal_widths(self, confirmation.window, 'dated-provider-handoff')
+        endpoint, = confirmation.entries.values()
+        self.fill(endpoint, '150')
+        self.click(confirmation.save)
+        self.assertFalse(confirmation.window.get_visible(), confirmation.error.get_text())
+        charge, = self.periods.read(self.a, '2026-02').charges
+        self.assertEqual((retiring, accounts[old], Decimal('50')), (charge.service_id, charge.account_id, charge.lines[0].quantity))
+        successor = page.service_id
+        page.show_list()
+        self.assertIn((successor, 'open'), page.controls)
+        self.assertNotIn((retiring, 'open'), page.controls)
+
+        self.now = datetime(2026, 3, 1)
+        forms = []
+        from gtk_ui.period_form import GtkPeriodForm
+
+        def capture(*args):
+            form = GtkPeriodForm(*args)
+            forms.append(form)
+            return form
+
+        with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture):
+            app.show_readings_entry_dialog()
+        form, = forms
+        self.addCleanup(form.widget.get_root().destroy)
+        self.assertNotIn('Дата зміни', self.rendered(form.widget))
+        entries = [entry for entry in descendants(form.widget) if isinstance(entry, Gtk.Entry) and entry.get_sensitive()]
+        for entry in entries:
+            self.fill(entry, '180')
+        self.click(self.find_button(form.widget, 'Зберегти'))
+        charges = {charge.service_id: charge for charge in self.periods.read(self.a, '2026-02').charges}
+        self.assertEqual((accounts[new], Decimal('30')), (charges[successor].account_id, charges[successor].lines[0].quantity))
+        self.assertEqual(Decimal('80'), charges[shared].lines[0].quantity)
+        self.assertEqual(Decimal('50'), charges[retiring].lines[0].quantity)
+        history = next(period for period in workflow.history().periods if period.period == '2026-02')
+        targets = {action.command.service_key: action.label for action in history.payment_targets if action.command}
+        self.assertIn('old', targets[retiring])
+        self.assertIn('new', targets[successor])
+        app.show_details_view('2026-02')
+        details = self.rendered(app.details.widget)
+        self.assertIn('2026-02-01 — 2026-02-14', details)
+        self.assertIn('2026-02-15 — 2026-02-28', details)
+
+        self.now = datetime(2026, 4, 14)
+        with patch('gtk_ui.households.services.kyiv_clock', side_effect=lambda: self.now):
+            page.show_list()
+            _, scheduled = preview(successor, old, 'old', '2026-04-15')
+            self.assertFalse(scheduled.entries)
+            if environ.get('GTK_FORM_RENDER_DIR'):
+                capture_modal_widths(self, scheduled.window, 'dated-provider-scheduled')
+            self.click(scheduled.save)
+            self.assertFalse(scheduled.window.get_visible(), scheduled.error.get_text())
+            page.show_list()
+            self.assertIn((successor, 'open'), page.controls)
+            key = (successor, 'final-readings', ('2026-04', False))
+            self.assertNotIn(key, page.controls)
+            self.now = datetime(2026, 4, 15)
+            page.refresh()
+            terminal = self.open(page, key)
+            self.click(terminal.prepare)
+            endpoint, = [entry for field, entry in terminal.entries.items() if field != 'closure_date']
+            self.fill(endpoint, '210')
+            self.click(terminal.save)
+            self.assertFalse(terminal.window.get_visible(), terminal.error.get_text())
+            self.assertNotIn(key, page.controls)
+        april, = self.periods.read(self.a, '2026-04').charges
+        self.assertEqual((successor, accounts[new], Decimal('30')), (april.service_id, april.account_id, april.lines[0].quantity))
 
     def test_native_ordinal_provider_switch_retains_only_original_sum(self):
         self._native_provider_switch_retains_sum('1', '2')
@@ -947,19 +1094,22 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         assignment = self.workflow.assignment_form(service, '2026-03')
         self.workflow.submit_assignment(replace(assignment, submission_supplier_account_id=account.supplier_account_id))
         page = self.make_page('services')
-        for route in ('assignment', 'disable', 'resume'):
+        for route in ('assignment', 'cease', 'resume'):
             with self.subTest(invalid_calendar=route):
                 malformed = self.open(page, (service, route))
-                self.fill(malformed.entries['month'], '2026-13')
-                self.click(malformed.save)
-                self.assertIn('РРРР-ММ', malformed.error.get_text())
+                self.fill(malformed.entries['closure_date' if route == 'cease' else 'month'], '2026-13')
+                self.click(malformed.prepare if route == 'cease' else malformed.save)
+                self.assertIn('РРРР-ММ-ДД' if route == 'cease' else 'РРРР-ММ', malformed.error.get_text())
                 malformed.window.destroy()
         for route, month, next_month, prepare_caption, confirm_caption in (
             ('assignment', '2026-02', '2026-03', 'Завантажити місяць', 'Зберегти призначення'),
-            ('disable', '2026-02', '2026-03', 'Перевірити', 'Підтвердити вимкнення'),
+            ('cease', '2026-02-28', '2026-03-31', 'Перевірити', 'Підтвердити завершення'),
             ('resume', '2026-06', '2026-05', 'Підготувати початкові показники', 'Відновити'),
         ):
             with self.subTest(route=route):
+                field = 'closure_date' if route == 'cease' else 'month'
+                if route == 'cease':
+                    self.save(self.a, '2026-02', '115')
                 if route == 'resume':
                     self.now = datetime(2026, 6, 21)
                     self.save(self.a, '2026-04')
@@ -971,10 +1121,10 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                     self.assertIn('збережений', blocked.error.get_text())
                     self.assertEqual(saved_facts, self.native_facts())
                     blocked.window.destroy()
-                future = '2026-07' if route == 'resume' else '2026-05'
+                future = {'resume': '2026-07', 'cease': '2026-05-31'}.get(route, '2026-05')
                 editor = self.open(page, (service, route))
                 prepare = self.find_button(editor.box, prepare_caption)
-                self.fill(editor.entries['month'], month)
+                self.fill(editor.entries[field], month)
                 self.click(prepare)
                 old = self.find_button(editor.box, confirm_caption)
                 before = self.native_facts()
@@ -982,27 +1132,31 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                     self.choose(editor.choices['account'], changed_account.account_id)
                 elif route == 'resume':
                     self.fill(editor.entries[('a', 'main')], '120')
-                self.fill(editor.entries['month'], next_month)
+                self.fill(editor.entries[field], next_month)
                 self.assertFalse(old.get_sensitive())
                 old.emit('clicked')
                 self.drain()
                 self.assertEqual(before, self.native_facts())
                 self.assertTrue(editor.window.get_visible())
-                self.fill(editor.entries['month'], future)
+                self.fill(editor.entries[field], future)
                 self.click(prepare)
-                self.assertIn('поточний', editor.error.get_text())
-                self.assertEqual(future, editor.text('month'))
+                if route == 'cease':
+                    self.assertEqual('Запланувати припинення', editor.save.get_label())
+                    self.assertEqual(before, self.native_facts())
+                else:
+                    self.assertIn('поточний', editor.error.get_text())
+                self.assertEqual(future, editor.text(field))
                 if route == 'assignment':
                     self.assertEqual(changed_account.account_id, editor.key('account'))
                 elif route == 'resume':
                     self.assertEqual('120', editor.text(('a', 'main')))
-                self.fill(editor.entries['month'], month)
+                self.fill(editor.entries[field], month)
                 old.emit('clicked')
                 self.drain()
                 self.assertEqual(before, self.native_facts())
                 self.assertTrue(editor.window.get_visible())
                 if route == 'assignment':
-                    self.fill(editor.entries['month'], next_month)
+                    self.fill(editor.entries[field], next_month)
                     self.click(prepare)
                     self.assertEqual(changed_account.account_id, editor.key('account'))
                     self.assertEqual(account.supplier_account_id, editor.key('submission'))
@@ -1011,17 +1165,17 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                                      self.workflow.resolve_service(service, month).assignment.account_id)
                     self.assertEqual(changed_account.account_id,
                                      self.workflow.resolve_service(service, next_month).assignment.account_id)
-                elif route == 'disable':
-                    self.fill(editor.entries['month'], next_month)
+                elif route == 'cease':
+                    self.fill(editor.entries[field], next_month)
                     self.click(prepare)
-                    self.assertIn('Неактивна з 2026-04', self.rendered(editor.box))
+                    endpoint, = (entry for key, entry in editor.entries.items() if key != field)
+                    self.fill(endpoint, '117')
                     self.click(editor.save)
                     self.assertTrue(self.workflow.resolve_service(service, '2026-03').activity.active)
                     self.assertFalse(self.workflow.resolve_service(service, '2026-04').activity.active)
-                    self.save(self.a, '2026-02', '115')
-                    self.save(self.a, '2026-03', '117')
+                    self.assertEqual(1, len(self.periods.read(self.a, '2026-03').charges))
                 else:
-                    self.fill(editor.entries['month'], next_month)
+                    self.fill(editor.entries[field], next_month)
                     self.click(prepare)
                     self.assertEqual('120', editor.text(('a', 'main')))
                     self.click(editor.save)
@@ -1194,17 +1348,28 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         assert bindings is not None
         self.assertEqual(setup_command('water', water).bindings[0].sources, bindings[0].sources)
 
+    def end_service(self, page, service_id, month, *, shared=False):
+        if shared:
+            # Supply continues under another agreement. Seed the retired agreement
+            # so this scenario can exercise the native resumption controls.
+            form = self.workflow.disconnection_form(service_id, month)
+            self.workflow.submit_activity(form)
+            page.refresh()
+            return
+        editor = self.open(page, (service_id, 'cease'))
+        self.fill(editor.entries['closure_date'], {'2026-01': '2026-01-31', '2026-02': '2026-02-28'}[month])
+        self.click(editor.prepare)
+        self.assertEqual('', editor.error.get_text())
+        for key, entry in editor.entries.items():
+            if key != 'closure_date':
+                self.fill(entry, '120')
+        self.submit(editor)
+
     def test_native_resumption_restores_opening_after_contiguous_draft(self):
         service_id = self.services[self.a].service_id
         self.now = datetime(2026, 3, 21)
         page = self.make_page('services')
-        disable = self.open(page, (service_id, 'disable'))
-        self.submit(disable, month='2026-02')
-        self.submit(disable)
-        period = self.workflow.period_form('2026-02')
-        self.workflow.submit_period(period.submission({
-            field.key: '120' for group in period.groups for field in group.fields if field.editable
-        }))
+        self.end_service(page, service_id, '2026-02')
 
         self.now = datetime(2026, 4, 21)
         before = self.native_facts()
@@ -1808,20 +1973,76 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             bindings=(MeasurementBinding('new', 'use', 'use', '2026-02', members, 'SUM'),),
         )
         self.workflow.commit_service(self.workflow.prepare_service(setup))
+        self.now = datetime(2026, 3, 21)
         app = self.build_test_shell()
         app.show_readings_entry_dialog('2026-02')
         dialog = next(window for window in cast(Any, Gtk.Window).get_toplevels()
                       if window.get_transient_for() == app.win and window.get_visible()
                       and window.get_title() == 'Редагування показників')
         self.addCleanup(dialog.destroy)
-        labels = self.rendered(dialog)
-        for meter_number in (1, 2):
-            for zone in ('Ніч', 'День'):
-                self.assertIn(f'Мій лічильник №{meter_number} · {zone} ({unit})', labels)
+        def assert_meter_labels(window):
+            labels = self.rendered(window)
+            for meter_number in (1, 2):
+                for zone in ('Ніч', 'День'):
+                    self.assertIn(f'Мій лічильник №{meter_number} · {zone} ({unit})', labels)
+
+        assert_meter_labels(dialog)
+        for entry in descendants(dialog):
+            if isinstance(entry, Gtk.Entry) and entry.get_sensitive():
+                self.fill(entry, '120')
+        self.click(self.find_button(dialog, 'Зберегти'))
+        self.assertFalse(dialog.get_visible())
+        app.show_readings_entry_dialog('2026-02')
+        correction = next(window for window in cast(Any, Gtk.Window).get_toplevels()
+                          if window.get_transient_for() == app.win and window.get_visible()
+                          and window.get_title() == 'Редагування показників')
+        self.addCleanup(correction.destroy)
+        assert_meter_labels(correction)
+        self.assertTrue(self.find_button(correction, 'Зберегти').get_sensitive())
+
+    def test_native_partial_period_can_complete_ordinary_entry(self):
+        from datetime import date
+
+        from adapters.household_ledger import HouseholdLedger
+        from core.metering import MonthlyReading
+
+        installed, = self.meters.list_streams(self.a)
+        retiring = self.services[self.a].service_id
+        self.prepare_native_recovery()
+        self.store.disconnect_service(self.a, retiring, '2026-02', expected_revision=0)
+        self.save_reading(
+            'a', installed.episodes[0].episode_id, MonthlyReading('2026-02', self.values('120')),
+            expected_revision=installed.revision,
+        )
+        terminal = self.periods.prepare_terminal(self.a, retiring, date(2026, 2, 28), resource_stop=False)
+        self.periods.commit_terminal(terminal, ())
+        HouseholdLedger(self.store, self.a).update_billed('2026-02', retiring, Decimal(0))
+        self.now = datetime(2026, 3, 21)
+        app = self.build_test_shell()
+        app.on_register_readings_clicked(None)
+        dialog = next(window for window in cast(Any, Gtk.Window).get_toplevels()
+                      if window.get_transient_for() == app.win and window.get_visible())
+        self.addCleanup(dialog.destroy)
+        def visible_button(caption):
+            return next(widget for widget in descendants(dialog)
+                        if isinstance(widget, Gtk.Button) and widget.get_mapped() and widget.get_label() == caption)
+
+        self.assertIn('Fresh meter', self.rendered(dialog))
+        self.click(visible_button('Збережені показники'))
+        self.assertFalse(visible_button('Зберегти').get_sensitive())
+        self.click(visible_button('Нові показники'))
+        entries = [entry for entry in descendants(dialog)
+                   if isinstance(entry, Gtk.Entry) and entry.get_sensitive() and entry.get_mapped()]
+        entry, = entries
+        self.fill(entry, '120')
+        self.click(visible_button('Зберегти'))
+        self.assertFalse(dialog.get_visible())
+        self.assertEqual(2, len(self.periods.read(self.a, '2026-02').charges))
 
     def test_native_period_validation_recovery(self):
         from gtk_ui.period_form import GtkPeriodForm
         self.prepare_native_recovery()
+        self.now = datetime(2026, 3, 21)
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
@@ -1834,6 +2055,75 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture), patch.object(app, 'show_error_dialog') as errors, patch.object(app, '_apply_refreshes', wraps=app._apply_refreshes) as refreshed:
             app.show_readings_entry_dialog('2026-02')
             self.exercise_native_period_recovery(forms[-1], lambda: errors.called, lambda: refreshed.called)
+
+    def test_native_imported_reading_correction(self):
+        from tests.test_household_migration_metering import MigrationMeteringTests
+
+        fixture = MigrationMeteringTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.prepare_imported_reading_correction()
+        now = [datetime(2026, 7, 10)]
+        workflow = build_desktop_workflow(fixture.factory, clock=lambda: now[0])
+        workflow.select_household(fixture.household)
+        app = UtilityTrackerApp(desktop=DesktopApplication(workflow))
+        app.win = Gtk.Window()
+        self.addCleanup(app.win.destroy)
+        app.build_ui()
+
+        def open_dialog(period=None, width=520):
+            if period:
+                app.show_readings_entry_dialog(period)
+            else:
+                app.on_register_readings_clicked(None)
+            dialog = next(window for window in cast(Any, Gtk.Window).get_toplevels()
+                          if window.get_transient_for() == app.win and window.get_visible())
+            dialog.set_default_size(width, 620)
+            self.addCleanup(dialog.destroy)
+            entries = [item for item in descendants(dialog) if isinstance(item, Gtk.Entry)]
+            save = self.find_button(dialog, 'Зберегти')
+            return dialog, entries, save
+
+        app.show_details_view('2026-06')
+        with patch.object(app, 'show_error_dialog') as errors:
+            dialog, entries, save = open_dialog()
+            water = next(entry for entry in entries if entry.get_sensitive() and entry.get_text() == '105.5')
+            locked = next(entry for entry in entries if entry.get_text() == '250.0')
+            self.assertTrue(water.get_sensitive())
+            self.assertFalse(locked.get_sensitive())
+            self.assertIn(locked.get_tooltip_text(), self.rendered(dialog))
+            self.fill(water, 'bad')
+            self.click(save)
+            errors.assert_called_once()
+            self.assertEqual('bad', water.get_text())
+            self.assertTrue(dialog.get_visible())
+            self.fill(water, '106')
+            self.click(save)
+            self.assertFalse(dialog.get_visible())
+            self.assertIn('106', self.rendered(app.details.widget))
+
+            stale, entries, save = open_dialog(width=680)
+            water = next(entry for entry in entries if entry.get_text() in ('106', '106.0'))
+            self.fill(water, '107')
+            workflow.select_household(fixture.household)
+            self.click(save)
+            self.assertEqual(2, errors.call_count)
+            self.assertFalse(save.get_sensitive())
+            self.assertEqual('107', water.get_text())
+            stale.destroy()
+
+            now[0] = datetime(2026, 8, 1)
+            dialog, entries, save = open_dialog('2026-06', width=680)
+            self.assertFalse(any(entry.get_sensitive() for entry in entries))
+            self.assertFalse(save.get_sensitive())
+            self.assertIn('Виправлення доступне лише за попередній календарний місяць',
+                          self.rendered(dialog))
+            dialog.destroy()
+
+            dialog, _, save = open_dialog('2026-05')
+            self.assertFalse(save.get_sensitive())
+            self.assertIn('За цей місяць немає підтверджених збережених показників',
+                          self.rendered(dialog))
 
     def test_shell_creation_selection_and_stale_service_creation(self):
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
@@ -1880,6 +2170,8 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
 
     def test_empty_month_shell_save_and_stale_dialog(self):
         from gtk_ui.period_form import GtkPeriodForm
+
+        self.now = datetime(2026, 3, 21)
         app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
@@ -1902,6 +2194,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.assertIn('Початок роботи', self.rendered(app.dashboard.widget))
             app.show_readings_entry_dialog('2026-02')
             self.assertFalse(forms[-1]._save.get_sensitive())
+            self.now = datetime(2026, 4, 21)
             app.show_readings_entry_dialog('2026-03')
             retained = forms[-1]
             self.choose(app.household_shell.selector, self.b)
@@ -2041,6 +2334,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                              self.workflow.meter_installations(context)))
         self.assertNotIn(identity, self.rendered(meters.widget))
         from gtk_ui.period_form import GtkPeriodForm
+        self.now = datetime(2026, 3, 21)
         form = self.workflow.period_form('2026-02')
         def submit_period(command):
             self.workflow.submit_period(command)
@@ -2484,7 +2778,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             observe(app.win, f'account-populated-{size[0]}', size)
             self.choose(app.accounts.operation_filter, 'adjustment')
             observe(app.win, f'account-filtered-{size[0]}', size)
-        for key in ((service_id, 'assignment'), (service_id, 'disable'), (service_id, 'resume'),
+        for key in ((service_id, 'assignment'), (service_id, 'cease'), (service_id, 'resume'),
                     (service_id, 'defaults'), (service_id, 'history')):
             self.click(app.btn_services)
             editor = self.open(page, key)

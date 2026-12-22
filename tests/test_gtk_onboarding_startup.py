@@ -181,3 +181,192 @@ class GtkArgumentTests(unittest.TestCase):
             lock_factory.assert_called_once_with(path.resolve())
             factory.assert_called_once_with(database=path.resolve(), writer_lock='held-lock', standalone=True)
             app.run.assert_called_once_with(['app', '--help'])
+
+
+class GtkBackupLaunchTests(unittest.TestCase):
+    def setUp(self):
+        import os
+
+        from adapters.settings import SettingsStore
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        environment = patch.dict(os.environ, {
+            "XDG_CONFIG_HOME": str(self.root / "config"),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_DATA_HOME": str(self.root / "data"),
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.original = self.root / "original.sqlite3"
+        SQLiteCatalogueInitialConfiguration(self.original).complete()
+        self.settings = SettingsStore()
+
+    def launch(self, argv, run):
+        from composition.gtk_startup import run_gtk_with_backups
+        from database_safety import DatabaseWriterLock
+
+        class Session:
+            def __init__(self, **startup):
+                self.startup = startup
+
+            def run(self, remaining):
+                return run(remaining, **self.startup)
+
+        return run_gtk_with_backups(
+            argv, lambda: self.original, DatabaseWriterLock, Session,
+            settings=self.settings, restart=lambda args: args,
+        )
+
+    def write_restore_marker(self, value):
+        with db.get_connection(self.original) as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO normalized_state(key, value) VALUES ('restore_test', ?)",
+                (value,),
+            )
+            connection.commit()
+
+    def assert_restore_marker(self, path, value):
+        with db.get_connection(path) as connection:
+            row = connection.execute(
+                "SELECT value FROM normalized_state WHERE key = 'restore_test'"
+            ).fetchone()
+            self.assertEqual((value,), tuple(row) if row is not None else None)
+
+    def test_standalone_handoff_keeps_settings_and_honors_explicit_members(self):
+        from application.backups import BackupError
+        from database_safety import DatabaseWriterLock, DatabaseWriterLockError
+
+        via_original = ["app", "--database", str(self.original), "--display", ":77"]
+        manual = self.root / "manual.sqlite3"
+
+        def prepare(_args, **startup):
+            workflow = startup["backup_startup"]()
+            workflow.configure(True, 5)
+            self.write_restore_marker("manual snapshot")
+            workflow.create_manual(manual)
+            self.write_restore_marker("later live data")
+            candidate = workflow.prepare_restore(manual)
+            return candidate, startup["backup_restart"](candidate)
+
+        candidate, handoff = self.launch(via_original, prepare)
+        self.assertEqual(
+            ["app", "--display", ":77", "--database", str(candidate.path),
+             "--backup-handoff", str(self.original), str(candidate.path)], handoff,
+        )
+
+        def initialize(args, **startup):
+            self.assertEqual(["app", "--display", ":77"], args)
+            self.assertEqual(candidate.path, startup["database"])
+            for path in (self.original, candidate.path):
+                with self.assertRaises(DatabaseWriterLockError), DatabaseWriterLock(path):
+                    self.fail("Handoff must lock both members before initializing")
+            workflow = startup["backup_startup"]()
+            with DatabaseWriterLock(self.original):
+                with self.assertRaises(DatabaseWriterLockError), DatabaseWriterLock(candidate.path):
+                    self.fail("Committed workspace must retain only its active writer lock")
+            return workflow.view()
+
+        view = self.launch(handoff, initialize)
+        self.assert_restore_marker(candidate.path, "manual snapshot")
+        self.assert_restore_marker(manual, "manual snapshot")
+        self.assert_restore_marker(self.original, "later live data")
+        self.assertEqual((True, 5), (view.enabled, view.retention))
+        self.assertEqual([self.original], [entry.path for entry in view.previous])
+
+        for active, previous in ((candidate.path, self.original), (self.original, candidate.path)):
+            def reopen(_args, **startup):
+                self.assertEqual(active, startup["database"])
+                return startup["backup_startup"]().view()
+
+            view = self.launch(["app", "--database", str(active)], reopen)
+            self.assertEqual((True, 5), (view.enabled, view.retention))
+            self.assertEqual([previous], [entry.path for entry in view.previous])
+
+        def delete_closed_member(_args, **startup):
+            workflow = startup["backup_startup"]()
+            retained, = workflow.view().previous
+            with DatabaseWriterLock(candidate.path):
+                with self.assertRaisesRegex(BackupError, "already open"):
+                    workflow.delete(retained)
+            workflow.delete(retained)
+            return workflow.view()
+
+        view = self.launch(via_original, delete_closed_member)
+        self.assertFalse(candidate.path.exists())
+        self.assertEqual((), view.previous)
+        view = self.launch(via_original, lambda _args, **startup: startup["backup_startup"]().view())
+        self.assertEqual((True, 5), (view.enabled, view.retention))
+
+    def test_interrupted_default_handoff_and_missing_selection_recovery(self):
+        def prepare(_args, **startup):
+            workflow = startup["backup_startup"]()
+            workflow.configure(True, 3)
+            self.write_restore_marker("monthly snapshot")
+            monthly = workflow.run_monthly()
+            assert monthly is not None
+            self.write_restore_marker("later live data")
+            candidate = workflow.prepare_restore(monthly)
+            return candidate, startup["backup_restart"](candidate), monthly.path
+
+        candidate, handoff, monthly = self.launch(["app"], prepare)
+
+        def interrupt(_args, **startup):
+            self.assertEqual(candidate.path, startup["database"])
+            return 2
+
+        self.assertEqual(2, self.launch(handoff, interrupt))
+        self.assertEqual(self.original, self.launch(["app"], lambda _, **s: s["database"]))
+
+        self.launch(handoff, lambda _, **s: s["backup_startup"]())
+        self.assert_restore_marker(candidate.path, "monthly snapshot")
+        self.assert_restore_marker(monthly, "monthly snapshot")
+        self.assert_restore_marker(self.original, "later live data")
+
+        def recover(_args, **startup):
+            self.assertEqual(candidate.path, startup["database"])
+            issue = startup["startup_issue"]
+            self.assertIsNotNone(issue)
+            workflow, previous = startup["backup_recovery"](issue)
+            self.assertEqual([self.original], [row.path for row in previous])
+            return startup["backup_restart"](workflow.prepare_switch(previous[0]))
+
+        # Writing invalid content keeps the recorded inode and exercises argument validation.
+        candidate.path.write_bytes(b"unreadable SQLite content")
+        self.launch(["app"], recover)
+        self.assertEqual(b"unreadable SQLite content", candidate.path.read_bytes())
+        candidate.path.unlink()
+        returned = self.launch(["app"], recover)
+        self.assertFalse(candidate.path.exists())
+        def initialize_return(_args, **startup):
+            self.assertIsNone(startup["startup_issue"])
+            startup["backup_startup"]()
+
+        self.launch(returned, initialize_return)
+        self.assertEqual(self.original, self.launch(["app"], lambda _, **s: s["database"]))
+
+    def test_failed_handoff_can_restart_outgoing_without_retained_history(self):
+        for standalone in (False, True):
+            with self.subTest(standalone=standalone):
+                ordinary = ["app", "--display", ":77"]
+                if standalone:
+                    ordinary.extend(("--database", str(self.original)))
+
+                def prepare(_args, **startup):
+                    workflow = startup["backup_startup"]()
+                    candidate = workflow.prepare_restore(self.original)
+                    return candidate, startup["backup_restart"](candidate)
+
+                candidate, handoff = self.launch(ordinary, prepare)
+
+                def recover(_args, **startup):
+                    workflow, previous = startup["backup_recovery"]("initialization failed")
+                    self.assertEqual((), previous)
+                    self.assertIsNotNone(workflow)
+                    return startup["backup_restart_current"]()
+
+                self.assertEqual(ordinary, self.launch(handoff, recover))
+                candidate.path.unlink()
+                self.assertEqual(ordinary, self.launch(handoff, recover))
+                self.assertEqual(self.original, self.launch(ordinary, lambda _, **s: s["database"]))

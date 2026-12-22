@@ -6,6 +6,7 @@ from pathlib import Path
 from types import TracebackType
 from urllib.parse import quote
 
+from db_backup_registry import registered_production_paths
 from paths import user_state_dir
 
 try:
@@ -157,13 +158,13 @@ def create_verified_database_backup_canonical(
             sqlite3.connect(temporary) as backup_db,
         ):
             source_db.backup(backup_db)
-            _verify_database(backup_db)
+            verify_database(backup_db)
         with (
             sqlite3.connect(temporary) as backup_db,
             sqlite3.connect(restore) as restored_db,
         ):
             backup_db.backup(restored_db)
-            _verify_database(restored_db)
+            verify_database(restored_db)
             if tuple(backup_db.iterdump()) != tuple(restored_db.iterdump()):
                 raise ValueError("SQLite backup restore content differs")
         try:
@@ -189,7 +190,7 @@ def validate_preview_database_paths(
         raise ValueError("Preview destination aliases another path")
     source_path = Path(source).expanduser().resolve()
     destination_path = Path(destination).expanduser().resolve()
-    protected = {path.expanduser().resolve() for path in protected_paths}
+    protected = {path.expanduser().resolve() for path in (*protected_paths, *registered_production_paths())}
     if any(
         candidate == path or (candidate.exists() and path.exists() and candidate.samefile(path))
         for candidate in (source_path, destination_path) for path in protected
@@ -207,13 +208,13 @@ def validate_preview_database_path(
 ) -> Path:
     """Canonicalize and validate one preview path exactly once."""
     canonical = Path(path).expanduser().resolve()
-    protected = {candidate.expanduser().resolve() for candidate in protected_paths}
+    protected = {candidate.expanduser().resolve() for candidate in (*protected_paths, *registered_production_paths())}
     if canonical in protected:
         raise ValueError("Preview paths cannot use a production database location")
     return canonical
 
 
-def _verify_database(connection: sqlite3.Connection) -> None:
+def verify_database(connection: sqlite3.Connection) -> None:
     result = connection.execute("PRAGMA integrity_check").fetchone()
     if result is None or result[0] != "ok":
         raise ValueError("SQLite backup failed integrity verification")

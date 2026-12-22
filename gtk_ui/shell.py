@@ -8,8 +8,10 @@ from gi.repository import Adw, GLib, Gtk, Pango
 
 from application.desktop.household_workflow import kyiv_clock
 from gtk_ui.appearance import GtkAppearanceSettings, load_scaled_texture
+from gtk_ui.backup_settings import GtkBackupSettings
 from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.details import GtkDetails
+from gtk_ui.form_style import FormPage
 from gtk_ui.history import GtkHistory
 from gtk_ui.households.accounts import GtkHouseholdAccounts
 from gtk_ui.households.management import GtkHouseholdManagement
@@ -141,7 +143,9 @@ def build_shell(shell, appearance, *, catalogue_only):
         on_shared_plan_changed=shell._household_changed,
     )
     shell.stack.add_named(shell.catalogue.widget, "catalogue")
-    settings = GtkAppearanceSettings(appearance, shell.win.get_display())
+    settings = FormPage("Налаштування")
+    GtkAppearanceSettings(appearance, shell.win.get_display(), settings)
+    shell.backup_settings = GtkBackupSettings(shell, settings)
     shell.stack.add_named(settings.widget, "settings")
     shell.household_management = GtkHouseholdManagement(
         shell.workflows, shell._refresh_household_selector, open_final_period=shell._open_archive_final_period,

@@ -659,6 +659,12 @@ The tables cover the current source tree. Earlier design and rollout notes retai
 | `adapters/sqlite_households/installations.py` | integrated | Physical installation ownership across legacy accounting episodes | adapters/sqlite_households/installations.py:episode_owners; tests/test_household_metering.py:test_legacy_episode_ownership_survives_restart_and_saved_resumption |
 | `adapters/sqlite_households/plan_reads.py` | integrated | Read tariff components and rates for effective source resolution in the caller transaction | adapters/sqlite_households/plan_reads.py:read_plan; tests/test_household_metering.py:test_physical_replacement_adds_both_meter_deltas_and_expires_old_source |
 | `gtk_ui/households/terminal.py` | integrated | Retain the exact dated resource stop or agreement settlement and submit only its missing endpoints | gtk_ui/households/terminal.py:18; tests/gtk_household_provider_gap_conformance.py:test_meters_opens_pending_final_month_before_separate_gap_installation |
+| `adapters/settings.py` | generic-non-target | Persists theme and schedule preferences independently of household identity and financial ownership. | `SettingsStore` |
+| `adapters/sqlite_backup_files.py` | generic-non-target | Copies and verifies complete database snapshots. | `publish_snapshot` |
+| `adapters/sqlite_backups.py` | generic-non-target | Manages whole-database backup, selection and retention. | `SQLiteBackups` |
+| `application/backups.py` | generic-non-target | Defines whole-database backup operations and inventories. | `BackupWorkflow` |
+| `db_backup_registry.py` | generic-non-target | Persists database file membership and backup history. | `backup_registry_path` |
+| `gtk_ui/backup_settings.py` | generic-non-target | Presents whole-database backup and recovery commands. | `GtkBackupSettings` |
 <!-- RUNTIME ACCOUNTING END -->
 
 <!-- RESIDUAL ACCOUNTING START -->

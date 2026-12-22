@@ -54,6 +54,455 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 return selector
         raise AssertionError('Theme selector is missing')
 
+    def test_final_close_drains_real_snapshot_and_releases_writer_lock(self):
+        from threading import Event
+
+        from gi.repository import GLib
+
+        from adapters import sqlite_backup_files
+        from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
+        from adapters.settings import SettingsStore
+        from composition.gtk_startup import run_gtk_with_backups
+        from database_safety import DatabaseWriterLock
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.enterContext(patch.dict(environ, {
+                "XDG_CONFIG_HOME": str(root / "config"),
+                "XDG_STATE_HOME": str(root / "state"),
+                "XDG_DATA_HOME": str(root / "data"),
+            }))
+            original = root / "working.sqlite3"
+            SQLiteCatalogueInitialConfiguration(original).complete()
+            started, release = Event(), Event()
+            target = root / "manual.sqlite3"
+            observed = []
+            verify = sqlite_backup_files._verify
+
+            def wait_before_verification(connection):
+                started.set()
+                release.wait(2)
+                verify(connection)
+
+            def app_factory(**startup):
+                app = UtilityTrackerApp(**startup)
+                app.set_application_id(f"{app.get_application_id()}.BackupCloseTest")
+
+                def close_when_verifying():
+                    if not started.is_set():
+                        return GLib.SOURCE_CONTINUE
+                    app.win.close()
+                    GLib.idle_add(observe_after_close)
+                    return GLib.SOURCE_REMOVE
+
+                def observe_after_close():
+                    observed.append("GTK still dispatches")
+                    release.set()
+                    return GLib.SOURCE_REMOVE
+
+                def begin(_application):
+                    if app._backup_busy:
+                        return GLib.SOURCE_CONTINUE
+                    workflow = app.backup_workflow
+                    assert workflow is not None
+                    app.submit_backup(
+                        lambda: workflow.create_manual(target),
+                        lambda _entry: observed.append("completed"),
+                        lambda _error: observed.append("failed"),
+                    )
+                    GLib.timeout_add(5, close_when_verifying)
+                    return GLib.SOURCE_REMOVE
+
+                app.connect_after("activate", lambda owner: GLib.timeout_add(5, begin, owner))
+                return app
+
+            with (
+                patch.object(UtilityTrackerApp, "install_system_icon"),
+                patch.object(sqlite_backup_files, "_verify", side_effect=wait_before_verification),
+            ):
+                run_gtk_with_backups(
+                    ["app", "--database", str(original)], lambda: original,
+                    DatabaseWriterLock, app_factory, settings=SettingsStore(), restart=lambda _: None,
+                )
+            self.assertEqual(["GTK still dispatches"], observed)
+            self.assertFalse(target.exists())
+            self.assertEqual([], list(root.glob(".utility-tracker-backup-*")))
+            with DatabaseWriterLock(original), DatabaseWriterLock(target):
+                self.assertTrue(original.is_file())
+
+    def test_saved_monthly_schedule_runs_once_across_native_activations(self):
+        from threading import Event
+
+        from adapters import sqlite_backup_files
+        from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
+        from adapters.sqlite_backups import SQLiteBackups
+        from tests.gtk_form_style_conformance import settle
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.enterContext(patch.dict(environ, {
+                "XDG_CONFIG_HOME": str(root / "config"),
+                "XDG_STATE_HOME": str(root / "state"),
+                "XDG_DATA_HOME": str(root / "data"),
+            }))
+            original = root / "working.sqlite3"
+            SQLiteCatalogueInitialConfiguration(original).complete()
+            registry = SQLiteBackups(clock=lambda: datetime(2026, 12, 22))
+            registry.bind(registry.select(None, lambda: original)).configure(True, 3)
+            workflow = registry.bind(registry.select(None, lambda: original))
+            self.assertEqual((), workflow.view().monthly)
+            copying, release = Event(), Event()
+            verify = sqlite_backup_files._verify
+
+            def held_verification(connection):
+                copying.set()
+                if not release.wait(5):
+                    raise AssertionError("GTK did not release snapshot verification")
+                verify(connection)
+
+            app = UtilityTrackerApp(
+                desktop=build_desktop_application(database=original),
+                backup_startup=lambda: workflow,
+            )
+            self.addCleanup(app.do_shutdown)
+            app.set_application_id(f"{app.get_application_id()}.MonthlyActivationTest")
+            with (
+                patch.object(UtilityTrackerApp, "install_system_icon"),
+                patch.object(sqlite_backup_files, "_verify", side_effect=held_verification),
+                patch.object(workflow, "run_monthly", wraps=workflow.run_monthly) as run_monthly,
+            ):
+                app.register(None)
+                app.activate()
+                first_window = app.win
+                self.addCleanup(first_window.destroy)
+                self.addCleanup(release.set)
+                try:
+                    self.assertTrue(copying.wait(2))
+                    self.click(app.btn_guide)
+                    self.assertEqual("getting-started", app.stack.get_visible_child_name())
+                    self.click(app.btn_settings)
+                    first_settings = app.backup_settings
+                    self.assertFalse(first_settings.commands.is_sensitive())
+                    app.activate()
+                    self.addCleanup(app.win.destroy)
+                    self.assertIsNot(first_window, app.win)
+                    self.click(app.btn_settings)
+                    second_settings = app.backup_settings
+                    self.assertFalse(second_settings.commands.is_sensitive())
+                finally:
+                    release.set()
+                settle()
+                entry, = workflow.view().monthly
+                self.assertTrue(entry.path.is_file())
+                for settings in (first_settings, second_settings):
+                    self.assertIn(str(entry.path), self.rendered(settings.monthly))
+                    self.assertTrue(settings.commands.is_sensitive())
+                run_monthly.assert_called_once()
+
+    def test_recovery_shows_selection_and_prepares_return_off_the_main_thread(self):
+        from threading import get_ident
+
+        from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
+        from adapters.sqlite_backups import SQLiteBackups
+        from tests.gtk_form_style_conformance import settle
+        from tests.gtk_layout_polish_conformance import capture
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.enterContext(patch.dict(environ, {
+                "XDG_CONFIG_HOME": str(root / "config"),
+                "XDG_STATE_HOME": str(root / "state"),
+                "XDG_DATA_HOME": str(root / "data"),
+            }))
+            original = root / "Робоча база.sqlite3"
+            SQLiteCatalogueInitialConfiguration(original).complete()
+            registry = SQLiteBackups()
+            first = registry.select(None, lambda: original)
+            workflow = registry.bind(first)
+            snapshot = workflow.create_manual(root / "snapshot.sqlite3")
+            restored = workflow.prepare_restore(snapshot.path)
+            selection = registry.commit_switch(first, restored)
+            restored.path.unlink()
+
+            calls = []
+            worker_ids = []
+            issue = "Збережена база даних відсутня"
+            recovery = registry.bind(replace(selection, reason=issue))
+            prepare = recovery.prepare_switch
+
+            def observed_prepare(entry):
+                worker_ids.append(get_ident())
+                return prepare(entry)
+
+            with (
+                patch.object(recovery, "prepare_switch", side_effect=observed_prepare),
+                patch.object(UtilityTrackerApp, "install_system_icon"),
+            ):
+                app = UtilityTrackerApp(
+                    database=restored.path, standalone=True, startup_issue=issue,
+                    backup_recovery=lambda _error: (recovery, recovery.view().previous),
+                    backup_restart=lambda entry: calls.append((entry.path, get_ident())),
+                )
+                app.set_application_id(f"{app.get_application_id()}.BackupRecoveryTest")
+                app.register(None)
+                app.activate()
+                for width, height in ((1200, 800), (1024, 700)):
+                    with self.subTest(width=width):
+                        app.win.set_default_size(width, height)
+                        settle()
+                        rendered = capture(app.win, f"backup-recovery-{width}")
+                        self.assertEqual((width, height), rendered.size)
+                self.assertIsNone(app.workflows)
+                self.assertFalse(restored.path.exists())
+                widgets = list(descendants(app.win))
+                alert, = (widget for widget in widgets if isinstance(widget, FormFeedback))
+                self.assertEqual(issue, alert.get_text())
+                restore, = (widget for widget in widgets if isinstance(widget, Gtk.Button)
+                            and widget.get_label() == "Підтвердити й перезапустити")
+                self.click(restore)
+                settle()
+                self.assertEqual([(original, get_ident())], calls)
+                self.assertEqual(1, len(worker_ids))
+                self.assertNotEqual(get_ident(), worker_ids[0])
+                app.win.destroy()
+                app.do_shutdown()
+
+    def test_invalid_metering_candidate_can_cancel_or_restart_current_database(self):
+        from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
+        from adapters.sqlite_backup_files import verify_existing_database
+        from tests.gtk_form_style_conformance import settle
+        from tests.gtk_layout_polish_conformance import capture
+
+        with TemporaryDirectory() as directory:
+            candidate = Path(directory) / "candidate.sqlite3"
+            SQLiteCatalogueInitialConfiguration(candidate).complete()
+            with closing(connect(candidate)) as connection:
+                connection.execute("UPDATE metering_schema_versions SET version = 999")
+                connection.commit()
+            verify_existing_database(candidate)
+            restarts = []
+            for index, command in enumerate(("Скасувати", "Перезапустити з поточною базою")):
+                with self.subTest(command=command):
+                    app = UtilityTrackerApp(
+                        database=candidate, standalone=True,
+                        backup_restart_current=lambda: restarts.append("current"),
+                    )
+                    app.set_application_id(f"{app.get_application_id()}.CurrentRecoveryTest{index}")
+                    with patch.object(UtilityTrackerApp, "install_system_icon"):
+                        app.register(None)
+                        app.activate()
+                    self.assertIsNone(app.workflows)
+                    action, = (widget for widget in descendants(app.win)
+                               if isinstance(widget, Gtk.Button) and widget.get_label() == command)
+                    if command == "Перезапустити з поточною базою":
+                        for width, height in ((1200, 800), (1024, 700)):
+                            app.win.set_default_size(width, height)
+                            settle()
+                            rendered = capture(app.win, f"backup-recovery-current-{width}")
+                            self.assertEqual((width, height), rendered.size)
+                    self.click(action)
+                    if command == "Скасувати":
+                        self.assertEqual([], restarts)
+                        self.assertEqual([], app.get_windows())
+                    else:
+                        self.assertEqual(["current"], restarts)
+                        app.win.destroy()
+                    app.do_shutdown()
+
+    def test_backup_settings_with_local_files_and_retained_databases(self):
+        from threading import Event
+        from unittest.mock import Mock
+
+        from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
+        from adapters.sqlite_backups import SQLiteBackups
+        from tests.gtk_form_style_conformance import settle
+        from tests.gtk_layout_polish_conformance import capture
+        from tests.gtk_shell_effects_conformance import (
+            RecordingFileDialog,
+            SelectedFile,
+            dialog_error,
+        )
+
+        class FileDialog(RecordingFileDialog):
+            open = RecordingFileDialog.save
+            open_finish = RecordingFileDialog.save_finish
+
+        def button(root, title):
+            return next(widget for widget in descendants(root) if isinstance(widget, Gtk.Button)
+                        and widget.get_label() == title)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.enterContext(patch.dict(environ, {
+                "XDG_CONFIG_HOME": str(root / "config"),
+                "XDG_STATE_HOME": str(root / "state"),
+                "XDG_DATA_HOME": str(root / "data"),
+            }))
+            original = root / "Робоча база.sqlite3"
+            SQLiteCatalogueInitialConfiguration(original).complete()
+            registry = SQLiteBackups()
+            initial = registry.select(None, lambda: original)
+            workflow = registry.bind(initial)
+            restart = []
+            app = UtilityTrackerApp(
+                desktop=build_desktop_application(database=original),
+                backup_startup=lambda: workflow, backup_restart=restart.append,
+            )
+            app.set_application_id(f"{app.get_application_id()}.BackupSettingsTest")
+            with patch.object(UtilityTrackerApp, "install_system_icon"):
+                app.register(None)
+                app.activate()
+            self.addCleanup(app.do_shutdown)
+            self.addCleanup(app.win.destroy)
+            self.click(app.btn_settings)
+            settle()
+            page = app.stack.get_visible_child()
+            settings = app.backup_settings
+
+            def inspect(name, *, modal=None, bottom=False):
+                if not environ.get("GTK_FORM_RENDER_DIR"):
+                    return
+                for width, height in ((1200, 800), (1024, 700)):
+                    app.win.set_default_size(width, height)
+                    settle()
+                    scroll = page.get_vadjustment()
+                    scroll.set_value(scroll.get_upper() - scroll.get_page_size() if bottom else 0)
+                    settle()
+                    self.assertEqual((width, height), capture(app.win, f"backup-{name}-{width}").size)
+                    if modal is not None:
+                        capture(modal, f"backup-{name}-dialog-{width}")
+
+            def chooser(label, path=None, error=None):
+                dialog = FileDialog(SelectedFile(str(path)) if path is not None else None, error)
+                with patch.object(Gtk, "FileDialog", return_value=dialog):
+                    self.click(button(page, label))
+
+            def native_chooser(label, *, save, path=None):
+                chooser = Mock(spec=Gtk.FileChooserNative)
+                with (
+                    patch.object(Gtk, "FileDialog", None, create=True),
+                    patch.object(Gtk.FileChooserNative, "new", return_value=chooser) as create_native,
+                ):
+                    self.click(button(page, label))
+                self.assertIs(create_native.call_args.args[1], app.win)
+                expected_action = Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN
+                self.assertEqual(expected_action, create_native.call_args.args[2])
+                chooser.show.assert_called_once()
+                if save:
+                    chooser.set_current_name.assert_called_once_with("UtilityTracker-backup.sqlite3")
+                signal, callback, *callback_args = chooser.connect.call_args.args
+                self.assertEqual("response", signal)
+                response = Gtk.ResponseType.CANCEL if path is None else Gtk.ResponseType.ACCEPT
+                chooser.get_file.return_value = SelectedFile(str(path)) if path is not None else None
+                callback(chooser, response, *callback_args)
+                chooser.destroy.assert_called_once()
+                if path is None:
+                    chooser.get_file.assert_not_called()
+
+            def confirm(title, command):
+                window = next(item for item in getattr(Gtk.Window, "list_toplevels")()
+                              if item.get_visible() and item.get_title() == title)
+                self.click(button(window, command))
+
+            self.assertIn("Записів поки немає.", self.rendered(page))
+            self.assertEqual("3", settings.retention.get_text())
+            inspect("empty")
+            inspect("empty-inventories", bottom=True)
+            create = "Створити копію…"
+            restore = "Відновити з файлу…"
+            chooser(create, error=dialog_error(Gtk.DialogError.CANCELLED, "closed"))
+            self.assertEqual("", settings.alert.get_text())
+            self.assertEqual([], restart)
+            native_chooser(create, save=True)
+            native_chooser(restore, save=False)
+            self.assertEqual("", settings.alert.get_text())
+
+            snapshot = root / "manual.sqlite3"
+            started, release = Event(), Event()
+            create_manual = workflow.create_manual
+
+            def held_create(path):
+                started.set()
+                if not release.wait(10):
+                    raise AssertionError("Timed out waiting for the GTK test")
+                return create_manual(path)
+
+            with patch.object(workflow, "create_manual", side_effect=held_create):
+                try:
+                    native_chooser(create, save=True, path=snapshot)
+                    self.assertTrue(started.wait(2))
+                    self.assertFalse(button(page, create).is_sensitive())
+                    inspect("busy")
+                    self.click(app.btn_guide)
+                    self.assertEqual("getting-started", app.stack.get_visible_child_name())
+                    self.click(app.btn_settings)
+                finally:
+                    release.set()
+                settle()
+            self.assertTrue(snapshot.is_file())
+            chooser(create, snapshot)
+            settle()
+            self.assertIn(str(snapshot), settings.alert.get_text())
+            inspect("error")
+
+            settings.enabled.set_active(True)
+            settings.retention.set_text("0")
+            self.click(button(page, "Зберегти розклад"))
+            self.assertFalse(workflow.view().enabled)
+            self.assertEqual("0", settings.retention.get_text())
+            settings.retention.set_text("2")
+            self.click(button(page, "Зберегти розклад"))
+            settle()
+            self.assertEqual((True, 2), (workflow.view().enabled, workflow.view().retention))
+
+            native_chooser(restore, save=False, path=snapshot)
+            modal = next(item for item in getattr(Gtk.Window, "list_toplevels")()
+                         if item.get_visible() and item.get_title() == "Відновити з резервної копії")
+            self.assertIn("Незбережені зміни", self.rendered(modal))
+            inspect("confirmation", modal=modal)
+            confirm("Відновити з резервної копії", "Скасувати")
+            self.assertEqual([], restart)
+            chooser(restore, snapshot)
+            confirm("Відновити з резервної копії", "Підтвердити й перезапустити")
+            settle()
+            restored, = restart
+            self.assertEqual(original.parent, restored.path.parent)
+            self.assertTrue(original.is_file())
+            self.assertTrue(restored.path.is_file())
+
+            selection = registry.commit_switch(initial, restored)
+            workflow = registry.bind(selection)
+            app.backup_workflow = workflow
+            entry = workflow.run_monthly()
+            assert entry is not None
+            self.click(app.btn_guide)
+            self.click(app.btn_settings)
+            settle()
+            self.assertIn(str(entry.path), self.rendered(page))
+            self.assertIn(str(original), self.rendered(page))
+            inspect("populated", bottom=True)
+            self.click(button(page, "Відновити…"))
+            confirm("Відновити з резервної копії", "Підтвердити й перезапустити")
+            settle()
+            self.assertEqual(2, len(restart))
+            self.assertTrue(entry.path.is_file())
+            self.click(button(page, "Перемкнути…"))
+            confirm("Перемкнути базу даних", "Підтвердити й перезапустити")
+            settle()
+            self.assertEqual(original, restart[-1].path)
+
+            self.click(button(page, "Видалити…"))
+            modal = next(item for item in getattr(Gtk.Window, "list_toplevels")()
+                         if item.get_visible() and item.get_title() == "Видалити попередню базу")
+            self.assertIn("Qt у локальному режимі", self.rendered(modal))
+            confirm("Видалити попередню базу", "Скасувати")
+            self.assertTrue(original.is_file())
+            self.click(button(page, "Видалити…"))
+            confirm("Видалити попередню базу", "Видалити файл")
+            settle()
+            self.assertFalse(original.exists())
+            self.assertNotIn(str(original), self.rendered(page).splitlines())
+
     def test_missing_database_opens_catalogue_before_first_household(self):
         from tests.gtk_form_style_conformance import settle
         from tests.gtk_layout_polish_conformance import bounds, capture
@@ -121,7 +570,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.assertEqual('rgb(225,230,237)', heading.get_style_context().get_color().to_string())
 
             # Reject publication after the replacement contents have been written.
-            with patch('gtk_ui.appearance.os.replace', side_effect=PermissionError):
+            with patch('adapters.settings.replace', side_effect=PermissionError):
                 selector.set_selected(1)
             self.assertEqual('Темна', selector.get_selected_item().get_string())
             self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())

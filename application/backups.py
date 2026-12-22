@@ -1,0 +1,64 @@
+"""GTK backup policy and the data shown by its presentation adapters."""
+
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Protocol
+
+
+class BackupError(RuntimeError):
+    """A backup operation cannot safely complete."""
+
+
+@dataclass(frozen=True)
+class BackupEntry:
+    path: Path
+    date: datetime
+    size: int
+    identity: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class BackupView:
+    enabled: bool
+    retention: int
+    monthly: tuple[BackupEntry, ...]
+    previous: tuple[BackupEntry, ...]
+
+
+class BackupStorage(Protocol):
+    def view(self) -> BackupView: ...
+    def configure(self, enabled: bool, retention: int) -> None: ...
+    def create_manual(self, path: Path) -> BackupEntry: ...
+    def prepare_restore(self, path: Path | BackupEntry) -> BackupEntry: ...
+    def prepare_switch(self, entry: BackupEntry) -> BackupEntry: ...
+    def delete(self, entry: BackupEntry) -> None: ...
+    def run_monthly(self) -> BackupEntry | None: ...
+
+
+class BackupWorkflow:
+    def __init__(self, storage: BackupStorage):
+        self._storage = storage
+
+    def view(self) -> BackupView:
+        return self._storage.view()
+
+    def configure(self, enabled: bool, retention: int) -> None:
+        if type(retention) is not int or retention < 1:
+            raise BackupError("Кількість резервних копій має бути додатним цілим числом")
+        self._storage.configure(enabled, retention)
+
+    def create_manual(self, path: Path) -> BackupEntry:
+        return self._storage.create_manual(path)
+
+    def prepare_restore(self, path: Path | BackupEntry) -> BackupEntry:
+        return self._storage.prepare_restore(path)
+
+    def prepare_switch(self, entry: BackupEntry) -> BackupEntry:
+        return self._storage.prepare_switch(entry)
+
+    def delete(self, entry: BackupEntry) -> None:
+        self._storage.delete(entry)
+
+    def run_monthly(self) -> BackupEntry | None:
+        return self._storage.run_monthly()

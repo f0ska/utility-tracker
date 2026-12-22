@@ -93,6 +93,42 @@ Use it for new forms and future native Qt form standardization.
 python3 app_gtk.py
 ```
 
+### GTK backups and recovery
+
+Open «Налаштування» to create a backup or restore from a local file, even
+before selecting a household. A backup is a single SQLite file. Choose a new
+destination for a manual copy. The app copies committed data in the background
+and keeps manual backups until you remove them yourself.
+
+Monthly backups are off by default. Enable them in Settings and save the
+number to retain (three by default). GTK creates a backup in the writable
+application data directory on the first enabled startup of each Kyiv calendar
+month. It uses the application state directory if the data directory is
+unavailable. It retries on a later launch if creation fails. The retention limit
+applies to scheduled copies, and lowering it removes excess scheduled copies.
+
+Restore from a local backup or from the monthly backup table. GTK creates a
+new database beside the current one and restarts with it after confirmation.
+Save open edits before confirming a restart. The previous databases table
+allows switching back or deleting an inactive database. When a selected
+database fails to open, the startup recovery screen offers retained databases
+that you can select for a return.
+
+Launch GTK with `python3 app_gtk.py --database /absolute/path/database.sqlite3`
+to explicitly open a standalone database. It has its own history and monthly
+schedule, shared with its restored successors. For a later explicit launch,
+pass the path of the database you want to open. Ordinary launches remember
+the selected database for the default GTK workspace.
+
+GTK stores the theme and per-workspace backup preferences in
+`utilitytracker/settings.json` under `$XDG_CONFIG_HOME` (default `~/.config`)
+on Linux and under `%APPDATA%` on Windows. An existing legacy theme is used
+until the first successful settings write carries it into JSON. Backup
+inventories and database history live separately in the application state
+directory.
+
+### Legacy accounting and Qt
+
 To continue legacy accounting after household migration, stop applications using
 the migrated database and create a separate restored database:
 
@@ -148,10 +184,14 @@ defaults and month-effective lifecycle operations. Household reports/Excel retai
 frozen saved identities and exclude other households. See the
 [household contract](docs/household-integration-spec.md).
 
-Source Qt mode (`--local-database`) opens exactly the same local database as
-GTK and takes the same process-lifetime writer lock, so close any running GTK
-or local-mode Qt window first. `--database` remains an isolated preview and
-refuses both packaged and local production paths.
+Source Qt mode (`--local-database`) uses the legacy local database search
+and takes the same process-lifetime writer lock as GTK. Close a running GTK
+or local-mode Qt window before opening the same file. After a GTK restore or
+switch, Qt local mode continues to use the legacy search, which can select a
+different file. Deleting the inactive original can cause Qt to open or create
+another local database. Packaged Qt storage is outside GTK backup management.
+Qt `--database` opens an isolated preview and refuses packaged and local
+production paths, including GTK restore siblings.
 
 The Qt adapter currently implements Dashboard, Details, History, reporting,
 export, create/amend period entry, provider amounts, payments, skips, and

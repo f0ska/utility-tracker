@@ -37,6 +37,18 @@ class DesktopHouseholdMeteringProjection:
                     preset = candidate
             services.append(HouseholdMeterService(record.service, preset, record.service_type,
                 record.origin, record.has_explicit_measurement))
-        return HouseholdMeteringScreen(self.selection.context, selected,
-            tuple(services),
-            streams, tuple(MeteringSource(s.stream.stream_id, c.channel_id, f'{m.name + ": " if m.name else ""}{c.role} ({c.unit})', c.unit) for m in meters for s in (m.snapshot,) for c in s.stream.channels), meters)
+        sources = []
+        for meter in meters:
+            stream = meter.snapshot.stream
+            channels = stream.channels
+            if meter.catalog_service_id is not None:
+                channels = sorted(channels, key=lambda channel: int(channel.role))
+            for channel in channels:
+                if meter.catalog_service_id is not None:
+                    label, unit = f'Зона {channel.role}', ''
+                else:
+                    label, unit = f'{channel.role} ({channel.unit})', channel.unit
+                if meter.name:
+                    label = f'{meter.name}: {label}'
+                sources.append(MeteringSource(stream.stream_id, channel.channel_id, label, unit))
+        return HouseholdMeteringScreen(self.selection.context, selected, tuple(services), streams, tuple(sources), meters)

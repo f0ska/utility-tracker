@@ -30,7 +30,7 @@ from composition import (
 from composition.gtk_application import UtilityTrackerApp
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import MeasurementBinding, MeterCapability
-from core.metering import MeasurementChannel, MonthlyReading
+from core.metering import ChannelValue, MonthlyReading
 from core.service_catalogue import (
     CatalogService,
     ProviderCutoff,
@@ -38,7 +38,6 @@ from core.service_catalogue import (
     TariffMeasurementRole,
 )
 from db import connection_factory
-from tests import test_household_periods
 from tests.gtk_household_controls import (
     GtkHouseholdControls,
     catalogue_menu_items,
@@ -51,7 +50,9 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.pages = []
         self.addCleanup(self.close_pages)
 
-    values = staticmethod(test_household_periods.HouseholdFixture.values)
+    @staticmethod
+    def values(value):
+        return (ChannelValue('1', Decimal(value)),)
 
     def provider_gap_fixture(self, *, late=False, cutoff_month='2026-02', replacement_month='2026-03'):
         database = Path(self.enterContext(TemporaryDirectory())) / 'gap.sqlite'
@@ -71,15 +72,15 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
             accounts[key] = workflow.create_account(context, key, personal.supplier_account_id).account_id
             workflow.create_service_tariff_plan(ServiceTariffPlan(
                 key, provider, 'water', key,
-                (TariffComponentDefinition('volume', 'Обсяг', ChargeKind.METERED, 'м³', 'water',
+                (TariffComponentDefinition('volume', 'Обсяг', ChargeKind.METERED, 'м³', 'water:1',
                                            (TariffRateDefinition('2026-01-01', Decimal('2')),)),),
-                (TariffMeasurementRole('water', 'Обсяг', 'м³'),),
+                (TariffMeasurementRole('water:1', 'Обсяг', 'м³'),),
             ))
-        stream = workflow.create_stream(context, (MeasurementChannel('main', 'main', 'м³'),)).stream.stream_id
-        source = MeterCapability(stream, 'main', 'м³')
+        stream = workflow.create_named_meter(context, 'Лічильник води', 'water', 1).snapshot.stream.stream_id
+        source = MeterCapability(stream, '1', 'м³')
         service = workflow.commit_service(workflow.prepare_service(ServiceSetup(
             home.household_id, first, accounts['old'], 'metered', '2026-01', 'water', plan_id='old',
-            bindings=(MeasurementBinding('new', 'volume', 'water', '2026-01', (source,)),),
+            bindings=(MeasurementBinding('new', 'volume', 'water:1', '2026-01', (source,)),),
         )))
         workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
         cutoff = ProviderCutoff(first, 'water', cutoff_month)
@@ -88,7 +89,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         storage = SQLiteHouseholds(connection_factory(database), desktop_clock=lambda: now[0])
         storage.commit_service(storage.prepare_service(ServiceChange(
             home.household_id, service.service_id, second, accounts['new'], 'metered', replacement_month, 'new',
-            bindings=(MeasurementBinding(service.service_id, 'volume', 'water', replacement_month, (source,)),),
+            bindings=(MeasurementBinding(service.service_id, 'volume', 'water:1', replacement_month, (source,)),),
         )))
         return database, now, desktop, home, other, service, stream, first, second
 
@@ -309,13 +310,13 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.assertEqual(1, len(shortcuts()), 'Active replacement must preserve the exact January Meters action')
         self.assertEqual(1, february_shortcuts)
         context = self.workspace(workflow)
-        independent = workflow.create_stream(context, (MeasurementChannel('main', 'main', 'м³'),)).stream.stream_id
+        independent = workflow.create_named_meter(context, 'Окремий лічильник', 'water', 1).snapshot.stream.stream_id
         account = workflow.resolve_service(service.service_id, '2026-03').assignment.account_id
         workflow.commit_service(workflow.prepare_service(ServiceSetup(
             home.household_id, second, account, 'metered', '2026-03', 'water',
             title='Окремий облік', plan_id='new',
-            bindings=(MeasurementBinding('new', 'volume', 'water', '2026-03',
-                                         (MeterCapability(independent, 'main', 'м³'),)),),
+            bindings=(MeasurementBinding('new', 'volume', 'water:1', '2026-03',
+                                         (MeterCapability(independent, '1', 'м³'),)),),
         )))
         workflow.submit_meter(workflow.meter_form(independent, 'install'), self.values('200'))
         before = persisted()
@@ -336,7 +337,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         page = app.meters
         removal = self.open(page, (installed.installation_id, 'remove'))
         self.fill(removal.entries['month'], '2026-03')
-        self.fill(removal.entries['main'], '120')
+        self.fill(removal.entries['1'], '120')
         self.click(removal.save)
         self.assertIn('2026-01', removal.error.get_text())
         self.assertIn('показники', removal.error.get_text())
@@ -384,7 +385,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
                       if item.snapshot.stream.stream_id == stream)
         install = self.open(page, (installed.installation_id, 'opening'))
         self.assertIn('Місяць операції: 2026-03', self.rendered(install.box))
-        self.fill(install.entries['main'], '300')
+        self.fill(install.entries['1'], '300')
         self.click(install.save)
         _, replacement = next(item.episodes for item in reopened.list_streams() if item.stream.stream_id == stream)
         self.assertEqual('2026-03', replacement.opening.month)

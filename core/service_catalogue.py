@@ -108,6 +108,31 @@ class TariffMeasurementRole:
         _required(self.role_key, self.title, self.unit)
 
 
+def zone_role(group: str, number: int) -> str:
+    if not group.strip() or group != group.strip() or ':' in group or type(number) is not int or number < 1:
+        raise UtilityConfigurationError('Вкажіть групу та додатний номер зони.')
+    return f'{group}:{number}'
+
+
+def parse_zone_role(role: str) -> tuple[str, int]:
+    group, separator, number = role.partition(':')
+    if not separator or not number.isascii() or not number.isdecimal() or number.startswith('0'):
+        raise UtilityConfigurationError('Вкажіть групу та додатний номер зони.')
+    ordinal = int(number)
+    if zone_role(group, ordinal) != role:
+        raise UtilityConfigurationError('Некоректний номер зони.')
+    return group, ordinal
+
+
+def validate_tariff_zones(roles: tuple[TariffMeasurementRole, ...]) -> None:
+    groups: dict[str, set[int]] = {}
+    for role in roles:
+        group, number = parse_zone_role(role.role_key)
+        groups.setdefault(group, set()).add(number)
+    if any(numbers != set(range(1, len(numbers) + 1)) for numbers in groups.values()):
+        raise UtilityConfigurationError('Номери зон у групі мають бути послідовними від 1.')
+
+
 @dataclass(frozen=True)
 class TariffPlan:
     plan_id: str

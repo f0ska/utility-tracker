@@ -7,9 +7,7 @@ from gi.repository import Gtk
 
 from application.desktop.household_workflow import kyiv_clock
 from application.household_storage import MeterMetadata
-from core.households import meter_register_purposes
 from core.metering import ChannelValue
-from core.service_presets import BUILT_IN_PRESETS
 from gtk_ui.controls import OverflowMenu, label
 from gtk_ui.form_style import (
     card_header,
@@ -22,10 +20,9 @@ from gtk_ui.form_style import (
 )
 from presentation.household_display import distinct_labels
 
+from .meter_labels import installation_labels
 from .page import HouseholdPage, clear, has_selected_household
 
-RESOURCES = [('electricity', 'Електроенергія'), ('gas', 'Газ'), ('water', 'Вода'), ('custom', 'Інший ресурс')]
-REGISTER_NAMES = {'main': 'Основний', 'day': 'День', 'night': 'Ніч'}
 HISTORY_ZONES_PER_TABLE = 6
 READING_KINDS = {'opening': 'Початкові', 'monthly': 'Місячні', 'final': 'Кінцеві'}
 
@@ -114,10 +111,8 @@ class GtkHouseholdMeters(HouseholdPage):
             latest = item.history[0]
             values = {value.channel_id: value.value for value in latest.values}
             card.append(label(f'Показники за {latest.month}'))
-            for channel, zone in zip(item.snapshot.stream.channels, metadata.zone_names, strict=True):
-                prefix = f'{zone}: ' if len(metadata.zone_names) > 1 else ''
-                value = values.get(channel.channel_id)
-                card.append(label(f'{prefix}{value} {channel.unit}' if value is not None else f'{prefix}—'))
+            for channel_id, caption in installation_labels(item).items():
+                card.append(label(f'{caption}: {values.get(channel_id, "—")}'))
         self.content = card
         for pending in item.pending_finals:
             if pending.actionable and pending.service_id and self.open_final_period is not None:
@@ -136,16 +131,13 @@ class GtkHouseholdMeters(HouseholdPage):
 
     def history(self, item, title):
         editor = self.editor(f'Історія показників · {title}')
-        channels = item.snapshot.stream.channels
-        headings = tuple(
-            f'{zone}, {channel.unit}' if len(channels) > 1 else f'Показник, {channel.unit}'
-            for channel, zone in zip(channels, item.metadata.zone_names, strict=True)
-        )
+        captions = installation_labels(item)
+        headings = tuple(captions.values())
         rows = []
         for record in item.history:
             values = {value.channel_id: value.value for value in record.values}
             rows.append((record.month, READING_KINDS[record.kind],
-                         *(str(values.get(channel.channel_id, '—')) for channel in channels)))
+                         *(str(values.get(channel_id, '—')) for channel_id in captions)))
         for start in range(0, len(headings), HISTORY_ZONES_PER_TABLE):
             zone_headings = headings[start:start + HISTORY_ZONES_PER_TABLE]
             first_column = start + 2
@@ -158,7 +150,7 @@ class GtkHouseholdMeters(HouseholdPage):
             ))
         return editor
 
-    def new_meter(self, context, *, parent=None, month=None, on_success=None):
+    def new_meter(self, context, *, parent=None, month=None, catalog_service_id=None, on_success=None):
         self.workflows.validate_context(context)
         editor = self.editor('Додати лічильник')
         if parent is not None:
@@ -166,7 +158,13 @@ class GtkHouseholdMeters(HouseholdPage):
             editor.on_success = on_success
         editor.entry('name', 'Назва лічильника')
         editor.entry('serial', 'Серійний номер (необов’язково)')
-        resource = editor.choice('resource', 'Тип ресурсу', RESOURCES)
+        services = distinct_labels([
+            (service.catalog_service_id, service.title)
+            for service in self.workflows.list_catalog_services() if not service.archived
+        ])
+        editor.choice('service', 'Послуга', list(services.items()), catalog_service_id)
+        if not services:
+            editor.box.append(label('Додайте активну послугу в каталозі, щоб встановити лічильник.'))
         count = component_count_spinner()
         field_row(editor.box, 'Кількість зон', count)
         editor.entry('installed', 'Дата встановлення РРРР-ММ-ДД (необов’язково)')
@@ -186,39 +184,25 @@ class GtkHouseholdMeters(HouseholdPage):
             # Allow another batch of zones without allocating an unbounded pasted count.
             adjustment = count.get_adjustment()
             adjustment.set_upper(max(adjustment.get_upper(), size + 10))
-            resource_key = editor.key('resource')
-            unit = None if resource_key == 'custom' else BUILT_IN_PRESETS.get(resource_key).channels[0].unit
-            purposes = meter_register_purposes(resource_key, size)
-            for index, purpose in enumerate(purposes):
-                purpose_name = REGISTER_NAMES.get(purpose, purpose)
-                if size > 1:
-                    key = ('zone', index)
-                    editor.entries[key] = entry_row(group, f'Назва зони {index + 1}', draft.get(key, ''),
-                                                    help_text=f'Призначення регістра: {purpose_name}')
-                if unit is None:
-                    key = ('unit', index)
-                    title = f'Одиниця вимірювання зони {index + 1}' if size > 1 else 'Одиниця вимірювання'
-                    editor.entries[key] = entry_row(group, title, draft.get(key, ''))
+            for index in range(size):
                 key = ('value', index)
-                title = f'Початковий показник зони {index + 1}' if size > 1 else 'Початковий показник'
-                editor.entries[key] = entry_row(group, f'{title}, {unit}' if unit else title, draft.get(key, ''))
+                editor.entries[key] = entry_row(group, f'Початковий показник зони {index + 1}', draft.get(key, ''))
 
         def save():
             self.workflows.validate_context(context)
             size = count.get_value_as_int()
-            names = tuple(editor.text(('zone', index)).strip() for index in range(size)) if size > 1 else ('Основний',)
-            metadata = MeterMetadata(editor.text('name').strip(), editor.text('serial').strip(), names,
+            metadata = MeterMetadata(editor.text('name').strip(), editor.text('serial').strip(),
+                                     (),
                                      physical_date(editor, 'installed'))
-            resource_key = editor.key('resource')
-            units = tuple(editor.text(('unit', i)).strip() for i in range(size)) if resource_key == 'custom' else ()
-            self.workflows.add_meter_installation(context, editor.text('month').strip(), resource_key, metadata,
-                                                  tuple(reading(editor, ('value', i)) for i in range(size)), units)
+            self.workflows.add_meter_installation(
+                context, editor.text('month').strip(), editor.key('service'), size, metadata,
+                tuple(reading(editor, ('value', i)) for i in range(size)),
+            )
             self.selected_tab = 0
 
         count.connect('value-changed', refresh_zones)
-        resource.connect('notify::selected', refresh_zones)
         refresh_zones()
-        editor.action('Додати лічильник', save)
+        editor.action('Додати лічильник', save).set_sensitive(bool(services))
         return editor
 
     def edit_meter(self, context, item, title):
@@ -232,12 +216,9 @@ class GtkHouseholdMeters(HouseholdPage):
         editor.entry('installed', 'Дата встановлення РРРР-ММ-ДД (необов’язково)', data.installed_on or '')
         if not item.installed:
             editor.entry('removed', 'Дата зняття РРРР-ММ-ДД (необов’язково)', data.removed_on or '')
-        for index, zone in enumerate(data.zone_names):
-            editor.entry(index, f'Назва зони {index + 1}', zone)
-
         def save():
             metadata = MeterMetadata(editor.text('name').strip(), editor.text('serial').strip(),
-                                     tuple(editor.text(i).strip() for i in range(len(data.zone_names))),
+                                     data.zone_names,
                                      physical_date(editor, 'installed'),
                                      None if item.installed else physical_date(editor, 'removed'))
             self.workflows.edit_meter_installation(context, item, metadata)
@@ -264,10 +245,8 @@ class GtkHouseholdMeters(HouseholdPage):
 
     @staticmethod
     def reading_fields(editor, item, title):
-        channels = item.snapshot.stream.channels
-        for channel, zone in zip(channels, item.metadata.zone_names, strict=True):
-            caption = f'{title} · {zone}' if len(channels) > 1 else title
-            editor.entry(channel.channel_id, f'{caption}, {channel.unit}')
+        for channel_id, caption in installation_labels(item).items():
+            editor.entry(channel_id, f'{title} · {caption}')
 
     def opening(self, context, item, title):
         if item not in self.workflows.meter_installations(context):

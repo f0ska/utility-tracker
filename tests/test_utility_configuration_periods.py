@@ -28,6 +28,7 @@ from application.catalogue_storage import (
 from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
     HouseholdStreamInput,
+    NamedHouseholdMeterCreation,
     UtilityAgreementSetup,
 )
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
@@ -89,7 +90,31 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
             if sources:
                 roles.append(TariffMeasurementRole(key, key, 'м³'))
         self.store.create_utility_plan(TariffPlan(identity, 'offer', identity, tuple(definitions), tuple(roles)))
-        self.map_plan(identity, 'water-catalog')
+
+    def catalogue_meter(self, identity, catalog, channels):
+        stream = MeasurementStream(identity, self.h, channels)
+        command = NamedHouseholdMeterCreation(stream, identity, catalog)
+        self.meters.commit_named_creation(self.meters.prepare_named_creation(command))
+
+    def catalogue_water_setup(self, supply=('catalogue-cold',), drainage=('catalogue-cold',), month='2026-01'):
+        role = TariffMeasurementRole('water:1', 'Water', 'м³')
+        components = (
+            TariffComponentDefinition(key, key, ChargeKind.METERED, 'м³', role.role_key,
+                                      (TariffRateDefinition('2026-01-01', Decimal(rate)),))
+            for key, rate in (('supply', '2'), ('drainage', '3'))
+        )
+        self.store.create_utility_plan(TariffPlan('catalogue-water', 'offer', 'Water', tuple(components), (role,)))
+        self.map_plan('catalogue-water', 'water-catalog')
+        for identity in ('catalogue-cold', 'catalogue-hot'):
+            self.catalogue_meter(identity, 'water-catalog', (MeasurementChannel('1', '1', '—'),))
+        bindings = tuple(
+            MeasurementBinding('prepared', key, role.role_key, month,
+                               tuple(MeterCapability(identity, '1', 'м³') for identity in streams),
+                               'single' if len(streams) == 1 else 'SUM')
+            for key, streams in (('supply', supply), ('drainage', drainage))
+        )
+        return UtilityAgreementSetup(self.h, 'water-type', 'offer', 'catalogue-water',
+                                     self.account.account_id, month, 'Water', bindings)
 
     def catalog(self, identity):
         command = CatalogServiceCommand(CatalogService(identity, identity))
@@ -138,7 +163,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         ledger = HouseholdLedger(self.store, self.h)
         self.assertEqual(ledger.get(self.account.account_id).periods[0].amount, Decimal('43'))
         payload = json.loads(charges['water-plan'].provenance)
-        self.assertEqual((payload['provider_id'], payload['billing_method'], payload['catalog_service_id']), (self.provider, 'metered', 'water-catalog'))
+        self.assertEqual((payload['provider_id'], payload['billing_method'], payload['catalog_service_id']), (self.provider, 'metered', None))
         self.assertEqual(self.conn.execute('SELECT DISTINCT payload_version FROM household_charge_provenance').fetchone()[0], 3)
         reader = HouseholdPeriodReader(self.periods, self.h)
         details = reader.get_period_details('2026-01')
@@ -340,21 +365,21 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.store.create_service_type(ServiceType('electric', 'Electricity', 'energy'))
         self.store.create_provider_offering(ProviderOffering('electric-offer', self.provider, 'electric'))
         self.catalog('electric-catalog')
-        for index in range(1, 4):
-            self.meters.create_stream(MeasurementStream(f'zone-{index}', self.h, (MeasurementChannel('register', 'physical', 'kWh'),)))
         identities = {}
         for count in (1, 2, 3):
-            roles = tuple(TariffMeasurementRole(f'role-{i}', f'Zone {i}', 'kWh') for i in range(1, count + 1))
+            channels = tuple(MeasurementChannel(str(i), str(i), '—') for i in range(1, count + 1))
+            self.catalogue_meter(f'zone-{count}', 'electric-catalog', channels)
+            roles = tuple(TariffMeasurementRole(f'electric:{i}', f'Zone {i}', 'kWh') for i in range(1, count + 1))
             components = tuple(TariffComponentDefinition(r.role_key, r.title, ChargeKind.METERED, 'kWh', r.role_key, (TariffRateDefinition('2026-01-01', Decimal(i)),)) for i, r in enumerate(roles, 1))
             self.store.create_utility_plan(TariffPlan(f'electric-{count}', 'electric-offer', 'Electricity', components, roles))
             self.map_plan(f'electric-{count}', 'electric-catalog')
-            bindings = tuple(MeasurementBinding('prepared', r.role_key, r.role_key, '2026-01', (MeterCapability(f'zone-{i}', 'register', 'kWh'),)) for i, r in enumerate(roles, 1))
+            bindings = tuple(MeasurementBinding('prepared', r.role_key, r.role_key, '2026-01', (MeterCapability(f'zone-{count}', str(i), 'kWh'),)) for i, r in enumerate(roles, 1))
             agreement = self.store.configure_utility(UtilityAgreementSetup(self.h, 'electric', 'electric-offer', f'electric-{count}', self.account.account_id, '2026-01', f'{count} zones', bindings))
             identities[count] = agreement.service_id
-        for index in (1, 2, 3):
-            self.meters.commit(self.meters.prepare(self.h, f'zone-{index}', 'install'), (ChannelValue('register', Decimal('100')),))
+            self.meters.commit(self.meters.prepare(self.h, f'zone-{count}', 'install'),
+                               tuple(ChannelValue(channel.channel_id, Decimal(100)) for channel in channels))
         editor = self.periods.editor(self.h, '2026-01')
-        readings = tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, (ChannelValue('register', Decimal(100 + 2 * i)),)) for i in (1, 2, 3) for s in editor.streams if s.stream.stream_id == f'zone-{i}')
+        readings = tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, tuple(ChannelValue(str(zone), Decimal(100 + 2 * zone)) for zone in range(1, i + 1))) for i in (1, 2, 3) for s in editor.streams if s.stream.stream_id == f'zone-{i}')
         readings += tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, self.values('100')) for s in editor.streams if s.stream.stream_id in ('cold', 'hot'))
         saved = self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
         amounts = {c.service_id: c.calculated for c in saved.charges}
@@ -370,7 +395,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
             self.map_plan(key, 'gas-catalog')
             self.store.configure_utility(UtilityAgreementSetup(self.h, 'gas-type', 'gas-offer', key, account.account_id, '2026-02', key, ()))
         editor = self.periods.editor(self.h, '2026-02')
-        readings = tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, (ChannelValue('register', Decimal(110)),)) for s in editor.streams if s.stream.stream_id.startswith('zone-'))
+        readings = tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, tuple(ChannelValue(channel.channel_id, Decimal(110)) for channel in s.stream.channels)) for s in editor.streams if s.stream.stream_id.startswith('zone-'))
         readings += tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, self.values('100')) for s in editor.streams if s.stream.stream_id in ('cold', 'hot'))
         saved = self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
         gas = {c.plan_id: (c.account_id, c.calculated) for c in saved.charges if c.plan_id in ('consumption', 'distribution')}
@@ -431,6 +456,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.assertFalse(resolved.activity.active)
         self.assertEqual(self.periods.editor(self.h, '2026-02').services, ())
         self.assertTrue(workflow.activity_form(self.service.service_id, '2026-02', active=True).active)
+        catalogue = self.catalogue_water_setup()
         self.conn.execute("UPDATE utility_service_types SET archived=1 WHERE service_type_id='water-type'")
         self.conn.execute("UPDATE utility_provider_offerings SET active=0 WHERE offering_id='offer'")
         self.conn.commit()
@@ -444,7 +470,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         with self.assertRaises(HouseholdError):
             self.store.resolve_service(foreign, self.service.service_id, '2026-01')
         # Legacy labels do not control canonical availability.
-        self.agreement('water-plan', [('supply', ('cold',)), ('drainage', ('cold', 'hot'))])
+        self.assertEqual('water-catalog', self.store.configure_utility(catalogue).catalog_service_id)
 
     def test_public_and_period_reject_corrupt_ownership_without_repair(self):
         mutations = (

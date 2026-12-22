@@ -33,7 +33,7 @@ from core.period_workflow import (
     UtilityBillDetails,
     UtilityPeriodInput,
 )
-from core.service_catalogue import ServiceType
+from core.service_catalogue import ServiceType, TariffMeasurementRole
 
 
 @dataclass(frozen=True)
@@ -131,6 +131,7 @@ class HouseholdSavedReading:
     lock_reason: str | None = None
     cutover_opening_month: str | None = None
     dependent_accounts: tuple[tuple[str, str], ...] = ()
+    tariff_caption: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ class HouseholdPeriodEditor:
     saved_charges: tuple['HouseholdChargeSnapshot', ...] = ()
     stream_revisions: tuple[tuple[str, int], ...] = ()
     unavailable_reason: str | None = None
+    tariff_reading_roles: tuple[tuple[str, tuple[TariffMeasurementRole, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -245,9 +247,9 @@ class HouseholdResumePreparation:
 
 @dataclass(frozen=True)
 class NamedHouseholdMeterCreation:
-    """Create a physical meter without a legacy service classification."""
     stream: MeasurementStream
     name: str
+    catalog_service_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -278,6 +280,7 @@ class HouseholdMeterConfiguration:
     revision: int
     capabilities: tuple[MeterCapability, ...]
     pending_final: PendingFinalReading | None = None
+    catalog_service_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -308,6 +311,7 @@ class MeterInstallation:
     configuration: tuple[tuple[object, ...], ...]
     revision: int
     resource_type: str | None = None
+    catalog_service_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -357,7 +361,7 @@ class HouseholdMeterStorage(Protocol):
     def meter_binding_form(self, context: HouseholdContext, service_id: str, month: str) -> MeterBindingForm: ...
     def submit_meter_bindings(self, form: MeterBindingForm, bindings: tuple[MeasurementBinding, ...]) -> HouseholdService: ...
     def meter_installations(self, household_id: str) -> tuple[MeterInstallation, ...]: ...
-    def add_meter_installation(self, household_id: str, month: str, resource_type: str, metadata: MeterMetadata, openings: tuple[Decimal, ...], units: tuple[str, ...] = ()) -> MeterInstallation: ...
+    def add_meter_installation(self, household_id: str, month: str, catalog_service_id: str, zone_count: int, metadata: MeterMetadata, openings: tuple[Decimal, ...]) -> MeterInstallation: ...
     def edit_meter_installation(self, household_id: str, expected: MeterInstallation, metadata: MeterMetadata) -> MeterInstallation: ...
     def remove_meter_installation(self, household_id: str, expected: MeterInstallation, month: str, finals: tuple[Decimal, ...], removed_on: date | None) -> MeterInstallation: ...
     def prepare_named_creation(self, command: NamedHouseholdMeterCreation) -> 'NamedHouseholdMeterCreationPreparation': ...
@@ -390,6 +394,7 @@ class HouseholdBillDetails(UtilityBillDetails):
     plan_id: str | None = ''
     submission_account_explicit: bool = True
     quick_report_context: QuickReportContext | None = None
+    catalogue_reading_captions: bool = False
 
 
 @dataclass(frozen=True)

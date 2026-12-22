@@ -1,10 +1,11 @@
 """Installation ownership across accounting episodes."""
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import date
 
 from application.household_storage import MeterMetadata
-from core.households import PhysicalMeter, physical_meter
+from core.households import HouseholdError, PhysicalMeter, physical_meter
 from core.metering_records import StreamSnapshot
 
 
@@ -92,6 +93,18 @@ def installation_resource(conn: sqlite3.Connection, stream_id: str, row) -> str 
 
 
 
+def catalogue_meter_service(conn: sqlite3.Connection, stream_id: str) -> str | None:
+    row = conn.execute('SELECT catalog_service_id FROM utility_catalogue_meters WHERE stream_id=?', (stream_id,)).fetchone()
+    return row[0] if row else None
+
+
+def require_active_catalogue_meter_service(conn: sqlite3.Connection, service_id: str) -> None:
+    if not conn.execute(
+        'SELECT 1 FROM utility_catalog_services WHERE catalog_service_id=? AND archived=0', (service_id,),
+    ).fetchone():
+        raise HouseholdError('Оберіть активну послугу з каталогу.')
+
+
 def physical_installations(conn: sqlite3.Connection, snapshot: StreamSnapshot, month: str) -> tuple[PhysicalMeter, ...]:
     owners = episode_owners(conn, snapshot)
     stream = snapshot.stream
@@ -104,10 +117,13 @@ def physical_installations(conn: sqlite3.Connection, snapshot: StreamSnapshot, m
         if row is not None and row['household_id'] != stream.household_id:
             continue
         meter = physical_meter(
-            owner, installation_resource(conn, stream.stream_id, row),
+            owner, catalogue_meter_service(conn, stream.stream_id),
             installation_status(conn, snapshot, episodes, row), episodes[0].opening.month,
             snapshot, stream.household_id, month,
         )
         if meter is not None:
+            if meter.resource is not None:
+                meter = replace(meter, channels=tuple((role, replace(source, unit='—'))
+                                                      for role, source in meter.channels))
             result.append(meter)
     return tuple(result)

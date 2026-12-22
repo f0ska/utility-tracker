@@ -288,7 +288,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 ('Холодна вода', 'м³', '12.50'), ('Гаряча вода', 'м³', '35.00'),
             )),
             ('Електрика', 'Енергопостачальник', 'Три зони', 'metered', (
-                ('Пік', 'кВт·год', '6.48'), ('День', 'кВт·год', '4.32'), ('Ніч', 'кВт·год', '2.16'),
+                ('Пік', 'МВт·год', '6.48'), ('День', 'МВт·год', '4.32'), ('Ніч', 'МВт·год', '2.16'),
             )),
             ('Інтернет', 'Інтернет-провайдер', 'Домашній інтернет', 'fixed', (
                 ('Абонплата', '', '250.00'),
@@ -326,10 +326,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                         self.choose(field(row, 'Спосіб розрахунку'), 'metered')
                         self.fill(field(row, 'Одиниця вимірювання'), unit)
                         self.fill(field(row, 'Назва регістра'), component)
-                        self.choose(field(row, 'Ресурс лічильника'), 'water' if unit == 'м³' else 'electricity')
                         self.fill(field(row, 'Група лічильника'), str(index) if unit == 'м³' else '1')
                         purposes = {'День': '1', 'Ніч': '2', 'Пік': '3'}
-                        self.fill(field(row, 'Призначення регістра'), 'Основний' if unit == 'м³' else purposes[component])
+                        self.fill(field(row, 'Номер зони'), '1' if unit == 'м³' else purposes[component])
                     self.fill(field(row, 'Ціна, грн за одиницю' if unit else 'Ціна, грн/місяць'), price)
                 inspect(tariff_dialog, f'tariff-{method}')
                 save_dialog(tariff_dialog, 'Створити тариф')
@@ -369,9 +368,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         registers = (
             ('Холодний водомір', 'м³', (('Холодна вода', '100', '103'),)),
             ('Гарячий водомір', 'м³', (('Гаряча вода', '200', '202'),)),
-            ('Тризонний лічильник', 'кВт·год', (('День', '300', '310'), ('Ніч', '400', '404'), ('Пік', '500', '503'))),
+            ('Тризонний лічильник', 'МВт·год', (('День', '300', '310'), ('Ніч', '400', '404'), ('Пік', '500', '503'))),
         )
-        zone_names = {'День': 'Денна зона', 'Ніч': 'Нічна зона', 'Пік': 'Пікова зона'}
         self.click(app.btn_guide)
         self.click(button(app.guide.widget, 'Лічильники'))
         self.assertEqual('meters', app.stack.get_visible_child_name())
@@ -380,12 +378,10 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         meter_ids = {}
         for name, unit, channels in registers:
             meter = self.open(meters, 'named')
-            self.choose(meter.choices['resource'], 'water' if unit == 'м³' else 'electricity')
+            self.choose(meter.choices['service'], catalogue_ids['Вода' if unit == 'м³' else 'Електрика'])
             spin, = (widget for widget in descendants(meter.window) if isinstance(widget, Gtk.SpinButton))
             spin.set_value(len(channels))
-            for index, (zone, opening, _) in enumerate(channels):
-                if len(channels) > 1:
-                    self.fill(meter.entries['zone', index], zone_names[zone])
+            for index, (_, opening, _) in enumerate(channels):
                 self.fill(meter.entries['value', index], opening)
             inspect(meter.window, f'install-{len(channels)}-zones')
             self.submit(meter, name=name, month=month)
@@ -395,11 +391,33 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 sources[zone] = (added.snapshot.stream.stream_id, channel.channel_id)
                 meter_ids[zone] = added.installation_id
 
+        duplicate_id = 'alternate-water'
+        workflow.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService(duplicate_id, 'Вода')), (provider_ids['Водоканал'],), (),
+        )
+        for identity, name, size in ((duplicate_id, 'Лічильник іншої послуги', 1),
+                                     (catalogue_ids['Вода'], 'Двозонний лічильник', 2)):
+            meter = self.open(meters, 'named')
+            picker = meter.choices['service']
+            self.choose(picker, identity)
+            caption = picker.get_model().get_string(picker.get_selected())
+            self.assertIn(caption, ('Вода №1', 'Вода №2'))
+            other = catalogue_ids['Вода'] if identity == duplicate_id else duplicate_id
+            self.choose(picker, other)
+            self.assertNotEqual(caption, picker.get_model().get_string(picker.get_selected()))
+            self.choose(picker, identity)
+            spin, = (widget for widget in descendants(meter.window) if isinstance(widget, Gtk.SpinButton))
+            spin.set_value(size)
+            for index in range(size):
+                self.fill(meter.entries['value', index], '100')
+            inspect(meter.window, f'install-extra-{size}-zones')
+            self.submit(meter, name=name, month=month)
+
         electricity = next(item for item in workflow.meter_installations(self.workspace(workflow))
                            if item.snapshot.stream.stream_id == sources['День'][0])
         edit = self.open(meters, (electricity.installation_id, 'edit'))
-        zone_names['День'] = 'Зона сонця'
-        self.fill(edit.entries[0], zone_names['День'])
+        inspect(edit.window, 'edit-three-zone-meter')
+        self.fill(edit.entries['serial'], 'E-123')
         self.submit(edit)
 
         self.click(app.btn_services)
@@ -413,6 +431,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             if tariff is not None:
                 self.choose(connection.choices['plan'], tariff_ids[tariff])
             if method == 'metered':
+                if title == 'Вода':
+                    self.assertNotIn('Лічильник іншої послуги', self.rendered(connection.window))
+                    self.assertNotIn('Двозонний лічильник', self.rendered(connection.window))
                 metered = components if title == 'Вода' else components[:1]
                 self.assertEqual(len(metered), sum(key[0] == 'source' for key in connection.choices if isinstance(key, tuple)))
                 for index, (name_of_register, _, _) in enumerate(metered, 1):
@@ -443,9 +464,10 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 if len(channels) == 1:
                     self.assertIn(name, expected.label)
                 else:
-                    self.assertEqual(zone_names[zone], expected.label)
+                    self.assertEqual(zone, expected.label)
                 self.fill(field(readings, f'{expected.label} ({unit}):'), reading)
         self.fill(field(readings, 'Сума від постачальника (грн):'), '410.75')
+        inspect(readings, 'catalogue-monthly-readings')
         save_dialog(readings, 'Зберегти')
 
         expected_totals = {
@@ -524,7 +546,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.click(app.btn_meters)
         meter_page = app.meters
         removal = self.open(meter_page, (meter_ids['Гаряча вода'], 'remove'))
-        self.fill(removal.entries['main'], '999')
+        self.fill(removal.entries[sources['Гаряча вода'][1]], '999')
         self.submit(removal, month='2026-03')
         self.click(app.btn_guide)
         self.assertEqual('Виконано 6 з 7', progress_text(app.guide.widget))
@@ -541,7 +563,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 capture(app.win, f'guide-meter-shortage-{width}')
         self.click(app.btn_meters)
         replacement = self.open(meter_page, 'named')
-        self.choose(replacement.choices['resource'], 'water')
+        self.choose(replacement.choices['service'], catalogue_ids['Вода'])
         self.fill(replacement.entries['value', 0], '0')
         self.submit(replacement, name='Запасний водомір', month='2026-03')
         self.click(app.btn_guide)
@@ -570,9 +592,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         )
         plan = ServiceTariffPlan(
             'water-tariff', provider, 'water', 'Вода за показниками',
-            (TariffComponentDefinition('volume', 'Обсяг', ChargeKind.METERED, 'м³', 'volume',
+            (TariffComponentDefinition('volume', 'Обсяг', ChargeKind.METERED, 'м³', '1:1',
                                        (TariffRateDefinition('2026-02-01', Decimal('2')),)),),
-            (TariffMeasurementRole('volume', 'Обсяг', 'м³'),),
+            (TariffMeasurementRole('1:1', 'Обсяг', 'м³'),),
         )
         workflows.create_service_tariff_plan(plan)
         personal = workflows.create_supplier_account(context, provider, 'H-101')
@@ -599,7 +621,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
 
         for opening in ('1', '10'):
             meter = open_editor(meters, 'named')
-            self.choose(meter.choices['resource'], 'water')
+            self.choose(meter.choices['service'], 'water')
             self.fill(meter.entries['value', 0], opening)
             self.submit(meter, name='Водомір', serial='W-1', month='2026-02')
         installations = workflows.meter_installations(context)
@@ -628,7 +650,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.choose(editor.choices['submission'], other_personal.supplier_account_id)
         self.choose(editor.choices['account'], account.account_id)
         self.choose(editor.choices['plan'], plan.plan_id)
-        source_key = ('source', '')
+        source_key = ('source', '1')
         self.fill(editor.entries['month'], '2026-02')
         self.assertFalse(editor.save.get_sensitive())
         self.assertEqual(before, facts())
@@ -671,7 +693,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertEqual(other_personal.supplier_account_id, resolved.assignment.submission_supplier_account_id)
         bindings = resolved.measurement_bindings
         assert bindings is not None
-        self.assertEqual((identities[1], 'main'), (bindings[0].sources[0].stream_id, bindings[0].sources[0].channel_id))
+        self.assertEqual((identities[1], '1'), (bindings[0].sources[0].stream_id, bindings[0].sources[0].channel_id))
         self.assertEqual('services', app.stack.get_visible_child_name())
         self.assertIn('Вода', self.rendered(app.services.widget))
         self.assertEqual(2, len(workflows.list_meters()))
@@ -693,7 +715,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
 
         self.click(app.btn_meters)
         meters = app.meters
-        self.assertIn('10 м³', self.rendered(meters.widget))
+        self.assertIn('Зона 1: 10', self.rendered(meters.widget))
 
         retained_meter = open_editor(meters, 'named')
         self.fill(retained_meter.entries['name'], 'Прострочений')

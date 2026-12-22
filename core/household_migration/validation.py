@@ -22,7 +22,7 @@ from core.household_migration.records import (
     SourceInventory,
 )
 from core.household_migration.schema import schema_equal
-from core.households import validate_month
+from core.households import imported_register_number, validate_month
 from core.service_catalogue import effective_provider_cutoff
 from core.service_presets import BUILT_IN_PRESETS
 
@@ -385,7 +385,8 @@ def validate_manifest(manifest: MigrationManifest, source: SourceInventory) -> t
                     reject('stream-channel-coverage', stream.stream_id, 'Existing channel population differs')
                 for legacy, target in stream.channels:
                     a, b = channels.get(legacy), actual.get(target)
-                    if a and b and (a.role, a.unit) != (b.role, b.unit):
+                    migrated_role = imported_register_number(a.role) if a and manifest.version == 3 else None
+                    if a and b and (a.unit != b.unit or b.role not in (a.role, migrated_role)):
                         reject('stream-channel-structure', target, 'Persisted role/unit differs')
                 if snapshot.meter_present != stream.meter_present:
                     reject('stream-presence', stream.stream_id, 'Persisted meter presence differs')

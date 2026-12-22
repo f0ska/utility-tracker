@@ -93,8 +93,16 @@ from core.period_workflow import (
     validate_monthly_amount,
 )
 from core.reminders import Reminder, ReminderKind
+from core.service_catalogue import TariffMeasurementRole, parse_zone_role
 from core.service_presets import BUILT_IN_PRESETS
 from core.services import BillingMode
+
+
+def _tariff_reading_roles(conn, plan_id):
+    roles = (TariffMeasurementRole(*row) for row in conn.execute(
+        'SELECT role_key,title,unit FROM utility_plan_roles WHERE plan_id=?', (plan_id,),
+    ))
+    return tuple(sorted(roles, key=lambda role: parse_zone_role(role.role_key)))
 
 
 def _saved_charge_order(charges):
@@ -649,6 +657,10 @@ class HouseholdPeriods:
             }))
         return HouseholdPeriodEditor(
             household_id, month, services, streams, None if unsaved or row is None else row[0], tuple(quantities), blockers,
+            tariff_reading_roles=tuple(
+                (service.service.service_id, _tariff_reading_roles(conn, service.plan.plan_id))
+                for service in services if service.effective_catalog_service_id is not None and service.plan is not None
+            ),
         )
 
     def editor(self, household_id: str, month: str) -> HouseholdPeriodEditor:
@@ -791,7 +803,17 @@ class HouseholdPeriods:
                 )
             return
 
-        bound = {(b['stream_id'], b['channel_id']) for b in payload.get('bindings', ())}
+        bindings = payload.get('bindings', ())
+        bound = {(b['stream_id'], b['channel_id']) for b in bindings}
+        tariff_roles = payload.get('catalogue_reading_roles')
+        captions = {}
+        if tariff_roles:
+            roles = {role['role_key']: role for role in tariff_roles}
+            component_roles = {c['key']: c['channel_key'] for c in payload['plan']['components']}
+            captions = {
+                (b['stream_id'], b['channel_id']): roles[component_roles[b['component_key']]]
+                for b in bindings
+            }
         observation_kinds = {
             (item['stream_id'], item['episode_id'], item['channel_id']): item.get('observation_kind', 'dated')
             for item in (terminal or {}).get('observations', ())
@@ -811,6 +833,8 @@ class HouseholdPeriods:
                 if current is None:
                     continue
                 channels = {c['channel_id']: c for c in saved['stream']['channels']}
+                if captions:
+                    current = sorted(current, key=lambda value: int(channels[value['channel_id']]['role']))
                 for endpoint in current:
                     channel = endpoint['channel_id']
                     if (stream, channel) not in bound:
@@ -827,8 +851,12 @@ class HouseholdPeriods:
                         reason = invalid
                     role = channels[channel]['role'] or 'Канал'
                     label = {'main': 'Основний', 'day': 'День', 'night': 'Ніч'}.get(role, role)
+                    unit = channels[channel]['unit']
+                    if caption := captions.get((stream, channel)):
+                        label, unit = caption['title'], caption['unit']
                     yield source_kind, HouseholdSavedReading(
-                        stream, episode_id, channel, label, channels[channel]['unit'], value, service, source_kind, reason,
+                        stream, episode_id, channel, label, unit, value, service, source_kind, reason,
+                        tariff_caption=caption is not None,
                     )
 
     @staticmethod
@@ -903,7 +931,7 @@ class HouseholdPeriods:
             return UtilityDefinition(service.service_id, service.title, BillingMode.BILLED_ONLY, account_key=resolved.assignment.account_id, household_id=service.household_id)
         if resolved.plan is None:
             raise HouseholdError('Service configuration requires a tariff plan')
-        if service.preset_key is None or resolved.plan.structure_signature.startswith('utility:'):
+        if resolved.effective_catalog_service_id is not None or service.preset_key is None or resolved.plan.structure_signature.startswith('utility:'):
             return UtilityDefinition(service.service_id, service.title, BillingMode.METERED, account_key=resolved.assignment.account_id, components=resolved.plan.components, household_id=service.household_id)
         preset = BUILT_IN_PRESETS.get(service.preset_key)
         return UtilityDefinition(service.service_id, service.title, BillingMode(preset.catalog_mode), account_key=resolved.assignment.account_id,
@@ -1222,6 +1250,9 @@ class HouseholdPeriods:
         service = resolved.service
         household, identity = service.household_id, service.service_id
         method = resolved.assignment.billing_method
+        catalog_id = resolved.effective_catalog_service_id
+        if catalog_id is None and method == 'monthly_amount' and resolved.plan is None:
+            catalog_id = service.catalog_service_id
         if method == 'legacy_quantity' or (resolved.plan and any(c.kind == ChargeKind.QUANTITY for c in resolved.plan.components)):
             raise HouseholdError('Service configuration requires replacement of the quantity plan')
         if method == 'monthly_amount':
@@ -1252,9 +1283,16 @@ class HouseholdPeriods:
         billed = None if period_input.billed is None else period_input.billed.value
         BilledUpdate(identity, billed).validate()
         account = conn.execute('SELECT supplier_account_id FROM household_accounts WHERE household_id=? AND account_id=?', (household, resolved.assignment.account_id)).fetchone()[0]
-        obligation_basis = 'billed' if method == 'monthly_amount' else ('calculated' if service.preset_key is None or resolved.plan.structure_signature.startswith('utility:') else BUILT_IN_PRESETS.get(service.preset_key).obligation_basis)
+        if method == 'monthly_amount':
+            obligation_basis = 'billed'
+        else:
+            assert resolved.plan is not None
+            obligation_basis = (
+                'calculated' if service.preset_key is None or resolved.plan.structure_signature.startswith('utility:')
+                else BUILT_IN_PRESETS.get(service.preset_key).obligation_basis
+            )
         conn.execute('''INSERT INTO household_charges(household_id,month,service_id,account_id,plan_id,provider_id,billing_method,catalog_service_id,assignment_month,preset_key,preset_version,title,payment_account_text,submission_account_text,payment_supplier_account_id,submission_supplier_account_id,calculated,billed,obligation_basis)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (household, month, identity, resolved.assignment.account_id, resolved.assignment.plan_id, resolved.assignment.provider_id, method or 'legacy_quantity', service.catalog_service_id, resolved.assignment.effective_month, service.preset_key, service.preset_version, service.title, self._account_text(conn, account), self._account_text(conn, resolved.assignment.submission_supplier_account_id), account, resolved.assignment.submission_supplier_account_id, None if calculation is None else str(calculation.total), None if billed is None else str(billed), obligation_basis))
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (household, month, identity, resolved.assignment.account_id, resolved.assignment.plan_id, resolved.assignment.provider_id, method or 'legacy_quantity', catalog_id, resolved.assignment.effective_month, service.preset_key, service.preset_version, service.title, self._account_text(conn, account), self._account_text(conn, resolved.assignment.submission_supplier_account_id), account, resolved.assignment.submission_supplier_account_id, None if calculation is None else str(calculation.total), None if billed is None else str(billed), obligation_basis))
         components = {c.key: c for c in resolved.plan.components} if resolved.plan else {}
         if calculation is not None:
             for index, line in enumerate(calculation.lines):
@@ -1266,20 +1304,25 @@ class HouseholdPeriods:
             conn.execute('INSERT INTO household_charge_inputs VALUES (?,?,?,?,?)', (household, month, identity, quantity.key, str(quantity.value)))
         # Versioned self-contained provenance is also the future correction input.
         metadata = {}
-        if resolved.measurement_bindings is not None or service.preset_key is None:
+        if resolved.measurement_bindings is not None or service.preset_key is None or resolved.effective_catalog_service_id is not None:
             metadata = {'measurement_bindings': [asdict(b) for b in resolved.measurement_bindings or ()],
                         'billing_mode': self.definition(resolved).billing_mode.value,
                         'measurement_roles': [dict(r) for r in conn.execute('SELECT role_key,title,unit FROM utility_plan_roles WHERE plan_id=? ORDER BY role_key', (resolved.assignment.plan_id,))]}
             compatibility = conn.execute('SELECT a.offering_id,c.service_type_id,o.provider_id,g.origin FROM utility_agreements g LEFT JOIN utility_assignment_metadata a ON a.service_id=g.service_id AND a.household_id=g.household_id AND a.effective_month=? LEFT JOIN utility_connections c USING(connection_id) LEFT JOIN utility_provider_offerings o ON o.offering_id=a.offering_id WHERE g.household_id=? AND g.service_id=?', (resolved.assignment.effective_month, household, identity)).fetchone()
             if compatibility is not None:
                 metadata['configuration'] = dict(compatibility)
+        if resolved.effective_catalog_service_id is not None:
+            metadata['catalogue_reading_roles'] = [
+                asdict(role) for role in _tariff_reading_roles(conn, resolved.assignment.plan_id)
+            ]
         if agreement_interval is not None:
             metadata['agreement_interval'] = [day.isoformat() for day in agreement_interval]
         if terminal_date is not None:
             metadata['terminal_date'] = terminal_date.isoformat()
-        catalog = conn.execute('SELECT title FROM utility_catalog_services WHERE catalog_service_id=?', (service.catalog_service_id,)).fetchone() if service.catalog_service_id else None
+        catalog = conn.execute('SELECT title FROM utility_catalog_services WHERE catalog_service_id=?',
+                               (catalog_id,)).fetchone() if catalog_id else None
         payload = json.dumps({**metadata, 'household_id': household, 'month': month, 'service_id': identity,
-                              'catalog_service_id': service.catalog_service_id, 'catalog_service_title': catalog[0] if catalog else None,
+                              'catalog_service_id': catalog_id, 'catalog_service_title': catalog[0] if catalog else None,
                               'subscription_title': service.title,
                               'billing_method': method, 'provider_id': resolved.assignment.provider_id,
                               'assignment': asdict(resolved.assignment), 'plan': asdict(resolved.plan) if resolved.plan else None,
@@ -1335,8 +1378,10 @@ class HouseholdPeriodReader:
             return imported_details(charge)
         readings = []
         active = []
+        catalogue_roles = payload.get('catalogue_reading_roles')
         if 'measurement_bindings' in payload:
-            roles = tuple(MeterChannelDefinition(r['role_key'], r['title'], r['unit']) for r in payload['measurement_roles'])
+            saved_roles = payload['measurement_roles'] if catalogue_roles is None else catalogue_roles
+            roles = tuple(MeterChannelDefinition(r['role_key'], r['title'], r['unit']) for r in saved_roles)
             mode = BillingMode(payload['billing_mode'])
         else:
             preset = BUILT_IN_PRESETS.get(charge.preset_key)
@@ -1352,6 +1397,8 @@ class HouseholdPeriodReader:
             role = components[binding['component_key']]['channel_key']
             source = (binding['stream_id'], binding['channel_id'])
             bound[(role, source)] = sources[source]
+        stream_numbers = dict.fromkeys(stream_id for _, (stream_id, _) in bound)
+        stream_numbers = {stream_id: index for index, stream_id in enumerate(stream_numbers, 1)}
         for role in roles:
             for (key, source), (saved, channel) in bound.items():
                 if key != role.key:
@@ -1376,7 +1423,13 @@ class HouseholdPeriodReader:
                 values = {v['channel_id']: Decimal(v['value']) for v in current}
                 channel_id = source[1]
                 if channel_id in values:
-                    readings.append(MeterReadingSnapshot(role.key, role.title, channel['unit'], values[channel_id], previous.get(channel_id)))
+                    title = role.title
+                    unit = channel['unit']
+                    if catalogue_roles is not None:
+                        unit = role.unit
+                        if len(stream_numbers) > 1:
+                            title = f'Лічильник №{stream_numbers[source[0]]} · {title}'
+                    readings.append(MeterReadingSnapshot(role.key, title, unit, values[channel_id], previous.get(channel_id)))
         assignment = payload['assignment']
         return HouseholdBillDetails(
             period=charge.month, service_key=charge.service_id, title=charge.title,
@@ -1389,7 +1442,7 @@ class HouseholdPeriodReader:
             reading_account_number=charge.submission_account_text or '',
             reading_account_key=assignment['submission_supplier_account_id'] or '',
             preset_key=charge.preset_key, household_id=charge.household_id,
-            plan_id=charge.plan_id,
+            plan_id=charge.plan_id, catalogue_reading_captions=catalogue_roles is not None,
         )
 
     def get_period_details(self, month):
@@ -1439,7 +1492,7 @@ class HouseholdPeriodReader:
             components = (provenance['plan'] or {}).get('components', ())
             explicit = 'measurement_bindings' in provenance
             if explicit:
-                roles = provenance.get('measurement_roles', ())
+                roles = provenance.get('catalogue_reading_roles', provenance.get('measurement_roles', ()))
                 role_info = {role['role_key']: (role['title'], role['unit'], True) for role in roles}
             else:
                 roles = sorted(BUILT_IN_PRESETS.get(charge.preset_key).channels, key=lambda role: role.sort_order)
@@ -1449,7 +1502,10 @@ class HouseholdPeriodReader:
             values = []
             for reading in u.readings:
                 title, unit, show_unit = role_info[reading.channel_key]
-                label = f'{title} ' if len(roles) > 1 else ''
+                if u.catalogue_reading_captions:
+                    label = f'{reading.title} '
+                else:
+                    label = f'{title} ' if len(roles) > 1 else ''
                 suffix = f' {unit}' if show_unit and unit else ''
                 values.append(f'{label}{reading.value}{suffix}')
             for component in quantities:

@@ -27,6 +27,7 @@ from core.households import (
     MeasurementBinding,
     MeterCapability,
 )
+from core.metering import ChannelValue
 from core.metering_records import MeteringStorageError
 from core.period_workflow import AmountUpdate, UtilityPeriodInput
 from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
@@ -45,6 +46,8 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
 
     setUp = fixtures.UtilityConfigurationPeriodTests.setUp
     plan = fixtures.UtilityConfigurationPeriodTests.plan
+    catalogue_meter = fixtures.UtilityConfigurationPeriodTests.catalogue_meter
+    catalogue_water_setup = fixtures.UtilityConfigurationPeriodTests.catalogue_water_setup
     catalog = fixtures.UtilityConfigurationPeriodTests.catalog
     map_plan = fixtures.UtilityConfigurationPeriodTests.map_plan
     agreement = fixtures.UtilityConfigurationPeriodTests.agreement
@@ -91,6 +94,13 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         with self.assertRaises(HouseholdError):
             self.store.commit_utility(expected)
         self.assertEqual(after, self.rows())
+
+    def test_catalogue_setup_rejects_partial_overlap_atomically(self):
+        setup = self.catalogue_water_setup(drainage=('catalogue-cold', 'catalogue-hot'))
+        before = self.rows()
+        with self.assertRaisesRegex(HouseholdError, 'ті самі лічильники'):
+            self.store.configure_utility(setup)
+        self.assertEqual(before, self.rows())
 
     def test_direct_setup_respects_saved_boundary(self):
         self.install()
@@ -256,7 +266,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         now = [datetime(2026, 2, 15)]
         desktop = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
         desktop.select_household(self.h)
-        setup = UtilityAgreementSetup(self.h, 'water-type', 'offer', 'water-plan', self.account.account_id, '2026-02', 'New agreement', self.change().bindings)
+        setup = self.catalogue_water_setup(month='2026-02')
         before = self.rows()
         form = desktop.utility_form(setup)
         self.assertEqual(before, self.rows())
@@ -269,11 +279,14 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         personal = self.store.create_supplier_account(self.h, self.provider, 'Readings only')
         self.store.commit_service(self.store.prepare_service(ServiceChange(
             self.h, service.service_id, self.provider, self.account.account_id, 'metered', '2026-02',
-            'water-plan', submission_supplier_account_id=personal.supplier_account_id,
+            setup.plan_id, submission_supplier_account_id=personal.supplier_account_id,
             bindings=tuple(replace(b, agreement_id=service.service_id) for b in setup.bindings),
         )))
-        command = replace(self.change('2026-03', ('hot',)), service_id=service.service_id,
-                          bindings=tuple(replace(b, agreement_id=service.service_id) for b in self.change('2026-03', ('hot',)).bindings))
+        command = UtilityAgreementChange(
+            self.h, service.service_id, '2026-03', self.account.account_id, setup.plan_id, 'offer',
+            tuple(replace(b, agreement_id=service.service_id, effective_month='2026-03',
+                          sources=(MeterCapability('catalogue-hot', '1', 'м³'),)) for b in setup.bindings),
+        )
         now[0] = datetime(2026, 3, 15)
         retained = desktop.utility_form(command)
         now[0] = datetime(2026, 2, 15)
@@ -288,9 +301,9 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         self.assertEqual(personal.supplier_account_id, resolved.assignment.submission_supplier_account_id)
         bindings = resolved.measurement_bindings
         assert bindings is not None
-        self.assertEqual({'hot'}, {s.stream_id for b in bindings for s in b.sources})
+        self.assertEqual({'catalogue-hot'}, {s.stream_id for b in bindings for s in b.sources})
         literal = tuple(tuple(r) for r in self.conn.execute('SELECT effective_month,offering_id,account_id,plan_id FROM utility_assignment_metadata WHERE service_id=?', (service.service_id,)))
-        self.assertEqual((('2026-02', None, self.account.account_id, 'water-plan'),), literal)
+        self.assertEqual((('2026-02', None, self.account.account_id, setup.plan_id),), literal)
 
     def test_source_departure_closes_once_and_shared_consumer_keeps_open(self):
         self.plan('shared', [('cold', '1', ('cold',))])
@@ -307,7 +320,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         def failed(*args):
             close_dormant_stream(*args)
             raise RuntimeError('after close')
-        with patch('adapters.sqlite_households.collection.close_dormant_stream', side_effect=failed):
+        with patch('adapters.sqlite_households.legacy_configuration.close_dormant_stream', side_effect=failed):
             with self.assertRaisesRegex(RuntimeError, 'after close'):
                 self.store.commit_utility(expected)
         self.assertEqual(before, self.rows())
@@ -347,30 +360,42 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         self.assertEqual(before, self.rows())
 
     def test_future_and_earlier_closed_episodes_do_not_cover_selected_month(self):
+        def values(value):
+            return (ChannelValue('1', Decimal(value)),)
+
         for opening, closing in (('2026-03', None), ('2026-01', '2026-01')):
             with self.subTest(opening=opening, closing=closing):
                 self.setUp()
-                hot = self.meters.commit(self.meters.prepare(self.h, 'hot', 'install'), self.values('100'))
+                setup = self.catalogue_water_setup()
+                service = self.store.configure_utility(setup)
+                hot_service = self.store.configure_utility(replace(setup, bindings=tuple(
+                    replace(binding, sources=(MeterCapability('catalogue-hot', '1', 'м³'),))
+                    for binding in setup.bindings
+                )))
+                self.store.disconnect_service(self.h, self.service.service_id, '2026-01', expected_revision=0)
+                hot = self.meters.commit(self.meters.prepare(self.h, 'catalogue-hot', 'install'), values('100'))
                 cold_clock = self.meters if closing else HouseholdMetering(self.store, lambda: date(2026, 4, 15))
-                cold = cold_clock.commit(cold_clock.prepare(self.h, 'cold', 'install'), self.values('100'))
+                cold = cold_clock.commit(cold_clock.prepare(self.h, 'catalogue-cold', 'install'), values('100'))
                 if closing:
-                    cold = cold_clock.commit(cold_clock.prepare(self.h, 'cold', 'remove'), self.values('110'))
+                    cold = cold_clock.commit(cold_clock.prepare(self.h, 'catalogue-cold', 'remove'), values('110'))
                 cold_episode, = cold.episodes
                 self.assertEqual(opening, cold_episode.opening.month)
                 self.assertEqual(closing, cold_episode.closing.month if cold_episode.closing else None)
                 hot_episode, = hot.episodes
                 editor = self.periods.editor(self.h, '2026-02')
                 saved = self.save_period(
-                    editor, (UtilityPeriodInput(self.service.service_id),), (
-                        HouseholdStreamInput('hot', hot_episode.episode_id, self.values('110'), '2026-02'),
+                    editor, (UtilityPeriodInput(service.service_id), UtilityPeriodInput(hot_service.service_id)), (
+                        HouseholdStreamInput('catalogue-hot', hot_episode.episode_id, values('110'), '2026-02'),
                     ),
                 )
-                charge, = saved.charges
+                charges = {charge.service_id: charge for charge in saved.charges}
+                charge = charges[service.service_id]
                 self.assertIsNone(charge.calculated)
+                self.assertEqual(Decimal('50'), charges[hot_service.service_id].calculated)
                 self.assertEqual({'supply': None, 'drainage': None}, {
                     quantity['key']: quantity['value'] for quantity in json.loads(charge.provenance)['metered_quantities']
                 })
-                self.assertEqual(cold, next(s for s in self.meters.list_streams(self.h) if s.stream.stream_id == 'cold'))
+                self.assertEqual(cold, next(s for s in self.meters.list_streams(self.h) if s.stream.stream_id == 'catalogue-cold'))
 
     def test_legacy_source_only_edit_requires_opening_without_resolving_provider(self):
         self.install()

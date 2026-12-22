@@ -23,7 +23,8 @@ def build_quick_report(details) -> tuple[QuickReportCard, ...]:
         preset_key = context.preset_key if context is not None else getattr(utility, 'preset_key', '')
         service_key = context.service_key if context is not None else utility.service_key
         explicit = context.submission_account_explicit if context is not None else getattr(utility, 'submission_account_explicit', False)
-        kind = preset_key or service_key
+        catalogue = getattr(utility, 'catalogue_reading_captions', False)
+        kind = '' if catalogue else preset_key or service_key
         account = reading_account(utility)
         if kind == 'electricity':
             zone_labels = {1: 'Реквізити + показник:', 2: 'Реквізити + показники (Ніч/День):', 3: 'Реквізити + показники (Ніч/День/Пік):'}
@@ -44,6 +45,8 @@ def build_quick_report(details) -> tuple[QuickReportCard, ...]:
             items.append(QuickReportItem(label, account))
         for reading in utility.readings:
             label = ('Показник лічильника споживання:' if kind == 'gas' else 'Показник лічильника:') if kind in ('gas', 'water') else f'{reading.title}:'
+            if catalogue and reading.unit:
+                label = f'{reading.title} ({reading.unit}):'
             items.append(QuickReportItem(label, _whole(reading.value) if kind in ('electricity', 'gas', 'water') else _decimal(reading.value)))
         if items:
             title = utility.title or '' if preset_key else {'gas': 'Газ', 'water': 'Водоканал'}.get(kind, utility.title or '')

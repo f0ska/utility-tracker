@@ -75,12 +75,14 @@ class DesktopHouseholdPeriodWorkflow:
                     name = installation.metadata.name
                     if name and (name != stream.stream_id or installation.revision != 0):
                         meter_names[episode_id] = name
-                    if len(stream.channels) > 1:
+                    if installation.catalog_service_id is None and len(stream.channels) > 1:
                         zone_labels[episode_id] = dict(zip(
                             (channel.channel_id for channel in stream.channels),
                             installation.metadata.zone_names,
                             strict=True,
                         ))
+        tariff_roles = {service: {role.role_key: role for role in roles}
+                        for service, roles in editor.tariff_reading_roles}
         owners = {}
         consumers = {stream_id: [] for stream_id in snapshots}
         ordered = {}
@@ -88,7 +90,7 @@ class DesktopHouseholdPeriodWorkflow:
         def preset_for(service):
             plan = service.plan
             key = service.service.preset_key
-            if plan is None or key is None or plan.structure_signature == 'service' or plan.structure_signature.startswith('utility:'):
+            if service.effective_catalog_service_id is not None or plan is None or key is None or plan.structure_signature == 'service' or plan.structure_signature.startswith('utility:'):
                 return None
             return BUILT_IN_PRESETS.get(key)
 
@@ -120,6 +122,7 @@ class DesktopHouseholdPeriodWorkflow:
         for service in editor.services:
             service_id = service.service.service_id
             preset = preset_for(service)
+            catalogue = service.effective_catalog_service_id is not None
             channels = []
             for stream_id in ordered[service_id]:
                 snapshot = snapshots[stream_id]
@@ -127,8 +130,22 @@ class DesktopHouseholdPeriodWorkflow:
                             if b.component_key == c.key and b.stream_id == stream_id]
                 channel_ids = list(dict.fromkeys(b.channel_id for b in bindings))
                 channel_ids.extend(c.channel_id for c in snapshot.stream.channels if c.channel_id not in channel_ids)
+                captions = {}
+                if catalogue:
+                    channel_by_id = {channel.channel_id: channel for channel in snapshot.stream.channels}
+                    channel_ids.sort(key=lambda channel_id: int(channel_by_id[channel_id].role))
+                    roles_by_component = {c.key: c.channel_key for c in components(service)}
+                    captions = {
+                        binding.channel_id: tariff_roles[service_id][roles_by_component[binding.component_key]]
+                        for binding in bindings
+                    }
                 for channel_id in channel_ids:
                     channel = next(c for c in snapshot.stream.channels if c.channel_id == channel_id)
+                    if catalogue:
+                        caption = captions.get(channel_id)
+                        label, unit = (caption.title, caption.unit) if caption else (f'Зона {channel.role}', '')
+                        channels.append((snapshot, channel, label, unit))
+                        continue
                     label = None
                     if preset is not None and preset.version == service.service.preset_version:
                         for binding in bindings:
@@ -141,13 +158,13 @@ class DesktopHouseholdPeriodWorkflow:
                                     break
                     label = label or {'night': 'Ніч', 'day': 'День', 'main': 'Основний'}.get(channel.role)
                     label = label or (channel.role.replace('_', ' ').strip().capitalize() if channel.role else 'Канал')
-                    channels.append((snapshot, channel, label))
-            counts = {label: sum(1 for _, _, other in channels if other == label) for _, _, label in channels}
+                    channels.append((snapshot, channel, label, channel.unit))
+            counts = {label: sum(1 for _, _, other, _ in channels if other == label) for _, _, label, _ in channels}
             numbers = {}
             fields = []
             stream_numbers = {stream_id: number for number, stream_id in enumerate(ordered[service_id], 1)}
-            for snapshot, channel, label in channels:
-                if counts[label] > 1:
+            for snapshot, channel, label, unit in channels:
+                if not catalogue and counts[label] > 1:
                     numbers[label] = numbers.get(label, 0) + 1
                     label = f'{label} {numbers[label]}'
                 consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, editor.month, allow_reporting_gaps=True)
@@ -156,10 +173,10 @@ class DesktopHouseholdPeriodWorkflow:
                 if missing is None:
                     continue
                 zone = zone_labels.get(missing.episode_id, {}).get(channel.channel_id) or label
-                if installation_labels and len(stream_numbers) > 1:
+                if (catalogue or installation_labels) and len(stream_numbers) > 1:
                     name = meter_names.get(missing.episode_id, 'Лічильник')
                     zone = f'{name} №{stream_numbers[snapshot.stream.stream_id]} · {zone}'
-                fields.append(DecimalField(f'stream.{snapshot.stream.stream_id}.{missing.month}.{channel.channel_id}', zone, channel.unit, None, True, editor.period_revision is None))
+                fields.append(DecimalField(f'stream.{snapshot.stream.stream_id}.{missing.month}.{channel.channel_id}', zone, unit, None, True, editor.period_revision is None))
             if installation_labels:
                 caption_counts = Counter((field.label, field.unit) for field in fields)
                 reserved = set(caption_counts)
@@ -194,7 +211,7 @@ class DesktopHouseholdPeriodWorkflow:
                 name = installation.metadata.name
                 if name and (name != stream.stream_id or installation.revision != 0):
                     meter_names.update(dict.fromkeys(installation.episode_ids, name))
-                if len(stream.channels) > 1:
+                if installation.catalog_service_id is None and len(stream.channels) > 1:
                     zones = dict(zip(
                         (channel.channel_id for channel in installation.snapshot.stream.channels),
                         installation.metadata.zone_names,
@@ -211,13 +228,15 @@ class DesktopHouseholdPeriodWorkflow:
         for reading in editor.saved_readings:
             lock = reason or reading.lock_reason
             editable = retained.amend and lock is None
-            label = labels.get(reading.episode_id, {}).get(reading.channel_id) or reading.label
+            label = reading.label
             name = meter_names.get(reading.episode_id)
+            if not reading.tariff_caption:
+                label = labels.get(reading.episode_id, {}).get(reading.channel_id) or label
             service_id, *others = reading.service_ids
             numbers = stream_numbers[service_id]
-            if installation_labels and len(numbers) > 1:
+            if (reading.tariff_caption or installation_labels) and len(numbers) > 1:
                 label = f'{name or "Лічильник"} №{numbers[reading.stream_id]} · {label}'
-            elif name:
+            elif name and not reading.tariff_caption:
                 label = f'{name} · {label}'
             if installation_labels and others:
                 shared_services.setdefault(service_id, {}).update(

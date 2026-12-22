@@ -135,10 +135,10 @@ class SharedServices(unittest.TestCase):
             self.store.prepare_service(ServiceSetup(h, self.provider, account, 'fixed', '2026-03', 'electric', plan_id='wrong'))
 
     def test_shared_metered_tariff_periods_survive_independent_provider_switch(self):
-        role = TariffMeasurementRole('energy', 'Energy', 'kWh')
+        role = TariffMeasurementRole('meter:1', 'Energy', 'kWh')
         def plan(identity, provider, catalog, rate):
             component = TariffComponentDefinition(
-                'energy', 'Energy', ChargeKind.METERED, 'kWh', 'energy',
+                'energy', 'Energy', ChargeKind.METERED, 'kWh', 'meter:1',
                 (TariffRateDefinition('2026-01-01', Decimal(rate)),),
             )
             self.store.create_service_tariff_plan(
@@ -155,21 +155,21 @@ class SharedServices(unittest.TestCase):
         bindings = []
         for index, (household, account) in enumerate(self.homes):
             stream_id = f'electric-meter-{index}'
-            stream = MeasurementStream(stream_id, household, (MeasurementChannel('main', 'main', 'kWh'),))
-            command = NamedHouseholdMeterCreation(stream, stream_id)
+            stream = MeasurementStream(stream_id, household, (MeasurementChannel('1', '1', '—'),))
+            command = NamedHouseholdMeterCreation(stream, stream_id, 'electric')
             meters.commit_named_creation(meters.prepare_named_creation(command))
-            binding = MeasurementBinding('new', 'energy', 'energy', '2026-01', (MeterCapability(stream_id, 'main', 'kWh'),))
+            binding = MeasurementBinding('new', 'energy', 'meter:1', '2026-01', (MeterCapability(stream_id, '1', 'kWh'),))
             bindings.append(binding)
             setup = ServiceSetup(household, self.provider, account, 'metered', '2026-01', 'electric', plan_id='one-zone', bindings=(binding,))
             services.append(self.store.commit_service(self.store.prepare_service(setup)))
-            meters.commit(meters.prepare(household, stream_id, 'install'), (ChannelValue('main', Decimal('100')),))
+            meters.commit(meters.prepare(household, stream_id, 'install'), (ChannelValue('1', Decimal('100')),))
 
         def save(index, month, reading):
             household = self.homes[index][0]
             editor = periods.editor(household, month)
             stream = editor.streams[0]
             inputs = (HouseholdStreamInput(stream.stream.stream_id, stream.episodes[0].episode_id,
-                                           (ChannelValue('main', Decimal(reading)),)),)
+                                           (ChannelValue('1', Decimal(reading)),)),)
             return periods.save(editor, (UtilityPeriodInput(services[index].service_id),), inputs).charges[0]
 
         first_a = save(0, '2026-01', '110')
@@ -180,7 +180,7 @@ class SharedServices(unittest.TestCase):
         new_account = self.store.create_account(h, 'New provider', external.supplier_account_id)
         change = ServiceChange(h, services[0].service_id, self.other, new_account.account_id,
                                'metered', '2026-02', plan_id='other-zone', bindings=(
-                                   MeasurementBinding(services[0].service_id, 'energy', 'energy', '2026-02', bindings[0].sources),))
+                                   MeasurementBinding(services[0].service_id, 'energy', 'meter:1', '2026-02', bindings[0].sources),))
         self.store.commit_service(self.store.prepare_service(change))
         now[0] = date(2026, 3, 15)
         second_a = save(0, '2026-02', '115')
@@ -193,7 +193,7 @@ class SharedServices(unittest.TestCase):
                          {('2026-01', self.provider, 'one-zone'), ('2026-02', self.other, 'other-zone')})
         self.assertEqual(periods.read(h, '2026-01').charges[0].calculated, Decimal('20'))
         with self.assertRaises(HouseholdError):
-            self.store.prepare_service(ServiceSetup(h, self.provider, old_account, 'metered', '2026-03', 'electric', plan_id='water-zone', bindings=(MeasurementBinding('new', 'energy', 'energy', '2026-03', bindings[0].sources),)))
+            self.store.prepare_service(ServiceSetup(h, self.provider, old_account, 'metered', '2026-03', 'water', plan_id='water-zone', bindings=(MeasurementBinding('new', 'energy', 'meter:1', '2026-03', bindings[0].sources),)))
 
     def test_membership_required(self):
         h, account = self.homes[0]
@@ -205,13 +205,13 @@ class SharedServices(unittest.TestCase):
     def test_named_meter_and_explicit_source(self):
         h, account = self.homes[0]
         meters = HouseholdMetering(self.store)
-        stream = MeasurementStream('meter', h, (MeasurementChannel('main', 'main', 'kWh'),))
-        named = NamedHouseholdMeterCreation(stream, 'Meter')
+        stream = MeasurementStream('meter', h, (MeasurementChannel('1', '1', '—'),))
+        named = NamedHouseholdMeterCreation(stream, 'Meter', 'electric')
         result = meters.commit_named_creation(meters.prepare_named_creation(named))
         self.assertIsNone(result.service_type)
-        component = TariffComponentDefinition('energy', 'Energy', ChargeKind.METERED, 'kWh', 'energy', (TariffRateDefinition('2026-01-01', Decimal('2')),))
-        self.store.create_service_tariff_plan(ServiceTariffPlan('metered', self.provider, 'electric', 'Metered', (component,), (TariffMeasurementRole('energy', 'Energy', 'kWh'),)))
-        binding = MeasurementBinding('new', 'energy', 'energy', '2026-01', (MeterCapability('meter', 'main', 'kWh'),))
+        component = TariffComponentDefinition('energy', 'Energy', ChargeKind.METERED, 'kWh', 'meter:1', (TariffRateDefinition('2026-01-01', Decimal('2')),))
+        self.store.create_service_tariff_plan(ServiceTariffPlan('metered', self.provider, 'electric', 'Metered', (component,), (TariffMeasurementRole('meter:1', 'Energy', 'kWh'),)))
+        binding = MeasurementBinding('new', 'energy', 'meter:1', '2026-01', (MeterCapability('meter', '1', 'kWh'),))
         setup = ServiceSetup(h, self.provider, account, 'metered', '2026-01', 'electric', plan_id='metered', bindings=(binding,))
         service = self.store.commit_service(self.store.prepare_service(setup))
         bindings = self.store.resolve_service(h, service.service_id, '2026-01').measurement_bindings

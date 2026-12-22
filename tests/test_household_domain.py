@@ -21,6 +21,29 @@ from core.service_presets import BUILT_IN_PRESETS
 
 
 class HouseholdDomainTests(unittest.TestCase):
+    def test_meter_matching_uses_exact_service_and_every_distinct_zone(self):
+        from core.households import (
+            MeterCapability,
+            MeterGroup,
+            PhysicalMeter,
+            match_meter_group,
+        )
+
+        first = MeterCapability('stream', 'id-a', 'physical')
+        second = MeterCapability('stream', 'id-b', 'physical')
+        third = MeterCapability('stream', 'id-c', 'physical')
+        channels = (('1', first), ('2', second))
+        group = MeterGroup('opaque', 'group', (
+            ('a', 'group:2', '2', 'tariff'), ('b', 'group:1', '1', 'other'),
+            ('c', 'group:2', '2', 'tariff'),
+        ))
+        self.assertEqual(match_meter_group(group, PhysicalMeter('meter', 'opaque', channels)),
+                         (second, first, second))
+        for service, registers in (
+            ('different', channels), ('opaque', channels[:1]), ('opaque', (*channels, ('3', third))),
+        ):
+            self.assertIsNone(match_meter_group(group, PhysicalMeter('meter', service, registers)))
+
     def test_real_calendar_months_and_context(self):
         for month in ('0000-01', '2026-13', '2026-00', '2026-1', '10000-01'):
             with self.assertRaises(HouseholdError):

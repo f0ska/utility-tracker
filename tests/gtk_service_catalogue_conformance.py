@@ -295,11 +295,10 @@ class GtkServiceCatalogueConformanceTests(TestCase):
             self.assertTrue(kind.set_selected_key('metered'))
             self._field(component, 'Одиниця вимірювання').set_text('кВт·год')
             self._field(component, 'Назва регістра').set_text(name)
-            self._field(component, 'Ресурс лічильника').set_selected_key('electricity')
-            self._field(component, 'Призначення регістра').set_text('День' if name == 'Денна' else 'Ніч')
+            self._field(component, 'Номер зони').set_text('2' if name == 'Денна' else '1')
             self._field(component, 'Ціна, грн за одиницю').set_text(price)
-        purpose = self._field(components[1], 'Призначення регістра')
-        purpose.set_text('Основний')
+        zone = self._field(components[1], 'Номер зони')
+        zone.set_text('3')
         self._click(modal, 'Створити тариф')
         self.assertTrue(modal.get_visible())
         self.assertEqual((), self.workflows.list_service_tariff_plans())
@@ -307,11 +306,11 @@ class GtkServiceCatalogueConformanceTests(TestCase):
             from tests.gtk_surface_routes_conformance import capture_modal_widths
 
             capture_modal_widths(self, modal, 'tariff-group-invalid')
-        purpose.set_text('Ніч')
+        zone.set_text('1')
         self._click(modal, 'Створити тариф')
         plan, = self.workflows.list_service_tariff_plans()
         self.assertEqual({'Денна', 'Нічна'}, {role.title for role in plan.measurement_roles})
-        self.assertEqual({'electricity:1:day', 'electricity:1:night'}, {role.role_key for role in plan.measurement_roles})
+        self.assertEqual({'1:1', '1:2'}, {role.role_key for role in plan.measurement_roles})
         self.assertEqual({'кВт·год'}, {role.unit for role in plan.measurement_roles})
         form = self.workflows.plan_form(plan.plan_id)
         preview = self.workflows.preview_plan(form, (

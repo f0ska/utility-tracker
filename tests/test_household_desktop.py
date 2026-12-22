@@ -96,7 +96,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         with patch.object(workflow.household, '_clock', clock), patch.object(workflow._catalogue, '_desktop_clock', clock):
             return workflow.submit_period(command)
 
-    def catalogue_service_fixture(self, workflow, method, *, unit='kWh', role_key='energy'):
+    def catalogue_service_fixture(self, workflow, method, *, unit='kWh', role_key='energy:1'):
         provider = workflow.create_provider('Catalogue provider').supplier_id
         workflow.save_catalog_service_with_providers(
             CatalogServiceCommand(CatalogService('catalogue', 'Catalogue service')), (provider,), (),
@@ -122,23 +122,25 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertTrue(workflow.getting_started(workflow.dashboard()).tariffs)
 
     def test_guide_requires_compatible_installed_meter(self):
-        self.install(self.a, 'a')
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 20))
-        workflow.select_household(self.a)
+        provider = self.catalogue_service_fixture(workflow, 'metered')
+        _, _, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-02', 'Guide')
+        assert stream is not None
         context = workflow.context
+        workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
         self.assertTrue(workflow.getting_started(workflow.dashboard()).meters)
         original, = workflow.meter_installations(context)
         workflow.remove_meter_installation(context, original, '2026-02', (Decimal(105),), None)
-        metadata = MeterMetadata('Газомір', '', ('Основний',), None)
-        workflow.add_meter_installation(context, '2026-02', 'gas', metadata, (Decimal(0),))
+        workflow.save_catalog_service_with_providers(CatalogServiceCommand(CatalogService('gas', 'Gas')), (provider,), ())
+        metadata = MeterMetadata('Газомір', '', (), None)
+        workflow.add_meter_installation(context, '2026-02', 'gas', 1, metadata, (Decimal(0),))
         progress = workflow.getting_started(workflow.dashboard())
         self.assertTrue(progress.meters_required)
         self.assertFalse(progress.meters)
-        metadata = replace(metadata, name='Водомір')
-        workflow.add_meter_installation(context, '2026-03', 'water', metadata, (Decimal(0),))
+        metadata = replace(metadata, name='Сумісний лічильник')
+        workflow.add_meter_installation(context, '2026-03', 'catalogue', 1, metadata, (Decimal(0),))
         self.assertTrue(workflow.getting_started(workflow.dashboard()).meters)
-        service = self.services[self.a]
-        workflow.submit_activity(workflow.activity_form(service.service_id, '2026-03', active=False))
+        workflow.submit_activity(workflow.activity_form(service, '2026-03', active=False))
         progress = workflow.getting_started(workflow.dashboard())
         self.assertFalse(progress.connections)
         self.assertFalse(progress.meters_required)
@@ -175,6 +177,10 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.conn.execute('UPDATE utility_meter_metadata SET service_type_id=NULL WHERE household_id=?', (self.a,))
         self.conn.execute('UPDATE household_meter_installations SET resource_type=NULL WHERE household_id=?', (self.a,))
         self.conn.commit()
+        from db_utility_configuration import upgrade_catalogue_registers
+
+        with self.store.transaction(write=True) as conn:
+            upgrade_catalogue_registers(conn)
         installations = {item.snapshot.stream.stream_id: item for item in workflow.meter_installations(context)}
         self.assertEqual({'a', 'gas', 'electricity'}, installations.keys())
         self.assertTrue(all(item.installed and item.resource_type is None for item in installations.values()))
@@ -186,8 +192,8 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.meters.meters.install('unrelated', 'unrelated-install', '2026-02', self.values('0'), expected_revision=0)
         workflow.remove_meter_installation(context, installations['gas'], '2026-02', (Decimal(0),), None)
         self.assertFalse(workflow.getting_started(workflow.dashboard()).meters)
-        workflow.add_meter_installation(context, '2026-03', 'gas',
-                                        MeterMetadata('Replacement', '', ('Основний',), None), (Decimal(0),))
+        workflow.add_meter_installation(context, '2026-03', services[1][1].plan_id + '-catalog', 1,
+                                        MeterMetadata('Replacement', '', (), None), (Decimal(0),))
         self.assertTrue(workflow.getting_started(workflow.dashboard()).meters)
 
     def test_provider_rename_preserves_identity_and_rejects_stale_edits(self):
@@ -223,8 +229,18 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(tariffs, workflow.list_service_tariff_plans())
         self.assertIn(account, self.store.list_supplier_accounts(self.a))
 
+    def catalogue_stream_fixture(self, workflow, context, unit, channel_ids=('main',)):
+        snapshot = workflow.create_stream(context, tuple(
+            MeasurementChannel(channel_id, str(number), unit)
+            for number, channel_id in enumerate(channel_ids, 1)
+        ))
+        with self.store.transaction(write=True) as conn:
+            conn.execute('INSERT INTO utility_catalogue_meters VALUES (?,?)',
+                         (snapshot.stream.stream_id, 'catalogue'))
+        return snapshot
+
     def connect_catalogue_service(self, workflow, provider, method, month, home, *, unit='kWh',
-                                  storage=None, submission_provider=None, role_key='energy'):
+                                  storage=None, submission_provider=None, role_key='energy:1'):
         household = self.store.create_household(home).household_id
         personal = self.store.create_supplier_account(household, provider, home)
         account = self.store.create_account(household, 'Catalogue account', personal.supplier_account_id)
@@ -232,7 +248,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         stream_id = None
         bindings = ()
         if method == 'metered':
-            snapshot = workflow.create_stream(context, (MeasurementChannel('main', 'main', unit),))
+            snapshot = self.catalogue_stream_fixture(workflow, context, unit)
             stream_id = snapshot.stream.stream_id
             bindings = (MeasurementBinding('new', 'charge', role_key, month,
                                            (MeterCapability(stream_id, 'main', unit),)),)
@@ -251,7 +267,7 @@ class HouseholdDesktopTests(HouseholdFixture):
 
     def change_configuration(self, workflow, household, service, provider, account, month, stream=None):
         bindings = () if stream is None else (MeasurementBinding(
-            service, 'charge', 'energy', month, (MeterCapability(stream, 'main', 'kWh'),),
+            service, 'charge', 'energy:1', month, (MeterCapability(stream, 'main', 'kWh'),),
         ),)
         command = ServiceChange(household, service, provider, account,
                                 'monthly_amount' if stream is None else 'metered', month,
@@ -568,7 +584,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         external = self.store.create_supplier_account(home, alternate, 'alternate')
         account = self.store.create_account(home, 'Alternate', external.supplier_account_id)
         command = ServiceChange(home, service, alternate, account.account_id, 'metered', '2026-02', 'alternate-plan',
-                                bindings=(MeasurementBinding(service, 'charge', 'energy', '2026-02',
+                                bindings=(MeasurementBinding(service, 'charge', 'energy:1', '2026-02',
                                                              (MeterCapability(stream, 'main', 'kWh'),)),))
         workflow.commit_service(workflow.prepare_service(command))
         continued, = workflow.list_streams()
@@ -620,7 +636,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         dormant, = workflow.list_streams()
         self.assertEqual(self.values('110'), dormant.episodes[0].closing_values)
 
-        binding = MeasurementBinding(billed.service_id if billed else 'new', 'charge', 'energy', '2026-02',
+        binding = MeasurementBinding(billed.service_id if billed else 'new', 'charge', 'energy:1', '2026-02',
                                      (MeterCapability(stream, 'main', 'kWh'),))
         if billed is None:
             command = ServiceSetup(
@@ -671,7 +687,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.select_household(shared_home)
         workflow.commit_service(workflow.prepare_service(ServiceSetup(
             shared_home, other, account.account_id, 'metered', '2026-01', 'catalogue', plan_id='other',
-            bindings=(MeasurementBinding('new', 'charge', 'energy', '2026-01',
+            bindings=(MeasurementBinding('new', 'charge', 'energy:1', '2026-01',
                                          (MeterCapability(shared_stream, 'main', 'kWh'),)),),
         )))
         cutoff = ProviderCutoff(provider, None, '2026-02')
@@ -696,7 +712,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         external = self.store.create_supplier_account(home, other, 'other')
         account = self.store.create_account(home, 'Other', external.supplier_account_id)
         command = ServiceChange(home, service, other, account.account_id, 'metered', '2026-03', 'other',
-                                bindings=(MeasurementBinding(service, 'charge', 'energy', '2026-03',
+                                bindings=(MeasurementBinding(service, 'charge', 'energy:1', '2026-03',
                                                              (MeterCapability(stream, 'main', 'kWh'),)),))
         now[0] = datetime(2026, 3, 21)
         workflow.commit_service(workflow.prepare_service(command))
@@ -720,16 +736,22 @@ class HouseholdDesktopTests(HouseholdFixture):
         personal = self.store.create_supplier_account(household, provider, 'partial')
         account = self.store.create_account(household, 'Catalogue account', personal.supplier_account_id)
         context = workflow.select_household(household)
-        snapshot = workflow.create_stream(context, (
-            MeasurementChannel('day', 'day', 'kWh'), MeasurementChannel('night', 'night', 'kWh'),
+        tariff, = workflow.list_service_tariff_plans(provider)
+        components = tuple(replace(tariff.components[0], key=channel, channel_key=f'energy:{number}')
+                           for number, channel in enumerate(('day', 'night'), 1))
+        tariff = replace(tariff, plan_id='two-zones', components=components, measurement_roles=tuple(
+            TariffMeasurementRole(component.channel_key or '', component.key, 'kWh') for component in components
         ))
+        workflow.create_service_tariff_plan(tariff)
+        snapshot = self.catalogue_stream_fixture(workflow, context, 'kWh', ('day', 'night'))
         stream = snapshot.stream.stream_id
-        binding = MeasurementBinding('new', 'charge', 'energy', '2026-01',
-                                     tuple(MeterCapability(stream, channel, 'kWh') for channel in ('day', 'night')),
-                                     'SUM')
+        bindings = tuple(MeasurementBinding(
+            'new', component.key, component.channel_key or '', '2026-01',
+            (MeterCapability(stream, component.key, 'kWh'),),
+        ) for component in components)
         service = workflow.commit_service(workflow.prepare_service(ServiceSetup(
             household, provider, account.account_id, 'metered', '2026-01', 'catalogue',
-            plan_id='catalogue-plan', bindings=(binding,),
+            plan_id=tariff.plan_id, bindings=bindings,
         )))
         day = ChannelValue('day', Decimal(0))
         workflow.submit_meter(workflow.meter_form(stream, 'install'), (day, ChannelValue('night', Decimal(100))))
@@ -773,10 +795,10 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
         if meter_absent:
             context = workflow.select_household(home)
-            missing = workflow.create_stream(context, (MeasurementChannel('main', 'main', 'kWh'),))
+            missing = self.catalogue_stream_fixture(workflow, context, 'kWh')
             other = workflow.commit_service(workflow.prepare_service(ServiceSetup(
                 home, provider, account, 'metered', '2026-01', 'catalogue', plan_id='catalogue-plan',
-                bindings=(MeasurementBinding('new', 'charge', 'energy', '2026-01',
+                bindings=(MeasurementBinding('new', 'charge', 'energy:1', '2026-01',
                                              (MeterCapability(missing.stream.stream_id, 'main', 'kWh'),)),),
             )))
         else:
@@ -844,7 +866,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         ):
             self.store.commit_service(self.store.prepare_service(ServiceChange(
                 home, service, provider, target_account, 'metered', month, plan_id,
-                bindings=(MeasurementBinding(service, 'charge', 'energy', month,
+                bindings=(MeasurementBinding(service, 'charge', 'energy:1', month,
                                              (MeterCapability(stream, 'main', 'кВт·год'),)),),
             )))
         workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
@@ -912,7 +934,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         external = self.store.create_supplier_account(home, other, 'other')
         account = self.store.create_account(home, 'Other', external.supplier_account_id)
         command = ServiceChange(home, service, other, account.account_id, 'metered', '2026-02', 'other',
-                                bindings=(MeasurementBinding(service, 'charge', 'energy', '2026-02',
+                                bindings=(MeasurementBinding(service, 'charge', 'energy:1', '2026-02',
                                                              (MeterCapability(stream, 'main', 'kWh'),)),))
         workflow.commit_service(workflow.prepare_service(command))
         self.assertEqual(removed, meter.load_stream(stream))
@@ -934,13 +956,24 @@ class HouseholdDesktopTests(HouseholdFixture):
         preview = workflow.prepare_provider_cutoff(cutoff)
         self.assertEqual(['2026-04'], [item.first_affected_month for item in preview.affected])
         workflow.commit_provider_cutoff(preview)
-        before = self.meters.meters.load_stream('a')
-        self.save_reading(
-            'a', before.episodes[0].episode_id, MonthlyReading('2026-02', self.values('110')),
-            expected_revision=before.revision,
-        )
         self.assertEqual([service.service_id], [item.service.service_id
                          for item in self.periods.editor(home, '2026-02').services])
+        self.assertEqual((), self.periods.editor(home, '2026-04').services)
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 1))
+        workflow.select_household(home)
+        february = workflow.period_form('2026-02')
+        group, = february.groups
+        field, = group.fields
+        self.assertEqual(('Вода', 'м³'), (field.label, field.unit))
+        workflow.submit_period(february.submission({field.key: '110'}))
+        reopened = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 1))
+        reopened.select_household(home)
+        saved_group, = reopened.period_form('2026-02', amend=True).groups
+        saved_field, = saved_group.fields
+        self.assertEqual(('Основний', 'м³'), (saved_field.label, saved_field.unit))
+        saved, = self.periods.read(home, '2026-02').charges
+        self.assertIsNone(saved.catalog_service_id)
+        self.assertEqual(Decimal('10'), saved.lines[0].quantity)
         self.assertEqual((), self.periods.editor(home, '2026-04').services)
         notice, = workflow.provider_availability_notices(home)
         self.assertEqual(('2026-02', '2026-04'), (notice.cutoff_month, notice.switch_month))
@@ -1047,7 +1080,7 @@ class HouseholdDesktopTests(HouseholdFixture):
                     workflow.commit_service(workflow.prepare_service(ServiceSetup(
                         home, provider, account, 'metered', '2026-03', 'catalogue',
                         plan_id='catalogue-plan', bindings=(MeasurementBinding(
-                            'new', 'charge', 'energy', '2026-03', (MeterCapability(stream, 'main', 'kWh'),),
+                            'new', 'charge', 'energy:1', '2026-03', (MeterCapability(stream, 'main', 'kWh'),),
                         ),),
                     )))
                     # Preserve a later inactive boundary so March has no saved charge for the edited service.
@@ -1104,7 +1137,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         assert stream is not None
         workflow.commit_service(workflow.prepare_service(ServiceSetup(
             home, provider, account, 'metered', '2026-01', 'catalogue', plan_id='catalogue-plan',
-            bindings=(MeasurementBinding('new', 'charge', 'energy', '2026-01', (MeterCapability(stream, 'main', 'kWh'),)),),
+            bindings=(MeasurementBinding('new', 'charge', 'energy:1', '2026-01', (MeterCapability(stream, 'main', 'kWh'),)),),
         )))
         self.change_configuration(workflow, home, service, provider, account, '2026-02')
         workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
@@ -1151,7 +1184,7 @@ class HouseholdDesktopTests(HouseholdFixture):
 
     def dated_provider_handoff_fixture(self, now):
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
-        role_key = 'custom:energy:main'
+        role_key = 'energy:1'
         old = self.catalogue_service_fixture(workflow, 'metered', role_key=role_key)
         new = workflow.create_provider('New provider').supplier_id
         catalogue, = workflow.list_catalog_services()
@@ -1185,6 +1218,10 @@ class HouseholdDesktopTests(HouseholdFixture):
         now = [date(2026, 2, 15)]
         workflow, command, old_account, shared, stream = self.dated_provider_handoff_fixture(now)
         home, retiring = command.household_id, command.service_id
+        unrelated = self.meters.add_meter_installation(
+            home, '2026-02', 'catalogue', 1, MeterMetadata('Unbound', '', ('',), None), (Decimal(0),),
+        )
+        self.meters.remove_meter_installation(home, unrelated, '2026-02', (Decimal(1),), None)
         prepared = workflow.prepare_service(command)
         assert prepared.handoff is not None
         self.assertTrue(prepared.handoff.actionable)
@@ -1268,10 +1305,10 @@ class HouseholdDesktopTests(HouseholdFixture):
         old = next(item for item in workflow.meter_installations(workflow.context) if item.snapshot.stream.stream_id == stream)
         workflow.remove_meter_installation(workflow.context, old, '2026-02', (physical_final,), now[0])
         replacement = workflow.add_meter_installation(
-            workflow.context, '2026-02', 'custom', MeterMetadata('Replacement', '', ('',), now[0]),
-            (Decimal('10'),), ('kWh',),
+            workflow.context, '2026-02', 'catalogue', 1, MeterMetadata('Replacement', '', (), now[0]),
+            (Decimal('10'),),
         )
-        replacement_source = MeterCapability(replacement.snapshot.stream.stream_id, 'main', 'kWh')
+        replacement_source = MeterCapability(replacement.snapshot.stream.stream_id, '1', 'kWh')
         for identity in (successor.service_id, shared):
             binding = workflow.meter_binding_form(workflow.context, identity, '2026-02')
             workflow.submit_meter_bindings(binding, (replace(binding.bindings[0], sources=(replacement_source,)),))
@@ -1395,7 +1432,7 @@ class HouseholdDesktopTests(HouseholdFixture):
                 boundary = ServiceChange(
                     household, service, provider, account, 'metered', '2026-02', 'catalogue-plan',
                     submission_supplier_account_id=same_company.supplier_account_id,
-                    bindings=(MeasurementBinding(service, 'charge', 'energy', '2026-02',
+                    bindings=(MeasurementBinding(service, 'charge', 'energy:1', '2026-02',
                                                  (MeterCapability(stream, 'main', 'kWh'),)),),
                 )
                 workflow.commit_service(workflow.prepare_service(boundary))
@@ -1410,6 +1447,91 @@ class HouseholdDesktopTests(HouseholdFixture):
             report, = workflow.quick_report('2026-01').cards
             expected_items = (reading_text, endpoint) if reading_text is not None else (endpoint,)
             self.assertEqual(expected_items, tuple(item.text for item in report.items))
+
+    def test_catalogue_period_keeps_tariff_order_and_saved_captions(self):
+        self.check_catalogue_period_captions(migrated=False)
+
+    def test_migrated_catalogue_period_uses_tariff_captions_and_ordinal_mapping(self):
+        self.check_catalogue_period_captions(migrated=True)
+
+    def check_catalogue_period_captions(self, *, migrated):
+        workflow = self.build()
+        provider = self.catalogue_service_fixture(workflow, 'monthly_amount')
+        household, account, service, _ = self.connect_catalogue_service(
+            workflow, provider, 'monthly_amount', '2026-01', 'Three registers',
+        )
+        group_key = 'meter' if migrated else 'group'
+        plan_zones = ((1, 'Off peak'), (2, 'Standard')) if migrated else ((3, 'Peak'), (1, 'Off peak'), (2, 'Standard'))
+        components_with_rates = (('b', 2, 3), ('c', 1, 2), ('d', 1, 7))
+        if not migrated:
+            components_with_rates = (('a', 3, 5), *components_with_rates)
+        roles = tuple(TariffMeasurementRole(f'{group_key}:{number}', title, 'custom')
+                      for number, title in plan_zones)
+        components = tuple(TariffComponentDefinition(
+            key, key, ChargeKind.METERED, 'custom', f'{group_key}:{number}',
+            (TariffRateDefinition('2026-01-01', Decimal(rate)),),
+        ) for key, number, rate in components_with_rates)
+        workflow.create_service_tariff_plan(ServiceTariffPlan(
+            'three', provider, 'catalogue', 'Three zones', components, roles,
+        ))
+        openings = (Decimal(1), Decimal(10)) if migrated else (Decimal(1), Decimal(10), Decimal(100))
+        meter = workflow.add_meter_installation(
+            workflow.context, '2026-01', 'catalogue', len(openings),
+            MeterMetadata('Named meter', '', (), None), openings,
+        )
+        stream_id = meter.snapshot.stream.stream_id
+        change = ServiceChange(household, service, provider, account, 'metered', '2026-01', 'three',
+                               bindings=tuple(MeasurementBinding(
+                                   service, component.key, component.channel_key, '2026-01',
+                                   (MeterCapability(stream_id, component.channel_key[-1], 'custom'),),
+                               ) for component in components if component.channel_key is not None))
+        workflow.commit_service(workflow.prepare_service(change))
+        if migrated:
+            from db_households import initialize
+
+            with self.conn:
+                self.conn.execute('DROP TABLE utility_catalogue_meters')
+                for old, ordinal in (('night', '1'), ('day', '2')):
+                    role = f'meter:{ordinal}'
+                    self.conn.execute(
+                        "UPDATE metering_channels SET role=?,unit='physical' WHERE stream_id=? AND role=?",
+                        (old, stream_id, ordinal),
+                    )
+                    self.conn.execute("UPDATE utility_plan_roles SET role_key=? WHERE plan_id='three' AND role_key=?",
+                                      (old, role))
+                    self.conn.execute(
+                        "UPDATE household_plan_components SET channel_role=?,unit='' WHERE plan_id='three' AND channel_role=?",
+                        (old, role),
+                    )
+                    self.conn.execute('UPDATE utility_measurement_bindings SET role_key=? WHERE service_id=? AND role_key=?',
+                                      (old, service, role))
+            initialize(self.conn)
+        form = workflow.period_form()
+        group, = form.groups
+        captions = (('Off peak', 'custom'), ('Standard', 'custom'))
+        raw_readings = ('3', '14')
+        quantities = {'b': Decimal(4), 'c': Decimal(2), 'd': Decimal(2)}
+        if not migrated:
+            captions = (*captions, ('Peak', 'custom'))
+            raw_readings = (*raw_readings, '108')
+            quantities['a'] = Decimal(8)
+        self.assertEqual(captions, tuple((field.label, field.unit) for field in group.fields))
+        workflow.submit_period(form.submission({
+            field.key: value for field, value in zip(group.fields, raw_readings, strict=True)
+        }))
+        charge, = self.periods.read(household, '2026-01').charges
+        self.assertEqual(Decimal(30 if migrated else 70), charge.calculated)
+        self.assertEqual(quantities, {line.component_key: line.quantity for line in charge.lines})
+        self.assertEqual({'custom'}, {line.unit for line in charge.lines})
+        with self.conn:
+            self.conn.execute("UPDATE utility_plan_roles SET title='Changed title' WHERE plan_id='three'")
+        reopened = self.build()
+        reopened.select_household(household)
+        saved, = reopened.period_form('2026-01', amend=True).groups
+        self.assertEqual(captions, tuple((field.label, field.unit) for field in saved.fields))
+        report, = reopened.quick_report('2026-01').cards
+        self.assertEqual(tuple(f'{title} ({unit}):' for title, unit in captions),
+                         tuple(item.label for item in report.items if item.text in raw_readings))
 
     def test_catalogue_current_month_install_remove_and_reinstall_when_predecessor_unsaved(self):
         workflow = self.build()
@@ -1613,7 +1735,6 @@ class HouseholdDesktopTests(HouseholdFixture):
                       TariffComponentDefinition('extra', 'Extra', ChargeKind.FIXED, '', None, rate))
         self.store.create_utility_plan(TariffPlan('custom-plan', 'custom-offer', 'Custom', components,
             (TariffMeasurementRole('main', 'Main', 'м³'),)))
-        self.map_utility_plan('custom-plan', provider)
         binding = MeasurementBinding('prepared', 'usage', 'main', '2026-01', (MeterCapability('a', 'main', 'м³'),), 'single')
         service = self.store.configure_utility(UtilityAgreementSetup(self.a, 'custom-water', 'custom-offer', 'custom-plan',
             self.accounts[self.a].account_id, '2026-01', 'Custom title', (binding,)))

@@ -16,9 +16,10 @@ from core.configuration_validation import (
 from core.configuration_validation import (
     validate_month as validate_month,
 )
+from core.metering import MeasurementChannel
 from core.metering_records import StreamSnapshot
-from core.service_catalogue import ServiceTariffPlan, TariffPlan
-from core.service_presets import BUILT_IN_PRESETS, ServicePreset
+from core.service_catalogue import ServiceTariffPlan, TariffPlan, parse_zone_role
+from core.service_presets import ServicePreset
 
 BillingMethod = Literal['metered', 'fixed', 'monthly_amount', 'legacy_quantity']
 
@@ -250,6 +251,7 @@ class ResolvedService:
     plan: HouseholdPlan | None
     bindings: tuple[HouseholdComponentBinding, ...]
     measurement_bindings: tuple[MeasurementBinding, ...] | None = None
+    effective_catalog_service_id: str | None = None
 
 
 class _Effective(Protocol):
@@ -353,31 +355,6 @@ class BillingAgreement:
             raise HouseholdError('Invalid agreement revision')
 
 
-METER_RESOURCES = ('electricity', 'gas', 'water', 'custom')
-REGISTER_PURPOSES = ('main', 'day', 'night')
-
-
-def meter_resource(service_type: str | None) -> str | None:
-    return {'cold_water': 'water', 'water': 'water', 'gas': 'gas',
-            'electricity': 'electricity', 'custom': 'custom'}.get(service_type or '')
-
-
-def meter_register_purposes(resource: str, count: int) -> tuple[str, ...]:
-    if count == 1:
-        return ('main',)
-    if resource == 'electricity' and count == 2:
-        return ('night', 'day')
-    return tuple(str(index) for index in range(1, count + 1))
-
-
-def physical_role_key(resource: str, group: str, purpose: str) -> str:
-    if (resource not in METER_RESOURCES or not group.strip() or ':' in group
-            or not (purpose in REGISTER_PURPOSES or purpose.isascii() and purpose.isdecimal()
-                    and purpose.lstrip('0') == purpose)):
-        raise HouseholdError('Вкажіть ресурс, групу лічильника та призначення регістра.')
-    return f'{resource}:{group.strip()}:{purpose}'
-
-
 @dataclass(frozen=True)
 class PhysicalMeter:
     identity: str
@@ -392,224 +369,74 @@ class MeterGroup:
     components: tuple[tuple[str, str, str, str], ...]
 
 
-def meter_groups(plan: ServiceTariffPlan, *, retain_legacy_water: bool = False) -> tuple[MeterGroup, ...]:
-    return meter_requirement_groups(plan.components, plan.catalog_service_id,
-                                    retain_legacy_water=retain_legacy_water)
+def meter_groups(plan: ServiceTariffPlan) -> tuple[MeterGroup, ...]:
+    return meter_requirement_groups(plan.components, plan.catalog_service_id)
 
 
 def meter_requirement_groups(
-    definitions: tuple[TariffComponentDefinition, ...], catalogue_id: str | None, *,
-    retain_legacy_water: bool = False,
+    definitions: tuple[TariffComponentDefinition, ...], catalogue_id: str | None,
 ) -> tuple[MeterGroup, ...]:
-    groups: dict[str, tuple[str, list[tuple[str, str, str, str]]]] = {}
+    groups: dict[str, list[tuple[str, str, str, str]]] = {}
     for component in definitions:
         if component.kind is not ChargeKind.METERED:
             continue
         role = component.channel_key
-        assert role is not None
-        catalogue_resource = meter_resource(catalogue_id)
-        if catalogue_id == 'heat' and component.unit == 'Гкал':
-            catalogue_resource = 'custom'
-        if ':' in role:
-            try:
-                resource, group, purpose = role.split(':')
-                if physical_role_key(resource, group, purpose) != role:
-                    raise HouseholdError('Невідоме призначення регістра тарифу.')
-            except ValueError as error:
-                raise HouseholdError('Невідоме призначення регістра тарифу.') from error
-            if catalogue_resource is not None and catalogue_resource != resource:
-                raise HouseholdError('Суперечливий ресурс тарифу.')
-        else:
-            group = ''
-            purpose = role
-            role_resource = meter_resource(role)
-            if role in ('day', 'night'):
-                role_resource = 'electricity'
-            if role == 'heat' and component.unit == 'Гкал':
-                role_resource = 'custom'
-            if role_resource and catalogue_resource and role_resource != catalogue_resource:
-                raise HouseholdError('Суперечливий ресурс тарифу.')
-            resource = role_resource or catalogue_resource
-            if resource is None and retain_legacy_water and role == 'volume':
-                resource = 'water'
-            if resource is None:
-                raise HouseholdError('Ресурс тарифу не визначено.')
-            if role in (*METER_RESOURCES, 'cold_water', 'heat', 'volume'):
-                purpose = 'main'
-        previous, components = groups.setdefault(group, (resource, []))
-        if resource != previous:
-            raise HouseholdError('Група лічильника містить різні ресурси.')
-        components.append((component.key, role, purpose, component.unit))
-    result = tuple(MeterGroup(resource, group, tuple(components))
-                   for group, (resource, components) in groups.items())
+        if catalogue_id is None or role is None:
+            raise HouseholdError('Вкажіть послугу та зону тарифу.')
+        group, number = parse_zone_role(role)
+        groups.setdefault(group, []).append((component.key, role, str(number), component.unit))
+    if not groups:
+        return ()
+    assert catalogue_id is not None
+    result = tuple(MeterGroup(catalogue_id, group, tuple(components)) for group, components in groups.items())
     for group in result:
-        if group.identity:
-            validate_physical_meter_group(group)
+        validate_physical_meter_group(group)
     return result
 
 
 def validate_physical_meter_group(group: MeterGroup) -> None:
-    units_by_purpose: dict[str, set[str]] = {}
-    for _, _, purpose, unit in group.components:
-        units_by_purpose.setdefault(purpose, set()).add(unit)
-    purposes = set(units_by_purpose)
-    supported = (
-        purposes == {'main'}
-        or (group.resource == 'electricity' and purposes <= {'day', 'night'})
-        or all(purpose.isdecimal() for purpose in purposes)
-    )
-    if not supported:
-        raise HouseholdError('Група тарифу містить несумісні призначення регістрів.')
-    if group.resource != 'custom':
-        expected_unit = BUILT_IN_PRESETS.get(group.resource).channels[0].unit
-        if any(units != {expected_unit} for units in units_by_purpose.values()):
-            raise HouseholdError('Одиниця вимірювання не відповідає ресурсу лічильника.')
-    elif any(len(units) != 1 for units in units_by_purpose.values()):
-        raise HouseholdError('Один регістр повинен мати однакову одиницю вимірювання.')
+    zones = {number for _, _, number, _ in group.components}
+    if not zones or zones != {str(number) for number in range(1, len(zones) + 1)}:
+        raise HouseholdError('Номери зон у групі мають бути послідовними від 1.')
 
 
 def match_meter_group(group: MeterGroup, meter: PhysicalMeter) -> tuple[MeterCapability, ...] | None:
-    if meter.resource != group.resource:
+    zones = {number for _, _, number, _ in group.components}
+    capabilities = dict(meter.channels)
+    if meter.resource != group.resource or len(meter.channels) != len(zones) or capabilities.keys() != zones:
         return None
-    matches = []
-    for _, _, purpose, unit in group.components:
-        channels = [capability for role, capability in meter.channels if role == purpose and capability.unit == unit]
-        if len(channels) != 1 or (purpose == 'main' and len(meter.channels) != 1):
-            return None
-        matches.append(channels[0])
-    return tuple(matches)
+    return tuple(capabilities[number] for _, _, number, _ in group.components)
 
 
-def is_ordinal_register(role: str) -> bool:
-    return role.isascii() and role.isdecimal() and role.lstrip('0') == role
+def imported_register_number(role: str) -> str | None:
+    return {'main': '1', 'night': '1', 'day': '2'}.get(role)
 
 
-def existing_meter_groups(
-    definitions: tuple[TariffComponentDefinition, ...], catalogue_id: str,
-    bindings: tuple[MeasurementBinding, ...], meters: tuple[PhysicalMeter, ...],
-) -> tuple[MeterGroup, ...]:
-    metered = tuple(c for c in definitions if c.kind is ChargeKind.METERED)
-    catalogue_resource = meter_resource(catalogue_id)
-    legacy_volume = (len(metered) == 1 and metered[0].channel_key == 'volume'
-                     and catalogue_resource is None
-                     and (catalogue_id, metered[0].unit) != ('heat', 'Гкал'))
-    if not legacy_volume and not all(is_ordinal_register(c.channel_key or '') for c in metered):
-        return meter_requirement_groups(definitions, catalogue_id)
-    if not metered:
-        return ()
-
-    by_component = {binding.component_key: binding for binding in bindings}
-    evidence: dict[MeterCapability, set[tuple[str, str]]] = {}
-    for meter in meters:
-        if meter.resource is not None:
-            for purpose, source in meter.channels:
-                if sum(role == purpose for role, _ in meter.channels) == 1 and (
-                    purpose != 'main' or len(meter.channels) == 1
-                ):
-                    evidence.setdefault(source, set()).add((meter.resource, purpose))
-    components = []
-    resource = None
-    streams = None
-    for component in metered:
-        binding = by_component.get(component.key)
-        if binding is None or binding.role_key != component.channel_key:
-            return ()
-        matches = tuple(evidence.get(source, set()) for source in binding.sources)
-        if any(len(match) != 1 for match in matches) or any(
-            source.unit != component.unit for source in binding.sources
-        ):
-            return ()
-        traits = set().union(*matches)
-        if len(traits) != 1:
-            return ()
-        (kind, purpose), = traits
-        selected = {source.stream_id for source in binding.sources}
-        known_resource = 'custom' if (catalogue_id, component.unit) == ('heat', 'Гкал') else catalogue_resource
-        if (len(selected) != len(binding.sources)
-                or known_resource not in (None, kind)
-                or resource not in (None, kind)
-                or streams is not None and streams != selected
-                or legacy_volume and (kind, purpose) != ('water', 'main')):
-            return ()
-        resource, streams = kind, selected
-        components.append((component.key, binding.role_key, purpose, component.unit))
-    assert resource is not None
-    return (MeterGroup(resource, '', tuple(components)),)
-
-
-def retained_ordinal_meter_option(
-    plan: ServiceTariffPlan, meters: tuple[PhysicalMeter, ...],
-    retained: tuple[MeasurementBinding, ...], previous_plan: ServiceTariffPlan | None,
-) -> tuple[MeterGroup, tuple[str, ...], tuple[MeterCapability, ...]] | None:
-    if (previous_plan is None or previous_plan.catalog_service_id != plan.catalog_service_id
-            or previous_plan.provider_id == plan.provider_id
-            or len(previous_plan.measurement_roles) != 1 or len(retained) != 1):
-        return None
-    current, = retained
-    previous_role, = previous_plan.measurement_roles
-    components = tuple(c for c in plan.components if c.kind is ChargeKind.METERED)
-    if len(components) != 1 or current.role_key != previous_role.role_key:
-        return None
-    component, = components
-    role = component.channel_key
-    if role is None or not is_ordinal_register(role) or component.unit != previous_role.unit:
-        return None
-    candidates = {meter.channels[0][1]: meter for meter in meters
-                  if len(meter.channels) == 1 and meter.channels[0][0] == 'main'}
-    members = tuple(candidates[source] for source in current.sources if source in candidates)
-    resources = {meter.resource for meter in members}
-    if (len(members) != len(current.sources) or len(resources) != 1
-            or any(source.unit != component.unit for source in current.sources)):
-        return None
-    resource, = resources
-    if resource not in METER_RESOURCES:
-        return None
-    assert resource is not None
-    catalogue_resource = meter_resource(plan.catalog_service_id)
-    if catalogue_resource is not None and catalogue_resource != resource:
-        return None
-    if not is_ordinal_register(previous_role.role_key):
-        try:
-            groups = meter_groups(previous_plan, retain_legacy_water=resource == 'water')
-        except HouseholdError:
-            return None
-        if len(groups) != 1 or any(
-            match_meter_group(groups[0], meter) != (source,)
-            for meter, source in zip(members, current.sources, strict=True)
-        ):
-            return None
-    return (MeterGroup(resource, '', ((component.key, role, 'main', component.unit),)),
-            tuple(meter.identity for meter in members), current.sources)
+def catalogue_registers(zone_count: int) -> tuple[MeasurementChannel, ...]:
+    if type(zone_count) is not int or zone_count < 1:
+        raise HouseholdError('Вкажіть додатну кількість зон.')
+    return tuple(MeasurementChannel(str(number), str(number), '—') for number in range(1, zone_count + 1))
 
 
 def meter_group_options(
     plan: ServiceTariffPlan, meters: tuple[PhysicalMeter, ...],
     retained: tuple[MeasurementBinding, ...] = (),
-    *, previous_plan: ServiceTariffPlan | None = None,
 ) -> tuple[tuple[MeterGroup, dict[tuple[str, ...], tuple[tuple[MeterCapability, ...], ...]]], ...]:
-    ordinal = retained_ordinal_meter_option(plan, meters, retained, previous_plan)
-    if ordinal is not None:
-        group, identities, sources = ordinal
-        return ((group, {identities: (sources,)}),)
-    legacy_water = (len(plan.measurement_roles) == 1 and plan.measurement_roles[0].role_key == 'volume'
-                    and any(binding.role_key in ('volume', 'water', 'main') for binding in retained))
-    groups = meter_groups(plan, retain_legacy_water=legacy_water)
     by_stream = {meter.channels[0][1].stream_id: meter for meter in meters if meter.channels}
     populated = []
-    for group in groups:
+    for group in meter_groups(plan):
         options = {}
-        if not legacy_water or meter_resource(plan.catalog_service_id):
-            for meter in meters:
-                match = match_meter_group(group, meter)
-                if match is not None:
-                    options[meter.identity,] = tuple((capability,) for capability in match)
+        for meter in meters:
+            match = match_meter_group(group, meter)
+            if match is not None:
+                options[meter.identity,] = tuple((capability,) for capability in match)
         for previous in retained:
-            if previous.operation != 'SUM' and not legacy_water:
+            if previous.operation != 'SUM':
                 continue
             members = tuple(by_stream.get(source.stream_id) for source in previous.sources)
-            if not members or any(member is None for member in members):
-                continue
             eligible = tuple(member for member in members if member is not None)
+            if len(eligible) != len(members):
+                continue
             matches = [match_meter_group(group, member) for member in eligible]
             if any(match is None for match in matches):
                 continue
@@ -618,7 +445,6 @@ def meter_group_options(
                 options[tuple(member.identity for member in eligible)] = mapped
         populated.append((group, options))
     return tuple(populated)
-
 
 
 def has_distinct_meter_choices(options: tuple[tuple[tuple[str, ...], ...], ...]) -> bool:
@@ -659,8 +485,7 @@ def physical_meter(
         return None
     stream = snapshot.stream
     return PhysicalMeter(identity, resource, tuple(
-        ('main' if resource == 'electricity' and len(stream.channels) == 1
-         and channel.channel_id == channel.role == '1' else channel.role,
+        (channel.role,
          MeterCapability(stream.stream_id, channel.channel_id, channel.unit))
         for channel in stream.channels
     ))

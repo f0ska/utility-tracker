@@ -8,6 +8,15 @@ from presentation.household_display import (
 )
 
 
+def installation_labels(item):
+    channels = item.snapshot.stream.channels
+    if item.catalog_service_id is not None:
+        return {channel.channel_id: f'Зона {channel.role}'
+                for channel in sorted(channels, key=lambda channel: int(channel.role))}
+    return {channel.channel_id: f'{name} ({channel.unit})'
+            for channel, name in zip(channels, item.metadata.zone_names, strict=True)}
+
+
 def meter_captions(screen, installations):
     names = {
         meter.snapshot.stream.stream_id: meter.name for meter in screen.meters
@@ -16,17 +25,32 @@ def meter_captions(screen, installations):
     zones = {snapshot.stream.stream_id: channel_labels(snapshot.stream, named=snapshot.stream.stream_id in names)
              for snapshot in screen.streams}
     for item in installations:
-        if not item.installed or not item.metadata.name:
-            continue
         stream = item.snapshot.stream
-        if item.metadata.name == stream.stream_id and item.revision == 0:
-            continue
-        names[stream.stream_id] = item.metadata.name
-        zones[stream.stream_id] = {
-            channel.channel_id: f'{name} ({channel.unit})'
-            for channel, name in zip(stream.channels, item.metadata.zone_names, strict=True)
-        }
+        zones[stream.stream_id] = installation_labels(item)
+        if item.installed and item.metadata.name and (item.metadata.name != stream.stream_id or item.revision):
+            names[stream.stream_id] = item.metadata.name
     return household_meter_captions(screen.streams, names, fallback=lambda _stream, number: f'Лічильник №{number}'), zones
+
+
+def tariff_channel_captions(workflows, service_ids, month):
+    captions = {}
+    plans = None
+    for identity in service_ids:
+        resolved = workflows.resolve_service(identity, month)
+        if resolved.service.catalog_service_id is None or resolved.plan is None:
+            continue
+        if plans is None:
+            plans = {plan.plan_id: plan for plan in workflows.list_service_tariff_plans()}
+        plan = plans.get(resolved.plan.plan_id)
+        if plan is None:
+            continue
+        roles = {role.role_key: role for role in plan.measurement_roles}
+        for binding in resolved.measurement_bindings or ():
+            role = roles.get(binding.role_key)
+            if role is not None:
+                for source in binding.sources:
+                    captions.setdefault((source.stream_id, source.channel_id), f'{role.title} ({role.unit})')
+    return captions
 
 
 _METER_ERRORS = {

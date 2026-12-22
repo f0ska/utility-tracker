@@ -12,8 +12,6 @@ from core.households import (
     HouseholdContext,
     HouseholdError,
     HouseholdService,
-    MeterCapability,
-    assert_measurement_compatible,
     assert_service_method_compatible,
     validate_month,
 )
@@ -29,7 +27,11 @@ from .records import (
     required_name,
     retain_displaced_account,
 )
-from .resolution import resolve_subscription, validate_assignment
+from .resolution import (
+    resolve_subscription,
+    validate_assignment,
+    validate_measurement_sources,
+)
 from .saved_state import has_saved_charges, saved_months
 from .transactions import HouseholdTransactions
 
@@ -92,7 +94,7 @@ def _replacement_state(conn, household, service, month, target):
     explicit = agreement is not None and agreement[0] == 'explicit'
     if raw[0] is not None:
         method = assignment.billing_method
-        catalog_id = service.catalog_service_id
+        catalog_id = resolved.effective_catalog_service_id
         if method is None or catalog_id is None or provider is None or provider != assignment.provider_id:
             raise HouseholdError('Provider and household account disagree')
         catalog = require_available_provider_service(conn, provider, catalog_id, month)
@@ -138,13 +140,9 @@ def _replacement_state(conn, household, service, month, target):
         if next(saved_months(conn, household, month, following), None) is not None:
             raise HouseholdError('Configuration change affects saved month')
         if plan is not None:
-            capabilities = tuple(MeterCapability(*row) for row in conn.execute(
-                'SELECT c.stream_id,c.channel_id,c.unit FROM metering_channels c '
-                'JOIN metering_streams s USING(stream_id) WHERE s.household_id=?', (household,),
-            ))
             bindings = tuple(replace(binding, effective_month=month)
                              for binding in resolved.measurement_bindings or ())
-            assert_measurement_compatible(plan, bindings, capabilities)
+            validate_measurement_sources(conn, household, plan, bindings, resolved.effective_catalog_service_id)
     submission = identity_rows(conn, 'metering_supplier_accounts', 'supplier_account_id',
                                {assignment.submission_supplier_account_id} - {None})
     return AccountReplacementState(following, old_account, (

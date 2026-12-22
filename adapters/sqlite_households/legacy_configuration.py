@@ -63,7 +63,7 @@ class LegacyConfigurationOperations(HouseholdTransactions):
         if ownership is None or account is None or ownership[0] != account[0]:
             raise HouseholdError('Type, tariff, provider and personal account disagree')
         tariff = utility_plan(conn, setup.plan_id)
-        capabilities = tuple(MeterCapability(*r) for r in conn.execute('SELECT c.stream_id,c.channel_id,c.unit FROM metering_channels c JOIN metering_streams s USING(stream_id) WHERE s.household_id=?', (setup.household_id,)))
+        capabilities = tuple(MeterCapability(*r) for r in conn.execute('SELECT c.stream_id,c.channel_id,c.unit FROM metering_channels c JOIN metering_streams s USING(stream_id) LEFT JOIN utility_catalogue_meters cm USING(stream_id) WHERE s.household_id=? AND cm.stream_id IS NULL', (setup.household_id,)))
         if any(b.effective_month != setup.effective_month for b in setup.bindings):
             raise HouseholdError('Measurement boundary differs from agreement')
         assert_measurement_compatible(tariff, setup.bindings, capabilities)
@@ -146,8 +146,8 @@ class LegacyConfigurationOperations(HouseholdTransactions):
             plan = requirement_plan(conn, command.plan_id)
         capabilities = tuple(MeterCapability(*r) for r in conn.execute('''SELECT c.stream_id,c.channel_id,c.unit FROM metering_channels c
             JOIN metering_streams s USING(stream_id) JOIN utility_meter_capabilities m USING(stream_id,channel_id)
-            JOIN utility_meter_metadata u USING(stream_id)
-            WHERE s.household_id=? AND u.household_id=s.household_id AND c.unit=m.unit''', (household,)))
+            JOIN utility_meter_metadata u USING(stream_id) LEFT JOIN utility_catalogue_meters cm USING(stream_id)
+            WHERE cm.stream_id IS NULL AND s.household_id=? AND u.household_id=s.household_id AND c.unit=m.unit''', (household,)))
         assert_measurement_compatible(plan, command.bindings, capabilities)
         for stream in streams:
             assert_household_stream(conn, household, stream)
@@ -265,6 +265,8 @@ class LegacyConfigurationOperations(HouseholdTransactions):
         changed_assignment = proposed and not any(command.effective_month < a.effective_month <= month for a in assignments)
         account = command.account_id if changed_assignment else assignment.account_id
         plan_id = command.plan_id if changed_assignment else assignment.plan_id
+        if plan_id is None:
+            raise HouseholdError('Unknown plan')
         plan = requirement_plan(conn, plan_id)
         current = {b.component_key: b for b in measurement_bindings(conn, household, identity, month)} if not proposed else {}
         bindings = []
@@ -293,7 +295,7 @@ class LegacyConfigurationOperations(HouseholdTransactions):
                 conn, household, identity, month, bindings, replaced_month=command.effective_month,
             ))
         bindings = [replace(binding, effective_month=month) for binding in bindings]
-        capabilities = tuple(MeterCapability(*r) for r in conn.execute('SELECT c.stream_id,c.channel_id,c.unit FROM metering_channels c JOIN metering_streams s USING(stream_id) WHERE s.household_id=?', (household,)))
+        capabilities = tuple(MeterCapability(*r) for r in conn.execute('SELECT c.stream_id,c.channel_id,c.unit FROM metering_channels c JOIN metering_streams s USING(stream_id) LEFT JOIN utility_catalogue_meters cm USING(stream_id) WHERE s.household_id=? AND cm.stream_id IS NULL', (household,)))
         assert_measurement_compatible(plan, tuple(bindings), capabilities, require_all=False)
         active = resolve_effective(activity, household, identity, month).active
         return (account, plan_id, active, binding_semantics(bindings))

@@ -15,7 +15,6 @@ from core.households import (
     HouseholdConflictError,
     HouseholdError,
     meter_groups,
-    physical_role_key,
     validate_month,
 )
 from core.service_catalogue import (
@@ -24,6 +23,7 @@ from core.service_catalogue import (
     ServiceTariffPlan,
     TariffMeasurementRole,
     effective_provider_cutoff,
+    zone_role,
 )
 from gtk_ui.catalogue_editors import (
     CatalogueEditors,
@@ -682,14 +682,9 @@ class GtkCatalogue:
                 row.append(measured)
                 unit = entry_row(measured, 'Одиниця вимірювання')
                 role = entry_row(measured, 'Назва регістра')
-                resource = self._choice(measured, 'Ресурс лічильника', [
-                    ('', 'Оберіть ресурс'), ('electricity', 'Електроенергія'),
-                    ('gas', 'Газ'), ('water', 'Вода'), ('custom', 'Інший ресурс'),
-                ])
                 physical_group = entry_row(measured, 'Група лічильника', '1',
                                            help_text='Однакова група використовує один фізичний лічильник.')
-                purpose = entry_row(measured, 'Призначення регістра', 'Основний',
-                                    help_text='Вкажіть Основний, День, Ніч або номер зони.')
+                zone = entry_row(measured, 'Номер зони', '1')
 
                 price = entry_row(row, 'Ціна', help_text='Залиште поле порожнім, якщо ціну ще не задано.')
                 caption = price.get_parent().get_first_child()
@@ -701,7 +696,7 @@ class GtkCatalogue:
 
                 kind.connect('notify::selected', update_kind)
                 update_kind()
-                components.append((row, title, kind, unit, role, resource, physical_group, purpose, price))
+                components.append((row, title, kind, unit, role, physical_group, zone, price))
 
         def submit():
             provider_id = provider.get_selected_key()
@@ -716,7 +711,7 @@ class GtkCatalogue:
                 raise ValueError('Вкажіть назву тарифу.')
             effective_from = _effective_date(effective.get_text()).isoformat()
             definitions, roles = [], {}
-            for number, (_row, title, kind, unit, role, resource, physical_group, purpose, price) in enumerate(components, 1):
+            for number, (_row, title, kind, unit, role, physical_group, zone, price) in enumerate(components, 1):
                 title_text, unit_text, role_text = (field.get_text().strip() for field in (title, unit, role))
                 if not title_text:
                     raise ValueError(f'Складова {number}: вкажіть назву.')
@@ -726,12 +721,13 @@ class GtkCatalogue:
                 if charge_kind is ChargeKind.METERED:
                     if not unit_text or not role_text:
                         raise ValueError(f'Складова {number}: вкажіть одиницю вимірювання та назву регістра.')
-                    purpose_text = str(purpose.get_text()).strip().casefold()
-                    purpose_key = {'основний': 'main', 'день': 'day', 'ніч': 'night'}.get(purpose_text, purpose_text)
-                    role_key = physical_role_key(resource.get_selected_key() or '', physical_group.get_text(), purpose_key)
+                    zone_number = zone.get_text().strip()
+                    if not zone_number.isascii() or not zone_number.isdecimal() or zone_number.startswith('0'):
+                        raise ValueError(f'Складова {number}: вкажіть додатний номер зони.')
+                    role_key = zone_role(physical_group.get_text().strip(), int(zone_number))
                     existing = roles.get(role_key)
-                    if existing is not None and existing.unit != unit_text:
-                        raise ValueError('Один регістр повинен мати однакову одиницю вимірювання.')
+                    if existing is not None and (existing.title, existing.unit) != (role_text, unit_text):
+                        raise ValueError('Одна зона повинна мати однакову назву та одиницю вимірювання.')
                     roles.setdefault(role_key, TariffMeasurementRole(role_key, role_text, unit_text))
                 price_text = price.get_text().strip()
                 rate = TariffRateDefinition(effective_from, _price(price_text) if price_text else None)

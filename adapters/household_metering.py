@@ -36,11 +36,14 @@ from adapters.sqlite_households.collection import (
     terminal_today,
 )
 from adapters.sqlite_households.installations import (
+    catalogue_meter_service,
     episode_owners,
     insert_owner,
     installation_resource,
     installation_status,
+    physical_installations,
     read_metadata,
+    require_active_catalogue_meter_service,
 )
 from adapters.sqlite_households.plans import read_plan, requirement_plan
 from adapters.sqlite_households.records import (
@@ -51,12 +54,12 @@ from adapters.sqlite_households.records import (
 )
 from adapters.sqlite_households.reporting_month import require_reporting_month
 from adapters.sqlite_households.resolution import (
-    applicable_measurement_bindings,
     binding_semantics,
     enforce_distinct_group_contributions,
     enforce_group_contribution_intervals,
     measurement_bindings,
     resolve_subscription,
+    validate_measurement_sources,
 )
 from adapters.sqlite_households.saved_state import (
     assert_reactivation_preserves_saved_periods,
@@ -92,18 +95,16 @@ from core.households import (
     MeterCapability,
     MeterGroup,
     PhysicalMeter,
-    existing_meter_groups,
+    catalogue_registers,
     has_distinct_meter_choices,
     match_meter_group,
-    meter_register_purposes,
-    physical_meter,
+    meter_requirement_groups,
     preset_structure_signature,
     resolve_effective,
     validate_month,
 )
 from core.metering import (
     ChannelValue,
-    MeasurementChannel,
     MeasurementStream,
     MonthlyReading,
     calculate_monthly_consumption,
@@ -214,7 +215,8 @@ class HouseholdMetering:
         row = conn.execute('SELECT * FROM utility_meter_metadata WHERE stream_id=?', (stream.stream_id,)).fetchone()
         if row is None:
             capabilities = tuple(MeterCapability(stream.stream_id, c.channel_id, c.unit) for c in stream.channels)
-            return HouseholdMeterConfiguration(snapshot, stream.stream_id, None, 'legacy', 0, capabilities)
+            return HouseholdMeterConfiguration(snapshot, stream.stream_id, None, 'legacy', 0, capabilities,
+                                               catalog_service_id=catalogue_meter_service(conn, stream.stream_id))
         if row['household_id'] != stream.household_id or row['origin'] not in ('legacy', 'explicit') or not isinstance(row['revision'], int) or row['revision'] < 0:
             raise HouseholdError('Invalid meter metadata')
         service_type = None
@@ -228,7 +230,8 @@ class HouseholdMetering:
         capabilities = tuple(MeterCapability(*r) for r in conn.execute('SELECT stream_id,channel_id,unit FROM utility_meter_capabilities WHERE stream_id=? ORDER BY channel_id', (stream.stream_id,)))
         if {(c.channel_id, c.unit) for c in capabilities} != {(c.channel_id, c.unit) for c in stream.channels}:
             raise HouseholdError('Invalid meter capabilities')
-        return HouseholdMeterConfiguration(snapshot, row['name'], service_type, row['origin'], row['revision'], capabilities)
+        return HouseholdMeterConfiguration(snapshot, row['name'], service_type, row['origin'], row['revision'], capabilities,
+                                           catalog_service_id=catalogue_meter_service(conn, stream.stream_id))
 
     def list_meters(self, household_id: str) -> tuple[HouseholdMeterConfiguration, ...]:
         with self.households.transaction() as conn:
@@ -280,7 +283,7 @@ class HouseholdMetering:
                     self.households._desktop_clock, conn, snapshot, include_closed=True, episode_id=episode_id,
                 )),
                 configuration, row['revision'] if row else 0,
-                installation_resource(conn, stream.stream_id, row),
+                installation_resource(conn, stream.stream_id, row), base.catalog_service_id,
             ))
         return tuple(result)
 
@@ -334,29 +337,23 @@ class HouseholdMetering:
         validate_month(month)
         assert_cutover(conn, household_id, month)
 
-    def add_meter_installation(self, household_id: str, month: str, resource_type: str, metadata: MeterMetadata,
-                               openings: tuple[Decimal, ...], units: tuple[str, ...] = ()) -> MeterInstallation:
-        if resource_type not in ('electricity', 'gas', 'water', 'custom') or not openings or metadata.removed_on:
-            raise HouseholdError('Вкажіть ресурс і початкові показники.')
-        self._validate_display(metadata, len(openings))
-        if resource_type == 'custom':
-            if len(units) != len(openings) or any(not unit.strip() for unit in units):
-                raise HouseholdError('Вкажіть одиницю вимірювання для кожної зони.')
-            channel_units = tuple(unit.strip() for unit in units)
-        else:
-            unit = BUILT_IN_PRESETS.get(resource_type).channels[0].unit
-            channel_units = (unit,) * len(openings)
-        keys = meter_register_purposes(resource_type, len(openings))
-        channels = tuple(MeasurementChannel(key, key, unit) for key, unit in zip(keys, channel_units, strict=True))
+    def add_meter_installation(self, household_id: str, month: str, catalog_service_id: str,
+                               zone_count: int, metadata: MeterMetadata,
+                               openings: tuple[Decimal, ...]) -> MeterInstallation:
+        if not metadata.name.strip() or metadata.removed_on:
+            raise HouseholdError('Вкажіть назву лічильника.')
+        channels = catalogue_registers(zone_count)
         stream = MeasurementStream(uuid4().hex, household_id, channels)
         values = self._lifecycle_values(stream, openings)
         with self.households.transaction(write=True) as conn:
             require_household_status(conn, household_id, archived=False)
             self._lifecycle_month(conn, household_id, month)
+            require_active_catalogue_meter_service(conn, catalog_service_id)
             self.meters._create_stream(conn, stream, sync_legacy=False)
             episode = uuid4().hex
             snapshot = self.meters._install(conn, stream.stream_id, episode, month, values, 0)
-            insert_owner(conn, episode, episode, household_id, metadata, resource_type)
+            conn.execute('INSERT INTO utility_catalogue_meters VALUES (?,?)', (stream.stream_id, catalog_service_id))
+            insert_owner(conn, episode, episode, household_id, replace(metadata, zone_names=()))
             return self._installations(conn, snapshot)[0]
 
     def _retained_installation(self, conn: sqlite3.Connection, household_id: str,
@@ -371,7 +368,12 @@ class HouseholdMetering:
 
     def edit_meter_installation(self, household_id: str, expected: MeterInstallation,
                                 metadata: MeterMetadata) -> MeterInstallation:
-        self._validate_display(metadata, len(expected.snapshot.stream.channels))
+        if expected.catalog_service_id is None:
+            self._validate_display(metadata, len(expected.snapshot.stream.channels))
+        else:
+            if not metadata.name.strip():
+                raise HouseholdError('Вкажіть назву лічильника.')
+            metadata = replace(metadata, zone_names=expected.metadata.zone_names)
         if expected.installed and metadata.removed_on:
             raise HouseholdError('Дата зняття доступна для знятого лічильника.')
         with self.households.transaction(write=True) as conn:
@@ -469,40 +471,29 @@ class HouseholdMetering:
 
     def _binding_requirements(
         self, conn: sqlite3.Connection, service: HouseholdService, plan: HouseholdPlan, month: str,
-        snapshots: tuple[StreamSnapshot, ...],
+        snapshots: tuple[StreamSnapshot, ...], catalog_service_id: str | None,
     ) -> tuple[tuple[MeterGroup, ...], tuple[tuple[PhysicalMeter, str], ...]]:
-        household = service.household_id
-        stock = []
-        evidence = []
-        for snapshot in snapshots:
-            stream = snapshot.stream
-            # Empty legacy electricity streams can identify dated register bindings.
-            # Selectable stock still comes only from actual installations below.
-            if not snapshot.episodes and {
-                (channel.channel_id, channel.role, channel.unit) for channel in stream.channels
-            } == {('night', 'night', 'кВт·год'), ('day', 'day', 'кВт·год')} and len(stream.channels) == 2:
-                evidence.append(PhysicalMeter(stream.stream_id, 'electricity', tuple(
-                    (channel.role, MeterCapability(stream.stream_id, channel.channel_id, channel.unit))
-                    for channel in stream.channels
-                )))
-            for installation in self._installations(conn, snapshot):
-                opening = next(e.opening.month for e in snapshot.episodes
-                               if e.episode_id == installation.episode_ids[0])
-                meter = physical_meter(installation.installation_id, installation.resource_type,
-                                       True, opening, snapshot, household, month)
-                if meter is not None:
-                    evidence.append(meter)
-                    if installation.installed:
-                        stock.append((meter, installation.metadata.name))
-        if service.catalog_service_id is None:
-            groups = preset_binding_groups(service, plan)
-        else:
-            bindings = applicable_measurement_bindings(conn, household, service.service_id, month)
-            try:
-                groups = existing_meter_groups(plan.components, service.catalog_service_id, bindings, tuple(evidence))
-            except HouseholdError:
-                groups = ()
-        return groups, tuple(stock)
+        if catalog_service_id is not None:
+            groups = meter_requirement_groups(plan.components, catalog_service_id)
+            return groups, tuple(
+                (meter, installation.metadata.name)
+                for snapshot in snapshots
+                for meter in physical_installations(conn, snapshot, month)
+                for installation in self._installations(conn, snapshot)
+                if meter.identity == installation.installation_id
+            )
+        groups = preset_binding_groups(service, plan, verify_structure=True)
+        units = {role: unit for group in groups for _, _, role, unit in group.components}
+        stock = tuple(
+            (replace(meter, resource=service.preset_key), installation.metadata.name)
+            for snapshot in snapshots
+            for meter in physical_installations(conn, snapshot, month)
+            if meter.resource is None and all(source.unit == units.get(role) for role, source in meter.channels)
+            for installation in self._installations(conn, snapshot)
+            if meter.identity == installation.installation_id
+            and installation.resource_type in (None, service.preset_key)
+        )
+        return groups, stock
 
     def service_meter_requirements_met(self, household: str, service_id: str, month: str) -> bool:
         with self.households.transaction() as conn:
@@ -511,30 +502,10 @@ class HouseholdMetering:
                 return False
             plan = requirement_plan(conn, service.plan.plan_id)
             groups, stock = self._binding_requirements(
-                conn, service.service, plan, month, self._streams(conn, household),
+                conn, service.service, plan, month, self._streams(conn, household), service.effective_catalog_service_id,
             )
-            preset_groups = preset_binding_groups(service.service, plan, verify_structure=True)
-            if preset_groups:
-                bindings = service.measurement_bindings
-                if bindings is None:
-                    bindings = measurement_bindings(conn, household, service_id, month)
-                bound_sources = {(binding.component_key, binding.role_key): binding.sources
-                                 for binding in bindings}
-                groups = preset_groups
-            else:
-                bound_sources = {}
-
-            def matches(group: MeterGroup, meter: PhysicalMeter) -> bool:
-                if meter.resource is not None or not bound_sources:
-                    return match_meter_group(group, meter) is not None
-                sources = match_meter_group(group, replace(meter, resource=group.resource))
-                return sources is not None and all(
-                    source in bound_sources.get((component, role), ())
-                    for (component, role, _, _), source in zip(group.components, sources, strict=True)
-                )
-
             return bool(groups) and has_distinct_meter_choices(tuple(
-                tuple((meter.identity,) for meter, _ in stock if matches(group, meter))
+                tuple((meter.identity,) for meter, _ in stock if match_meter_group(group, meter) is not None)
                 for group in groups
             ))
 
@@ -557,7 +528,7 @@ class HouseholdMetering:
         if not components:
             raise HouseholdError('Ця послуга не використовує лічильники.')
         snapshots = self._streams(conn, household)
-        requirements, stock = self._binding_requirements(conn, service.service, plan, month, snapshots)
+        requirements, stock = self._binding_requirements(conn, service.service, plan, month, snapshots, service.effective_catalog_service_id)
         choices = {}
         options: dict[str, list[MeterBindingInstallationChoice]] = {
             group.identity: [] for group in requirements
@@ -599,6 +570,12 @@ class HouseholdMetering:
         with self.households.transaction(write=True) as conn:
             if self._binding_form(conn, form.context, service_id, month) != form:
                 raise HouseholdConflictError('Налаштування змінилися. Відкрийте форму знову.')
+            service = resolve_subscription(conn, household, service_id, month)
+            if service.effective_catalog_service_id is not None and service.plan is not None:
+                bindings = validate_measurement_sources(
+                    conn, household, service.plan, bindings, service.effective_catalog_service_id,
+                    require_all=False,
+                )
             components = {c.component_key: c for c in form.components}
             current = {b.component_key: b for b in form.bindings}
             if len({b.component_key for b in bindings}) != len(bindings):
@@ -682,6 +659,11 @@ class HouseholdMetering:
             raise HouseholdError('A trimmed meter name is required')
         if not isinstance(stream.channels, tuple) or not stream.channels or any(not c.channel_id.strip() or not c.role.strip() or not c.unit.strip() for c in stream.channels):
             raise HouseholdError('Complete immutable registers are required')
+        if command.catalog_service_id is not None:
+            require_household_status(conn, stream.household_id, archived=False)
+            require_active_catalogue_meter_service(conn, command.catalog_service_id)
+            if stream.channels != catalogue_registers(len(stream.channels)):
+                raise HouseholdError('Некоректні номери зон лічильника.')
         calculate_monthly_consumption(stream, (), '2000-01')
         for table in ('metering_streams', 'metering_channels', 'utility_meter_metadata', 'utility_meter_capabilities'):
             if conn.execute(f'SELECT 1 FROM {table} WHERE stream_id=?', (stream.stream_id,)).fetchone():
@@ -698,6 +680,9 @@ class HouseholdMetering:
                 raise HouseholdConflictError('Meter creation preparation changed')
             command = expected.command
             snapshot = self.meters._create_stream(conn, command.stream, sync_legacy=False)
+            if command.catalog_service_id is not None:
+                conn.execute('INSERT INTO utility_catalogue_meters VALUES (?,?)',
+                             (command.stream.stream_id, command.catalog_service_id))
             conn.execute("INSERT INTO utility_meter_metadata VALUES (?,?,NULL,?, 'explicit',0)", (command.stream.stream_id, command.stream.household_id, command.name))
             conn.executemany('INSERT INTO utility_meter_capabilities VALUES (?,?,?)', [(command.stream.stream_id, c.channel_id, c.unit) for c in command.stream.channels])
             return self._meter(conn, snapshot)

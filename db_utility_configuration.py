@@ -4,9 +4,11 @@ Legacy projections are explicitly marked; repaired/explicit rows are never silen
 replaced by compatibility writes. Financial and physical lifecycle facts stay with
 those tables' existing owners.
 """
+import json
 import sqlite3
 
-from core.households import HouseholdError
+from core.households import HouseholdError, imported_register_number
+from core.service_catalogue import zone_role
 from core.service_presets import built_in_service_type_key
 
 TABLES = {
@@ -111,6 +113,104 @@ def initialize(conn: sqlite3.Connection) -> None:
         for identity, title, kind in _BUILT_INS:
             conn.execute('INSERT OR IGNORE INTO utility_service_types(service_type_id,title,measurement_kind) VALUES (?,?,?)', (identity, title, kind))
         backfill(conn)
+
+
+CATALOGUE_METER_TABLE = 'utility_catalogue_meters'
+_CATALOGUE_METER_SCHEMA = (
+    'CREATE TABLE utility_catalogue_meters (stream_id TEXT PRIMARY KEY NOT NULL REFERENCES metering_streams, '
+    'catalog_service_id TEXT NOT NULL REFERENCES utility_catalog_services)'
+)
+
+
+def catalogue_preset_role(role: str) -> str:
+    number = imported_register_number(role)
+    if number is None:
+        raise HouseholdError('Unsupported catalogue register upgrade role')
+    return zone_role('meter', int(number))
+
+
+def catalogue_preset_signature(signature: str) -> str:
+    if not signature.startswith('{'):
+        return signature
+    structure = json.loads(signature)
+    structure['channels'] = sorted((catalogue_preset_role(role), unit) for role, unit in structure['channels'])
+    structure['components'] = [
+        (key, kind, unit, catalogue_preset_role(role) if role is not None else None)
+        for key, kind, unit, role in structure['components']
+    ]
+    return json.dumps(structure, sort_keys=True, separators=(',', ':'))
+
+
+def initialize_catalogue_meters(conn: sqlite3.Connection) -> None:
+    _transaction(conn)
+    row = conn.execute(
+        'SELECT sql FROM sqlite_master WHERE name=? AND type=?', (CATALOGUE_METER_TABLE, 'table'),
+    ).fetchone()
+    if row is None:
+        conn.execute(_CATALOGUE_METER_SCHEMA)
+        upgrade_catalogue_registers(conn)
+    elif row[0] != _CATALOGUE_METER_SCHEMA:
+        raise HouseholdError('Incompatible catalogue meter schema')
+    if conn.execute(f'PRAGMA foreign_key_check({CATALOGUE_METER_TABLE})').fetchone():
+        raise HouseholdError('Invalid catalogue meter identity')
+
+
+def upgrade_catalogue_registers(conn: sqlite3.Connection) -> None:
+    _transaction(conn)
+    links: dict[str, set[str]] = {}
+    for stream, service in conn.execute(
+        'SELECT DISTINCT t.stream_id,s.catalog_service_id FROM utility_source_terms t '
+        'JOIN household_services s USING(service_id) JOIN metering_streams m USING(stream_id) '
+        'WHERE s.catalog_service_id IS NOT NULL AND s.household_id=m.household_id',
+    ):
+        links.setdefault(stream, set()).add(service)
+    for stream, services in links.items():
+        if len(services) != 1:
+            raise HouseholdError('Ambiguous catalogue meter identity')
+        service, = services
+        stored = conn.execute('SELECT catalog_service_id FROM utility_catalogue_meters WHERE stream_id=?', (stream,)).fetchone()
+        if stored is not None:
+            if stored[0] != service:
+                raise HouseholdError('Conflicting catalogue meter identity')
+            continue
+        channels = dict(conn.execute('SELECT channel_id,role FROM metering_channels WHERE stream_id=?', (stream,)))
+        shape = (len(channels), set(channels.values()))
+        if shape in ((1, {'main'}), (2, {'night', 'day'})):
+            conn.executemany('UPDATE metering_channels SET role=? WHERE stream_id=? AND channel_id=?',
+                             [(imported_register_number(role), stream, channel) for channel, role in channels.items()])
+        elif shape not in ((1, {'1'}), (2, {'1', '2'})):
+            raise HouseholdError('Unsupported catalogue register upgrade shape')
+        conn.execute('INSERT INTO utility_catalogue_meters VALUES (?,?)', (stream, service))
+
+    for plan, signature in conn.execute(
+        'SELECT plan_id,structure_signature FROM household_plans JOIN utility_plan_metadata USING(plan_id) '
+        'WHERE catalog_service_id IS NOT NULL',
+    ).fetchall():
+        components = conn.execute(
+            'SELECT component_key,channel_role FROM household_plan_components WHERE plan_id=? AND channel_role IS NOT NULL',
+            (plan,),
+        ).fetchall()
+        if not components or all(':' in role for _, role in components):
+            continue
+        for key, role in components:
+            conn.execute('UPDATE household_plan_components SET channel_role=? WHERE plan_id=? AND component_key=?',
+                         (catalogue_preset_role(role), plan, key))
+        for role in {role for _, role in components}:
+            conn.execute('UPDATE utility_plan_roles SET role_key=? WHERE plan_id=? AND role_key=?',
+                         (catalogue_preset_role(role), plan, role))
+        conn.execute('UPDATE household_plans SET structure_signature=? WHERE plan_id=?',
+                     (catalogue_preset_signature(signature), plan))
+
+    for service, component, month, role in conn.execute(
+        'SELECT b.service_id,b.component_key,b.effective_month,b.role_key FROM utility_measurement_bindings b '
+        'JOIN household_services s USING(service_id) WHERE s.catalog_service_id IS NOT NULL',
+    ).fetchall():
+        if ':' not in role:
+            conn.execute(
+                'UPDATE utility_measurement_bindings SET role_key=? '
+                'WHERE service_id=? AND component_key=? AND effective_month=?',
+                (catalogue_preset_role(role), service, component, month),
+            )
 
 
 def _issue(conn, kind, identity, code):

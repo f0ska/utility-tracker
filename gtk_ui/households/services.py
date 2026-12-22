@@ -42,10 +42,8 @@ from presentation.household_display import (
 )
 
 from .accounts import account_labels, balance_label, supplier_account_labels
-from .meter_labels import meter_captions
+from .meter_labels import meter_captions, tariff_channel_captions
 from .meters import (
-    REGISTER_NAMES,
-    RESOURCES,
     GtkHouseholdMeters,
     meter_title,
     physical_date,
@@ -279,7 +277,7 @@ class GtkHouseholdServices(HouseholdPage):
                     check = Gtk.CheckButton()
                     check.set_active(month_draft.get(key, initially_selected))
                     check.connect('toggled', lambda control, key=key: month_draft.update({key: control.get_active()}))
-                    units = ', '.join(dict.fromkeys(source.unit for source in choice.sources))
+                    units = ', '.join(dict.fromkeys(components[key].unit for key in group.component_keys))
                     field_row(section_widget, f'{captions[choice.installation_id]} ({units})', check)
                     group_checks.append((choice, check, initially_selected))
 
@@ -654,6 +652,7 @@ class GtkHouseholdServices(HouseholdPage):
                 return
             child = GtkHouseholdMeters(self.workflows, lambda: None).new_meter(
                 context, parent=editor.window, month=editor.text('month').strip(),
+                catalog_service_id=catalogue_id(),
                 on_success=lambda: rebuild(refresh_sources),
             )
             child.window.present()
@@ -668,7 +667,6 @@ class GtkHouseholdServices(HouseholdPage):
         draft_sources = {}
         submission_edited = False
         retained = ()
-        previous_plan = None
         missing_meters = ''
         can_install = False
         draft_month = None
@@ -755,25 +753,27 @@ class GtkHouseholdServices(HouseholdPage):
                 for item in installs:
                     first = next(episode for episode in item.snapshot.episodes
                                  if episode.episode_id == item.episode_ids[0])
-                    meter = physical_meter(item.installation_id, item.resource_type, item.installed,
+                    meter = physical_meter(item.installation_id, item.catalog_service_id, item.installed,
                                            first.opening.month, item.snapshot, context.household_id, draft_month)
-                    if meter is not None:
-                        meters.append(meter)
+                    if meter is not None and item.catalog_service_id is not None:
+                        meters.append(replace(meter, channels=tuple(
+                            (number, replace(source, unit='—')) for number, source in meter.channels
+                        )))
                 try:
-                    options_by_group = meter_group_options(tariff, tuple(meters), retained, previous_plan=previous_plan)
+                    options_by_group = meter_group_options(tariff, tuple(meters), retained)
                 except HouseholdError as error:
                     missing_meters = str(error)
                 else:
                     unmet = [group for group, options in options_by_group if not options]
                     if unmet:
                         requirements = []
-                        resources = dict(RESOURCES)
+                        roles = {role.role_key: role for role in tariff.measurement_roles}
                         for group in unmet:
                             registers = dict.fromkeys(
-                                f'{REGISTER_NAMES.get(purpose, f"Зона {purpose}" if purpose.isdecimal() else purpose)} ({unit})'
-                                for _, _, purpose, unit in group.components
+                                f'{roles[key].title} ({roles[key].unit})'
+                                for _, key, _, _ in sorted(group.components, key=lambda component: int(component[2]))
                             )
-                            requirements.append(f'{resources[group.resource]} · {", ".join(registers)}')
+                            requirements.append(f'{services[group.resource]} · {", ".join(registers)}')
                         can_install = True
                         missing_meters = ('Немає сумісних встановлених лічильників для цього тарифу. '
                                           'Потрібні регістри: ' + '; '.join(requirements) + '.')
@@ -830,7 +830,7 @@ class GtkHouseholdServices(HouseholdPage):
             refresh_plan()
 
         def refresh_service():
-            nonlocal retained, previous_plan, draft_month, projected_catalogue_id, provider_options, intended_provider
+            nonlocal retained, draft_month, projected_catalogue_id, provider_options, intended_provider
             nonlocal incumbent_metered
             month = editor.text('month').strip()
             service_id = catalogue_id()
@@ -860,7 +860,6 @@ class GtkHouseholdServices(HouseholdPage):
                 current_provider = current.assignment.provider_id
                 incumbent.set_text(f'Чинний постачальник: {provider_names.get(current_provider or "", "—")}')
                 retained = current.measurement_bindings or ()
-                previous_plan = next((item for item in plans if item.plan_id == current.assignment.plan_id), None)
                 if not submission_edited:
                     submission.set_selected_key(current.assignment.submission_supplier_account_id or '')
             available = self.workflows.list_available_provider_services(service_id, month) if service_id else ()
@@ -1004,7 +1003,7 @@ class GtkHouseholdServices(HouseholdPage):
         if handoff.actionable:
             readings = editor.page.add_section('Показники на дату зміни')
             editor.page.body.reorder_child_after(editor.actions, readings)
-            keys = endpoint_fields(editor, readings, self.workflows, context, handoff.endpoints, {})
+            keys = endpoint_fields(editor, readings, self.workflows, context, handoff, {})
             if not keys:
                 readings.append(label('Усі потрібні показники вже збережені.'))
         else:
@@ -1140,11 +1139,13 @@ class GtkHouseholdServices(HouseholdPage):
             openings = section()
             editor.box.append(openings)
             meter_names, zone_names = meter_captions(self.workflows.metering_screen(), self.workflows.meter_installations(context))
+            tariff_captions = tariff_channel_captions(self.workflows, (service_id,), form.preparation.month)
             for snapshot in required:
                 stream_id = snapshot.stream.stream_id
-                for channel in snapshot.stream.channels:
-                    key = (stream_id, channel.channel_id)
-                    editor.entry(key, f'{meter_names[stream_id]} · {zone_names[stream_id][channel.channel_id]}',
+                for channel_id, ordinal in zone_names[stream_id].items():
+                    key = (stream_id, channel_id)
+                    caption = tariff_captions.get(key, ordinal)
+                    editor.entry(key, f'{meter_names[stream_id]} · {caption}',
                                  opening_draft.get(key, ''), group=openings)
 
             def submit():

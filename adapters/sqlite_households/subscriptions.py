@@ -205,6 +205,8 @@ class SubscriptionOperations(HouseholdTransactions):
             require_household_status(conn, household_id, archived=False)
             service = read_service(conn, household_id, service_id)
             require_revision(service, expected_revision)
+            if service.catalog_service_id is not None:
+                raise HouseholdError('Canonical service requires canonical configuration')
             validate_bindings(conn, service, bindings)
             previous = set(_preset_bindings(conn, household_id, service_id))
             reject_removed_meter_sources(conn, household_id, set(bindings) - previous)

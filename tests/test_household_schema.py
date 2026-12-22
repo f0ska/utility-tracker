@@ -61,6 +61,46 @@ class HouseholdSchemaTests(unittest.TestCase):
         db_households.initialize(c)
         self.assertEqual(tuple(c.iterdump()), before)
 
+    def test_catalogue_register_upgrade_rolls_back_and_preserves_endpoints(self):
+        c = self.conn
+        c.executescript("""
+            DROP TABLE utility_catalogue_meters;
+            INSERT INTO metering_households VALUES ('h','Home',NULL);
+            INSERT INTO utility_catalog_services(catalog_service_id,title) VALUES ('opaque','Service');
+            INSERT INTO household_services(service_id,household_id,catalog_service_id,title)
+                VALUES ('s','h','opaque','Service');
+            INSERT INTO utility_agreements(service_id,household_id,origin) VALUES ('s','h','legacy');
+            INSERT INTO metering_streams(stream_id,household_id) VALUES ('linked','h'),('unbound','h');
+            INSERT INTO metering_channels VALUES ('linked','A','night','u',0),('linked','B','bad','u',1),
+                ('unbound','C','main','other',0);
+            INSERT INTO metering_episodes VALUES ('episode','linked','2026-01',0,NULL,NULL);
+            INSERT INTO metering_episode_values VALUES ('episode','linked','opening','2026-01','A','17');
+            INSERT INTO utility_measurement_bindings VALUES ('h','s','x','2026-01','night','single','legacy'),
+                ('h','s','x','2026-02','night','single','explicit');
+            INSERT INTO utility_source_terms VALUES ('s','x','2026-01','linked','A'),
+                ('s','x','2026-02','linked','A');
+        """)
+        before = tuple(c.iterdump())
+        with self.assertRaisesRegex(HouseholdError, 'upgrade shape'):
+            db_households.initialize(c)
+        self.assertEqual(tuple(c.iterdump()), before)
+
+        c.execute("UPDATE metering_channels SET role='day' WHERE channel_id='B'")
+        c.commit()
+        sources = c.execute('SELECT * FROM utility_source_terms').fetchall()
+        readings = c.execute('SELECT * FROM metering_episode_values').fetchall()
+        db_households.initialize(c)
+        self.assertEqual(c.execute('SELECT * FROM utility_catalogue_meters').fetchall(), [('linked', 'opaque')])
+        self.assertEqual(c.execute('SELECT channel_id,role,unit FROM metering_channels ORDER BY channel_id').fetchall(),
+                         [('A','1','u'), ('B','2','u'), ('C','main','other')])
+        self.assertEqual(c.execute('SELECT role_key FROM utility_measurement_bindings').fetchall(),
+                         [('meter:1',), ('meter:1',)])
+        self.assertEqual(c.execute('SELECT * FROM utility_source_terms').fetchall(), sources)
+        self.assertEqual(c.execute('SELECT * FROM metering_episode_values').fetchall(), readings)
+        upgraded = tuple(c.iterdump())
+        db_households.initialize(c)
+        self.assertEqual(tuple(c.iterdump()), upgraded)
+
     def test_v1_schema_requires_regeneration_without_mutation(self):
         c = self.conn
         c.execute('DROP TABLE household_schema_versions')

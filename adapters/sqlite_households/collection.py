@@ -332,7 +332,8 @@ def _validate_terminal_pricing(
     components = resolved.plan.components
     service = resolved.service
     mode = BillingMode.METERED
-    if service.preset_key is not None and not resolved.plan.structure_signature.startswith('utility:'):
+    if (resolved.effective_catalog_service_id is None and service.preset_key is not None
+            and not resolved.plan.structure_signature.startswith('utility:')):
         mode = BillingMode(BUILT_IN_PRESETS.get(service.preset_key).catalog_mode)
     definition = UtilityDefinition(service.service_id, service.title, mode, components=components)
     quantities = tuple(NamedValue(component.key, Decimal(0)) for component in components
@@ -643,7 +644,7 @@ def requires_legacy_installation(stream_id: str, services: tuple[ResolvedService
     return any(
         source.stream_id == stream_id
         for service in services
-        if service.service.catalog_service_id is None and service.measurement_bindings is not None
+        if service.effective_catalog_service_id is None and service.measurement_bindings is not None
         for binding in service.measurement_bindings
         for source in binding.sources
     )
@@ -899,8 +900,9 @@ def check_gained_streams(conn, household, service, before, earliest):
 def first_installation_binding(conn, snapshot: StreamSnapshot, month: str) -> bool:
     stream = snapshot.stream
     if not snapshot.episodes or not conn.execute(
-        'SELECT 1 FROM household_meter_installations WHERE episode_id=? AND resource_type IS NOT NULL',
-        (snapshot.episodes[0].episode_id,),
+        'SELECT 1 FROM utility_catalogue_meters WHERE stream_id=? '
+        'UNION ALL SELECT 1 FROM household_meter_installations WHERE episode_id=? AND resource_type IS NOT NULL',
+        (stream.stream_id, snapshot.episodes[0].episode_id),
     ).fetchone():
         return False
     return not any(

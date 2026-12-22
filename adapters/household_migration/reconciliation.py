@@ -21,6 +21,7 @@ from core.household_migration.records import (
     MigrationResult,
 )
 from core.service_presets import BUILT_IN_PRESETS
+from db_utility_configuration import catalogue_preset_role
 
 
 class _ConnectionView:
@@ -41,7 +42,9 @@ def _validate_tariff_edges(conn, manifest):
         for source_id, target in service.component_map:
             source = conn.execute('SELECT * FROM tariff_components WHERE id=? AND service_key=? AND active=1', (source_id, service.source_service_key)).fetchone()
             component = conn.execute('SELECT charge_kind,unit,channel_role,measurement_unit FROM household_plan_components WHERE plan_id=? AND component_key=?', (service.plan_id, target)).fetchone()
-            if source is None or component is None or tuple(component) != (source['charge_kind'], source['unit'], roles[target], units.get(cast(str, roles[target]))):
+            role = roles[target]
+            live_role = catalogue_preset_role(role) if role is not None and manifest.version == 3 else role
+            if source is None or component is None or tuple(component) != (source['charge_kind'], source['unit'], live_role, units.get(cast(str, role))):
                 raise MigrationError('Mapped tariff component differs: ' + source_id)
             expected = (service.plan_id, target)
             columns, _ = read_rows(conn, 'tariff_components')
@@ -80,7 +83,8 @@ def reconcile(conn, manifest, source, details, ledger, proposed):
         actual = asdict(target)
         for extra in ('preset_key','household_id','plan_id','submission_account_explicit','quick_report_context'):
             actual.pop(extra,None)
-        expected.update(service_key=mapped.service_id,account_key=charge.account_id)
+        expected.update(service_key=mapped.service_id, account_key=charge.account_id,
+                        catalogue_reading_captions=False)
         component_keys = {r['key']:dict(mapped.component_map).get(str(r['id']), r['key']) for r in conn.execute('SELECT id,key FROM tariff_components WHERE service_key=?', (source_key,))}
         for line in expected['lines']:
             line['component_key'] = component_keys.get(line['component_key'],line['component_key'])

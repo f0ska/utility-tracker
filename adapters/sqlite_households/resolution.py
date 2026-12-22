@@ -14,8 +14,12 @@ from core.households import (
     HouseholdService,
     MeasurementBinding,
     MeterCapability,
+    PhysicalMeter,
     ResolvedService,
+    assert_measurement_compatible,
     assert_plan_compatible,
+    match_meter_group,
+    meter_requirement_groups,
     next_month,
     resolve_effective,
     validate_month,
@@ -29,13 +33,82 @@ from core.period_workflow import (
 from core.service_presets import BUILT_IN_PRESETS
 
 from .accounts import supplier_for_account
-from .plan_reads import read_plan
+from .plan_reads import read_plan, requirement_plan
 from .records import read_histories, read_service
 from .stream_ownership import assert_household_stream, migrated_stream_owned
 
 
 def binding_semantics(bindings):
     return tuple(sorted((b.component_key, b.role_key, b.operation, tuple(sorted((s.stream_id, s.channel_id, s.unit) for s in b.sources))) for b in bindings))
+
+
+def plan_catalog_service_id(conn: sqlite3.Connection, plan_id: str | None,
+                            catalog_service_id: str | None) -> str | None:
+    if plan_id is None:
+        return None
+    row = conn.execute(
+        'SELECT catalog_service_id FROM utility_plan_metadata WHERE plan_id=?', (plan_id,),
+    ).fetchone()
+    owner = row[0] if row else None
+    if owner is not None and owner != catalog_service_id:
+        raise HouseholdError('Service and tariff ownership disagree')
+    return owner
+
+
+def validate_measurement_sources(conn, household, plan, bindings, catalogue_id, *, require_all=True):
+    """Resolve submitted endpoints against persisted household meter identity."""
+    if catalogue_id is None:
+        capabilities = tuple(MeterCapability(*row) for row in conn.execute(
+            'SELECT c.stream_id,c.channel_id,c.unit FROM metering_channels c '
+            'JOIN metering_streams s USING(stream_id) LEFT JOIN utility_catalogue_meters m USING(stream_id) '
+            'WHERE s.household_id=? AND m.stream_id IS NULL', (household,),
+        ))
+        aligned = tuple(replace(binding, effective_month=bindings[0].effective_month) for binding in bindings)
+        assert_measurement_compatible(plan, aligned, capabilities, require_all=require_all)
+        return bindings
+
+    groups = meter_requirement_groups(plan.components, catalogue_id)
+    by_key = {binding.component_key: binding for binding in bindings}
+    keys = {key for group in groups for key, _, _, _ in group.components}
+    if len(by_key) != len(bindings) or by_key.keys() - keys or (require_all and by_key.keys() != keys):
+        raise HouseholdError('Incomplete or duplicate component bindings')
+    meters = {}
+    for stream in {source.stream_id for binding in bindings for source in binding.sources}:
+        assert_household_stream(conn, household, stream)
+        channels = tuple(
+            (role, MeterCapability(stream, channel, '—'))
+            for channel, role in conn.execute(
+                'SELECT c.channel_id,c.role FROM metering_channels c JOIN metering_streams s USING(stream_id) '
+                'JOIN utility_catalogue_meters m USING(stream_id) '
+                'WHERE s.household_id=? AND m.catalog_service_id=? AND s.stream_id=?',
+                (household, catalogue_id, stream),
+            )
+        )
+        meters[stream] = PhysicalMeter(stream, catalogue_id, channels)
+    used = set()
+    normalized = {}
+    for group in groups:
+        selected = None
+        for index, (key, role, _, _) in enumerate(group.components):
+            binding = by_key.get(key)
+            if binding is None:
+                continue
+            streams = {source.stream_id for source in binding.sources}
+            if binding.role_key != role or (selected is not None and selected != streams):
+                raise HouseholdError('Оберіть ті самі лічильники для всіх регістрів групи.')
+            selected = streams
+            sources = []
+            for source in binding.sources:
+                matched = match_meter_group(group, meters[source.stream_id])
+                if matched is None or matched[index].channel_id != source.channel_id:
+                    raise HouseholdError('Оберіть сумісний лічильник і номер регістра.')
+                sources.append(matched[index])
+            normalized[key] = replace(binding, sources=tuple(sources))
+        if selected is not None:
+            if used.intersection(selected):
+                raise HouseholdError('Один лічильник не може передавати показники до різних груп тарифу.')
+            used.update(selected)
+    return tuple(normalized[binding.component_key] for binding in bindings)
 
 
 def enforce_distinct_group_contributions(
@@ -51,11 +124,22 @@ def enforce_distinct_group_contributions(
         if contributions:
             raise HouseholdError('Неможливо визначити групу для показників лічильника.')
         return
-    groups = {component.key: (component.channel_key or '').split(':')[1]
-              if (component.channel_key or '').count(':') == 2 else ''
-              for component in read_plan(conn, plan[0]).components if component.kind is ChargeKind.METERED}
-    if not any(groups.values()):
+    catalogue_id = plan_catalog_service_id(conn, plan[0], read_service(conn, household, service).catalog_service_id)
+    if catalogue_id is None:
         return
+    groups = {component: group.identity
+              for group in meter_requirement_groups(requirement_plan(conn, plan[0]).components, catalogue_id)
+              for component, _, _, _ in group.components}
+    if not groups:
+        return
+    contributions += tuple(
+        (key, stream)
+        for raw, in conn.execute(
+            'SELECT final_consumers FROM household_meter_installations WHERE household_id=? AND removed_month=?',
+            (household, month),
+        ) if raw
+        for identity, key, stream, _, _ in json.loads(raw) if identity == service
+    )
     contributions += tuple(
         (binding.component_key, source.stream_id)
         for binding in measurement_bindings(conn, household, service, month) for source in binding.sources
@@ -131,13 +215,30 @@ def _configured_bindings(conn, household_id, service_id, month):
     if assignment.plan_id is None:
         return ()
     plan = read_plan(conn, cast(str, assignment.plan_id))
+    catalogue_id = plan_catalog_service_id(conn, plan.plan_id, service.catalog_service_id)
     if not _uses_measurement_configuration(conn, household_id, service_id, month):
         boundary = min(item.effective_month for item in assignments)
         bindings = _preset_bindings(conn, household_id, service_id)
-        validate_bindings(conn, service, bindings)
+        if catalogue_id is None:
+            validate_bindings(conn, service, bindings)
+        elif any(b.household_id != household_id or b.service_id != service_id for b in bindings):
+            raise HouseholdError('Foreign binding')
         components = {c.key: c for c in plan.components}
-        return tuple(MeasurementBinding(service_id, b.component_key, components[b.component_key].channel_key or '', boundary,
-                                       (MeterCapability(b.stream_id, b.channel_id, conn.execute('SELECT unit FROM metering_channels WHERE stream_id=? AND channel_id=?', (b.stream_id, b.channel_id)).fetchone()[0]),)) for b in bindings)
+        result = []
+        for binding in bindings:
+            component = components.get(binding.component_key)
+            if component is None:
+                raise HouseholdError('Unknown metered component')
+            row = conn.execute('SELECT unit FROM metering_channels WHERE stream_id=? AND channel_id=?',
+                               (binding.stream_id, binding.channel_id)).fetchone()
+            if row is None:
+                raise HouseholdError('Missing meter register')
+            result.append(MeasurementBinding(
+                service_id, binding.component_key, component.channel_key or '', boundary,
+                (MeterCapability(binding.stream_id, binding.channel_id, row[0]),),
+            ))
+        return validate_measurement_sources(conn, household_id, requirement_plan(conn, plan.plan_id),
+                                            tuple(result), catalogue_id)
     result = []
     roles = {r[0]: r[1] for r in conn.execute('SELECT role_key,unit FROM utility_plan_roles WHERE plan_id=?', (plan.plan_id,))}
     for component in plan.components:
@@ -150,17 +251,30 @@ def _configured_bindings(conn, household_id, service_id, month):
         sources = []
         for stream, channel in conn.execute('SELECT stream_id,channel_id FROM utility_source_terms WHERE service_id=? AND component_key=? AND effective_month=? ORDER BY stream_id,channel_id', (service_id, component.key, row[0])):
             owned = conn.execute('SELECT c.unit FROM metering_channels c JOIN metering_streams s USING(stream_id) WHERE c.stream_id=? AND c.channel_id=? AND s.household_id=?', (stream, channel, household_id)).fetchone()
-            if owned is None or owned[0] != unit:
+            if owned is None or (catalogue_id is None and owned[0] != unit):
                 raise HouseholdError('Foreign or incompatible measurement source')
             assert_household_stream(conn, household_id, stream)
-            sources.append(MeterCapability(stream, channel, owned[0]))
+            sources.append(MeterCapability(stream, channel, owned[0] if catalogue_id is None else '—'))
         result.append(MeasurementBinding(service_id, component.key, row[1], row[0], tuple(sources), row[2]))
-    return tuple(result)
+    return validate_measurement_sources(conn, household_id, requirement_plan(conn, plan.plan_id),
+                                        tuple(result), catalogue_id)
 
 
 def measurement_bindings(conn, household_id, service_id, month):
     bindings = _configured_bindings(conn, household_id, service_id, month)
-    return effective_installation_sources(conn, household_id, service_id, month, bindings)
+    service = read_service(conn, household_id, service_id)
+    assignments, _ = read_histories(conn, household_id, service_id)
+    assignment = resolve_effective(assignments, household_id, service_id, month)
+    catalogue_id = plan_catalog_service_id(conn, assignment.plan_id, service.catalog_service_id)
+    if catalogue_id is not None and assignment.plan_id is not None and bindings:
+        selected = tuple(
+            replace(binding, effective_month=boundary, sources=sources,
+                    operation='SUM' if len(sources) > 1 else binding.operation)
+            for binding, boundary, sources in _applicable_sources(conn, household_id, service_id, month, bindings)
+        )
+        validate_measurement_sources(conn, household_id, requirement_plan(conn, assignment.plan_id),
+                                     selected, catalogue_id)
+    return effective_installation_sources(conn, household_id, service_id, month, bindings, catalogue_id=catalogue_id)
 
 
 def applicable_measurement_bindings(conn, household_id, service_id, month):
@@ -189,7 +303,8 @@ def _applicable_sources(conn, household_id, service_id, month, bindings, *, repl
         yield binding, boundary, sources
 
 
-def effective_installation_sources(conn, household_id, service_id, month, bindings, *, replaced_month=None):
+def effective_installation_sources(conn, household_id, service_id, month, bindings, *,
+                                   replaced_month=None, catalogue_id=None):
     final = {}
     for (raw,) in conn.execute(
         'SELECT final_consumers FROM household_meter_installations '
@@ -198,7 +313,9 @@ def effective_installation_sources(conn, household_id, service_id, month, bindin
     ):
         for consumer, component, stream, channel, unit in json.loads(raw):
             if consumer == service_id:
-                final.setdefault(component, []).append(MeterCapability(stream, channel, unit))
+                final.setdefault(component, []).append(MeterCapability(
+                    stream, channel, '—' if catalogue_id is not None else unit,
+                ))
     expired = {r[0] for r in conn.execute(
         'SELECT DISTINCT e.stream_id FROM household_meter_installations i JOIN metering_episodes e USING(episode_id) '
         'WHERE i.household_id=? AND i.removed_month<?',
@@ -208,10 +325,11 @@ def effective_installation_sources(conn, household_id, service_id, month, bindin
     for binding, boundary, sources in _applicable_sources(
         conn, household_id, service_id, month, bindings, replaced_month=replaced_month,
     ):
-        combined = tuple(dict.fromkeys(
-            tuple(source for source in sources if source.stream_id not in expired)
-            + tuple(final.get(binding.component_key, ()))
-        ))
+        combined = tuple({
+            (source.stream_id, source.channel_id): source
+            for source in (*final.get(binding.component_key, ()), *sources)
+            if source.stream_id not in expired
+        }.values())
         if combined:
             effective.append(replace(binding, effective_month=boundary, sources=combined,
                                      operation='SUM' if len(combined) > 1 else binding.operation))
@@ -252,7 +370,11 @@ def validate_bindings(conn: sqlite3.Connection, service: HouseholdService, bindi
         component = components[binding.component_key]
         role = component.channel_key or ''
         row = conn.execute('SELECT c.role,c.unit FROM metering_channels c JOIN metering_streams s USING(stream_id) WHERE s.household_id=? AND c.stream_id=? AND c.channel_id=?', (service.household_id, binding.stream_id, binding.channel_id)).fetchone()
-        if row is None or tuple(row) != (role, channels[role].unit):
+        stored = conn.execute(
+            'SELECT catalog_service_id FROM utility_catalogue_meters WHERE stream_id=?', (binding.stream_id,),
+        ).fetchone()
+        compatible = row is not None and stored is None and tuple(row) == (role, channels[role].unit)
+        if not compatible:
             raise HouseholdError('Incompatible or foreign measurement channel')
         if conn.execute('SELECT 1 FROM metering_activations WHERE stream_id=?', (binding.stream_id,)).fetchone() and not migrated_stream_owned(conn, service.household_id, binding.stream_id):
             raise HouseholdError('Legacy activated stream requires reviewed migration')
@@ -270,8 +392,9 @@ def resolve_subscription(conn, household_id, service_id, month):
     assignment = resolve_effective(assignments, household_id, service_id, month)
     state = resolve_effective(activity, household_id, service_id, month)
     raw = conn.execute('SELECT billing_method FROM household_assignments WHERE household_id=? AND service_id=? AND effective_month=?', (household_id, service_id, assignment.effective_month)).fetchone()
+    catalogue_id = plan_catalog_service_id(conn, assignment.plan_id, service.catalog_service_id)
     if raw is not None and raw[0] is not None:
-        plan = read_plan(conn, assignment.plan_id) if assignment.plan_id else None
+        plan = requirement_plan(conn, assignment.plan_id) if assignment.plan_id else None
         if plan is not None:
             ownership = conn.execute('SELECT provider_id,catalog_service_id FROM utility_plan_metadata WHERE plan_id=?', (assignment.plan_id,)).fetchone()
             if ownership is None or tuple(ownership) != (assignment.provider_id, service.catalog_service_id) or plan.supplier_id != assignment.provider_id:
@@ -281,8 +404,17 @@ def resolve_subscription(conn, household_id, service_id, month):
             raise HouseholdError('Provider and household account disagree')
         measurement = measurement_bindings(conn, household_id, service_id, month)
         bindings = tuple(HouseholdComponentBinding(household_id, service_id, b.component_key, source.stream_id, source.channel_id) for b in measurement for source in b.sources)
-        return ResolvedService(service, assignment, state, plan, bindings, measurement)
+        return ResolvedService(service, assignment, state, plan, bindings, measurement,
+                               catalogue_id if plan is not None else service.catalog_service_id)
     plan = read_plan(conn, cast(str, assignment.plan_id))
+    if catalogue_id is not None:
+        plan = requirement_plan(conn, plan.plan_id)
+        measurement = measurement_bindings(conn, household_id, service_id, month)
+        bindings = tuple(
+            HouseholdComponentBinding(household_id, service_id, binding.component_key, source.stream_id, source.channel_id)
+            for binding in measurement for source in binding.sources
+        )
+        return ResolvedService(service, assignment, state, plan, bindings, measurement, catalogue_id)
     explicit = conn.execute("SELECT 1 FROM utility_agreements WHERE household_id=? AND service_id=? AND origin='explicit'", (household_id, service_id)).fetchone() is not None
     dated = _uses_measurement_configuration(conn, household_id, service_id, month)
     if explicit:

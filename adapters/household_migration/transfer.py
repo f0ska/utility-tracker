@@ -166,6 +166,8 @@ def transfer_configuration(conn, manifest, source):
                     conn.execute('DELETE FROM utility_source_terms WHERE service_id=? AND component_key=? AND effective_month=?', (service.service_id, target_component, manifest.cutover_month))
                     conn.execute("INSERT INTO utility_measurement_bindings(household_id,service_id,component_key,effective_month,role_key,operation,origin) VALUES (?,?,?,?,?,'single','explicit') ON CONFLICT(service_id,component_key,effective_month) DO UPDATE SET role_key=excluded.role_key,operation='single',origin='explicit'", (service.household_id, service.service_id, target_component, manifest.cutover_month, roles[target_component]))
                     conn.execute('INSERT INTO utility_source_terms(service_id,component_key,effective_month,stream_id,channel_id) VALUES (?,?,?,?,?)', (service.service_id, target_component, manifest.cutover_month, stream, channel))
+        db_utility_configuration.initialize_catalogue_meters(conn)
+        db_utility_configuration.upgrade_catalogue_registers(conn)
     return source_services
 
 

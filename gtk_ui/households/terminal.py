@@ -11,6 +11,7 @@ from gtk_ui.controls import button, label
 from gtk_ui.form_style import section
 
 from .accounts import account_labels
+from .meter_labels import installation_labels, tariff_channel_captions
 from .meters import meter_title, physical_date, reading
 from .page import clear
 
@@ -73,7 +74,7 @@ def terminal_editor(page, context, service_id, *, pending=None, initial_date=Non
         else:
             reading_fields = section('Кінцеві показники')
             fields.append(reading_fields)
-            keys = endpoint_fields(editor, reading_fields, workflows, context, preparation.endpoints, draft)
+            keys = endpoint_fields(editor, reading_fields, workflows, context, preparation, draft)
             if not keys:
                 fields.append(label('Усі потрібні показники вже збережені.'))
         approved = form
@@ -101,17 +102,17 @@ def month_end(month):
     return date(year, number, monthrange(year, number)[1])
 
 
-def endpoint_fields(editor, group, workflows, context, endpoints, draft):
+def endpoint_fields(editor, group, workflows, context, preparation, draft):
     installs = {(item.snapshot.stream.stream_id, episode): item
                 for item in workflows.meter_installations(context) for episode in item.episode_ids}
-    keys = tuple((stream, endpoint.episode_id, endpoint.channel_id) for stream, endpoint in endpoints)
+    captions = tariff_channel_captions(workflows, (service.service_id for service, _, _ in preparation.services),
+                                       preparation.month)
+    keys = tuple((stream, endpoint.episode_id, endpoint.channel_id) for stream, endpoint in preparation.endpoints)
     for key in keys:
         stream, episode, channel_id = key
         item = installs[stream, episode]
-        channel, zone = next((channel, zone) for channel, zone in
-                             zip(item.snapshot.stream.channels, item.metadata.zone_names, strict=True)
-                             if channel.channel_id == channel_id)
-        editor.entry(key, f'{meter_title(item)} · {zone}, {channel.unit}', draft.get(key, ''), group=group)
+        caption = captions.get((stream, channel_id)) or installation_labels(item)[channel_id]
+        editor.entry(key, f'{meter_title(item)} · {caption}', draft.get(key, ''), group=group)
     return keys
 
 

@@ -18,11 +18,13 @@ from adapters.sqlite_households.collection import (
     prepare_resource_stop,
     prepare_terminal_settlement,
 )
+from adapters.sqlite_households.installations import insert_owner
 from adapters.sqlite_metering import SQLiteMetering
 from application.catalogue_storage import CatalogServiceCommand, ProviderServiceCommand
 from application.household_storage import (
     HouseholdStreamInput,
     MeterMetadata,
+    NamedHouseholdMeterCreation,
     ServiceChange,
     ServiceSetup,
 )
@@ -144,7 +146,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
         membership = ProviderServiceCommand(ProviderService(supplier, 'water'))
         self.store.commit_provider_service(self.store.prepare_provider_service(membership))
-        roles = tuple(TariffMeasurementRole(f'water:{group}:main', group, 'м³') for group in ('cold', 'hot'))
+        roles = tuple(TariffMeasurementRole(f'{group}:1', group, 'м³') for group in ('cold', 'hot'))
         rates = (TariffRateDefinition('2026-01-01', Decimal(1)),)
         plan = ServiceTariffPlan('two-water-groups', supplier, 'water', 'Вода', tuple(
             TariffComponentDefinition(role.title, role.title, ChargeKind.METERED, 'м³', role.role_key, rates)
@@ -152,9 +154,9 @@ class HouseholdMeteringTests(HouseholdFixture):
         ), roles)
         self.store.create_service_tariff_plan(plan)
         a, b, c = tuple(self.meters.add_meter_installation(
-            self.a, month, 'water', MeterMetadata(name, '', ('',), None), (Decimal(0),),
+            self.a, month, 'water', 1, MeterMetadata(name, '', ('',), None), (Decimal(0),),
         ) for name, month in (('A', '2026-01'), ('B', '2026-01'), ('C', '2026-02')))
-        sources = tuple(MeterCapability(meter.snapshot.stream.stream_id, 'main', 'м³') for meter in (a, b, c))
+        sources = tuple(MeterCapability(meter.snapshot.stream.stream_id, '1', '—') for meter in (a, b, c))
         setup = ServiceSetup(self.a, supplier, self.accounts[self.a].account_id, 'metered', '2026-01',
                              'water', 'Вода', plan.plan_id, bindings=tuple(
                                  MeasurementBinding('new', role.title, role.role_key, '2026-01', (source,))
@@ -183,7 +185,7 @@ class HouseholdMeteringTests(HouseholdFixture):
             self.meters.submit_meter_bindings(form, (hot_ab,))
         self.assertEqual(form, read_form())
 
-    def prepare_water_provider_switch(self, context, service, cold, hot, *, month='2026-02'):
+    def prepare_water_provider_switch(self, context, service, cold, hot, *, month='2026-02', shared_zone=False):
         supplier = self.store.create_supplier('New provider').supplier_id
         membership = ProviderServiceCommand(ProviderService(supplier, 'water'))
         self.store.commit_provider_service(self.store.prepare_provider_service(membership))
@@ -197,171 +199,106 @@ class HouseholdMeteringTests(HouseholdFixture):
                 reversed(source_plan.components), ('cold', 'hot'), strict=True,
             )),
         )
+        sources_by_role = {'cold:1': cold, 'hot:1': hot}
+        if shared_zone:
+            destination = replace(
+                destination, measurement_roles=tuple(replace(role, unit='л') for role in destination.measurement_roles),
+                components=tuple(replace(component, unit='л') for component in destination.components),
+            )
+            shared = next(component for component in destination.components if component.channel_key == 'cold:1')
+            supplement = replace(shared, key='extra', rates=(TariffRateDefinition('2026-01-01', Decimal(2)),))
+            destination = replace(destination, components=(*destination.components, supplement))
         self.store.create_service_tariff_plan(destination)
         return ServiceChange(
             self.a, service.service_id, supplier, account.account_id, 'metered', month, destination.plan_id,
             installation_context=context, bindings=tuple(
                 MeasurementBinding(service.service_id, component.key, component.channel_key or '',
                                    month, sources, 'SUM' if len(sources) > 1 else 'single')
-                for component, sources in zip(destination.components, (hot, cold), strict=True)
+                for component in destination.components
+                for sources in (sources_by_role[component.channel_key or ''],)
             ),
         )
 
-    def test_manual_legacy_day_binding_rejects_night_register_atomically(self):
+    def test_ordinal_bindings_reject_wrong_register_count_and_service(self):
         context = HouseholdContext('household', self.a, 1)
         provider = self.plan.supplier_id
         assert provider is not None
-        service = CatalogServiceCommand(CatalogService('legacy-electricity', 'Електрика'))
-        self.store.commit_catalog_service(self.store.prepare_catalog_service(service))
-        membership = ProviderServiceCommand(ProviderService(provider, 'legacy-electricity'))
-        self.store.commit_provider_service(self.store.prepare_provider_service(membership))
+        for service_id in ('opaque-electric', 'opaque-gas'):
+            command = CatalogServiceCommand(CatalogService(service_id, service_id))
+            self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
+            membership = ProviderServiceCommand(ProviderService(provider, service_id))
+            self.store.commit_provider_service(self.store.prepare_provider_service(membership))
         unit = 'кВт·год'
-        plan = ServiceTariffPlan(
-            'legacy-day', provider, 'legacy-electricity', 'Денний тариф',
-            (TariffComponentDefinition('day', 'День', ChargeKind.METERED, unit, 'day',
-                                       (TariffRateDefinition('2026-01-01', Decimal(1)),)),),
-            (TariffMeasurementRole('day', 'День', unit),),
-        )
+        roles = (TariffMeasurementRole('meter:2', 'День', unit), TariffMeasurementRole('meter:1', 'Ніч', unit))
+        rate = TariffRateDefinition('2026-01-01', Decimal(1))
+        components = tuple(TariffComponentDefinition(key, role.title, ChargeKind.METERED, unit, role.role_key, (rate,))
+                           for key, role in zip(('day', 'night'), roles, strict=True))
+        plan = ServiceTariffPlan('two', provider, 'opaque-electric', 'Тариф', components, roles)
         self.store.create_service_tariff_plan(plan)
-        meter = self.meters.add_meter_installation(
-            self.a, '2026-01', 'electricity', MeterMetadata('Двозонний', '', ('Ніч', 'День'), None),
-            (Decimal(0), Decimal(0)),
-        )
-        stream = meter.snapshot.stream.stream_id
-        day = MeasurementBinding('new', 'day', 'day', '2026-01', (MeterCapability(stream, 'day', unit),))
-        command = ServiceSetup(self.a, provider, self.accounts[self.a].account_id, 'metered', '2026-01',
-                               'legacy-electricity', 'Електрика', plan.plan_id, bindings=(day,))
-        configured = self.store.commit_service(self.store.prepare_service(command))
+        streams = {}
+        for service_id, count in (('opaque-electric', 1), ('opaque-electric', 2), ('opaque-electric', 3), ('opaque-gas', 2)):
+            meter = self.meters.add_meter_installation(
+                self.a, '2026-01', service_id, count, MeterMetadata(service_id, '', (), None),
+                (Decimal(0),) * count,
+            )
+            streams[service_id, count] = meter.snapshot.stream.stream_id
+
+        def bindings(stream, registers):
+            return tuple(MeasurementBinding('new', component.key, role.role_key, '2026-01',
+                                            (MeterCapability(stream, register, unit),))
+                         for component, role, register in zip(components, roles, registers, strict=True))
+
+        good = bindings(streams['opaque-electric', 2], ('2', '1'))
+        setup = ServiceSetup(self.a, provider, self.accounts[self.a].account_id, 'metered', '2026-01',
+                             'opaque-electric', 'Електрика', plan.plan_id, bindings=good)
+        for service_id, count, registers in (
+            ('opaque-electric', 1, ('1', '1')),
+            ('opaque-electric', 3, ('2', '1')),
+            ('opaque-gas', 2, ('2', '1')),
+            ('opaque-electric', 2, ('1', '2')),
+        ):
+            with self.subTest(service=service_id, count=count, registers=registers):
+                before = tuple(self.conn.iterdump())
+                with self.assertRaises(HouseholdError):
+                    self.store.prepare_service(replace(setup, bindings=bindings(streams[service_id, count], registers)))
+                self.assertEqual(before, tuple(self.conn.iterdump()))
+        configured = self.store.commit_service(self.store.prepare_service(setup))
         form = self.meters.meter_binding_form(context, configured.service_id, '2026-02')
-        self.assertEqual(('day',), tuple(choice.channel_id for choice in form.choices))
+        self.assertEqual({(streams['opaque-electric', 2], '1'), (streams['opaque-electric', 2], '2')},
+                         {(choice.stream_id, choice.channel_id) for choice in form.choices})
+        forged = replace(good[0], agreement_id=configured.service_id, effective_month=form.month,
+                         sources=good[1].sources)
         before = tuple(self.conn.iterdump())
-        forged = replace(day, agreement_id=configured.service_id, effective_month=form.month,
-                         sources=(MeterCapability(stream, 'night', unit),))
         with self.assertRaisesRegex(HouseholdError, 'регістр'):
             self.meters.submit_meter_bindings(form, (forged,))
         self.assertEqual(before, tuple(self.conn.iterdump()))
 
-    def test_manual_legacy_ordinal_binding_rejects_night_register_atomically(self):
-        context = HouseholdContext('household', self.a, 1)
-        provider = self.plan.supplier_id
-        assert provider is not None
-        service = CatalogServiceCommand(CatalogService('legacy-electricity', 'Електрика'))
-        self.store.commit_catalog_service(self.store.prepare_catalog_service(service))
-        membership = ProviderServiceCommand(ProviderService(provider, 'legacy-electricity'))
-        self.store.commit_provider_service(self.store.prepare_provider_service(membership))
-        unit = 'кВт·год'
-        plan = ServiceTariffPlan(
-            'legacy-day', provider, 'legacy-electricity', 'Денний тариф',
-            (TariffComponentDefinition('day', 'День', ChargeKind.METERED, unit, '1',
-                                       (TariffRateDefinition('2026-01-01', Decimal(1)),)),),
-            (TariffMeasurementRole('1', 'День', unit),),
-        )
-        self.store.create_service_tariff_plan(plan)
-        meter = self.meters.add_meter_installation(
-            self.a, '2026-01', 'electricity', MeterMetadata('Двозонний', '', ('Ніч', 'День'), None),
-            (Decimal(0), Decimal(0)),
-        )
-        stream = meter.snapshot.stream.stream_id
-        day = MeasurementBinding('new', 'day', '1', '2026-01', (MeterCapability(stream, 'day', unit),))
-        command = ServiceSetup(self.a, provider, self.accounts[self.a].account_id, 'metered', '2026-01',
-                               'legacy-electricity', 'Електрика', plan.plan_id, bindings=(day,))
-        configured = self.store.commit_service(self.store.prepare_service(command))
-        form = self.meters.meter_binding_form(context, configured.service_id, '2026-02')
-        self.assertEqual(('day',), tuple(choice.channel_id for choice in form.choices))
-        before = tuple(self.conn.iterdump())
-        forged = replace(day, agreement_id=configured.service_id, effective_month=form.month,
-                         sources=(MeterCapability(stream, 'night', unit),))
-        with self.assertRaisesRegex(HouseholdError, 'лічильник'):
-            self.meters.submit_meter_bindings(form, (forged,))
-        self.assertEqual(before, tuple(self.conn.iterdump()))
-
-        conflicting = replace(command, title='Суперечлива послуга', bindings=(
-            replace(day, operation='SUM', sources=day.sources + forged.sources),
-        ))
-        old_service = self.store.commit_service(self.store.prepare_service(conflicting))
-        conflict_form = self.meters.meter_binding_form(context, old_service.service_id, '2026-02')
-        self.assertEqual((), conflict_form.groups)
-        before = tuple(self.conn.iterdump())
-        with self.assertRaisesRegex(HouseholdError, 'лічильник'):
-            self.meters.submit_meter_bindings(conflict_form, (replace(
-                day, agreement_id=old_service.service_id, effective_month=conflict_form.month,
-            ),))
-        self.assertEqual(before, tuple(self.conn.iterdump()))
-
-        fresh = self.meters.add_meter_installation(
-            self.a, '2026-02', 'electricity', MeterMetadata('Новий', '', ('Ніч', 'День'), None),
-            (Decimal(0), Decimal(0)),
-        )
-        self.meters.create_stream(MeasurementStream('empty-electricity', self.a, (
-            MeasurementChannel('night', 'night', unit), MeasurementChannel('day', 'day', unit),
-        )))
-        empty_binding = replace(day, sources=(MeterCapability('empty-electricity', 'day', unit),))
-        empty_service = self.store.commit_service(self.store.prepare_service(replace(
-            command, title='Послуга без встановлення', bindings=(empty_binding,),
-        )))
-        empty_form = self.meters.meter_binding_form(context, empty_service.service_id, '2026-02')
-        self.assertEqual(
-            {(stream, 'day'), (fresh.snapshot.stream.stream_id, 'day')},
-            {(choice.stream_id, choice.channel_id) for choice in empty_form.choices},
-        )
-        replacement = replace(empty_binding, agreement_id=empty_service.service_id,
-                              effective_month=empty_form.month, sources=day.sources)
-        self.meters.submit_meter_bindings(empty_form, (replacement,))
-        self.assertEqual((replacement,), self.meters.meter_binding_form(
-            context, empty_service.service_id, empty_form.month,
-        ).bindings)
-
-        original = next(item for item in self.meters.meter_installations(self.a)
-                        if item.installation_id == meter.installation_id)
-        self.meters.remove_meter_installation(self.a, original, '2026-02', (Decimal(0), Decimal(0)), None)
-        removal_form = self.meters.meter_binding_form(context, configured.service_id, '2026-02')
-        self.assertEqual((fresh.snapshot.stream.stream_id,), tuple(choice.stream_id for choice in removal_form.choices))
-        form = self.meters.meter_binding_form(context, configured.service_id, '2026-03')
-        self.assertEqual((), form.bindings)
-        source, = form.choices
-        self.assertEqual((fresh.snapshot.stream.stream_id, 'day'), (source.stream_id, source.channel_id))
-        replacement = replace(forged, effective_month=form.month,
-                              sources=(MeterCapability(source.stream_id, source.channel_id, unit),))
-        self.meters.submit_meter_bindings(form, (replacement,))
-        self.assertEqual((replacement,), self.meters.meter_binding_form(context, configured.service_id, form.month).bindings)
-
-    def test_manual_main_electricity_accepts_single_register_with_historical_key(self):
-        context = HouseholdContext('household', self.a, 1)
-        provider = self.plan.supplier_id
-        assert provider is not None
-        service = CatalogServiceCommand(CatalogService('electricity', 'Електрика'))
-        self.store.commit_catalog_service(self.store.prepare_catalog_service(service))
-        membership = ProviderServiceCommand(ProviderService(provider, 'electricity'))
-        self.store.commit_provider_service(self.store.prepare_provider_service(membership))
-        unit = 'кВт·год'
-        role = 'electricity:meter:main'
-        plan = ServiceTariffPlan(
-            'electricity-main', provider, 'electricity', 'Електрика',
-            (TariffComponentDefinition('energy', 'Електрика', ChargeKind.METERED, unit, role,
-                                       (TariffRateDefinition('2026-01-01', Decimal(1)),)),),
-            (TariffMeasurementRole(role, 'Електрика', unit),),
-        )
-        self.store.create_service_tariff_plan(plan)
-        with patch('adapters.household_metering.meter_register_purposes', return_value=('1',)):
-            original = self.meters.add_meter_installation(
-                self.a, '2026-01', 'electricity', MeterMetadata('Старий', '', ('',), None), (Decimal(0),),
-            )
-        capability = MeterCapability(original.snapshot.stream.stream_id, '1', unit)
-        binding = MeasurementBinding('new', 'energy', role, '2026-01', (capability,))
-        command = ServiceSetup(self.a, provider, self.accounts[self.a].account_id, 'metered', '2026-01',
-                               'electricity', 'Електрика', plan.plan_id, bindings=(binding,),
-                               installation_context=context)
-        configured = self.store.commit_service(self.store.prepare_service(command))
-        form = self.meters.meter_binding_form(context, configured.service_id, '2026-02')
-        self.assertEqual((capability,), form.groups[0].choices[0].sources)
+    def add_unlinked_water_meter(self, month, metadata, opening, *, resource_type="water"):
+        stream_id = metadata.name
+        definition = MeasurementStream(stream_id, self.a, (MeasurementChannel('main', 'main', 'м³'),))
+        command = NamedHouseholdMeterCreation(definition, metadata.name)
+        stream = self.meters.commit_named_creation(self.meters.prepare_named_creation(command))
+        episode = stream_id + '-episode'
+        self.meters.meters.install(stream_id, episode, month, self.values(opening),
+                                   expected_revision=stream.snapshot.revision)
+        with self.store.transaction(write=True) as conn:
+            insert_owner(conn, episode, episode, self.a, metadata, resource_type)
+        return next(item for item in self.meters.meter_installations(self.a)
+                    if item.snapshot.stream.stream_id == stream_id)
 
     def test_manual_preset_sum_rejects_same_unit_gas_and_preserves_water_sum(self):
         self.install(self.a, 'a')
         context = HouseholdContext('household', self.a, 1)
         service = self.services[self.a]
-        water, gas = tuple(self.meters.add_meter_installation(
-            self.a, '2026-02', resource, MeterMetadata(resource, '', ('',), None), (Decimal(0),),
-        ) for resource in ('water', 'gas'))
+        water = self.add_unlinked_water_meter('2026-02', MeterMetadata('Water', '', (), None), Decimal(0))
+        catalog = CatalogServiceCommand(CatalogService('gas', 'Gas'))
+        self.store.commit_catalog_service(self.store.prepare_catalog_service(catalog))
+        gas = self.meters.add_meter_installation(
+            self.a, '2026-02', 'gas', 1, MeterMetadata('Gas', '', (), None), (Decimal(0),),
+        )
+        legacy_gas = self.add_unlinked_water_meter(
+            '2026-02', MeterMetadata('Legacy gas', '', (), None), Decimal(0), resource_type='gas',
+        )
         form = self.meters.meter_binding_form(context, service.service_id, '2026-02')
         original = MeterCapability('a', 'main', 'м³')
         def replacement(meter):
@@ -371,6 +308,9 @@ class HouseholdMeteringTests(HouseholdFixture):
         before = tuple(self.conn.iterdump())
         with self.assertRaisesRegex(HouseholdError, 'сумісний'):
             self.meters.submit_meter_bindings(form, replacement(gas))
+        self.assertEqual(before, tuple(self.conn.iterdump()))
+        with self.assertRaisesRegex(HouseholdError, 'сумісний'):
+            self.meters.submit_meter_bindings(form, replacement(legacy_gas))
         self.assertEqual(before, tuple(self.conn.iterdump()))
         self.meters.submit_meter_bindings(form, replacement(water))
         saved = self.meters.meter_binding_form(context, service.service_id, form.month).bindings
@@ -386,12 +326,21 @@ class HouseholdMeteringTests(HouseholdFixture):
             self.store.commit_service(self.store.prepare_service(switch))
         self.assertEqual(before, tuple(self.conn.iterdump()))
 
+    def test_provider_switch_accepts_explicit_swap_without_history_to_transfer(self):
+        context, service, (a, b, _) = self.two_water_meter_groups()
+        switch = self.prepare_water_provider_switch(context, service, (b,), (a,))
+        self.store.commit_service(self.store.prepare_service(switch))
+        resolved = self.store.resolve_service(self.a, service.service_id, switch.effective_month)
+        self.assertEqual({'cold:1': (b,), 'hot:1': (a,)}, {
+            binding.role_key: binding.sources for binding in resolved.measurement_bindings or ()
+        })
+
     def test_provider_switch_cannot_infer_two_replaced_groups_from_local_group_text(self):
         context, service, (_, _, c) = self.two_water_meter_groups()
         meter = self.meters.add_meter_installation(
-            self.a, '2026-02', 'water', MeterMetadata('D', '', ('',), None), (Decimal(0),),
+            self.a, '2026-02', 'water', 1, MeterMetadata('D', '', ('',), None), (Decimal(0),),
         )
-        d = MeterCapability(meter.snapshot.stream.stream_id, 'main', 'м³')
+        d = MeterCapability(meter.snapshot.stream.stream_id, '1', '—')
         switch = self.prepare_water_provider_switch(context, service, (c,), (d,))
         before = tuple(self.conn.iterdump())
         with self.assertRaisesRegex(HouseholdError, 'однозначну групу'):
@@ -413,23 +362,29 @@ class HouseholdMeteringTests(HouseholdFixture):
     def check_reordered_provider_switch(self, order):
         context, service, (a, b, c) = self.two_water_meter_groups()
         self.install(self.a, 'a', value='0')
-        self.save(self.a, '2026-01', '3')
+        january = self.periods.editor(self.a, '2026-01')
+        self.save_period(january, tuple(UtilityPeriodInput(item.service.service_id) for item in january.services),
+                         tuple(HouseholdStreamInput(
+                             snapshot.stream.stream_id, snapshot.episodes[-1].episode_id,
+                             (ChannelValue(snapshot.stream.channels[0].channel_id, Decimal(3)),),
+                         ) for snapshot in january.streams))
         replacement_month = '2026-02'
         if order == 'switch-backdated':
             replacement_month = '2026-03'
             for snapshot in self.meters.list_streams(self.a):
                 if snapshot.stream.stream_id in ('a', a.stream_id, b.stream_id):
+                    values = (ChannelValue(snapshot.stream.channels[0].channel_id, Decimal(4)),)
                     self.save_reading(
                         snapshot.stream.stream_id, snapshot.episodes[-1].episode_id,
-                        MonthlyReading('2026-02', self.values('4')), expected_revision=snapshot.revision,
+                        MonthlyReading('2026-02', values), expected_revision=snapshot.revision,
                     )
             meter = self.meters.add_meter_installation(
-                self.a, replacement_month, 'water', MeterMetadata('D', '', ('',), None), (Decimal(0),),
+                self.a, replacement_month, 'water', 1, MeterMetadata('D', '', ('',), None), (Decimal(0),),
             )
-            c = MeterCapability(meter.snapshot.stream.stream_id, 'main', 'м³')
+            c = MeterCapability(meter.snapshot.stream.stream_id, '1', '—')
         if order in ('manual-first', 'switch-backdated'):
             form = self.meters.meter_binding_form(context, service.service_id, replacement_month)
-            cold = next(binding for binding in form.bindings if binding.role_key == 'water:cold:main')
+            cold = next(binding for binding in form.bindings if binding.role_key == 'cold:1')
             self.meters.submit_meter_bindings(form, (
                 replace(cold, effective_month=replacement_month, sources=(c,)),
             ))
@@ -442,27 +397,28 @@ class HouseholdMeteringTests(HouseholdFixture):
             remove_old()
         switch = self.prepare_water_provider_switch(
             context, service, (a,) if order == 'switch-backdated' else (c,), (b,),
-            month='2026-02',
+            month='2026-02', shared_zone=True,
         )
         self.store.commit_service(self.store.prepare_service(switch))
         if order != 'removal-first':
             remove_old()
         binding = self.store.resolve_service(self.a, service.service_id, replacement_month).measurement_bindings
-        self.assertEqual({'water:cold:main': {a, c}, 'water:hot:main': {b}},
-                         {item.role_key: set(item.sources) for item in binding or ()})
+        self.assertEqual({'hot': {a, c}, 'extra': {a, c}, 'cold': {b}},
+                         {item.component_key: set(item.sources) for item in binding or ()})
         next_month = '2026-04' if replacement_month == '2026-03' else '2026-03'
         binding = self.store.resolve_service(self.a, service.service_id, next_month).measurement_bindings
-        self.assertEqual({'water:cold:main': {c}, 'water:hot:main': {b}},
-                         {item.role_key: set(item.sources) for item in binding or ()})
+        self.assertEqual({'hot': {c}, 'extra': {c}, 'cold': {b}},
+                         {item.component_key: set(item.sources) for item in binding or ()})
         editor = self.periods.editor(self.a, replacement_month)
         readings = tuple(HouseholdStreamInput(
             snapshot.stream.stream_id, snapshot.episodes[-1].episode_id,
-            self.values('8' if snapshot.stream.stream_id == c.stream_id else '5'),
+            (ChannelValue(snapshot.stream.channels[0].channel_id,
+                          Decimal(8 if snapshot.stream.stream_id == c.stream_id else 5)),),
         ) for snapshot in editor.streams if snapshot.episodes[-1].closing is None)
         period = self.save_period(editor, tuple(UtilityPeriodInput(item.service.service_id)
                                                 for item in editor.services), readings)
         charge = next(item for item in period.charges if item.service_id == service.service_id)
-        self.assertEqual(13 if replacement_month == '2026-02' else 11, charge.calculated)
+        self.assertEqual(35 if replacement_month == '2026-02' else 31, charge.calculated)
 
     def test_physical_replacement_adds_both_meter_deltas_and_expires_old_source(self):
         old_snapshot = self.install(self.a, 'a')
@@ -475,7 +431,7 @@ class HouseholdMeteringTests(HouseholdFixture):
             self.meters.prepare(self.a, old.snapshot.stream.stream_id, 'install')
         self.assertEqual((archived,), self.meters.meter_installations(self.a))
         metadata = MeterMetadata('Replacement', 'serial', ('',), date(2026, 2, 5))
-        fresh = self.meters.add_meter_installation(self.a, '2026-02', 'water', metadata, (Decimal(10),))
+        fresh = self.add_unlinked_water_meter('2026-02', metadata, Decimal(10))
         form = self.meters.meter_binding_form(HouseholdContext('household', self.a, 1), service.service_id, '2026-02')
         self.assertEqual({fresh.snapshot.stream.stream_id}, {choice.stream_id for choice in form.choices})
         self.assertEqual((), self.store.resolve_service(self.a, service.service_id, '2026-03').bindings)
@@ -545,7 +501,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         previous = self.save(self.a, '2026-01', '110')
         old, = self.meters.meter_installations(self.a)
         metadata = MeterMetadata('Replacement', 'serial', ('',), date(2026, 2, 5))
-        fresh = self.meters.add_meter_installation(self.a, '2026-02', 'water', metadata, (Decimal(10),))
+        fresh = self.add_unlinked_water_meter('2026-02', metadata, Decimal(10))
         form = self.meters.meter_binding_form(HouseholdContext('household', self.a, 1), service.service_id, '2026-02')
         new_source = MeterCapability(fresh.snapshot.stream.stream_id, 'main', 'м³')
         self.meters.submit_meter_bindings(form, tuple(
@@ -589,20 +545,15 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.install(self.a, 'a')
         month = '2026-01'
         saved = self.save(self.a, month, '110')
+        command = CatalogServiceCommand(CatalogService('water', 'Water'))
+        self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
         installed = self.meters.add_meter_installation(
-            self.a, month, 'water', MeterMetadata('Spare', '', ('',), None), (Decimal(20),),
+            self.a, month, 'water', 1, MeterMetadata('Spare', '', (), None), (Decimal(20),),
         )
         removed = self.meters.remove_meter_installation(self.a, installed, month, (Decimal(23),), None)
         self.assertFalse(removed.installed)
         self.assertEqual((Decimal(23), Decimal(20)), tuple(row.values[0].value for row in removed.history))
         self.assertEqual(saved, self.periods.read(self.a, month))
-
-    def test_custom_installation_preserves_each_register_unit(self):
-        meter = self.meters.add_meter_installation(
-            self.a, '2026-01', 'custom', MeterMetadata('Heat', '', ('Heat', 'Water'), None),
-            (Decimal(5), Decimal(6)), ('Gcal', 'м³'),
-        )
-        self.assertEqual(('Gcal', 'м³'), tuple(c.unit for c in meter.snapshot.stream.channels))
 
     def test_physical_removal_during_dormancy_preserves_accounting_endpoint(self):
         self.install(self.a, 'a')
@@ -626,9 +577,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.assertIsNone(self.save(self.a, '2026-03').charges[0].calculated)
 
     def test_first_binding_later_than_installation_uses_opening(self):
-        initial = self.meters.add_meter_installation(
-            self.a, '2026-01', 'water', MeterMetadata('New', '', ('',), None), (Decimal(10),)
-        )
+        initial = self.add_unlinked_water_meter('2026-01', MeterMetadata('New', '', (), None), Decimal(10))
         service = self.services[self.a]
         form = self.meters.meter_binding_form(HouseholdContext('household', self.a, 1), service.service_id, '2026-02')
         stream = initial.snapshot.stream.stream_id
@@ -645,7 +594,7 @@ class HouseholdMeteringTests(HouseholdFixture):
 
         self.meters = HouseholdMetering(self.store, lambda: date(2026, 3, 15))
         metadata = MeterMetadata('Replacement', '', ('',), None)
-        replacement = self.meters.add_meter_installation(self.a, '2026-03', 'water', metadata, (Decimal(10),))
+        replacement = self.add_unlinked_water_meter('2026-03', metadata, Decimal(10))
         replacement_stream = replacement.snapshot.stream.stream_id
         form = self.meters.meter_binding_form(HouseholdContext('household', self.a, 1), service.service_id, '2026-03')
         self.meters.submit_meter_bindings(form, tuple(
@@ -668,14 +617,16 @@ class HouseholdMeteringTests(HouseholdFixture):
 
     def test_independent_meter_metadata_retains_history_and_rejects_stale_edits(self):
         metadata = MeterMetadata('Cold', 'same', ('',), None)
-        first = self.meters.add_meter_installation(self.a, '2026-01', 'water', metadata, (Decimal(10),))
+        command = CatalogServiceCommand(CatalogService('water', 'Water'))
+        self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
+        first = self.meters.add_meter_installation(self.a, '2026-01', 'water', 1, metadata, (Decimal(10),))
         with self.assertRaises(HouseholdError):
             self.meters.remove_meter_installation(self.a, first, '2026-01', (Decimal(9),), None)
         archived = self.meters.remove_meter_installation(self.a, first, '2026-01', (Decimal(12),), None)
         revised = self.meters.edit_meter_installation(self.a, archived, replace(metadata, name='Archived'))
         with self.assertRaises(HouseholdConflictError):
             self.meters.edit_meter_installation(self.a, archived, metadata)
-        second = self.meters.add_meter_installation(self.a, '2026-01', 'water', metadata, (Decimal(2),))
+        second = self.meters.add_meter_installation(self.a, '2026-01', 'water', 1, metadata, (Decimal(2),))
         self.assertNotEqual(first.installation_id, second.installation_id)
         self.assertEqual((revised, second), self.meters.meter_installations(self.a))
         self.assertEqual(('final', 'opening'), tuple(entry.kind for entry in revised.history))

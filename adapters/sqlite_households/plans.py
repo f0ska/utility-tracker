@@ -1,6 +1,5 @@
 """Shared household plans and provider tariff records."""
 import sqlite3
-from dataclasses import replace
 from datetime import date
 from uuid import uuid4
 
@@ -16,11 +15,16 @@ from core.households import (
     HouseholdPlan,
     preset_structure_signature,
 )
-from core.service_catalogue import ServiceTariffPlan, TariffMeasurementRole, TariffPlan
+from core.service_catalogue import (
+    ServiceTariffPlan,
+    TariffMeasurementRole,
+    TariffPlan,
+    validate_tariff_zones,
+)
 from core.service_presets import BUILT_IN_PRESETS, built_in_service_type_key
 
 from .availability import require_available_provider_service
-from .plan_reads import read_plan
+from .plan_reads import read_plan, requirement_plan
 from .records import required_name
 from .transactions import HouseholdTransactions
 
@@ -56,12 +60,6 @@ def utility_plan(conn, identity):
     return TariffPlan(identity, row[1], plan.name, plan.components, roles, plan.revision)
 
 
-def requirement_plan(conn, identity):
-    plan = read_plan(conn, identity)
-    requirements = {r[0]: r[1] for r in conn.execute('SELECT component_key,measurement_unit FROM household_plan_components WHERE plan_id=?', (identity,))}
-    return replace(plan, components=tuple(replace(c, unit=requirements[c.key]) if c.kind is ChargeKind.METERED else c for c in plan.components))
-
-
 def insert_plan(conn: sqlite3.Connection, plan: HouseholdPlan, measurement_units: dict[str, str]) -> None:
     conn.execute('INSERT INTO household_plans VALUES (?,?,?,?,?)', (plan.plan_id, plan.supplier_id, plan.name, plan.structure_signature, plan.revision))
     for component in plan.components:
@@ -79,6 +77,7 @@ class PlanOperations(HouseholdTransactions):
             create_utility_plan(conn, record)
 
     def create_service_tariff_plan(self, record: ServiceTariffPlan) -> None:
+        validate_tariff_zones(record.measurement_roles)
         with self.transaction(write=True) as conn:
             require_available_provider_service(conn, record.provider_id, record.catalog_service_id)
             plan = HouseholdPlan(record.plan_id, record.name, 'service', record.components, record.provider_id, record.revision)

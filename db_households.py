@@ -258,7 +258,9 @@ def initialize(connection: sqlite3.Connection) -> None:
         from db_household_migration import initialize as initialize_migration
         initialize_migration(connection)
         from db_utility_configuration import initialize as initialize_configuration
+        from db_utility_configuration import initialize_catalogue_meters
         initialize_configuration(connection)
+        initialize_catalogue_meters(connection)
         connection.commit()
     except Exception:
         connection.rollback()

@@ -474,8 +474,8 @@ class DesktopWorkflow:
     def meter_installations(self, context: HouseholdContext) -> tuple[MeterInstallation, ...]:
         return self.household.meter_installations(context)
 
-    def add_meter_installation(self, context: HouseholdContext, month: str, resource_type: str, metadata: MeterMetadata, openings: tuple[Decimal, ...], units: tuple[str, ...] = ()) -> MeterInstallation:
-        return self.household.add_meter_installation(context, month, resource_type, metadata, openings, units)
+    def add_meter_installation(self, context: HouseholdContext, month: str, catalog_service_id: str, zone_count: int, metadata: MeterMetadata, openings: tuple[Decimal, ...]) -> MeterInstallation:
+        return self.household.add_meter_installation(context, month, catalog_service_id, zone_count, metadata, openings)
 
     def edit_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, metadata: MeterMetadata) -> MeterInstallation:
         return self.household.edit_meter_installation(context, expected, metadata)
@@ -498,8 +498,8 @@ class DesktopWorkflow:
     def create_stream(self, context, channels):
         return self.household.create_stream(context, channels)
 
-    def create_named_meter(self, context, name, channels):
-        return self.household.create_named_meter(context, name, channels)
+    def create_named_meter(self, context, name, catalog_service_id, zone_count):
+        return self.household.create_named_meter(context, name, catalog_service_id, zone_count)
 
     def assignment_form(self, service_id, month):
         return self.household.assignment_form(service_id, month)

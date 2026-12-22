@@ -174,8 +174,9 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
+        from application.catalogue_storage import CatalogServiceCommand
         from composition import build_desktop_application
-        from core.metering import MeasurementChannel
+        from core.service_catalogue import CatalogService
 
         directory = self.enterContext(TemporaryDirectory())
         desktop = build_desktop_application(database=Path(directory) / 'focus.sqlite3')
@@ -184,7 +185,10 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         assert context is not None
         household = workflows.create_household(context, 'Synthetic household')
         context = workflows.select_household(household.household_id)
-        workflows.create_named_meter(context, 'Kitchen', (MeasurementChannel('main', 'Main', 'м³'),))
+        workflows.save_catalog_service_with_providers(
+            CatalogServiceCommand(CatalogService('water', 'Вода')), (), ('Водоканал',),
+        )
+        workflows.create_named_meter(context, 'Kitchen', 'water', 1)
         app = UtilityTrackerApp(desktop)
         app.win = Gtk.Window(title='Synthetic focus roles', default_width=1200, default_height=900)
         self.addCleanup(app.win.destroy)

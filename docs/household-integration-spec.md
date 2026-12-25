@@ -669,6 +669,19 @@ The tables cover the current source tree. Earlier design and rollout notes retai
 | `relocate_database.py` | generic-non-target | CLI entry that copies the whole working database to the user data directory | relocate_database.py:main; tests/test_database_location.py |
 | `demo_workspace.py` | generic-non-target | Launcher that isolates the app's data, state and settings directories for fictional data | demo_workspace.py:main; tests/test_demo_workspace.py |
 | `composition/demo_content.py` | integrated | Writes a fictional household through the desktop workflows after selecting it explicitly | composition/demo_content.py:write_demo_database; tests/test_demo_workspace.py |
+| `application/drive_copies.py` | generic-non-target | Defines Google Drive connection states and the retention policy for whole-database copies. | `DriveWorkflow` |
+| `presentation/drive_copies.py` | generic-non-target | Ukrainian text for Google Drive statuses and failures. | `drive_status_message` |
+| `adapters/google_drive/__init__.py` | generic-non-target | Assembles the Google Drive service for whole-database copies. | `build_drive_workflow` |
+| `adapters/google_drive/authorization.py` | generic-non-target | Obtains, renews and revokes Google access. | `GoogleAuthorization` |
+| `adapters/google_drive/client.py` | generic-non-target | Reads the OAuth client file. | `read_client` |
+| `adapters/google_drive/files.py` | generic-non-target | Lists, stores and trashes whole-database copies on Google Drive. | `DriveFiles` |
+| `adapters/google_drive/redirect.py` | generic-non-target | Receives the browser redirect on the loopback address. | `RedirectListener` |
+| `adapters/google_drive/retained.py` | generic-non-target | Reads retained monthly backup files. | `read_retained` |
+| `adapters/google_drive/state.py` | generic-non-target | Persists the Google Drive connection status. | `DriveStateFile` |
+| `adapters/google_drive/tokens.py` | generic-non-target | Keeps the Google token in the system password store. | `SecretServiceTokens` |
+| `adapters/google_drive/transport.py` | generic-non-target | Sends Google requests with retries and closed failure reasons. | `Transport` |
+| `composition/drive_session.py` | generic-non-target | Runs Google Drive operations for whole-database copies and shares their status. | `DriveSession` |
+| `gtk_ui/drive_settings.py` | generic-non-target | Presents the Google Drive connection and copying commands. | `GtkDriveSettings` |
 <!-- RUNTIME ACCOUNTING END -->
 
 <!-- RESIDUAL ACCOUNTING START -->

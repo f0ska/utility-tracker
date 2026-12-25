@@ -1,4 +1,6 @@
-from gi.repository import Gdk, Gtk
+from gi.repository import Gdk, Gtk, Pango
+
+from gtk_ui.form_style import FormPage, action
 
 
 class ModalWindow(Gtk.Window):
@@ -73,3 +75,25 @@ class ModalWindow(Gtk.Window):
             self.destroy()
             return True
         return False
+
+
+def confirm_action(parent, title, details, label, callback, *, destructive=False):
+    """Ask before running callback; the safe answer has the initial focus."""
+    window = Gtk.Window(title=title, transient_for=parent, modal=True,
+                        destroy_with_parent=True, default_width=560, default_height=280)
+    page = FormPage(title, modal=True)
+    for text in details:
+        detail = Gtk.Label(label=text, xalign=0, wrap=True, margin_top=16)
+        detail.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        page.body.append(detail)
+    buttons = page.add_actions()
+    cancel = action(buttons, "Скасувати", window.destroy)
+
+    def confirm():
+        window.destroy()
+        callback()
+
+    action(buttons, label, confirm, "btn-danger" if destructive else "btn-primary")
+    window.set_child(page.widget)
+    window.set_focus(cancel)
+    window.present()

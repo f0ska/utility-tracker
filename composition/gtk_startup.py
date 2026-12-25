@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Event
 
 import db
+from adapters.google_drive import build_drive_workflow
 from adapters.onboarding_sqlite import (
     OnboardingPersistenceError,
     SQLiteCatalogueInitialConfiguration,
@@ -150,6 +151,7 @@ def run_gtk_with_backups(argv, default_database, lock_factory, app_factory, *, s
             backup_restart_current=restart_current,
             backup_cancellation=cancellation,
             backup_unavailable_reason=selection.reason if not selection.available else None,
+            drive_workflow=None if selection.standalone else build_drive_workflow(),
         )
         return app.run(gtk_argv)
 

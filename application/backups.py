@@ -1,6 +1,6 @@
 """GTK backup policy and the data shown by its presentation adapters."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -26,11 +26,20 @@ class BackupView:
     previous: tuple[BackupEntry, ...]
 
 
+@dataclass(frozen=True)
+class BackupContent:
+    """A verified copy of the database held in memory, with its Kyiv date and time."""
+
+    content: bytes = field(repr=False)
+    date: datetime
+
+
 class BackupStorage(Protocol):
     def view(self) -> BackupView: ...
     def configure(self, enabled: bool, retention: int) -> None: ...
     def create_manual(self, path: Path) -> BackupEntry: ...
-    def prepare_restore(self, path: Path | BackupEntry) -> BackupEntry: ...
+    def copy_current(self) -> BackupContent: ...
+    def prepare_restore(self, source: Path | BackupEntry | BackupContent) -> BackupEntry: ...
     def prepare_switch(self, entry: BackupEntry) -> BackupEntry: ...
     def delete(self, entry: BackupEntry) -> None: ...
     def run_monthly(self) -> BackupEntry | None: ...
@@ -51,8 +60,12 @@ class BackupWorkflow:
     def create_manual(self, path: Path) -> BackupEntry:
         return self._storage.create_manual(path)
 
-    def prepare_restore(self, path: Path | BackupEntry) -> BackupEntry:
-        return self._storage.prepare_restore(path)
+    def copy_current(self) -> BackupContent:
+        """Return the current database state without adding a backup or leaving a file."""
+        return self._storage.copy_current()
+
+    def prepare_restore(self, source: Path | BackupEntry | BackupContent) -> BackupEntry:
+        return self._storage.prepare_restore(source)
 
     def prepare_switch(self, entry: BackupEntry) -> BackupEntry:
         return self._storage.prepare_switch(entry)

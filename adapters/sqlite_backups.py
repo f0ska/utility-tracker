@@ -4,11 +4,11 @@ import json
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import uuid4
 
 from adapters.settings import SettingsStore
@@ -19,7 +19,13 @@ from adapters.sqlite_backup_files import (
     publish_snapshot,
     verify_existing_database,
 )
-from application.backups import BackupEntry, BackupError, BackupView, BackupWorkflow
+from application.backups import (
+    BackupContent,
+    BackupEntry,
+    BackupError,
+    BackupView,
+    BackupWorkflow,
+)
 from application.desktop.household_workflow import kyiv_clock
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from db_backup_registry import (
@@ -347,16 +353,33 @@ class _BoundBackups:
                 publish_snapshot(self._selection.path, target, cancelled=self._cancelled)
             return _entry(_record(target, target, self._registry._clock()))
 
-    def prepare_restore(self, path: Path | BackupEntry) -> BackupEntry:
-        with self._transaction() as (state, context):
-            if isinstance(path, BackupEntry):
-                source = self._registry._validate_entry(context["monthly"].get(str(path.path)), path).path
-            else:
-                source = path.expanduser().resolve()
-            self._registry._protect(source)
+    def copy_current(self) -> BackupContent:
+        with self._transaction():
+            source = self._selection.path
+            with TemporaryDirectory(prefix=".utility-tracker-backup-", dir=source.parent) as private:
+                target = Path(private) / "current.sqlite3"
+                now = self._registry._clock()
+                publish_snapshot(source, target, cancelled=self._cancelled)
+                return BackupContent(target.read_bytes(), now)
+
+    def prepare_restore(self, source: Path | BackupEntry | BackupContent) -> BackupEntry:
+        with self._transaction() as (state, context), ExitStack() as temporary:
             outgoing = self._selection.path
+            if isinstance(source, BackupContent):
+                path = Path(temporary.enter_context(TemporaryDirectory(
+                    prefix=".utility-tracker-backup-", dir=outgoing.parent,
+                ))) / "downloaded.sqlite3"
+                path.touch(mode=0o600)
+                path.write_bytes(source.content)
+            elif isinstance(source, BackupEntry):
+                path = self._registry._validate_entry(
+                    context["monthly"].get(str(source.path)), source,
+                ).path
+            else:
+                path = source.expanduser().resolve()
+            self._registry._protect(path)
             target = outgoing.with_name(f"{outgoing.stem}.restored-{uuid4().hex}.sqlite3")
-            return self._publish(state, context["pending"], source, target, restored=True)
+            return self._publish(state, context["pending"], path, target, restored=True)
 
     def prepare_switch(self, entry: BackupEntry) -> BackupEntry:
         with self._transaction(recovery=self._selection.recorded) as (_, context):

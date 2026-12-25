@@ -372,6 +372,14 @@ class GtkBackupLaunchTests(unittest.TestCase):
                     ordinary.extend(("--database", str(self.original)))
 
                 def prepare(_args, **startup):
+                    self.assertEqual(standalone, startup["drive_workflow"] is None)
+                    if not standalone:
+                        drive = startup["drive_workflow"]
+                        self.assertFalse(drive.view().can_connect)
+                        client = self.root / "config" / "utilitytracker" / "google-client.json"
+                        client.parent.mkdir(parents=True, exist_ok=True)
+                        client.write_text('{"installed": {"client_id": "client"}}')
+                        self.assertTrue(drive.view().can_connect)
                     workflow = startup["backup_startup"]()
                     candidate = workflow.prepare_restore(self.original)
                     return candidate, startup["backup_restart"](candidate)

@@ -8,8 +8,10 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango
 
 from application.backups import BackupError
+from application.drive_copies import copy_rows
+from gtk_ui.dialogs import confirm_action
+from gtk_ui.drive_settings import GtkDriveSettings
 from gtk_ui.form_style import (
-    FormPage,
     action,
     actions,
     details_table,
@@ -18,6 +20,7 @@ from gtk_ui.form_style import (
     present_feedback,
 )
 from gtk_ui.shell_effects import GtkShellEffects
+from presentation.drive_copies import copy_marks, copy_month
 
 
 class GtkBackupSettings:
@@ -30,6 +33,9 @@ class GtkBackupSettings:
         self._dirty = False
         self._needs_refresh = True
         self._native_chooser = None
+        self._monthly_entries = ()
+        self._listing = None
+        self._drive_restores = ()
 
         section = page.add_section("Резервне копіювання")
         self.commands = actions()
@@ -61,6 +67,7 @@ class GtkBackupSettings:
         action(footer, "Зберегти розклад", self._save_schedule, "btn-primary")
         self.schedule.add(footer)
 
+        self.drive = GtkDriveSettings(shell, page)
         self.monthly = self._inventory(page, "Щомісячні резервні копії")
         self.previous = self._inventory(page, "Попередні бази даних")
         page.widget.connect("map", self._mapped)
@@ -78,6 +85,7 @@ class GtkBackupSettings:
         return content
 
     def _mapped(self, _widget):
+        self.drive.opened()
         if self._external_busy:
             self._status("Виконується резервне копіювання…")
             return
@@ -106,6 +114,25 @@ class GtkBackupSettings:
         elif was_busy:
             self._status("")
 
+    def drive_state_changed(self):
+        self.drive.sync()
+        if self._ready and self._listed_copies() is not self._listing:
+            self._show_copies()
+        self._sync_drive_restores()
+
+    def _listed_copies(self):
+        drive = self.shell.drive
+        return drive.status.listing if drive is not None else None
+
+    def _sync_drive_restores(self):
+        """Drive copies need a free Drive; local copies in the same list do not."""
+        drive = self.shell.drive
+        free = drive is not None and drive.status.activity is None
+        for button in self._drive_restores:
+            if button.has_focus() and not free:
+                self.shell.win.set_focus(None)
+            button.set_sensitive(free)
+
     def _refresh_if_idle(self):
         if (
             self._needs_refresh and self._page.get_mapped()
@@ -123,6 +150,7 @@ class GtkBackupSettings:
                 self.shell.win.set_focus(None)
         for widget in controls:
             widget.set_sensitive(enabled)
+        self.drive.set_backup_busy(not enabled)
 
     def _status(self, message):
         self.status.set_label(message)
@@ -138,6 +166,9 @@ class GtkBackupSettings:
         self, operation, completed, *, progress="Виконується операція…", failed=None,
         inventory_changed=True,
     ):
+        if self._running or self._external_busy:
+            self._error("Зачекайте на завершення операції з резервними копіями.")
+            return
         self._running = True
         self._sync_controls()
         self.alert.set_text("")
@@ -173,8 +204,10 @@ class GtkBackupSettings:
             self.enabled.set_active(view.enabled)
             self.retention.set_text(str(view.retention))
             self._dirty = False
-        self._table(self.monthly, view.monthly, monthly=True)
-        self._table(self.previous, view.previous, monthly=False)
+        self.drive.set_schedule(view.enabled)
+        self._monthly_entries = view.monthly
+        self._show_copies()
+        self._show_previous(view.previous)
         self._ready = True
         self._sync_controls()
 
@@ -203,29 +236,76 @@ class GtkBackupSettings:
 
         self._run(save, saved)
 
-    def _table(self, container, entries, *, monthly):
-        child = container.get_first_child()
-        if child is not None:
-            container.remove(child)
-        if not entries:
-            container.append(Gtk.Label(label="Записів поки немає.", xalign=0, wrap=True))
-            return
-        rows = tuple((str(entry.path), entry.date.strftime("%d.%m.%Y %H:%M"), str(entry.size))
-                     for entry in entries)
-        table = details_table(
-            ("Файл", "Дата", "Розмір (Б)", "Дії"), rows, numeric_columns=(2,), expanding_columns=(0,),
+    def _show_copies(self):
+        """List local monthly copies together with the copies on Drive."""
+        self._listing = self._listed_copies()
+        copies = copy_rows(self._monthly_entries, self._listing)
+        table = self._replace_table(
+            self.monthly, ("Місяць", "Дата", "Розмір (Б)", "Де зберігається", "Дії"),
+            tuple(
+                (copy_month(copy), f"{copy.date:%d.%m.%Y %H:%M}", str(copy.size)) for copy in copies
+            ),
+        )
+        drive_restores = []
+        for row, copy in enumerate(copies, start=1):
+            marks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            for text in copy_marks(copy):
+                mark = Gtk.Label(label=text, halign=Gtk.Align.START)
+                mark.add_css_class("status-badge-neutral")
+                marks.append(mark)
+            self._attach_cell(table, marks, 3, row)
+            restore = action(
+                self._row_commands(table, 4, row), "Відновити…",
+                lambda copy=copy: self._restore_copy(copy),
+            )
+            if copy.local is None:
+                drive_restores.append(restore)
+        self._drive_restores = tuple(drive_restores)
+        self._sync_drive_restores()
+
+    def _show_previous(self, entries):
+        table = self._replace_table(
+            self.previous, ("Файл", "Дата", "Розмір (Б)", "Дії"),
+            tuple(
+                (str(entry.path), f"{entry.date:%d.%m.%Y %H:%M}", str(entry.size))
+                for entry in entries
+            ),
         )
         for row, entry in enumerate(entries, start=1):
-            commands = actions()
-            commands.set_margin_top(0)
-            commands.add_css_class("details-grid-cell")
-            if monthly:
-                action(commands, "Відновити…", lambda entry=entry: self._restore(entry))
-            else:
-                action(commands, "Перемкнути…", lambda entry=entry: self._switch(entry))
-                action(commands, "Видалити…", lambda entry=entry: self._delete(entry), "btn-danger")
-            table.attach(commands, 3, row, 1, 1)
+            commands = self._row_commands(table, 3, row)
+            action(commands, "Перемкнути…", lambda entry=entry: self._switch(entry))
+            action(commands, "Видалити…", lambda entry=entry: self._delete(entry), "btn-danger")
+
+    def _replace_table(self, container, headers, rows):
+        child = container.get_first_child()
+        if child is not None:
+            focus = self.shell.win.get_focus()
+            if focus is not None and focus.is_ancestor(child):
+                self.shell.win.set_focus(None)
+            container.remove(child)
+        if not rows:
+            container.append(Gtk.Label(label="Записів поки немає.", xalign=0, wrap=True))
+            return None
+        table = details_table(
+            headers, rows, numeric_columns=(2,), expanding_columns=(0,),
+        )
         container.append(table)
+        return table
+
+    def _row_commands(self, table, column, row):
+        commands = actions()
+        commands.set_margin_top(0)
+        self._attach_cell(table, commands, column, row)
+        return commands
+
+    @staticmethod
+    def _attach_cell(table, content, column, row):
+        """Center the content in a cell that fills the row height."""
+        cell = Gtk.Box()
+        cell.add_css_class("details-grid-cell")
+        content.set_valign(Gtk.Align.CENTER)
+        cell.append(content)
+        table.attach(cell, column, row, 1, 1)
 
     def _choose_file(self, *, save):
         title = "Зберегти резервну копію" if save else "Вибрати резервну копію"
@@ -292,47 +372,42 @@ class GtkBackupSettings:
     def _opened_path(self, chooser, result):
         self._finish_file(chooser.open_finish, result, save=False)
 
-    def _confirm(self, title, path, message, label, callback, *, destructive=False):
-        window = Gtk.Window(title=title, transient_for=self.shell.win, modal=True,
-                            destroy_with_parent=True, default_width=560, default_height=280)
-        page = FormPage(title, modal=True)
-        for text in (str(path), message):
-            detail = Gtk.Label(label=text, xalign=0, wrap=True, margin_top=16)
-            detail.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            page.body.append(detail)
-        buttons = page.add_actions()
-        cancel = action(buttons, "Скасувати", window.destroy)
-
-        def confirm():
-            window.destroy()
-            callback()
-
-        action(buttons, label, confirm, "btn-danger" if destructive else "btn-primary")
-        window.set_child(page.widget)
-        window.set_focus(cancel)
-        window.present()
-
     def _restore(self, source):
         self._confirm_restart(
-            "Відновити з резервної копії", getattr(source, "path", source),
+            "Відновити з резервної копії", str(getattr(source, "path", source)),
             lambda: self.shell.backup_workflow.prepare_restore(source),
         )
 
+    def _restore_copy(self, copy):
+        if copy.local is not None:
+            self._restore(copy.local)
+            return
+
+        def downloaded(content):
+            self._confirm_restart(
+                "Відновити з резервної копії",
+                f"Копія від {copy.date:%d.%m.%Y %H:%M}. {', '.join(copy_marks(copy))}.",
+                lambda: self.shell.backup_workflow.prepare_restore(content),
+            )
+
+        self.drive.download(copy.remote, downloaded)
+
     def _switch(self, entry):
         self._confirm_restart(
-            "Перемкнути базу даних", entry.path,
+            "Перемкнути базу даних", str(entry.path),
             lambda: self.shell.backup_workflow.prepare_switch(entry),
         )
 
-    def _confirm_restart(self, title, path, operation):
+    def _confirm_restart(self, title, subject, operation):
         def restart(entry):
             try:
                 self.shell.restart_with_backup(entry)
             except (BackupError, OSError) as error:
                 self._error(error)
 
-        self._confirm(
-            title, path, "Застосунок автоматично перезапуститься. Незбережені зміни буде втрачено.",
+        confirm_action(
+            self.shell.win, title,
+            (subject, "Застосунок автоматично перезапуститься. Незбережені зміни буде втрачено."),
             "Підтвердити й перезапустити", lambda: self._run(operation, restart),
         )
 
@@ -346,9 +421,12 @@ class GtkBackupSettings:
             self._display_inventory(view)
             self._status(f"Базу видалено: {entry.path}")
 
-        self._confirm(
-            "Видалити попередню базу", entry.path,
-            "Файл буде видалено. Якщо це початкова база, Qt у локальному режимі "
-            "може відкрити або створити іншу базу за своїми правилами пошуку.",
+        confirm_action(
+            self.shell.win, "Видалити попередню базу",
+            (
+                str(entry.path),
+                "Файл буде видалено. Якщо це початкова база, Qt у локальному режимі "
+                "може відкрити або створити іншу базу за своїми правилами пошуку.",
+            ),
             "Видалити файл", lambda: self._run(delete, deleted), destructive=True,
         )

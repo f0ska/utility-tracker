@@ -195,7 +195,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 entry, = workflow.view().monthly
                 self.assertTrue(entry.path.is_file())
                 for settings in (first_settings, second_settings):
-                    self.assertIn(str(entry.path), self.rendered(settings.monthly))
+                    self.assertIn(f"{entry.date:%d.%m.%Y %H:%M}", self.rendered(settings.monthly))
                     self.assertTrue(settings.commands.is_sensitive())
                 run_monthly.assert_called_once()
 
@@ -478,10 +478,13 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.click(app.btn_guide)
             self.click(app.btn_settings)
             settle()
-            self.assertIn(str(entry.path), self.rendered(page))
+            self.assertIn("На комп'ютері", self.rendered(page))
             self.assertIn(str(original), self.rendered(page))
             inspect("populated", bottom=True)
             self.click(button(page, "Відновити…"))
+            modal = next(item for item in getattr(Gtk.Window, "list_toplevels")()
+                         if item.get_visible() and item.get_title() == "Відновити з резервної копії")
+            self.assertIn(str(entry.path), self.rendered(modal))
             confirm("Відновити з резервної копії", "Підтвердити й перезапустити")
             settle()
             self.assertEqual(2, len(restart))

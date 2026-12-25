@@ -18,6 +18,7 @@ from application.backups import BackupError
 from application.desktop.household_workflow import kyiv_clock
 from application.onboarding import OnboardingError
 from composition import DesktopApplication, build_desktop_application
+from composition.drive_session import DriveSession
 from composition.gtk_startup import GtkStartupCoordinator
 from database_safety import DatabaseWriterLockError
 from gtk_ui.appearance import AppearancePreference, load_scaled_texture
@@ -61,6 +62,13 @@ class _WorkspaceWindow(GtkShellNavigation):
     def backup_startup_error(self):
         return self._application.backup_startup_error
 
+    @property
+    def drive(self):
+        return self._application.drive
+
+    def download_drive_copy(self, copy, completed):
+        self.drive.download(copy, completed, wanted=lambda: not self._closed)
+
     def submit_backup(self, operation, completed, failed, *, inventory_changed=True):
         self._application.submit_backup(
             operation, completed, failed, inventory_changed=inventory_changed, origin=self,
@@ -75,6 +83,32 @@ class _WorkspaceWindow(GtkShellNavigation):
         return super().refresh_log_banner()
 
 
+class _DriveBackups:
+    """Give Drive operations the application's backup executor."""
+
+    def __init__(self, application, executor):
+        self._application = application
+        self._executor = executor
+
+    def wait(self, operation):
+        workflow = self._application.backup_workflow
+        return self._executor.submit(operation, workflow).result()
+
+    def submit(self, operation, completed, failed):
+        workflow = self._application.backup_workflow
+        self._application.submit_backup(
+            lambda: operation(workflow), completed, failed, inventory_changed=False,
+        )
+
+
+def _post_to_main_loop(callback):
+    def call():
+        callback()
+        return GLib.SOURCE_REMOVE
+
+    GLib.idle_add(call)
+
+
 class UtilityTrackerApp(Gtk.Application):
     copy_retained_amount = GtkShellNavigation.copy_retained_amount
 
@@ -82,7 +116,7 @@ class UtilityTrackerApp(Gtk.Application):
         self, desktop=None, database=None, writer_lock=None, standalone=False, *,
         settings=None, backup_startup=None, backup_recovery=None, backup_restart=None,
         startup_issue=None, backup_unavailable_reason=None, backup_restart_current=None,
-        backup_cancellation=None,
+        backup_cancellation=None, drive_workflow=None,
     ):
         super().__init__(application_id=APP_ID,
                          flags=(Gio.ApplicationFlags.NON_UNIQUE if standalone
@@ -121,6 +155,10 @@ class UtilityTrackerApp(Gtk.Application):
         if desktop is not None and not isinstance(desktop, DesktopApplication):
             raise TypeError("desktop must be a DesktopApplication")
         self._workspace_windows = {}
+        self._drive = None if drive_workflow is None else DriveSession(
+            drive_workflow, _DriveBackups(self, self._executor),
+            post=_post_to_main_loop, changed=self._notify_drive_state,
+        )
         self._shell = _WorkspaceWindow(self, None)
 
     def __getattr__(self, name):
@@ -145,6 +183,11 @@ class UtilityTrackerApp(Gtk.Application):
             delattr(shell, name)
         else:
             super().__delattr__(name)
+
+    @property
+    def drive(self):
+        """The Drive session, or None where copies on Drive are not offered."""
+        return self._drive if self.backup_workflow is not None else None
 
     @property
     def win(self):
@@ -270,11 +313,19 @@ class UtilityTrackerApp(Gtk.Application):
             self.backup_workflow = self._backup_startup()
         self._startup_complete = True
         if self.backup_workflow is not None:
-            self.submit_backup(self.backup_workflow.run_monthly, lambda _entry: None, self._schedule_failed)
+            self.submit_backup(
+                self.backup_workflow.run_monthly, lambda _entry: self._start_automatic_drive_copies(),
+                self._schedule_failed,
+            )
 
     def _schedule_failed(self, error):
         self.backup_startup_error = str(error)
         LOGGER.warning("Scheduled database backup failed: %s", error)
+        self._start_automatic_drive_copies()
+
+    def _start_automatic_drive_copies(self):
+        if self.drive is not None:
+            self.drive.start_automatic()
 
     def submit_backup(self, operation, completed, failed, *, inventory_changed=True, origin=None):
         if self._backup_busy or self._shutting_down:
@@ -309,6 +360,10 @@ class UtilityTrackerApp(Gtk.Application):
                 self._backup_busy, inventory_changed=inventory_changed and shell is not origin,
             )
 
+    def _notify_drive_state(self):
+        for shell in self._workspace_windows.values():
+            shell.backup_settings.drive_state_changed()
+
     def restart_with_backup(self, candidate):
         self._backup_restart(candidate)
 
@@ -317,12 +372,16 @@ class UtilityTrackerApp(Gtk.Application):
         if shell is not None:
             shell._closed = True
         if not self.get_windows():
-            self._shutting_down = True
-            self._backup_cancellation.set()
+            self._begin_shutdown()
 
-    def do_shutdown(self):
+    def _begin_shutdown(self):
         self._shutting_down = True
         self._backup_cancellation.set()
+        if self._drive is not None:
+            self._drive.close()
+
+    def do_shutdown(self):
+        self._begin_shutdown()
         self._executor.shutdown(wait=True, cancel_futures=True)
         Gtk.Application.do_shutdown(self)
 

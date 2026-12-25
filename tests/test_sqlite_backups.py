@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 import db
 from adapters.settings import SettingsStore
 from adapters.sqlite_backups import SQLiteBackups
-from application.backups import BackupError
+from application.backups import BackupContent, BackupError
 from database_safety import (
     DatabaseWriterLock,
     validate_preview_database_path,
@@ -142,12 +142,55 @@ class SQLiteBackupTests(unittest.TestCase):
             live.execute("INSERT INTO marker VALUES ('uncommitted')")
             with DatabaseWriterLock(self.original):
                 self.assertEqual(target, workflow.create_manual(target).path)
+                inventory = workflow.view()
+                files = set(self.root.rglob("*"))
+                current = workflow.copy_current()
+            self.assertEqual(self.now, current.date)
+            self.assertEqual(inventory, workflow.view())
+            self.assertEqual(files, set(self.root.rglob("*")))
+            in_memory = self.root / "in-memory.sqlite3"
+            in_memory.write_bytes(current.content)
+            with closing(sqlite3.connect(in_memory)) as copy:
+                self.assertEqual([("committed",)], copy.execute("SELECT value FROM marker").fetchall())
             with closing(sqlite3.connect(target)) as copy:
                 self.assertEqual([("committed",)], copy.execute("SELECT value FROM marker").fetchall())
                 self.assertEqual(("delete",), copy.execute("PRAGMA journal_mode").fetchone())
             live.commit()
             self.assertEqual((2,), live.execute("SELECT COUNT(*) FROM marker").fetchone())
         self.assertEqual(0o600, target.stat().st_mode & 0o777)
+
+    def test_downloaded_content_restores_beside_the_outgoing_database(self):
+        selection = self._open()
+        workflow = self.registry.bind(selection)
+        with closing(sqlite3.connect(self.original)) as live:
+            live.execute("CREATE TABLE marker (value TEXT)")
+            live.commit()
+            content = workflow.copy_current()
+            live.execute("INSERT INTO marker VALUES ('later')")
+            live.commit()
+        files = set(self.root.iterdir())
+        with DatabaseWriterLock(self.original):
+            candidate = workflow.prepare_restore(content)
+        self.assertEqual({candidate.path}, set(self.root.iterdir()) - files)
+        with closing(sqlite3.connect(candidate.path)) as restored:
+            self.assertEqual([], restored.execute("SELECT value FROM marker").fetchall())
+        current = self._switch(selection, candidate)
+        previous, = self.registry.bind(current).view().previous
+        self.assertEqual(self.original, previous.path)
+
+    def test_invalid_downloaded_content_changes_nothing(self):
+        workflow = self.registry.bind(self._open())
+        workflow.configure(False, 3)
+        unrelated = self.root / "unrelated.sqlite3"
+        with closing(sqlite3.connect(unrelated)) as connection:
+            connection.execute("CREATE TABLE marker (value TEXT)")
+        registry = json.loads(backup_registry_path().read_text())
+        files = set(self.root.iterdir())
+        for content in (b"not a database", unrelated.read_bytes()):
+            with self.subTest(size=len(content)), self.assertRaises(BackupError):
+                workflow.prepare_restore(BackupContent(content, self.now))
+            self.assertEqual(registry, json.loads(backup_registry_path().read_text()))
+            self.assertEqual(files, set(self.root.iterdir()))
 
     def test_invalid_restore_and_failed_publication_preserve_inputs_and_sidecars(self):
         workflow = self.registry.bind(self._open())
@@ -172,6 +215,11 @@ class SQLiteBackupTests(unittest.TestCase):
         ):
             workflow.create_manual(target)
         self.assertFalse(target.exists())
+        with (
+            patch("adapters.sqlite_backup_files.os.link", side_effect=OSError("publication failure")),
+            self.assertRaises(BackupError),
+        ):
+            workflow.copy_current()
         self.assertEqual([], list(self.root.glob(".utility-tracker-backup-*")))
 
     @unittest.skipUnless(sys.platform == "linux", "Linux no-replace rename")

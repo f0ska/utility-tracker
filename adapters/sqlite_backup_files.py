@@ -64,8 +64,14 @@ def _verify(connection: sqlite3.Connection) -> None:
             raise BackupError("Непідтримувана версія бази Utility Tracker")
 
 
+def occupied_destination(path: Path) -> Path | None:
+    """Return the database file or its first sidecar that already exists."""
+    candidates = (Path(f"{path}{suffix}") for suffix in ("", *_SIDECARS))
+    return next((candidate for candidate in candidates if os.path.lexists(candidate)), None)
+
+
 def _require_free_destination(path: Path) -> None:
-    if any(os.path.lexists(f"{path}{suffix}") for suffix in ("", *_SIDECARS)):
+    if occupied_destination(path) is not None:
         raise BackupError(f"Файл або супутній файл уже існує: {path}")
 
 

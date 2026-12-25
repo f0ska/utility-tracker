@@ -15,6 +15,7 @@ from adapters.settings import SettingsStore
 from adapters.sqlite_backup_files import (
     delete_database_file,
     identity,
+    occupied_destination,
     publish_snapshot,
     verify_existing_database,
 )
@@ -22,14 +23,15 @@ from application.backups import BackupEntry, BackupError, BackupView, BackupWork
 from application.desktop.household_workflow import kyiv_clock
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from db_backup_registry import (
+    DEFAULT_CONTEXT,
     BackupContext,
     FileRecord,
     backup_registry_path,
     read_backup_registry,
 )
+from db_location import occupied_target_message
 from paths import packaged_qt_database_path, user_data_dir
 
-_DEFAULT = "default"
 _OUTDATED = "Список баз змінився. Оновіть його і повторіть дію."
 
 
@@ -126,7 +128,7 @@ class SQLiteBackups:
     ) -> BackupSelection:
         state = self._read()
         if explicit is None:
-            context = _DEFAULT
+            context = DEFAULT_CONTEXT
             stored = state.get(context)
             path = (
                 Path(stored["selected"]) if stored is not None
@@ -153,7 +155,7 @@ class SQLiteBackups:
 
         if explicit is not None and available:
             for key, stored in state.items():
-                if key == _DEFAULT:
+                if key == DEFAULT_CONTEXT:
                     continue
                 member = stored["members"].get(str(path))
                 if member is not None and (actual is None or _entry(member).identity == actual):
@@ -167,6 +169,54 @@ class SQLiteBackups:
         ):
             reason = f"Збережена база даних відсутня або була замінена: {path}"
         return BackupSelection(path, context, explicit is not None, record is not None, available, actual, reason)
+
+    def relocate_default(self, source: Path | None, target: Path) -> BackupSelection | None:
+        """Move the default selection to a verified copy at target, keeping the outgoing file.
+
+        source is the working database when no default context is recorded. Return
+        None when there is nothing to relocate. An existing target is never replaced.
+        """
+        with _operation_errors(), self.launch_guard():
+            if source is None and DEFAULT_CONTEXT not in self._read():
+                return None
+            selection = self.select(None, lambda: source or target)
+            if selection.reason is not None:
+                raise BackupError(selection.reason)
+            if selection.path == target:
+                return None
+            with self._lock(selection.path):
+                if (occupied := occupied_destination(target)) is not None:
+                    raise BackupError(occupied_target_message(selection.path, occupied))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with self._lock(target) as target_lock:
+                    state = self._read()
+                    context = self._context(state, selection)
+                    candidate = self._publish(state, context["pending"], selection.path, target)
+                    target_lock.promote()
+                    return self.commit_switch(selection, candidate)
+
+    def _publish(
+        self, state: dict[str, BackupContext], inventory: dict[str, FileRecord],
+        source: Path, target: Path, *, restored: bool = False, now: datetime | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> BackupEntry:
+        """Publish a recorded snapshot while the caller holds the target writer lock."""
+        key = str(target)
+
+        def register(staging: Path) -> None:
+            inventory[key] = _record(
+                target, staging, now if now is not None else self._clock(), restored=restored,
+            )
+            self._write(state)
+
+        try:
+            publish_snapshot(source, target, before_link=register, cancelled=cancelled)
+        except Exception:
+            if key in inventory and _entry(inventory[key]).identity != identity(target):
+                del inventory[key]
+                self._write(state)
+            raise
+        return _entry(inventory[key])
 
     def bind(
         self, selection: BackupSelection, *, cancelled: Callable[[], bool] | None = None,
@@ -330,7 +380,7 @@ class _BoundBackups:
                 self._registry._write(state)
 
     def _require_inactive(self, state: dict[str, BackupContext], entry: BackupEntry) -> None:
-        default = state.get(_DEFAULT)
+        default = state.get(DEFAULT_CONTEXT)
         default_path = Path(default["selected"]) if default is not None else None
         if entry.path == self._selection.path or (
             default_path is not None
@@ -342,27 +392,11 @@ class _BoundBackups:
         self, state: dict[str, BackupContext], inventory: dict[str, FileRecord],
         source: Path, target: Path, *, restored: bool = False, now: datetime | None = None,
     ) -> BackupEntry:
-        key = str(target)
-
-        def register(staging: Path) -> None:
-            inventory[key] = _record(
-                target, staging, now if now is not None else self._registry._clock(),
-                restored=restored,
-            )
-            self._registry._write(state)
-
         self._registry._protect(target)
         with self._registry._lock(target):
-            try:
-                publish_snapshot(
-                    source, target, before_link=register, cancelled=self._cancelled,
-                )
-            except Exception:
-                if key in inventory and _entry(inventory[key]).identity != identity(target):
-                    del inventory[key]
-                    self._registry._write(state)
-                raise
-        return _entry(inventory[key])
+            return self._registry._publish(
+                state, inventory, source, target, restored=restored, now=now, cancelled=self._cancelled,
+            )
 
     def run_monthly(self) -> BackupEntry | None:
         with self._transaction() as (state, context):

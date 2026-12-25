@@ -93,6 +93,54 @@ Use it for new forms and future native Qt form standardization.
 python3 app_gtk.py
 ```
 
+### Working database
+
+The working database is `utilitytracker/utility_tracker.db` under
+`$XDG_DATA_HOME` (default `~/.local/share`) on Linux and under `%APPDATA%` on
+Windows. After a restore or a switch in GTK, ordinary GTK launches open the
+selected database instead. If the data directory cannot be created or written,
+the app shows an error and does not create a database anywhere else.
+
+Earlier versions also looked for the database in the project directory and in
+`utilitytracker` under the system temp directory. The app no longer opens a
+database there, unless it is the one recorded as selected in GTK. While such a
+file exists and the working location is empty, the app asks you to relocate it.
+Close the app and run:
+
+```bash
+python3 relocate_database.py
+```
+
+The command copies the working database to the new location, verifies the copy
+and selects it. Monthly backups and their schedule are kept. The old file stays
+unchanged and is listed among the previous databases. It still holds your data
+until you delete it. Running the command again changes nothing.
+
+The command never replaces an existing file in the new location. If the app or
+the command reports files in both locations, decide which one you need:
+
+- to keep the file in the new location, move the old file elsewhere and start the app;
+- to use the old file, move the file in the new location elsewhere and run the
+  command. Do the same after an interrupted relocation.
+
+### Demo workspace
+
+Open the app on a fictional household with several months of readings, bills and
+payments:
+
+```bash
+python3 demo_workspace.py
+python3 demo_workspace.py --qt
+python3 demo_workspace.py --recreate
+```
+
+GTK opens by default, also while the ordinary app is running. The demo keeps its
+database, settings, backups and log in `utilitytracker-demo` under the system
+temp directory, so it never uses your working database. The next launch reopens
+the same demo, including a database restored in it. `--recreate` deletes the
+demo and creates a new one. It is refused while the demo is open. The system may
+clear the demo after a reboot.
+
 ### GTK backups and recovery
 
 Open «Налаштування» to create a backup or restore from a local file, even
@@ -184,12 +232,13 @@ defaults and month-effective lifecycle operations. Household reports/Excel retai
 frozen saved identities and exclude other households. See the
 [household contract](docs/household-integration-spec.md).
 
-Source Qt mode (`--local-database`) uses the legacy local database search
-and takes the same process-lifetime writer lock as GTK. Close a running GTK
-or local-mode Qt window before opening the same file. After a GTK restore or
-switch, Qt local mode continues to use the legacy search, which can select a
-different file. Deleting the inactive original can cause Qt to open or create
-another local database. Packaged Qt storage is outside GTK backup management.
+Source Qt mode (`--local-database`) opens the [working database](#working-database)
+location and takes the same process-lifetime writer lock as GTK. Close a running
+GTK or local-mode Qt window before opening the same file. After a GTK restore or
+switch, Qt local mode continues to open that location, which can hold a
+different file. Deleting the inactive original can cause Qt to create a new
+local database there. Qt local mode is also refused after an interrupted
+relocation until the relocation is completed. Packaged Qt storage is outside GTK backup management.
 Qt `--database` opens an isolated preview and refuses packaged and local
 production paths, including GTK restore siblings.
 

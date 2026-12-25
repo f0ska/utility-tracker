@@ -665,6 +665,10 @@ The tables cover the current source tree. Earlier design and rollout notes retai
 | `application/backups.py` | generic-non-target | Defines whole-database backup operations and inventories. | `BackupWorkflow` |
 | `db_backup_registry.py` | generic-non-target | Persists database file membership and backup history. | `backup_registry_path` |
 | `gtk_ui/backup_settings.py` | generic-non-target | Presents whole-database backup and recovery commands. | `GtkBackupSettings` |
+| `db_location.py` | generic-non-target | Selects the whole working database file and never reads household facts | db_location.py:working_database_path; tests/test_database_location.py |
+| `relocate_database.py` | generic-non-target | CLI entry that copies the whole working database to the user data directory | relocate_database.py:main; tests/test_database_location.py |
+| `demo_workspace.py` | generic-non-target | Launcher that isolates the app's data, state and settings directories for fictional data | demo_workspace.py:main; tests/test_demo_workspace.py |
+| `composition/demo_content.py` | integrated | Writes a fictional household through the desktop workflows after selecting it explicitly | composition/demo_content.py:write_demo_database; tests/test_demo_workspace.py |
 <!-- RUNTIME ACCOUNTING END -->
 
 <!-- RESIDUAL ACCOUNTING START -->
@@ -859,6 +863,8 @@ The tables cover the current source tree. Earlier design and rollout notes retai
 | `month-read:3a09b21f9fa755fe4b6e` | integrated | Prepares ordinary entry for the same reporting month when saved readings are available, so a partial period can still be completed | gtk_ui/actions.py:GtkShellActions.show_readings_entry_dialog; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_native_partial_period_can_complete_ordinary_entry |
 | `household-fallback:4a73f82d9dfd9c9f6f60` | integrated | Suppress cutoff notices for the retired agreement once its dated handoff owns that month | adapters/sqlite_households/catalogue.py:CatalogueOperations.provider_availability_notices; tests/test_household_desktop.py:test_dated_provider_handoff_preserves_independent_month_end_and_correction |
 | `household-fallback:68e03c4356427c8dbdf3` | integrated | Validate both metered providers and the exact continuing source identities in the selected household | adapters/sqlite_households/subscription_configuration.py:prepare_subscription; tests/test_household_desktop.py:test_dated_provider_handoff_preserves_independent_month_end_and_correction |
+| `month-read:4ec26a4e6a260fc0b41b` | integrated | Receiver is the demo's own workflow, whose only household was selected explicitly before any month is read | composition/demo_content.py:_DemoHistory._submit_readings; tests/test_demo_workspace.py |
+| `preset-instance:a3895591b94c64fa8eb8` | integrated | The key is a service instance identity returned by commit_service, not a preset key | composition/demo_content.py:_DemoHistory._submit_readings; tests/test_demo_workspace.py |
 <!-- RESIDUAL ACCOUNTING END -->
 
 ## Financial desktop rejection contract and saved bound readings

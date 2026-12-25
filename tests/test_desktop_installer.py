@@ -262,7 +262,7 @@ if __name__ == "__main__":
         database = Path(directory) / "fixture.db"
         db.init_db(database, desktop=True)
         with (
-            patch.object(app_qt, "database_path", return_value=database),
+            patch.object(app_qt, "working_database_path", return_value=Path(database)),
             patch.object(app_qt, "create_qt_application", observe_application),
         ):
             raise SystemExit(app_qt.main(sys.argv[2:]))

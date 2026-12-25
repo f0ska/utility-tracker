@@ -19,7 +19,7 @@ from application.backups import BackupError
 from composition.gtk_application import UtilityTrackerApp
 from composition.gtk_startup import run_gtk_with_backups
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
-from paths import database_path
+from db_location import working_database_path
 
 
 def _restart(argv):
@@ -31,7 +31,7 @@ if __name__ == "__main__":
     GLib.set_application_name('UtilityTracker')
     try:
         sys.exit(run_gtk_with_backups(
-            sys.argv, database_path, DatabaseWriterLock, UtilityTrackerApp,
+            sys.argv, working_database_path, DatabaseWriterLock, UtilityTrackerApp,
             settings=SettingsStore(), restart=_restart,
         ))
     except (BackupError, DatabaseWriterLockError, OSError, ValueError) as error:

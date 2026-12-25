@@ -15,6 +15,7 @@ from adapters.sqlite_backups import SQLiteBackups
 from application.backups import BackupError
 from application.desktop.household_workflow import kyiv_clock
 from application.onboarding import OnboardingError
+from database_safety import DatabaseWriterLockError
 
 
 def prepare_gtk_arguments(argv, default_database):
@@ -60,11 +61,25 @@ def run_gtk_with_backups(argv, default_database, lock_factory, app_factory, *, s
     outgoing = Path(options.backup_handoff[0]) if options.backup_handoff else explicit
     registry = SQLiteBackups(settings=settings)
     cancellation = Event()
+    guard = registry.launch_guard()
+    try:
+        guard.acquire()
+        selection = registry.select(outgoing if explicit is not None else None, default_database)
+    except (BackupError, DatabaseWriterLockError, OSError, ValueError) as error:
+        guard.release()
+        if explicit is not None:
+            raise
+        # A desktop icon has no terminal. A separate application instance shows
+        # the message even while another window owns the ordinary one.
+        app = app_factory(
+            database=None, writer_lock=None, standalone=True,
+            settings=settings, startup_issue=str(error),
+        )
+        return app.run(gtk_argv) or 2
     with ExitStack() as locks:
         candidate = None
         issue = None
-        with registry.launch_guard():
-            selection = registry.select(outgoing if explicit is not None else None, default_database)
+        with guard:
             writer_lock = locks.enter_context(lock_factory(selection.path))
             candidate_lock = writer_lock
             database = selection.path

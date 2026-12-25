@@ -364,11 +364,8 @@ class PreviewSafetyTests(unittest.TestCase):
             with patch("app_qt.packaged_qt_database_path", return_value=packaged), patch(
                 "app_qt.legacy_database_candidates", return_value=(legacy,)
             ), patch(
-                "app_qt.local_database_path",
+                "app_qt.working_database_path",
                 side_effect=AssertionError("GTK storage resolver called"),
-            ), patch(
-                "app_qt.database_path",
-                side_effect=AssertionError("GTK database path resolver called"),
             ):
                 self.assertEqual(preview.resolve(), app_qt.preview_database_path(str(preview)))
                 for protected in (packaged, legacy):
@@ -434,12 +431,25 @@ class PackagedQtEntrypointTests(unittest.TestCase):
 
 
 class LocalQtEntrypointTests(unittest.TestCase):
-    def test_local_mode_resolves_the_same_path_as_gtk(self):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        state = patch.dict(os.environ, {"XDG_STATE_HOME": temporary.name})
+        state.start()
+        self.addCleanup(state.stop)
+
+    def test_location_errors_are_shown_and_open_nothing(self):
         import app_qt
 
-        local = Path("/safe/gtk/utility_tracker.db")
-        with patch("app_qt.database_path", return_value=str(local)):
-            self.assertEqual(local, app_qt.local_database_path())
+        with patch("app_qt.working_database_path", side_effect=OSError("data unavailable")), patch(
+            "app_qt.create_qt_application"
+        ), patch("app_qt.QMessageBox.critical") as critical, patch(
+            "app_qt.build_desktop_application"
+        ) as build, patch("app_qt.QtInitialConfiguration") as wizard:
+            self.assertEqual(1, app_qt.main(["--local-database"]))
+        critical.assert_called_once_with(None, "UtilityTracker storage unavailable", "data unavailable")
+        build.assert_not_called()
+        wizard.assert_not_called()
 
     def test_local_mode_uses_shared_writer_lock_for_the_event_loop(self):
         import app_qt
@@ -451,7 +461,7 @@ class LocalQtEntrypointTests(unittest.TestCase):
         shell = MagicMock()
         lock = MagicMock()
         lock.__enter__.return_value = lock
-        with patch("app_qt.database_path", return_value=str(database)), patch(
+        with patch("app_qt.working_database_path", return_value=database), patch(
             "app_qt.DatabaseWriterLock", return_value=lock
         ) as writer_lock, patch("app_qt.create_qt_application", return_value=application), patch(
             "app_qt._application_icon"
@@ -489,7 +499,7 @@ class LocalQtEntrypointTests(unittest.TestCase):
 
         application.exec.side_effect = execute
         desktop = MagicMock(workflows="workflows")
-        with patch("app_qt.database_path", return_value=str(database)), patch(
+        with patch("app_qt.working_database_path", return_value=database), patch(
             "app_qt.DatabaseWriterLock", return_value=Lock()
         ), patch("app_qt.create_qt_application", return_value=application), patch(
             "app_qt._application_icon"
@@ -545,7 +555,7 @@ class LocalQtEntrypointTests(unittest.TestCase):
 
         application.exec.side_effect = execute
         desktop = MagicMock(workflows="workflows")
-        with patch("app_qt.database_path", return_value=str(database)), patch(
+        with patch("app_qt.working_database_path", return_value=database), patch(
             "app_qt.DatabaseWriterLock", return_value=Lock()
         ), patch("app_qt.create_qt_application", return_value=application), patch(
             "app_qt._application_icon"
@@ -564,7 +574,7 @@ class LocalQtEntrypointTests(unittest.TestCase):
         database = Path("/safe/gtk/utility_tracker.db")
         events = []
         application = MagicMock()
-        with patch("app_qt.database_path", return_value=str(database)), patch(
+        with patch("app_qt.working_database_path", return_value=database), patch(
             "app_qt.DatabaseWriterLock", side_effect=DatabaseWriterLockError("busy")
         ), patch("app_qt.create_qt_application", side_effect=lambda *_: events.append("app") or application), patch(
             "app_qt.QMessageBox.critical", side_effect=lambda *_: events.append("critical")
@@ -587,7 +597,7 @@ class LocalQtEntrypointTests(unittest.TestCase):
             with patch(
                 "app_qt.packaged_qt_database_path", return_value=Path(directory) / "qt.db"
             ), patch("app_qt.legacy_database_candidates", return_value=(legacy,)), patch(
-                "app_qt.local_database_path",
+                "app_qt.working_database_path",
                 side_effect=AssertionError("GTK storage resolver called"),
             ):
                 with self.assertRaisesRegex(ValueError, "production"):
@@ -622,7 +632,7 @@ class LocalQtEntrypointTests(unittest.TestCase):
             )
             for mode, expected in cases:
                 with self.subTest(mode=mode), patch(
-                    "app_qt.local_database_path"
+                    "app_qt.working_database_path"
                 ) as local_path, patch("app_qt.create_qt_application") as create_application, patch(
                     "app_qt.open_packaged_qt_database"
                 ) as packaged, patch("app_qt.kyiv_clock") as clock, patch(
@@ -653,12 +663,13 @@ class LocalQtSharedLockMatrixTests(unittest.TestCase):
             root = Path(directory)
             database = root / "utility_tracker.db"
             database.touch()
-            with patch("database_safety.user_state_dir", return_value=str(root / "state")), patch(
-                "app_qt.database_path", return_value=str(database)
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state")}), patch(
+                "app_qt.working_database_path", return_value=database
             ), patch("app_qt.create_qt_application"), patch("app_qt.QMessageBox.critical") as critical:
                 with DatabaseWriterLock(database):
                     self.assertEqual(1, app_qt.main(["--local-database"]))
             critical.assert_called_once()
+            self.assertEqual("UtilityTracker database already in use", critical.call_args.args[1])
 
     def test_qt_local_lock_blocks_qt_and_gtk_contenders(self):
         import app_qt
@@ -668,8 +679,8 @@ class LocalQtSharedLockMatrixTests(unittest.TestCase):
             database = root / "utility_tracker.db"
             database.touch()
             application = MagicMock()
-            with patch("database_safety.user_state_dir", return_value=str(root / "state")), patch(
-                "app_qt.database_path", return_value=str(database)
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state")}), patch(
+                "app_qt.working_database_path", return_value=database
             ), patch("app_qt.create_qt_application", return_value=application), patch(
                 "app_qt._application_icon"
             ), patch("app_qt.build_desktop_application", return_value=MagicMock(workflows="workflows")), patch(

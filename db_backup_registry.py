@@ -6,6 +6,9 @@ from typing import TypedDict
 
 from paths import user_state_dir
 
+# The context of ordinary launches; explicitly opened databases have their own.
+DEFAULT_CONTEXT = "default"
+
 
 class FileRecord(TypedDict):
     path: str

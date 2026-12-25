@@ -13,14 +13,18 @@ def project_path(*parts):
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
 
 
-def user_data_dir():
-    if sys.platform == "win32":
-        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+def _user_data_dir(environment, platform, home):
+    if platform == "win32":
+        base = environment.get("APPDATA") or home
     else:
-        base = os.environ.get("XDG_DATA_HOME") or os.path.join(
-            os.path.expanduser("~"), ".local", "share"
-        )
+        base = environment.get("XDG_DATA_HOME", "")
+        if not Path(base).is_absolute():
+            base = os.path.join(home, ".local", "share")
     return os.path.join(base, APP_DIR_NAME)
+
+
+def user_data_dir():
+    return _user_data_dir(os.environ, sys.platform, os.path.expanduser("~"))
 
 
 def user_config_dir() -> Path:
@@ -56,15 +60,31 @@ def first_writable_path(filename, directories):
     raise OSError(f"Could not create writable path for {filename}")
 
 
-def database_path():
-    legacy_path = project_path("utility_tracker.db")
-    if os.path.exists(legacy_path):
-        return legacy_path
+def default_database_path() -> Path:
+    """Locate the working database without creating or probing its directory."""
+    return (Path(user_data_dir()) / "utility_tracker.db").resolve()
 
-    return first_writable_path(
-        "utility_tracker.db",
-        [user_data_dir(), os.path.dirname(legacy_path), os.path.join(tempfile.gettempdir(), APP_DIR_NAME)],
+
+def old_database_paths() -> tuple[Path, ...]:
+    """Locations where earlier versions could place the working database, in their search order."""
+    default = default_database_path()
+    candidates = (
+        Path(project_path("utility_tracker.db")).resolve(),
+        (Path(tempfile.gettempdir()) / APP_DIR_NAME / "utility_tracker.db").resolve(),
     )
+    return tuple(path for path in dict.fromkeys(candidates) if path != default)
+
+
+def database_path() -> str:
+    """Return the working database location, requiring a writable data directory."""
+    database = default_database_path()
+    try:
+        database.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=database.parent):
+            pass
+    except OSError as error:
+        raise OSError(f"Папка даних недоступна для запису: {database.parent} ({error})") from error
+    return str(database)
 
 
 class PackagedDataPathError(OSError):
@@ -105,19 +125,13 @@ def legacy_database_candidates(
     environment = os.environ if environ is None else environ
     current_platform = sys.platform if platform is None else platform
     expanded = expanded_home if expanded_home is not None else os.path.expanduser("~")
-    if current_platform == "win32":
-        base = environment.get("APPDATA") or expanded
-    else:
-        base = environment.get("XDG_DATA_HOME") or (
-            os.path.join(expanded, ".local", "share")
-        )
-    candidates = [Path(base) / APP_DIR_NAME / "utility_tracker.db"]
-    # database_path can fall back to its project directory and the system temp
-    # directory after its user-data candidate; enumerate all without probing.
-    candidates.extend((
+    # Earlier versions could also place the database in the project directory
+    # or the system temp directory, and those files can still hold user data.
+    candidates = (
+        Path(_user_data_dir(environment, current_platform, expanded)) / "utility_tracker.db",
         Path(project_path("utility_tracker.db")),
         Path(tempfile.gettempdir()) / APP_DIR_NAME / "utility_tracker.db",
-    ))
+    )
     return tuple(dict.fromkeys(path.expanduser().resolve() for path in candidates))
 
 

@@ -219,6 +219,24 @@ class GtkBackupLaunchTests(unittest.TestCase):
             settings=self.settings, restart=lambda args: args,
         )
 
+    def test_failed_default_selection_opens_only_an_independent_message_window(self):
+        from composition.gtk_startup import run_gtk_with_backups
+        from database_safety import DatabaseWriterLock
+
+        for error in (OSError("data unavailable"), ValueError("broken registry")):
+            with self.subTest(error=error):
+                factory = Mock()
+                factory.return_value.run.return_value = 0
+                self.assertEqual(2, run_gtk_with_backups(
+                    ["app"], Mock(side_effect=error), DatabaseWriterLock, factory,
+                    settings=self.settings, restart=Mock(),
+                ))
+                startup = factory.call_args.kwargs
+                self.assertEqual(
+                    (None, True, str(error)),
+                    (startup["database"], startup["standalone"], startup["startup_issue"]),
+                )
+
     def write_restore_marker(self, value):
         with db.get_connection(self.original) as connection:
             connection.execute(

@@ -3,7 +3,8 @@ import os
 import sqlite3
 import sys
 import time
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
+from adapters.sqlite_backups import SQLiteBackups
 from application.desktop.household_workflow import kyiv_clock
 from application.onboarding import HouseholdOnboardingWorkflow
 from composition import build_desktop_application
@@ -20,9 +22,9 @@ from database_safety import (
     DatabaseWriterLockError,
     create_verified_database_backup_canonical,
 )
+from db_location import working_database_path
 from paths import (
     PackagedDataPathError,
-    database_path,
     legacy_database_candidates,
     light_icon_path,
     packaged_qt_database_path,
@@ -122,11 +124,6 @@ def build_parser() -> argparse.ArgumentParser:
     if _uses_source_linux_icon():
         parser.add_argument("--icon", metavar="PATH", help="use the desktop launcher's icon")
     return parser
-
-
-def local_database_path() -> Path:
-    """Resolve the GTK-selected local database without changing its identity."""
-    return Path(database_path())
 
 
 def connection_factory(database: Path):
@@ -259,7 +256,7 @@ def main(arguments: list[str] | None = None) -> int:
             parser.error(str(error))
 
     if parsed.local_database:
-        return _open_local_database_application(local_database_path(), launcher_icon)
+        return open_local_database_application(working_database_path, launcher_icon)
 
     # A missing production entry is deliberately not passed to normal storage
     # initialization: it is the only route that may show first-run setup.
@@ -303,10 +300,25 @@ def main(arguments: list[str] | None = None) -> int:
     return _open_existing_packaged_application(launcher_icon=launcher_icon)
 
 
-def _open_local_database_application(database: Path, launcher_icon: str | None = None) -> int:
+def _show_storage_error(message: str) -> int:
+    # Keep a reference while the dialog runs: Qt destroys an unowned application.
+    _application = create_qt_application([sys.argv[0]])
+    QMessageBox.critical(None, "UtilityTracker storage unavailable", message)
+    return 1
+
+
+def open_local_database_application(
+    select_database: Callable[[], Path], launcher_icon: str | None = None,
+) -> int:
     """Run source Qt against GTK storage while holding the shared writer lock."""
     try:
-        with DatabaseWriterLock(database) as writer_lock:
+        with ExitStack() as locks:
+            try:
+                with SQLiteBackups().launch_guard():
+                    database = select_database()
+                    writer_lock = locks.enter_context(DatabaseWriterLock(database))
+            except (OSError, ValueError) as error:
+                return _show_storage_error(str(error))
             application = create_qt_application([sys.argv[0]])
             application.setWindowIcon(_application_icon(launcher_icon))
             if os.path.lexists(database):

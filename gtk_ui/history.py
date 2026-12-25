@@ -10,23 +10,21 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, GLib, Graphene, Gsk, Gtk, Pango
 
 from application.desktop.contract import (
-    ActionKey,
     DesktopActionCommand,
-    HistoryFilter,
     HistoryScreen,
     HistoryServiceSummary,
-    StatusTone,
 )
 from gtk_ui.form_style import action, card_header, content_card, heading_row
 from gtk_ui.form_style import actions as action_area
+from presentation.history import (
+    NEXT_PAGE_CAPTION,
+    PREVIOUS_PAGE_CAPTION,
+    HistoryPager,
+    paid_total_caption,
+    summary_ink,
+    validate_history,
+)
 from presentation.palette import palette_for
-
-_STATUS_INK = {
-    StatusTone.NEUTRAL: "secondary_ink",
-    StatusTone.PREPAID: "warning_ink",
-    StatusTone.UNPAID: "danger_ink",
-    StatusTone.WARNING: "warning_ink",
-}
 
 
 class _SummaryLayout(Gtk.LayoutManager):
@@ -170,14 +168,10 @@ class _PeriodBody(Gtk.Box):
 class HistoryReader(Protocol):
     """Narrow type view of the existing DesktopWorkflow seam."""
 
-    def history(self, filters: HistoryFilter | None = None) -> HistoryScreen: ...
+    def history(self) -> HistoryScreen: ...
 
 
 class HistoryCallbacks(Protocol):
-    def apply_retained_history_filter(self, filters: HistoryFilter, context: HouseholdContext | None) -> None: ...
-
-    def open_retained_history_reversal(self, context: HouseholdContext, account_id: str, kind: str, fact_id: str) -> None: ...
-
     def open_retained_history_details(self, period: str, context: HouseholdContext | None) -> None: ...
 
     def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None: ...
@@ -195,7 +189,7 @@ class GtkHistory:
     ):
         self._workflows = workflows
         self._callbacks = callbacks
-        self._page = 0
+        self._pager = HistoryPager()
         self._summary_labels: list[tuple[Gtk.Label, HistoryServiceSummary]] = []
         self._style_manager = None
         self._theme_handler = None
@@ -239,29 +233,16 @@ class GtkHistory:
     def _paint_summary(label, summary, palette):
         title_text = GLib.markup_escape_text(summary.title)
         status_text = GLib.markup_escape_text(summary.status_text)
-        if summary.tone is StatusTone.PAID:
-            value_role = "success_ink" if summary.covered_by_credit else "ink"
-        else:
-            value_role = _STATUS_INK[summary.tone]
         label.set_markup(
             f"<span size='small' foreground='{palette['ink']}'>"
-            f"<b>{title_text}:</b> <span foreground='{palette[value_role]}'>"
+            f"<b>{title_text}:</b> <span foreground='{palette[summary_ink(summary)]}'>"
             f"{status_text}</span></span>"
         )
 
-    def refresh(self, filters=None):
-        context = getattr(self._workflows, 'context', None)
-        if getattr(self, '_context', None) != context:
-            self._filters = HistoryFilter()
-            self._page = 0
-        if filters is not None:
-            self._page = 0
-        self._context = context
-        self._filters = filters if filters is not None else getattr(self, '_filters', HistoryFilter())
-        screen = self._workflows.history(self._filters) if self._filters != HistoryFilter() else self._workflows.history()
-        self._validate_screen(screen)
-        page_count = max(1, (len(screen.periods) + 11) // 12)
-        self._page = min(self._page, page_count - 1)
+    def refresh(self, *, restart=False):
+        screen = self._workflows.history()
+        validate_history(screen)
+        periods = self._pager.show(screen, getattr(self._workflows, 'context', None), restart=restart)
         self._summary_labels.clear()
         self._clear_container(self._box)
 
@@ -291,35 +272,34 @@ class GtkHistory:
             self._box.append(empty)
             return
 
-        start = self._page * 12
-        for period in screen.periods[start:start + 12]:
-            self._append_period(period, screen.context)
+        for period in periods:
+            self._append_period(period)
 
-        if page_count > 1:
+        if self._pager.needed:
             pager = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             pager.set_halign(Gtk.Align.CENTER)
-            previous = Gtk.Button(label="Попередня")
+            previous = Gtk.Button(label=PREVIOUS_PAGE_CAPTION)
             previous.add_css_class("btn-secondary")
-            previous.set_sensitive(self._page > 0)
+            previous.set_sensitive(self._pager.has_previous)
             previous.connect("clicked", self._change_page, -1)
             pager.append(previous)
-            pager.append(Gtk.Label(label=f"Сторінка {self._page + 1} з {page_count}"))
-            next_button = Gtk.Button(label="Наступна")
+            pager.append(Gtk.Label(label=self._pager.caption))
+            next_button = Gtk.Button(label=NEXT_PAGE_CAPTION)
             next_button.add_css_class("btn-secondary")
-            next_button.set_sensitive(self._page + 1 < page_count)
+            next_button.set_sensitive(self._pager.has_next)
             next_button.connect("clicked", self._change_page, 1)
             pager.append(next_button)
             self._box.append(pager)
 
     def _change_page(self, _button, offset):
-        self._page += offset
+        self._pager.turn(offset)
         self.refresh()
         self._root.get_vadjustment().set_value(0)
 
-    def _append_period(self, model, context):
+    def _append_period(self, model):
         card = content_card()
 
-        totals = Gtk.Label(label=f"Сплачено: {model.paid_total_display}")
+        totals = Gtk.Label(label=paid_total_caption(model))
         totals.add_css_class("status-badge-paid")
         card.append(card_header(model.title, totals))
 
@@ -328,16 +308,11 @@ class GtkHistory:
         for item in model.actions:
             button = Gtk.Button(label=item.label)
             button.add_css_class(f"btn-{item.tone.value}")
-            button.set_sensitive(item.enabled)
-            if item.disabled_reason:
-                button.set_tooltip_text(item.disabled_reason)
-            if item.enabled:
-                button.connect(
-                    "clicked",
-                    lambda _button, period=item.command.period if item.command else model.period,
-                    retained_context=item.command.context if item.command else context:
-                        self._callbacks.open_retained_history_details(period, retained_context),
-                )
+            button.connect(
+                "clicked",
+                lambda _button, command=item.command:
+                    self._callbacks.open_retained_history_details(command.period, command.context),
+            )
             actions.append(button)
 
         summaries = _SummaryArea()
@@ -362,25 +337,13 @@ class GtkHistory:
         if model.payment_targets:
             payments = action_area()
             for target in model.payment_targets:
-                command = target.command
-                if command is None:
-                    continue
                 action(
                     payments, target.label,
-                    lambda retained=command: self._callbacks.perform_retained_dashboard_action(retained),
+                    lambda retained=target.command: self._callbacks.perform_retained_dashboard_action(retained),
                     f"btn-{target.tone.value}",
                 )
             card.append(payments)
         self._box.append(card)
-
-    @staticmethod
-    def _validate_screen(screen):
-        for period in screen.periods:
-            for item in period.actions:
-                if item.key is not ActionKey.DETAILS:
-                    raise ValueError(
-                        f"Unsupported history action: {item.key!r}"
-                    )
 
     @staticmethod
     def _clear_container(box):

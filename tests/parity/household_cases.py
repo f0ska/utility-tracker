@@ -128,14 +128,8 @@ class HouseholdCases(HouseholdFixture):
         self.fill(payment['fields']['amount'], '25')
         self.click(payment['submit'])
         balance('-98')
-        payments = self.workflow.account_payments(self.workflow.context, account)
-        self.assertEqual([Decimal('25')], [p.amount for p in payments])
-        reversal = open_form('payment_cancel')
-        rejected(reversal, 'reason', '')
-        balance('-98')
-        self.fill(reversal['fields']['reason'], 'Duplicate')
-        self.click(reversal['submit'])
-        balance('-123')
+        paid, = self.workflow.account_payments(self.workflow.context, account)
+        self.assertEqual(Decimal('25'), paid.amount)
         accounts = self.make_page('accounts') if account_editor is None else None
         adjustment_caption = ('Зберегти коригування' if account_editor else
                               'Скоригувати баланс (знак суми визначає напрям)')
@@ -155,6 +149,15 @@ class HouseholdCases(HouseholdFixture):
             self.assertEqual(reason, self.entry_text(editor.entries['reason']))
             self.assertEqual(before, self.native_facts())
 
+        payment_reversal = account_editor(('payment', paid.fact_id, 'reverse')) if account_editor else open_account_editor()
+        payment_reversal_caption = 'Скасувати операцію' if account_editor else f'Скасувати {paid.fact_id}'
+        rejected_adjustment(payment_reversal, payment_reversal_caption, '')
+        balance('-98')
+        self.fill(payment_reversal.entries['reason'], 'Duplicate')
+        self.click(self.find_button(
+            payment_reversal.window if account_editor else payment_reversal.box, payment_reversal_caption,
+        ))
+        balance('-123')
         adjustment = open_account_editor()
         self.fill(adjustment.entries['amount'], '10')
         rejected_adjustment(adjustment, adjustment_caption, '')
@@ -202,13 +205,13 @@ class HouseholdCases(HouseholdFixture):
         from unittest.mock import Mock
 
         from application.desktop.contract import ActionKey, DesktopActionCommand
-        from tests.parity.history_cases import maximal_history_screen
+        from tests.parity.history_cases import HISTORY_CONTEXT, maximal_history_screen
 
         screen = replace(self.workflow.history(), context=None, periods=maximal_history_screen().periods)
         callbacks = Mock()
         control = render(screen, callbacks)
         self.click(control)
-        callbacks.open_retained_history_details.assert_called_once_with('2026-06', None)
+        callbacks.open_retained_history_details.assert_called_once_with('2026-06', HISTORY_CONTEXT)
         context = self.workflow.context
         self.assertIsNotNone(context)
         callbacks.reset_mock()

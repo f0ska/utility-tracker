@@ -7,11 +7,9 @@ from application.desktop.contract import (
     ActionKey,
     ActionTone,
     ConflictError,
-    DashboardAccountSummary,
     DashboardAction,
     DashboardAmount,
     DashboardCard,
-    DashboardGroup,
     DashboardReminder,
     DashboardScreen,
     DataRow,
@@ -23,7 +21,6 @@ from application.desktop.contract import (
     FieldProblem,
     HistoryAction,
     HistoryFactRow,
-    HistoryFilter,
     HistoryPeriod,
     HistoryScreen,
     HistoryServiceSummary,
@@ -89,20 +86,12 @@ class DesktopReadWorkflow:
         classified = {(charge.month, charge.service_id): charge for charge in snapshot.charges}
         account_settlements = {account.account_id: account.settlement for account in snapshot.accounts}
         cards = []
-        grouped = {}
         for utility in utilities:
             charge = classified[period, utility.key]
             settlement = account_settlements[charge.account_id]
             month_settlement = next(item for item in settlement.periods if item.period == period)
             card = _household_dashboard_card(utility, charge, snapshot.facts, self.context, month_settlement)
             cards.append(card)
-            grouped.setdefault(charge.service_type_id, []).append(card)
-        titles = dict(snapshot.service_types)
-        groups = tuple(
-            DashboardGroup(key, titles.get(key, 'Невідомий тип послуги'),
-                           tuple(sorted(cards, key=lambda card: (card.provider_id or '', card.account_id or ''))))
-            for key, cards in grouped.items()
-        )
         return DashboardScreen(
             period=period,
             title=f"Поточний стан на {_period_name(period)}",
@@ -119,12 +108,10 @@ class DesktopReadWorkflow:
             selection_policy="one_per_service",
             selection_summary_label="Обрано до оплати",
             context=self.context,
-            groups=groups,
-            accounts=_account_summaries(snapshot),
             has_saved_charge=bool(snapshot.charges),
         )
 
-    def history(self, filters=None):
+    def history(self):
         snapshot = self._account_ledger.history_snapshot()
         accounts = {a.account_id: a for a in snapshot.accounts}
         types = dict(snapshot.service_types)
@@ -137,11 +124,10 @@ class DesktopReadWorkflow:
             type_ids = {source.service_type_id} if source else membership
             explanation = ('Оплата конкретного збереженого нарахування' if source else
                            'Факт усього рахунку; без розподілу за послугами: ' + ', '.join(sorted(types.get(t, 'Невідомий / непризначений тип') for t in type_ids)))
-            title = _history_account_title(accounts[fact.account_id])
-            facts.append(HistoryFactRow(fact, title, 'Оплата' if fact.kind == 'payment' else 'Коригування',
+            facts.append(HistoryFactRow(fact, 'Оплата' if fact.kind == 'payment' else 'Коригування',
                                        _money_text(fact.amount), explanation, 'Сторновано' if fact.reversal else 'Дійсний', fact.reversal is None))
             if fact.reversal:
-                facts.append(HistoryFactRow(fact, title, 'Сторнування', _money_text(-fact.amount), explanation,
+                facts.append(HistoryFactRow(fact, 'Сторнування', _money_text(-fact.amount), explanation,
                                            fact.reversal.reason, False, True))
         saved = {d.period: d for d in self._period_reader.list_period_details()}
         saved_months = set(saved)
@@ -181,12 +167,10 @@ class DesktopReadWorkflow:
                     command=DesktopActionCommand(self.context, ActionKey.PAY, month, charge.service_id),
                 ))
             periods.append(HistoryPeriod(month, _period_name(month), _money_text(paid), services,
-                                         base.actions if base else (), self.context, month_charges, month_facts,
-                                         'Деталі містять повний збережений період' if base else 'Немає збереженого періоду; доступні лише фінансові факти',
+                                         base.actions if base else (), month_charges, month_facts,
                                          tuple(payment_targets)))
         return HistoryScreen('Історія платежів та показників', tuple(periods), None if periods else 'Історія порожня.',
-                             'Експорт', self.context, HistoryFilter(),
-                             accounts=_account_summaries(snapshot))
+                             'Експорт', self.context)
 
     def details(self, period):
         details = self._period_reader.get_period_details(period)
@@ -378,8 +362,6 @@ def _household_dashboard_card(utility, charge, facts, context, settlement):
         amounts=(_dashboard_amount("calculated", "Розраховано програмою", utility.calculated, utility.key),
                  _dashboard_amount("billed", "Нараховано компанією", utility.billed, utility.key)),
         actions=tuple(DashboardAction(key, title, tone, command=DesktopActionCommand(context, key, charge.month, charge.service_id)) for key, title, tone in actions),
-        context=context, account_id=charge.account_id, provider_id=charge.provider_id,
-        service_type_id=charge.service_type_id,
     )
 
 
@@ -390,7 +372,7 @@ def _dashboard_amount(key, label, value, selection_group):
     )
 
 
-def _history_period(details, settlements, context=None):
+def _history_period(details, settlements, context):
     account_groups = {}
     for utility in details.utilities:
         account_groups.setdefault(utility.account_key or utility.service_key, []).append(utility)
@@ -414,8 +396,7 @@ def _history_period(details, settlements, context=None):
             _history_account(account_groups[account_key], period_settlements[account_key])
             for account_key in account_groups
         ),
-        actions=(HistoryAction(ActionKey.DETAILS, "Детально", ActionTone.SECONDARY, command=DesktopActionCommand(context, ActionKey.DETAILS, details.period, "") if context else None),),
-        context=context,
+        actions=(HistoryAction(ActionKey.DETAILS, "Детально", ActionTone.SECONDARY, command=DesktopActionCommand(context, ActionKey.DETAILS, details.period, "")),),
     )
 
 
@@ -554,14 +535,3 @@ def _balance_text(value):
 
 def _decimal_text(value):
     return "—" if value is None else format(value.normalize(), "f")
-
-
-def _history_account_title(account):
-    return ' · '.join(filter(None, (account.provider_name, account.account_number, account.title,
-                                   ', '.join(dict.fromkeys(title for _, title in account.agreements))))) or 'Рахунок без назви'
-
-
-def _account_summaries(snapshot):
-    return tuple(DashboardAccountSummary(a.account_id, _history_account_title(a),
-                                        _balance_text(a.settlement.balance),
-                                        'Баланс усього рахунку') for a in snapshot.accounts)

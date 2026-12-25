@@ -26,9 +26,9 @@ toolkit renders it.
 - The definitions use one toolkit-neutral view contract, also in `presentation`.
   Each toolkit implements it once. It holds only the elements these screens use
   and exposes no GTK or Qt type.
-- Dashboard, history, details, reports, period, billing and ledger forms keep the
-  typed screen models of `application/desktop/contract.py` and one native renderer
-  for each toolkit. Behaviour beyond rendering has a shared owner.
+- Dashboard, history, details, reports, period and billing forms keep the typed
+  screen models of `application/desktop/contract.py` and one native renderer for
+  each toolkit. Behaviour beyond rendering has a shared owner in `presentation`.
 - Definitions receive settings, backup, Drive and log capabilities as interfaces
   from `composition`.
 - A definition moves out of `gtk_ui` when Qt receives it, and the GTK copy is

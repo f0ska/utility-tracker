@@ -14,11 +14,9 @@ from gi.repository import Gdk, GLib, Gtk, Pango
 from application.desktop.contract import (
     ActionKey,
     ActionTone,
-    DashboardAccountSummary,
     DashboardAction,
     DashboardAmount,
     DashboardCard,
-    DashboardGroup,
     DashboardScreen,
     DesktopActionCommand,
 )
@@ -27,6 +25,7 @@ from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.form_style import Adw
 from gtk_ui.styles import install_application_styles
 from tests.parity.dashboard_cases import (
+    DASHBOARD_CONTEXT,
     EXPECTED_DASHBOARD_ACTION_CALLS,
     RecordingDashboardCallbacks,
     StubDashboardWorkflow,
@@ -78,6 +77,7 @@ class GtkRecordingDashboardCallbacks:
 
     def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None:
         self.retained_actions.append(command)
+        self._recorder.perform_retained_dashboard_action(command)
 
     def open_provider_followup(self, context, notice, *, switch):
         self.calls.append(("provider-followup", context, notice, switch))
@@ -89,11 +89,6 @@ class GtkRecordingDashboardCallbacks:
     @property
     def retained(self) -> tuple[object, object]:
         return self._recorder.retained
-
-    def perform_dashboard_action(
-        self, key: ActionKey, period: str, service_key: str,
-    ) -> None:
-        self._recorder.perform_dashboard_action(key, period, service_key)
 
     def open_retained_dashboard_details(
         self, period: str, context: HouseholdContext | None,
@@ -378,7 +373,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         menu = next(widget for widget in widgets if isinstance(widget, Gtk.MenuButton))
         self.assertEqual("Дії картки", menu.get_tooltip_text())
         self.assertEqual("⋯", menu.get_child().get_text())
-        for key in (ActionKey.SKIP, ActionKey.CANCEL_SKIP, ActionKey.CANCEL_PAYMENT):
+        for key in (ActionKey.SKIP, ActionKey.CANCEL_SKIP):
             button = buttons(self.dashboard.widget, key.value)[0]
             self.assertIsNotNone(button.get_ancestor(Gtk.Popover))
         billed = buttons(self.dashboard.widget, ActionKey.BILLED.value)[0]
@@ -393,7 +388,6 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             ActionKey.PAY,
             ActionKey.SKIP,
             ActionKey.CANCEL_SKIP,
-            ActionKey.CANCEL_PAYMENT,
         ):
             buttons(self.dashboard.widget, key.value)[0].emit("clicked")
 
@@ -826,7 +820,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         check = next(node for node in descendants(area)
                      if isinstance(node, Gtk.CheckButton) and node.get_sensitive())
         check.set_active(True)
-        self.assertTrue(self.dashboard._selected_amounts)
+        self.assertTrue(self.dashboard._selection.count)
 
     def test_desktop_shell_allocates_dashboard_actions_inside_main_pane(self):
         """Dashboard actions remain visible at 824px and 1000px desktop client widths."""
@@ -963,43 +957,9 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         self.assertIn("Немає даних", text)
         self.assertNotIn("Газ", text)
 
-    def test_metadata_does_not_change_flat_realized_dashboard(self):
+    def test_empty_message_replaces_cards(self):
         screen = maximal_dashboard_screen()
-        cards = (screen.cards[0], replace(screen.cards[0], title="Second"), replace(screen.cards[0], title="Third"))
-        plain = replace(screen, cards=cards, groups=(), accounts=())
-        annotated = replace(plain, groups=(DashboardGroup("x", "Hidden group", tuple(reversed(cards))),),
-                            accounts=(DashboardAccountSummary("a", "Hidden account", "12", "status"),))
-
-        def snapshot(model, width):
-            dashboard = GtkDashboard(StubDashboardWorkflow(model), self.callbacks)
-            dashboard.refresh()
-            window = Gtk.Window()
-            window.set_child(dashboard.widget)
-            window.set_default_size(width, 800)
-            window.present()
-            while GLib.MainContext.default().iteration(False):
-                pass
-            dashboard.widget.allocate(width, 800, -1, None)
-            nodes = list(descendants(dashboard.widget))
-            areas = [w for w in nodes if w.has_css_class("dashboard-cards")]
-            self.assertEqual(1, len(areas))
-            rendered_cards = [w for w in children(areas[0])]
-            self.assertEqual(3, len(rendered_cards))
-            result = ([(type(w).__name__, tuple(sorted(w.get_css_classes())),
-                        w.get_text() if isinstance(w, Gtk.Label) else
-                        w.get_label() if isinstance(w, Gtk.Button) else None)
-                       for w in nodes],
-                      [(w.compute_bounds(areas[0])[1].get_x(), w.compute_bounds(areas[0])[1].get_y(),
-                        w.get_width(), w.get_height()) for w in rendered_cards])
-            self.assertNotIn("Hidden group", [w.get_text() for w in nodes if isinstance(w, Gtk.Label)])
-            self.assertFalse(any(w.get_label() == "Історія рахунку" for w in nodes if isinstance(w, Gtk.Button)))
-            window.destroy()
-            return result
-
-        for width in (620, 1024, 1200):
-            self.assertEqual(snapshot(plain, width), snapshot(annotated, width))
-
-        self.workflow.screen = replace(annotated, empty_message="Empty")
+        self.workflow.screen = replace(screen, empty_message="Empty")
         self.dashboard.refresh()
         nodes = list(descendants(self.dashboard.widget))
         empty = next(w for w in nodes if isinstance(w, Gtk.Label) and w.get_text() == "Empty")
@@ -1067,6 +1027,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
                     ActionKey.DETAILS,
                     "Детально",
                     ActionTone.SECONDARY,
+                    DesktopActionCommand(DASHBOARD_CONTEXT, ActionKey.DETAILS, "2026-06", "gas"),
                 ),
             ),
         )

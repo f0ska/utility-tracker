@@ -120,11 +120,24 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Page heading with commands | `qt_ui.form_style.PageTitle`, `heading_row` |
 | Page margins and section spacing | `qt_ui.form_style.page_layout` |
 | Card and its heading | `qt_ui.form_style.content_card`, `card_header` |
+| Form window and its content | `qt_ui.dialogs.ModalWindow`, `qt_ui.form_style.FormPage` |
+| Form section and rows | `FormPage.add_section`, `entry_row`, `choice_row`, `field_row`, `focus_entry` |
+| Footer commands | `FormPage.add_actions`, `qt_ui.form_style.action_area`, `action_button` |
+| Commands behind «⋯» | `qt_ui.controls.OverflowMenu` |
+| Scrolling page or form | `qt_ui.scrolling.ScrollArea` |
+| Label that wraps | `qt_ui.controls.TextLabel` |
+| Table | `qt_ui.layouts.TableLayout` with labels of `role` `table-header` and `table-cell`; `total` marks a total |
+| Layout whose height follows its width | `qt_ui.layouts.MeasuredLayout` |
 | Action | `role` `primary`, `primary-soft`, `success`, `warning` or `danger`; none is secondary |
 | Badge | `role` `status-badge` with the status `tone` |
 | Alert | `role` `alert` with `tone` `info`, `success` or `danger`; `role` `form-error` |
 | Muted caption | `role` `value-label` |
 | Choice, check box | `qt_ui.controls.KeyDropDown`, `CheckBox` |
+
+`qt_ui.scrolling.PageStack` slides a new page in for 250 ms and the sidebar highlight
+fades for 200 ms, as in GTK. `ScrollArea` draws its bar over the content and never
+scrolls sideways. In a modal window Enter runs only the focused command and Escape
+closes the window.
 
 The layout margins of a card lie inside its 1 px border. Qt screens differ from GTK only
 in the window frame, system file and message dialogs, scroll bars, the open list of a

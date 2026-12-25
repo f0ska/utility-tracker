@@ -1,6 +1,6 @@
 """Routes, availability and page transitions of the main window of both desktops."""
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, ClassVar, Protocol
@@ -18,6 +18,7 @@ from application.desktop.contract import (
 from application.desktop.interfaces import DesktopWorkflows
 from constants import APP_LOGGER_NAME
 from core.households import HouseholdContext
+from presentation.entry_forms import EntryFormFlows
 
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
 
@@ -99,6 +100,7 @@ class ShellNavigation:
 
     workflows: DesktopWorkflows
     application_log: ClassVar[ApplicationLog]
+    entry_forms: EntryFormFlows
 
     def _initialize_shell_navigation(self) -> None:
         self._managing_households = False
@@ -106,6 +108,15 @@ class ShellNavigation:
         self.active_tab = DASHBOARD
         self.details_period: str | None = None
         self.details_origin = DASHBOARD
+
+    def _entry_form_effects(self) -> dict[str, Any]:
+        """What the entry forms of a desktop need from its window."""
+        return {
+            "workflows": lambda: self.workflows,
+            "refresh": lambda targets: self._apply_refreshes(targets),
+            "validate_context": lambda context: self._validate_retained_context(context),
+            "show_error": lambda *args, **kwargs: self.show_error_dialog(*args, **kwargs),
+        }
 
     def _start_shell_navigation(self) -> None:
         self._show_route(DASHBOARD)
@@ -354,21 +365,32 @@ class ShellNavigation:
         except DesktopWorkflowError as error:
             self.show_error_dialog("Помилка", str(error))
             return
-        self.perform_dashboard_action(command.action, command.period, command.service_key)
+        if command.action is ActionKey.BILLED:
+            self.open_billed_form(command.period, command.service_key)
+        elif command.action is ActionKey.PAY:
+            self.open_payment_form(command.period, command.service_key)
+        else:
+            raise ValueError(f"Unsupported dashboard action: {command.action!r}")
 
-    def perform_dashboard_action(self, key: ActionKey, period: str, service_key: str) -> None:
-        if not self._workspace_actions_allowed():
-            return
-        handlers: dict[ActionKey, Callable[[str, str], None]] = {
-            ActionKey.BILLED: self.open_billed_form,
-            ActionKey.PAY: self.open_payment_form,
-            ActionKey.SKIP: self.skip_payment,
-            ActionKey.CANCEL_SKIP: self.cancel_skip,
-            ActionKey.CANCEL_PAYMENT: self.open_payment_cancellation,
-        }
-        if key not in handlers:
-            raise ValueError(f"Unsupported dashboard action: {key!r}")
-        handlers[key](period, service_key)
+    # Entry forms
+
+    def show_readings_entry_dialog(self, period: str | None = None) -> None:
+        if self._workspace_actions_allowed():
+            self.entry_forms.open_readings(period)
+
+    def open_quick_report(self, period: str) -> None:
+        if self._workspace_actions_allowed():
+            self.entry_forms.open_quick_report(period)
+
+    def open_history_export(self) -> None:
+        if self._workspace_actions_allowed():
+            self.entry_forms.open_export()
+
+    def open_billed_form(self, period: str, service_key: str) -> None:
+        self.entry_forms.open_billed(period, service_key)
+
+    def open_payment_form(self, period: str, service_key: str) -> None:
+        self.entry_forms.open_payment(period, service_key)
 
     # Log banner and acknowledgements
 
@@ -439,30 +461,6 @@ class ShellNavigation:
         raise NotImplementedError
 
     def _open_household_creation(self) -> None:
-        raise NotImplementedError
-
-    def show_readings_entry_dialog(self, period: str | None = None) -> None:
-        raise NotImplementedError
-
-    def open_quick_report(self, period: str) -> None:
-        raise NotImplementedError
-
-    def open_history_export(self) -> None:
-        raise NotImplementedError
-
-    def open_billed_form(self, period: str, service_key: str) -> None:
-        raise NotImplementedError
-
-    def open_payment_form(self, period: str, service_key: str) -> None:
-        raise NotImplementedError
-
-    def open_payment_cancellation(self, period: str, service_key: str) -> None:
-        raise NotImplementedError
-
-    def skip_payment(self, period: str, service_key: str) -> None:
-        raise NotImplementedError
-
-    def cancel_skip(self, period: str, service_key: str) -> None:
         raise NotImplementedError
 
     def copy_text(self, text: str) -> None:

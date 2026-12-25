@@ -19,7 +19,7 @@ gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, GLib, Gtk
 
 from adapters.settings import SettingsStore
-from application.desktop.contract import DataTable, HistoryFilter, RefreshTarget
+from application.desktop.contract import DataTable, RefreshTarget
 from composition import DesktopApplication
 from composition.gtk_application import UtilityTrackerApp
 from composition.launch import WorkspaceLaunch, run_desktop
@@ -131,7 +131,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual(16 if bounds(title, app.win) in (first, second) else 6, round(second[0] - first[0] - first[2]))
             headings.append([title.get_text(), [rect for _, rect in measured]])
         if route == 'history':
-            periods = app.workflows.history().periods[app.history._page * 12:(app.history._page + 1) * 12]
+            periods = app.workflows.history().periods[app.history._pager._page * 12:(app.history._pager._page + 1) * 12]
             areas = [n for n in nodes if n.has_css_class('history-summaries-grid')]
             self.assertEqual(len(periods), len(areas))
             for period, area in zip(periods, areas):
@@ -420,9 +420,6 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         if details_period:
             for origin, parent in (('dashboard', 'Панель'), ('history', 'Історія')):
                 app.switch_tab(origin)
-                retained_filter = HistoryFilter(start_month=details_period)
-                if origin == 'history':
-                    app.history.refresh(retained_filter)
                 screen = app.workflows.dashboard() if origin == 'dashboard' else app.workflows.history()
                 caption = 'Детально' if origin == 'dashboard' else screen.periods[0].actions[0].label
                 command = next(n for n in descendants(app.stack.get_visible_child())
@@ -444,8 +441,6 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 app._apply_refreshes({RefreshTarget.DETAILS})
                 self.details_back(app, heading, parent).emit('clicked')
                 self.assertEqual(origin, app.stack.get_visible_child_name())
-                if origin == 'history':
-                    self.assertEqual(retained_filter, app.history._filters)
                 expected_active = app.sidebar['dashboard'] if origin == 'dashboard' else app.sidebar['history']
                 self.assertEqual([expected_active], [b for b in sidebar if b.has_css_class('sidebar-button-active')])
 

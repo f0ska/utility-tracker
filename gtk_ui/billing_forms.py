@@ -13,8 +13,18 @@ from application.desktop.contract import (
     SubmitBilled,
     SubmitPayment,
 )
-from core.payments import PaymentAmountChoice
 from gtk_ui.form_style import FormPage, action_button, actions, entry_row
+from presentation.entry_forms import (
+    BILLED_TITLE,
+    CANCEL_CAPTION,
+    CONFIRM_PAYMENT_CAPTION,
+    CUSTOM_AMOUNT_CAPTION,
+    PAYMENT_TITLE,
+    SAVE_CAPTION,
+    custom_amount_enabled,
+    field_caption,
+    validate_payment_form,
+)
 
 
 def _buttons(
@@ -25,7 +35,7 @@ def _buttons(
     primary_sensitive=True,
 ):
     buttons = actions()
-    cancel = action_button("Скасувати")
+    cancel = action_button(CANCEL_CAPTION)
     cancel.connect("clicked", lambda _button: on_cancel())
     buttons.append(cancel)
     primary = action_button(primary_label, "btn-primary")
@@ -46,15 +56,14 @@ class GtkBilledForm:
     ):
         self._form = form
         self._on_submit = on_submit
-        self._page = FormPage("Сума постачальника", modal=True)
+        self._page = FormPage(BILLED_TITLE, modal=True)
         self._root = self._page.body
 
-        unit = f" ({form.amount.unit})" if form.amount.unit else ""
-        self._entry = entry_row(self._page.add_section(), f"{form.amount.label}{unit}",
+        self._entry = entry_row(self._page.add_section(), field_caption(form.amount),
                                 form.amount.initial, editable=form.amount.editable,
                                 lock_reason=form.amount.lock_reason)
         self._root.append(_buttons(
-            "Зберегти",
+            SAVE_CAPTION,
             self._submit,
             on_cancel,
             primary_sensitive=form.amount.editable,
@@ -84,36 +93,8 @@ class GtkPaymentForm:
         self._on_submit = on_submit
         self._option_buttons = {}
 
-        choices = [option.choice for option in form.options]
-        if len(choices) != len(set(choices)):
-            raise ValueError("Payment form contains duplicate choices")
-        if any(
-            option.enables_custom_amount
-            != (option.choice is PaymentAmountChoice.CUSTOM)
-            for option in form.options
-        ):
-            raise ValueError(
-                "Only the custom payment choice may enable custom amount"
-            )
-        if any(
-            option.available
-            and option.choice is not PaymentAmountChoice.CUSTOM
-            and option.amount is None
-            for option in form.options
-        ):
-            raise ValueError(
-                "Available fixed payment choices must have an amount"
-            )
-        selected = [
-            option for option in form.options
-            if option.selected
-        ]
-        if len(selected) != 1 or not selected[0].available:
-            raise ValueError(
-                "Payment form must have one available selected choice"
-            )
-
-        self._page = FormPage("Виберіть суму для оплати", modal=True)
+        validate_payment_form(form)
+        self._page = FormPage(PAYMENT_TITLE, modal=True)
         self._root = self._page.body
         options_group = self._page.add_section()
 
@@ -135,12 +116,12 @@ class GtkPaymentForm:
             self._option_buttons[option.choice] = button
 
         self._custom_group = self._page.add_section()
-        self._custom_entry = entry_row(self._custom_group, 'Власна сума (грн)',
+        self._custom_entry = entry_row(self._custom_group, CUSTOM_AMOUNT_CAPTION,
                                        form.custom_amount.initial,
                                        lock_reason=form.custom_amount.lock_reason)
         self._sync_custom_entry()
         self._root.append(_buttons(
-            "Підтвердити оплату",
+            CONFIRM_PAYMENT_CAPTION,
             self._submit,
             on_cancel,
         ))
@@ -165,10 +146,7 @@ class GtkPaymentForm:
     def _sync_custom_entry(self):
         selected = self._selected_option()
         self._custom_group.set_visible(selected.enables_custom_amount)
-        self._custom_entry.set_sensitive(
-            selected.enables_custom_amount
-            and self._form.custom_amount.editable
-        )
+        self._custom_entry.set_sensitive(custom_amount_enabled(self._form, selected))
 
     def _submit(self, _button):
         selected = self._selected_option()

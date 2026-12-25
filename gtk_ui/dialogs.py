@@ -13,6 +13,7 @@ class ModalWindow(Gtk.Window):
 
         self._content_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_child(self._content_area)
+        self._views = []
 
         key_controller = Gtk.EventControllerKey()
         key_controller.connect("key-pressed", self._on_key_pressed)
@@ -69,6 +70,19 @@ class ModalWindow(Gtk.Window):
 
     def get_content_area(self):
         return self._content_area
+
+    def add_view(self, view, *, visible=True):
+        view.widget.set_visible(visible)
+        self._views.append(view)
+        self._content_area.append(view.widget)
+
+    def show_view(self, view):
+        for other in self._views:
+            other.widget.set_visible(False)
+        view.widget.set_visible(True)
+
+    def close_form(self):
+        self.destroy()
 
     def _on_key_pressed(self, controller, keyval, keycode, state):
         if keyval == Gdk.KEY_Escape:

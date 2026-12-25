@@ -24,7 +24,7 @@ class QtReportingFormsConformanceTests(unittest.TestCase):
 
     def test_quick_report_renders_plain_text_and_copies_exact_payload(self):
         copied: list[str] = []
-        report = QtQuickReport(quick_report_screen(), copied.append)
+        report = QtQuickReport(quick_report_screen(), lambda text: not copied.append(text))
         report.show()
         self.application.processEvents()
         labels = {label.text() for label in report.findChildren(QLabel)}
@@ -57,7 +57,7 @@ class QtReportingFormsConformanceTests(unittest.TestCase):
             screen.copy_label,
             screen.copied_label,
         )
-        report = QtQuickReport(empty, lambda _text: None)
+        report = QtQuickReport(empty, lambda _text: True)
         self.assertEqual([], [
             button for button in report.findChildren(QPushButton)
             if button.property("copyPayload") is not None
@@ -65,7 +65,8 @@ class QtReportingFormsConformanceTests(unittest.TestCase):
 
     def test_export_defaults_submission_and_cancel(self):
         submissions = []
-        form = QtExportForm(export_form(), submissions.append)
+        cancelled = []
+        form = QtExportForm(export_form(), submissions.append, lambda: cancelled.append(True))
         form.show()
         self.application.processEvents()
         start = form.findChild(QComboBox, "export-start")
@@ -82,6 +83,8 @@ class QtReportingFormsConformanceTests(unittest.TestCase):
             submissions[0].start_period,
             submissions[0].end_period,
         ))
+        next(button for button in form.findChildren(QPushButton) if button.text() == "Скасувати").click()
+        self.assertEqual([True], cancelled)
 
     def test_invalid_export_invariants_fail_before_render(self):
         invalid_forms = (
@@ -105,7 +108,7 @@ class QtReportingFormsConformanceTests(unittest.TestCase):
         for model, message in invalid_forms:
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
-                    QtExportForm(model, lambda _command: None)
+                    QtExportForm(model, lambda _command: None, lambda: None)
 
 
 if __name__ == "__main__":

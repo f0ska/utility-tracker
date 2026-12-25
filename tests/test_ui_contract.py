@@ -4,7 +4,13 @@ from types import SimpleNamespace
 from typing import cast
 
 from application import ActionKey, RefreshTarget
-from application.desktop.contract import ConflictError, DataTable, DetailsScreen
+from application.desktop.contract import (
+    ConflictError,
+    DataTable,
+    DesktopActionCommand,
+    DetailsScreen,
+    MutationResult,
+)
 from application.desktop.interfaces import DesktopWorkflows
 from core.households import HouseholdContext
 from presentation.navigation import (
@@ -17,9 +23,6 @@ from presentation.navigation import (
 ACTIONS = {
     ActionKey.BILLED: "open_billed_form",
     ActionKey.PAY: "open_payment_form",
-    ActionKey.SKIP: "skip_payment",
-    ActionKey.CANCEL_SKIP: "cancel_skip",
-    ActionKey.CANCEL_PAYMENT: "open_payment_cancellation",
 }
 
 
@@ -27,6 +30,7 @@ class StubWorkflows:
     def __init__(self):
         self.context: HouseholdContext | None = HouseholdContext("household", "home", 1)
         self.households: tuple[str, ...] = ("home",)
+        self.executed: list[DesktopActionCommand] = []
 
     def list_households(self):
         return self.households
@@ -43,6 +47,10 @@ class StubWorkflows:
 
     def dashboard(self):
         return SimpleNamespace(has_saved_charge=True)
+
+    def execute_action(self, command):
+        self.executed.append(command)
+        return MutationResult("", frozenset({RefreshTarget.HISTORY}))
 
     def getting_started(self, _screen):
         return None
@@ -110,13 +118,24 @@ class ShellNavigationTests(unittest.TestCase):
         self.assertEqual([], self.shell.calls)
 
     def test_dashboard_actions_reach_their_form_or_command(self):
+        def command(key):
+            context = self.shell.stub.context
+            assert context is not None
+            return DesktopActionCommand(context, key, "2026-06", "gas")
+
         for key, hook in ACTIONS.items():
             with self.subTest(action=key):
                 self.shell.calls.clear()
-                self.shell.perform_dashboard_action(key, "2026-06", "gas")
+                self.shell.perform_retained_dashboard_action(command(key))
                 self.assertEqual([(hook, "2026-06", "gas")], self.shell.calls)
+        for key in (ActionKey.SKIP, ActionKey.CANCEL_SKIP):
+            with self.subTest(action=key):
+                self.shell.calls.clear()
+                self.shell.perform_retained_dashboard_action(command(key))
+                self.assertEqual(command(key), self.shell.stub.executed[-1])
+                self.assertEqual([("refresh_page", "history")], self.shell.calls)
         with self.assertRaisesRegex(ValueError, "Unsupported dashboard action"):
-            self.shell.perform_dashboard_action(ActionKey.DETAILS, "2026-06", "gas")
+            self.shell.perform_retained_dashboard_action(command(ActionKey.DETAILS))
 
     def test_routes_follow_household_selection_and_management(self):
         self.assertEqual([entry.route for entry in SIDEBAR_ROUTES], self.enabled())

@@ -19,7 +19,7 @@ class QtBilledFormConformanceTests(unittest.TestCase):
 
     def test_raw_submission_focus_and_locked_state(self):
         submissions = []
-        dialog = QtBilledForm(billed_form(), submissions.append)
+        dialog = QtBilledForm(billed_form(), submissions.append, lambda: None)
         dialog.show()
         self.application.processEvents()
         amount = dialog.findChild(QLineEdit, "billed.amount")
@@ -34,7 +34,7 @@ class QtBilledFormConformanceTests(unittest.TestCase):
         self.assertEqual("water", submissions[0].service_key)
         dialog.close()
 
-        locked = QtBilledForm(billed_form(False), submissions.append)
+        locked = QtBilledForm(billed_form(False), submissions.append, lambda: None)
         locked_amount = locked.findChild(QLineEdit, "billed.amount")
         locked_submit = locked.findChild(QPushButton, "billed-submit")
         assert locked_amount is not None and locked_submit is not None
@@ -55,6 +55,7 @@ class QtPaymentFormConformanceTests(unittest.TestCase):
         self.dialog = QtPaymentForm(
             payment_form(),
             self.submissions.append,
+            lambda: None,
         )
         self.dialog.show()
         self.application.processEvents()
@@ -79,10 +80,10 @@ class QtPaymentFormConformanceTests(unittest.TestCase):
         self.assertTrue(
             by_choice[PaymentAmountChoice.CALCULATED.value].isChecked()
         )
-        self.assertFalse(custom.isEnabled())
+        self.assertFalse(custom.isVisible())
 
         by_choice[PaymentAmountChoice.CUSTOM.value].click()
-        self.assertTrue(custom.isEnabled())
+        self.assertTrue(custom.isVisible())
         custom.setText(" 123,45 ")
         self.assertTrue(self.dialog.focus_custom_amount())
         submit = self.dialog.findChild(QPushButton, "payment-submit")
@@ -116,7 +117,7 @@ class QtPaymentFormConformanceTests(unittest.TestCase):
             form.custom_amount,
         )
         with self.assertRaisesRegex(ValueError, "duplicate choices"):
-            QtPaymentForm(duplicate, self.submissions.append)
+            QtPaymentForm(duplicate, self.submissions.append, lambda: None)
 
         unselected = PaymentForm(
             form.period,
@@ -136,7 +137,7 @@ class QtPaymentFormConformanceTests(unittest.TestCase):
             form.custom_amount,
         )
         with self.assertRaisesRegex(ValueError, "one available selected"):
-            QtPaymentForm(unselected, self.submissions.append)
+            QtPaymentForm(unselected, self.submissions.append, lambda: None)
 
 
 if __name__ == "__main__":

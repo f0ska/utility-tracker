@@ -11,6 +11,10 @@ _BUTTON_ROLES = ("primary", "primary-soft", "secondary", "success", "warning", "
 DISABLED_OPACITY = 0.5
 DISABLED_BUTTON_OPACITY = 0.45 * DISABLED_OPACITY
 DISABLED_SIDEBAR_OPACITY = 0.3
+UNAVAILABLE_AMOUNT_OPACITY = 0.45
+
+# Surface and text of the libadwaita popover, by dark theme.
+MENU_COLORS = {False: ("#FFFFFF", "#333338"), True: ("#36363A", "#FFFFFF")}
 
 
 def _channels(color: str) -> list[float]:
@@ -78,20 +82,19 @@ QLabel[role="card-title"], QLabel[role="section-title"] {
     color: @ink; font-size: 18px; font-weight: 600;
 }
 QLabel[role="value-label"] { color: @muted; font-size: 12px; }
-QLabel[role="amount-value"] { font-weight: 600; }
+QLabel[role="amount-value"] { color: @muted; font-weight: 600; padding: 2px 4px; }
+QLabel[role="section-description"] { color: @section_description; }
 
-QFrame[role="card"], QGroupBox {
+QFrame[role="card"] {
     background: @surface; border: 1px solid @line; border-radius: 12px;
 }
+QFrame[role="tabs"] { background: @surface; border: 1px solid @line; border-radius: 12px; }
 QFrame[role="selection-total"] {
     background: @primary_soft; border: 1px solid @line; border-radius: 12px;
 }
-QFrame[role="selection-total"] QLabel { color: @primary_ink; font-weight: 600; }
-QGroupBox { padding: 48px 20px 20px 20px; }
-QGroupBox::title {
-    subcontrol-origin: padding; subcontrol-position: top left; padding: 20px 20px 0 20px;
-    font-size: 18px; font-weight: 600;
-}
+QFrame[role="selection-total"] QLabel { color: @primary_ink; }
+QLabel[role="selection-sum"] { font-weight: 600; }
+QLabel[role="history-summary"] { font-size: 12px; }
 
 QLabel[role="status-badge"] {
     padding: 4px 9px; border-radius: 6px; font-size: 12px; font-weight: 600;
@@ -101,12 +104,6 @@ QLabel[role="status-badge"][tone="paid"] { background: @success_soft; color: @su
 QLabel[role="status-badge"][tone="prepaid"],
 QLabel[role="status-badge"][tone="warning"] { background: @warning_soft; color: @warning_ink; }
 QLabel[role="status-badge"][tone="neutral"] { background: @secondary_soft; color: @secondary_ink; }
-QLabel[role="history-summary"] { font-size: 12px; }
-QLabel[role="history-summary"][tone="unpaid"] { color: @danger_ink; }
-QLabel[role="history-summary"][tone="prepaid"],
-QLabel[role="history-summary"][tone="warning"] { color: @warning_ink; }
-QLabel[role="history-summary"][tone="neutral"] { color: @secondary_ink; }
-
 QFrame[role="reminder"], QLabel[role="prompt"] {
     border: 1px solid transparent; border-radius: 8px;
 }
@@ -130,11 +127,8 @@ QPushButton[role="sidebar"] {
     background: transparent; color: @ink; border: none; border-radius: 8px;
     padding: 0 18px; min-height: 46px; text-align: left; font-weight: 500;
 }
-QPushButton[role="sidebar"]:hover { background: @primary_soft; }
-QPushButton[role="sidebar"][active="true"] {
-    background: @primary_soft; color: @primary_ink; font-weight: 600;
-}
-QPushButton[role="sidebar"][active="true"]:hover { background: @primary_hover; }
+QPushButton[role="sidebar"]:hover, QPushButton[role="sidebar"]:pressed { background: transparent; }
+QPushButton[role="sidebar"][active="true"] { color: @primary_ink; font-weight: 600; }
 QPushButton[role="sidebar"]:disabled { background: transparent; color: @sidebar_disabled; }
 
 QLineEdit, QComboBox {
@@ -142,13 +136,17 @@ QLineEdit, QComboBox {
     min-height: 18px; padding: 9px 12px;
     selection-background-color: @primary_soft; selection-color: @primary_ink;
 }
+QLineEdit { padding: 9px 10px; }
 QComboBox { font-weight: 600; }
+QComboBox[role="compact-choice"] { padding-left: 16px; }
 QComboBox[role="workspace-selector"] { padding-left: 14px; padding-right: 14px; }
 QComboBox:hover { border-color: @accent; }
 QLineEdit:disabled, QComboBox:disabled {
     color: @field_disabled; border-color: @field_line_disabled;
 }
 QLineEdit:focus, QComboBox:focus { border: 2px solid @accent; padding: 8px 11px; }
+QLineEdit:focus { padding: 8px 9px; }
+QComboBox[role="compact-choice"]:focus { padding-left: 15px; }
 QComboBox[role="workspace-selector"]:focus { padding-left: 13px; padding-right: 13px; }
 QComboBox::drop-down { border: none; width: 28px; }
 QComboBox::down-arrow { image: none; }
@@ -159,6 +157,10 @@ QComboBox QAbstractItemView {
 QComboBox QAbstractItemView::item { min-height: 32px; padding: 0 8px; }
 
 QCheckBox, QRadioButton { spacing: 4px; }
+QRadioButton[role="choice"] { padding: 4px; }
+QCheckBox[role="amount"] { color: @muted; font-size: 12px; padding: 3px; }
+QCheckBox[role="amount"]:disabled { color: @amount_disabled; }
+QCheckBox[role="amount"][unavailable="true"]:disabled { color: @amount_unavailable; }
 QCheckBox::indicator, QRadioButton::indicator {
     width: 16px; height: 16px; border: 2px solid @indicator; background: transparent;
 }
@@ -167,6 +169,7 @@ QRadioButton::indicator { border-radius: 10px; }
 QCheckBox::indicator:checked { background: @accent; border-color: @accent; }
 QCheckBox:disabled, QRadioButton:disabled { color: @choice_disabled; }
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: @indicator_disabled; }
+QCheckBox[unavailable="true"]::indicator:disabled { border-color: @indicator_unavailable; }
 QCheckBox::indicator:checked:disabled {
     background: @accent_disabled; border-color: @accent_disabled;
 }
@@ -174,41 +177,37 @@ QRadioButton::indicator:checked {
     width: 8px; height: 8px; border: 6px solid @accent; background: @canvas;
 }
 
-QTabWidget::pane { border: none; border-top: 1px solid @line; background: transparent; }
+QTabWidget::pane { border: none; border-top: 1px solid @line; background: transparent; top: -1px; }
 QTabWidget::tab-bar { left: 8px; }
 QTabBar { background: transparent; }
 QTabBar::tab {
     background: transparent; color: @muted; border: none; border-bottom: 2px solid transparent;
-    padding: 10px 4px; margin-right: 8px;
+    padding: 10px 4px; margin-right: 8px; min-width: 30px;
 }
 QTabBar::tab:hover { background: @primary_soft; }
 QTabBar::tab:selected { color: @primary_ink; border-bottom-color: @accent; }
 
-QTableWidget {
-    background: @surface; color: @ink; border: none; gridline-color: transparent;
+QLabel[role="table-header"], QLabel[role="table-cell"] {
+    padding: 11px 10px; border-bottom: 1px solid @line;
 }
-QTableWidget::item { padding: 11px 10px; border-bottom: 1px solid @line; }
-QHeaderView { background: @secondary_soft; }
-QHeaderView::section {
-    background: @secondary_soft; color: @ink; border: none; border-bottom: 1px solid @line;
-    padding: 11px 10px; font-weight: 600;
-}
+QLabel[role="table-header"] { background: @secondary_soft; font-weight: 600; }
+QLabel[role="table-cell"] { background: @surface; }
+QLabel[role="table-cell"][total="true"] { font-weight: 600; }
 
 QFrame#log-banner {
     background: @warning_soft; border: 1px solid transparent; border-radius: 8px;
 }
 QFrame#log-banner QLabel { color: @warning_ink; font-size: 12px; }
 
-QPushButton, QToolButton {
+QPushButton {
     border: none; border-radius: 8px; min-height: 20px; padding: 9px 14px; font-weight: 600;
 }
-QToolButton { background: transparent; color: @muted; min-height: 0; padding: 2px 4px; }
-QToolButton:disabled { color: @muted; }
-QPushButton:focus, QToolButton:focus { outline: 2px solid @accent; outline-offset: -3px; }
+QPushButton:focus { outline: 2px solid @accent; outline-offset: -3px; }
 """
 
 
-def _button_rules(colors: dict[str, str]) -> str:
+def _button_rules(dark: bool) -> str:
+    colors = palette_for(dark)
     rules = ""
     for role in (*_BUTTON_ROLES, "log"):
         tone = {"primary-soft": "primary", "log": "warning"}.get(role, role)
@@ -226,12 +225,34 @@ def _button_rules(colors: dict[str, str]) -> str:
             f" color: {blend(foreground, colors['surface'], DISABLED_BUTTON_OPACITY)}; }}\n"
         )
     primary, sidebar = colors["primary"], colors["sidebar"]
+    card_menu = colors["primary_soft" if dark else "secondary_soft"]
+    menu_surface, menu_ink = MENU_COLORS[dark]
     return rules + f"""
 QPushButton[role="primary"]:focus {{ outline-color: #FFFFFF; }}
 QWidget#sidebar QPushButton[role="primary"]:disabled {{
     background: {blend(primary, sidebar, DISABLED_BUTTON_OPACITY)};
     color: {blend("#FFFFFF", sidebar, DISABLED_BUTTON_OPACITY)};
 }}
+QPushButton[role="overflow"] {{
+    background: {card_menu}; color: {colors["primary_ink"]}; font-size: 20px;
+    min-width: 40px; max-width: 40px; padding: 9px 0;
+}}
+QPushButton[role="overflow"]:hover, QPushButton[role="overflow"][open="true"] {{
+    background: {colors["primary_soft"]};
+}}
+QPushButton[role="menu-item"] {{
+    background: transparent; color: {menu_ink}; border-radius: 9px;
+    min-height: 24px; padding: 5px 17px; text-align: left;
+}}
+QPushButton[role="menu-item"]:hover {{ background: {blend(menu_ink, menu_surface, 0.07)}; }}
+QPushButton[role="menu-item"]:pressed {{ background: {blend(menu_ink, menu_surface, 0.16)}; }}
+QPushButton[role="copy-amount"] {{
+    background: transparent; color: {colors["muted"]}; min-height: 16px; padding: 2px 24px 2px 4px; text-align: left;
+}}
+QPushButton[role="copy-amount"]:hover, QPushButton[role="copy-amount"]:focus {{
+    background: transparent; color: {colors["ink"]}; border-radius: 6px;
+}}
+QPushButton[role="copy-amount"][copied="true"] {{ color: {colors["success_ink"]}; }}
 QPushButton[role="log"] {{
     min-height: 24px; padding: 2px 9px; border-radius: 7px; font-size: 12px;
 }}
@@ -249,9 +270,15 @@ def application_stylesheet(dark: bool) -> str:
         "choice_disabled": blend(colors["ink"], colors["surface"], DISABLED_OPACITY),
         "indicator_disabled": blend(colors["ink"], colors["surface"], 0.15 * DISABLED_OPACITY),
         "accent_disabled": blend(colors["accent"], colors["surface"], DISABLED_OPACITY),
+        "section_description": blend(colors["ink"], colors["surface"], 0.55),
+        "amount_disabled": blend(colors["muted"], colors["surface"], DISABLED_OPACITY),
+        "amount_unavailable": blend(colors["muted"], colors["surface"], UNAVAILABLE_AMOUNT_OPACITY * DISABLED_OPACITY),
+        "indicator_unavailable": blend(
+            colors["ink"], colors["surface"], 0.15 * UNAVAILABLE_AMOUNT_OPACITY * DISABLED_OPACITY,
+        ),
         "indicator": blend(colors["ink"], colors["surface"], 0.15),
     }
-    css = _button_rules(colors)
+    css = _button_rules(dark)
     # Longer names first: one name can start with another.
     base = _BASE_STYLE
     for name in sorted(named, key=len, reverse=True):

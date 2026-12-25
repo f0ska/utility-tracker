@@ -53,7 +53,7 @@ from core.service_presets import BUILT_IN_PRESETS
 from tests.test_household_periods import HouseholdFixture, reporting_day
 
 
-def history_filter_fixture(case, workflow):
+def history_fixture(case, workflow):
     """Independent synthetic identities for archived, shared-account and Unknown facts."""
     from unittest.mock import patch
 
@@ -82,7 +82,7 @@ def history_filter_fixture(case, workflow):
         form = workflow.financial_form(month, account_id=destination)
         with patch('adapters.household_ledger.uuid4', return_value=Mock(hex=identity)):
             workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal(amount), '2026-02-20'))
-    return account, provider, other, service.service_id
+    return account, service.service_id
 
 
 class HouseholdDesktopTests(HouseholdFixture):
@@ -1783,8 +1783,7 @@ class HouseholdDesktopTests(HouseholdFixture):
                          [field.key for field in group.fields])
         self.submit_period_fixture(workflow, form.submission({field.key: '1000' for field in group.fields}))
 
-    def test_saved_empty_month_history_survives_restart_and_date_filters(self):
-        from application.desktop.contract import HistoryFilter
+    def test_saved_empty_month_history_survives_restart(self):
         household = self.store.create_household('Empty history').household_id
         workflow = self.build()
         workflow.select_household(household)
@@ -1793,41 +1792,22 @@ class HouseholdDesktopTests(HouseholdFixture):
         reopened = self.build()
         reopened.select_household(household)
         for current in (workflow, reopened):
-            for filters in (HistoryFilter(), HistoryFilter(start_month='2026-02'),
-                            HistoryFilter(end_month='2026-02'), HistoryFilter(start_month='2026-02', end_month='2026-02')):
-                period, = current.history(filters).periods
-                self.assertEqual('2026-02', period.period)
-                self.assertEqual('0.00 грн', period.paid_total_display)
-                self.assertTrue(period.actions)
-                self.assertEqual((), period.services)
-                self.assertEqual((), period.charges)
-                self.assertEqual((), period.facts)
-                self.assertEqual((), current.details('2026-02').utilities)
-            for filters in (HistoryFilter(start_month='2026-03'), HistoryFilter(end_month='2026-01'),
-                            HistoryFilter(unknown_provider=True), HistoryFilter(unknown_type=True)):
-                self.assertEqual(current.history().periods, current.history(filters).periods)
-
-    def test_saved_empty_month_is_excluded_by_each_identity_filter(self):
-        from application.desktop.contract import HistoryFilter
-        self.install(self.a, 'a')
-        self.save(self.a, '2026-01', '110')
-        workflow = self.build()
-        workflow.select_household(self.a)
-        account, provider, _, _ = history_filter_fixture(self, workflow)
-        form = self.period_fixture_form(workflow, '2025-11')
-        self.submit_period_fixture(workflow, form.submission({}))
-        reopened = self.build()
-        reopened.select_household(self.a)
-        for current in (workflow, reopened):
-            self.assertIn('2025-11', [p.period for p in current.history().periods])
-            for identity in (HistoryFilter(account_id=account), HistoryFilter(provider_id=provider),
-                             HistoryFilter(service_type_id='history-type'), HistoryFilter(unknown_provider=True),
-                             HistoryFilter(unknown_type=True)):
-                periods = current.history(identity).periods
-                self.assertEqual(current.history().periods, periods)
+            period, = current.history().periods
+            self.assertEqual('2026-02', period.period)
+            self.assertEqual('0.00 грн', period.paid_total_display)
+            self.assertTrue(period.actions)
+            self.assertEqual((), period.services)
+            self.assertEqual((), period.charges)
+            self.assertEqual((), period.facts)
+            self.assertEqual((), current.details('2026-02').utilities)
 
     def build(self):
         return build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 2, 21))
+
+    @staticmethod
+    def payment_reversal(workflow, account):
+        payment, *_ = workflow.account_payments(workflow.context, account)
+        return workflow.history_reversal_form(workflow.context, account, 'payment', payment.fact_id)
 
     def prepared(self):
         self.install(self.a, 'a')
@@ -1954,9 +1934,9 @@ class HouseholdDesktopTests(HouseholdFixture):
         payment = workflow.payment_form('2026-02', service_id).financial_state
         assert payment is not None
         self.assertEqual(original, payment.account_id)
-        workflow.skip_payment('2026-02', service_id, context)
+        workflow.execute_action(DesktopActionCommand(context, ActionKey.SKIP, '2026-02', service_id))
         self.assertEqual((), workflow.history().periods[0].payment_targets)
-        workflow.cancel_skip('2026-02', service_id, context)
+        workflow.execute_action(DesktopActionCommand(context, ActionKey.CANCEL_SKIP, '2026-02', service_id))
         workflow.submit_payment(workflow.payment_form('2026-02', service_id).submission(PaymentAmountChoice.BILLED))
         self.assertEqual(Decimal(0), workflow.account_settlement(original).balance)
         self.assertEqual((), workflow.history().periods[0].payment_targets)
@@ -2090,7 +2070,6 @@ class HouseholdDesktopTests(HouseholdFixture):
                 cards = {c.service_key: c for c in screen.cards}
                 self.assertEqual({first, second.service_id}, set(cards))
                 self.assertEqual([Decimal('123'), Decimal('123')], [c.amounts[0].value for c in screen.cards])
-                self.assertEqual(1, len(screen.accounts))
                 self.assertEqual(balance, current.account_settlement(account).balance)
                 if balance > 0:
                     self.assertTrue(all(c.account_balance_display == f'Переплата рахунку: {balance:.2f} грн' for c in cards.values()))
@@ -2110,7 +2089,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         observe(Decimal('-246'))
         workflow.execute_action(next(a.command for c in workflow.dashboard().cards if c.service_key == first for a in c.actions if a.key is ActionKey.SKIP))
         observe(Decimal('-123'), skipped=True)
-        workflow.cancel_skip('2026-01', first, workflow.context)
+        workflow.execute_action(next(a.command for c in workflow.dashboard().cards if c.service_key == first for a in c.actions))
         observe(Decimal('-246'))
         workflow.submit_billed(workflow.billed_form('2026-01', first).submission('123'))
         observe(Decimal('-246'))
@@ -2173,10 +2152,9 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertFalse(any(r.title == 'Потрібні показники' for r in workflow.dashboard().reminders))
         self.assertEqual(before, self.facts())
 
-    def test_history_intersection_archived_unknown_and_shared_account_literal_facts(self):
-        from application.desktop.contract import HistoryFilter
+    def test_history_archived_unknown_and_shared_account_literal_facts(self):
         workflow = self.prepared()
-        account, provider, other, service = history_filter_fixture(self, workflow)
+        account, service = history_fixture(self, workflow)
         before = self.facts()
         history = workflow.history()
         self.assertEqual(['2026-02', '2026-01', '2025-12'], [p.period for p in history.periods])
@@ -2188,14 +2166,10 @@ class HouseholdDesktopTests(HouseholdFixture):
             {action.command for action in history.periods[0].payment_targets},
         )
         self.assertEqual((), history.periods[-1].payment_targets)
-        for selector in (HistoryFilter(account_id=account, provider_id=provider, service_type_id='history-type', start_month='2026-02'),
-                         HistoryFilter(provider_id=other, unknown_provider=True, unknown_type=True)):
-            self.assertEqual(history, workflow.history(selector))
-        unknown = history
         self.assertEqual(before, self.facts())
         reopened = self.build()
         reopened.select_household(self.a)
-        self.assertEqual(unknown, reopened.history(HistoryFilter(unknown_provider=True, unknown_type=True)))
+        self.assertEqual(history, reopened.history())
         adjustment = workflow.financial_form('2025-12', account_id=account)
         workflow.submit_financial(SubmitHouseholdFinancial(adjustment, 'adjustment', Decimal('30'), reason='Credit'))
         self.assertEqual('16.00 грн', next(p for p in workflow.history().periods if p.period == '2025-12').paid_total_display)
@@ -2210,8 +2184,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             self.assertEqual([False, True], [row.is_reversal for row in payments])
         self.assertEqual(before, self.facts())
 
-    def test_history_all_facts_filters_and_exact_reversal_are_read_only(self):
-        from application.desktop.contract import HistoryFilter
+    def test_history_all_facts_and_exact_reversal_are_read_only(self):
         workflow = self.prepared()
         account = self.accounts[self.a].account_id
         form = workflow.financial_form('2025-12', account_id=account)
@@ -2221,16 +2194,13 @@ class HouseholdDesktopTests(HouseholdFixture):
         fact = workflow.account_payments(workflow.context, account)[0]
         retained = workflow.history_reversal_form(workflow.context, account, 'payment', fact.fact_id)
         before = self.facts()
-        history = workflow.history(HistoryFilter(account_id=account))
+        history = workflow.history()
         self.assertEqual(['2026-01', '2025-12'], [p.period for p in history.periods])
         self.assertEqual((), history.periods[1].actions)
         self.assertEqual('20.00 грн', history.periods[0].facts[0].amount_display)
         self.assertEqual(before, self.facts())
-        for filters in (HistoryFilter(start_month='bad'), HistoryFilter(start_month='2026-02', end_month='2026-01'),
-                        HistoryFilter(account_id=self.accounts[self.b].account_id), HistoryFilter(provider_id='foreign')):
-            self.assertEqual(workflow.history(), workflow.history(filters))
         workflow.submit_financial(retained.submission('Wrong payment'))
-        rows = workflow.history(HistoryFilter(account_id=account, start_month='2026-01')).periods[0].facts
+        rows = workflow.history().periods[0].facts
         self.assertEqual(['20.00 грн', '-20.00 грн'], [r.amount_display for r in rows])
         self.assertEqual([False, True], [r.is_reversal for r in rows])
         before = self.facts()
@@ -2280,13 +2250,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             workflow.submit_payment(payment.submission(PaymentAmountChoice.BILLED, ''))
         self.assertEqual(before, self.facts())
         workflow.submit_payment(payment.submission(PaymentAmountChoice.CUSTOM, '25'))
-        cancellation = workflow.payment_cancellation_form('2026-01', service)
-        before = self.facts()
-        with self.assertRaises(ValidationError) as caught:
-            workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, ' '))
-        self.assertEqual('payment_cancellation.reason', caught.exception.fields[0].field)
-        self.assertEqual(before, self.facts())
-        workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, ' Duplicate '))
+        workflow.submit_financial(self.payment_reversal(workflow, account).submission(' Duplicate '))
         workflow.submit_balance_adjustment(adjustment.submission('debt', '10', ' Debt '))
         self.assertEqual(Decimal('-133'), workflow.account_settlement(account).balance)
         adjustment = workflow.balance_adjustment_form(account)
@@ -2314,7 +2278,7 @@ class HouseholdDesktopTests(HouseholdFixture):
                 workflow.submit_payment(command)
             self.assertEqual(before, self.facts())
         with patch.object(HouseholdLedger, 'submit', side_effect=HouseholdConflictError('Late revision')):
-            for action in (lambda: workflow.submit_payment(payment), lambda: workflow.submit_financial(SubmitHouseholdFinancial(workflow.financial_form('2026-01', account_id=account), 'payment', Decimal('1'), '2026-02-21')), lambda: workflow.execute_action(DesktopActionCommand(context, ActionKey.SKIP, '2026-01', service)), lambda: workflow.cancel_skip('2026-01', service, workflow.context)):
+            for action in (lambda: workflow.submit_payment(payment), lambda: workflow.submit_financial(SubmitHouseholdFinancial(workflow.financial_form('2026-01', account_id=account), 'payment', Decimal('1'), '2026-02-21')), lambda: workflow.execute_action(DesktopActionCommand(context, ActionKey.SKIP, '2026-01', service)), lambda: workflow.execute_action(DesktopActionCommand(context, ActionKey.CANCEL_SKIP, '2026-01', service))):
                 with self.assertRaises(ConflictError):
                     action()
                 self.assertEqual(before, self.facts())
@@ -2334,7 +2298,7 @@ class HouseholdDesktopTests(HouseholdFixture):
     def test_direct_financial_action_population_uses_desktop_errors(self):
         from application.desktop.contract import ValidationError
         workflow = self.prepared()
-        account, service = self.accounts[self.a].account_id, self.services[self.a].service_id
+        account = self.accounts[self.a].account_id
         form = workflow.financial_form('2026-01', account_id=account)
         before = self.facts()
         invalid = (
@@ -2356,14 +2320,6 @@ class HouseholdDesktopTests(HouseholdFixture):
         with self.assertRaises(ConflictError):
             workflow.submit_balance_adjustment(adjustment.submission('credit', '10', 'reason'))
         self.assertEqual(before, self.facts())
-        payment = workflow.payment_form('2026-01', service)
-        workflow.submit_payment(payment.submission(PaymentAmountChoice.CUSTOM, '25'))
-        cancellation = workflow.payment_cancellation_form('2026-01', service)
-        workflow.submit_billed(workflow.billed_form('2026-01', service).submission('125'))
-        before = self.facts()
-        with self.assertRaises(ConflictError):
-            workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, 'reason'))
-        self.assertEqual(before, self.facts())
 
     def test_financial_late_errors_cover_all_existing_and_direct_dispatches(self):
         import sqlite3
@@ -2378,16 +2334,18 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.submit_balance_adjustment(workflow.balance_adjustment_form(account).submission('credit', '10', 'reason'))
         payment = workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '10')
         billed = workflow.billed_form('2026-01', service).submission('125')
-        cancellation = workflow.payment_cancellation_form('2026-01', service)
+        reversal = self.payment_reversal(workflow, account)
+        context = workflow.context
+        assert context is not None
         adjustment = workflow.balance_adjustment_form(account)
         finance = workflow.financial_form('2026-01', account_id=account)
         mutations = (
             lambda: workflow.submit_billed(billed), lambda: workflow.submit_payment(payment),
-            lambda: workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, 'reason')),
+            lambda: workflow.submit_financial(reversal.submission('reason')),
             lambda: workflow.submit_balance_adjustment(adjustment.submission('credit', '10', 'reason')),
             lambda: workflow.cancel_balance_adjustment(adjustment.cancellation(adjustment.adjustments[0].id, 'reason')),
-            lambda: workflow.skip_payment('2026-01', service, workflow.context),
-            lambda: workflow.cancel_skip('2026-01', service, workflow.context),
+            lambda: workflow.execute_action(DesktopActionCommand(context, ActionKey.SKIP, '2026-01', service)),
+            lambda: workflow.execute_action(DesktopActionCommand(context, ActionKey.CANCEL_SKIP, '2026-01', service)),
             lambda: workflow.submit_financial(SubmitHouseholdFinancial(finance, 'payment', Decimal('10'), '2026-02-21')),
         )
         before = self.facts()
@@ -2405,7 +2363,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             with patch.object(HouseholdLedger, method, side_effect=HouseholdError('Invalid data')), self.assertRaises(ValidationError):
                 action()
             self.assertEqual(before, self.facts())
-        for action in (lambda: workflow.billed_form('2026-01', service), lambda: workflow.payment_form('2026-01', service), lambda: workflow.payment_cancellation_form('2026-01', service)):
+        for action in (lambda: workflow.billed_form('2026-01', service), lambda: workflow.payment_form('2026-01', service)):
             with patch.object(HouseholdPeriodReader, 'get_utility_details', side_effect=HouseholdError('Invalid saved data')), self.assertRaises(ValidationError):
                 action()
             self.assertEqual(before, self.facts())
@@ -2514,8 +2472,8 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.submit_billed(workflow.billed_form('2026-01', service).submission('125'))
         workflow.submit_payment(workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '50'))
         self.assertEqual(Decimal('-73'), workflow.account_settlement(self.accounts[self.a].account_id).balance)
-        cancellation = workflow.payment_cancellation_form('2026-01', service)
-        workflow.cancel_payment(cancellation.submission(cancellation.payments[0].id, 'test correction'))
+        reversal = self.payment_reversal(workflow, self.accounts[self.a].account_id)
+        workflow.submit_financial(reversal.submission('test correction'))
         self.assertEqual(Decimal('-123'), workflow.account_settlement(self.accounts[self.a].account_id).balance)
         adjustment = workflow.balance_adjustment_form(self.accounts[self.a].account_id)
         workflow.submit_balance_adjustment(adjustment.submission('credit', '10', 'opening correction'))
@@ -2536,8 +2494,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         billed = workflow.billed_form('2026-01', service).submission('99')
         payment = workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CUSTOM, '10')
         workflow.submit_payment(payment)
-        cancellation = workflow.payment_cancellation_form('2026-01', service)
-        cancellation = cancellation.submission(cancellation.payments[0].id, 'test')
+        reversal = self.payment_reversal(workflow, account).submission('test')
         adjustment = workflow.balance_adjustment_form(account).submission('credit', '10', 'test')
         assignment = workflow.assignment_form(service, '2026-02')
         activity = workflow.activity_form(service, '2026-02', active=False)
@@ -2552,7 +2509,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         before = self.facts()
         attempts = [
             lambda: workflow.submit_billed(billed), lambda: workflow.submit_payment(payment),
-            lambda: workflow.cancel_payment(cancellation), lambda: workflow.submit_balance_adjustment(adjustment),
+            lambda: workflow.submit_financial(reversal), lambda: workflow.submit_balance_adjustment(adjustment),
             lambda: workflow.cancel_balance_adjustment(SubmitBalanceAdjustmentCancellation(account, 'foreign', 'test', context, account_finance)),
             lambda: workflow.submit_financial(SubmitHouseholdFinancial(finance, 'skip')),
             lambda: workflow.submit_assignment(assignment), lambda: workflow.submit_activity(activity),
@@ -2561,7 +2518,6 @@ class HouseholdDesktopTests(HouseholdFixture):
             lambda: workflow.confirm_plan(preview), lambda: workflow.cancel_plan(preview),
             lambda: workflow.copy_plan(plan, 'copy'), lambda: self.submit_period_fixture(workflow, month),
             lambda: workflow.build_export(export), lambda: workflow.execute_action(DesktopActionCommand(context, ActionKey.SKIP, '2026-01', service)),
-            lambda: workflow.skip_payment('2026-01', service), lambda: workflow.cancel_skip('2026-01', service),
             lambda: workflow.create_household(context, 'stale'), lambda: workflow.create_supplier(context, 'stale'),
             lambda: workflow.create_account(context, 'stale'), lambda: workflow.create_supplier_account(context, 'foreign', 'x'),
             lambda: workflow.create_plan(context, 'water', 'stale'),
@@ -2651,7 +2607,7 @@ class HouseholdDesktopTests(HouseholdFixture):
 
         from application.desktop.interfaces import DesktopWorkflows
         from application.desktop.workflow import DesktopWorkflow
-        expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider rename_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment payment_cancellation_form cancel_payment skip_payment cancel_skip dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
+        expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider rename_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
         expected.update("""prepare_catalog_service commit_catalog_service list_catalog_services prepare_provider_service commit_provider_service list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
         expected.update(('terminal_form', 'submit_terminal'))
         expected.update(('save_catalog_service_with_providers', 'create_named_meter', 'getting_started'))

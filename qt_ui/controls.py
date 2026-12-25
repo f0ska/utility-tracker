@@ -1,8 +1,20 @@
 """Reusable Qt controls with the look of the GTK ones."""
-from collections.abc import Hashable, Iterable
+import re
+from collections.abc import Callable, Hashable, Iterable
+from math import ceil
 
-from PySide6.QtCore import QEvent, QSize, Qt
-from PySide6.QtGui import QIcon, QPainter, QPaintEvent, QResizeEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QHideEvent,
+    QIcon,
+    QKeyEvent,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QResizeEvent,
+    QTextDocument,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -10,14 +22,70 @@ from PySide6.QtWidgets import (
     QPushButton,
     QStyle,
     QStyleOptionButton,
+    QVBoxLayout,
+    QWidget,
 )
 
+from presentation.dashboard import (
+    AMOUNT_COPIED_HINT,
+    COPY_AMOUNT_HINT,
+    COPY_FEEDBACK_MS,
+    amount_copied_label,
+    copy_amount_label,
+)
 from presentation.palette import palette_for
-from presentation.sidebar_icons import ARROW_ICON, CHECK_ICON
+from presentation.sidebar_icons import ARROW_ICON, CHECK_ICON, COPY_ICON
 from qt_ui.appearance import is_dark
 from qt_ui.icons import logo_pixmap, tinted_pixmap
 from qt_ui.sidebar_icons import REPAINT_EVENTS
-from qt_ui.styles import DISABLED_BUTTON_OPACITY, DISABLED_OPACITY, blend
+from qt_ui.styles import (
+    DISABLED_BUTTON_OPACITY,
+    DISABLED_OPACITY,
+    MENU_COLORS,
+    blend,
+)
+
+
+class TextLabel(QLabel):
+    """Wrapping text that asks for the width of its longest line, as a GTK label does."""
+
+    def __init__(self, text: str = "", *, role: str | None = None, tone: str | None = None):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setText(text)
+        self.setWordWrap(True)
+        if role is not None:
+            self.setProperty("role", role)
+        if tone is not None:
+            self.setProperty("tone", tone)
+
+    def _padding(self) -> tuple[int, int]:
+        margins = self.contentsMargins()
+        return margins.left() + margins.right(), margins.top() + margins.bottom()
+
+    def _content_width(self, pieces: Iterable[str]) -> int:
+        metrics = self.fontMetrics()
+        return max((metrics.horizontalAdvance(piece) for piece in pieces), default=0)
+
+    def _natural_width(self) -> int:
+        if self.textFormat() is Qt.TextFormat.RichText:
+            document = QTextDocument()
+            document.setDefaultFont(self.font())
+            document.setDocumentMargin(0)
+            document.setHtml(self.text())
+            return ceil(document.idealWidth())
+        return self._content_width(self.text().splitlines())
+
+    def sizeHint(self) -> QSize:
+        self.ensurePolished()
+        width = self._natural_width() + 1 + self._padding()[0]
+        return QSize(width, self.heightForWidth(width))
+
+    def minimumSizeHint(self) -> QSize:
+        self.ensurePolished()
+        text = re.sub(r"<[^>]*>", " ", self.text()) if self.textFormat() is Qt.TextFormat.RichText else self.text()
+        width = self._content_width(text.split()) + 1 + self._padding()[0]
+        return QSize(width, self.fontMetrics().height() + self._padding()[1])
 
 
 class DropDown(QComboBox):
@@ -153,3 +221,144 @@ class IconButton(QPushButton):
         super().changeEvent(event)
         if hasattr(self, "_glyph") and event.type() in REPAINT_EVENTS:
             self._refresh()
+
+
+class CopyAmountButton(QPushButton):
+    """An amount followed by its copy glyph; it briefly reports a successful copy."""
+
+    def __init__(self, display: str, copy: Callable[[], bool]):
+        super().__init__(display)
+        self._display, self._copy = display, copy
+        self._copied = False
+        self.setProperty("role", "copy-amount")
+        self._feedback = QTimer(self)
+        self._feedback.setSingleShot(True)
+        self._feedback.setInterval(COPY_FEEDBACK_MS)
+        self._feedback.timeout.connect(self._restore)
+        self.clicked.connect(self._activate)
+        self._restore()
+
+    def _activate(self) -> None:
+        self._restore()
+        if self._copy():
+            self._feedback.start()
+            self._show(copied=True)
+
+    def _restore(self) -> None:
+        self._feedback.stop()
+        self._show(copied=False)
+
+    def _show(self, *, copied: bool) -> None:
+        self._copied = copied
+        self.setToolTip(AMOUNT_COPIED_HINT if copied else COPY_AMOUNT_HINT)
+        self.setAccessibleName((amount_copied_label if copied else copy_amount_label)(self._display))
+        self.setProperty("copied", copied)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        name = "success_ink" if self._copied else "ink" if self.underMouse() or self.hasFocus() else "muted"
+        glyph = tinted_pixmap(
+            CHECK_ICON if self._copied else COPY_ICON, palette_for(is_dark())[name], 16, self.devicePixelRatioF(),
+        )
+        with QPainter(self) as painter:
+            painter.drawPixmap(self.width() - 20, (self.height() - 16) // 2, glyph)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+        self._restore()
+
+
+class _MenuPopup(QWidget):
+    """The rounded surface of an overflow menu with an arrow to its button."""
+
+    closed = Signal()
+    ARROW, RADIUS, PADDING, SHADOW = 12, 15, 8, 14
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.items = QVBoxLayout(self)
+        side = self.SHADOW + self.PADDING
+        self.items.setContentsMargins(side, side + self.ARROW, side, side)
+        self.items.setSpacing(4)
+        self._arrow_center = 0
+
+    def show_below(self, button: QWidget) -> None:
+        self.adjustSize()
+        anchor = button.mapToGlobal(QPoint(button.width(), button.height()))
+        screen = button.screen().availableGeometry()
+        x = max(screen.left(), min(anchor.x(), screen.right() + 1) - self.width() + self.SHADOW)
+        self._arrow_center = min(
+            anchor.x() - button.width() // 2 - x, self.width() - self.SHADOW - self.RADIUS - self.ARROW // 2,
+        )
+        self.move(x, min(anchor.y(), screen.bottom() + 1 - self.height() + self.SHADOW) - self.SHADOW)
+        self.show()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        body = QRectF(self.rect()).adjusted(self.SHADOW, self.SHADOW + self.ARROW, -self.SHADOW, -self.SHADOW)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for spread in range(self.SHADOW, 0, -1):
+                painter.setBrush(QColor(0, 0, 6, 13 if spread == 1 else 2 + (self.SHADOW - spread) // 5))
+                painter.drawRoundedRect(
+                    body.adjusted(-spread, -spread + 1, spread, spread), self.RADIUS + spread, self.RADIUS + spread,
+                )
+            surface = QPainterPath()
+            surface.addRoundedRect(body, self.RADIUS, self.RADIUS)
+            arrow = QPainterPath(QPointF(self._arrow_center - self.ARROW, body.top() + 1))
+            arrow.lineTo(self._arrow_center, self.SHADOW)
+            arrow.lineTo(self._arrow_center + self.ARROW, body.top() + 1)
+            arrow.closeSubpath()
+            painter.setBrush(QColor(MENU_COLORS[is_dark()][0]))
+            painter.drawPath(surface.united(arrow))
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+        self.closed.emit()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            self.focusNextPrevChild(event.key() == Qt.Key.Key_Down)
+            return
+        super().keyPressEvent(event)
+
+
+class OverflowMenu(QPushButton):
+    """Commands anchored to their record or page heading."""
+
+    def __init__(self, glyph: str, caption: str):
+        super().__init__(glyph)
+        self.setProperty("role", "overflow")
+        self.setToolTip(caption)
+        self.setAccessibleName(caption)
+        self.popup = _MenuPopup(self)
+        self.popup.closed.connect(lambda: self._mark(is_open=False))
+        self.setAutoDefault(True)
+        self.clicked.connect(self._open)
+
+    def _open(self) -> None:
+        self._mark(is_open=True)
+        self.popup.show_below(self)
+
+    def _mark(self, *, is_open: bool) -> None:
+        self.setProperty("open", is_open)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def add_action(self, caption: str, callback: Callable[[], None]) -> QPushButton:
+        button = QPushButton(caption, self.popup)
+        button.setProperty("role", "menu-item")
+        button.setAutoDefault(True)
+
+        def activate() -> None:
+            self.popup.close()
+            callback()
+
+        button.clicked.connect(activate)
+        self.popup.items.addWidget(button)
+        return button

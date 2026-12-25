@@ -3,7 +3,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QGroupBox, QLabel, QLineEdit, QPushButton
+from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton
 
 from application.desktop.contract import PeriodForm, PeriodFormMode, UtilityFieldGroup
 from qt_ui.bootstrap import create_qt_application
@@ -18,7 +18,7 @@ class QtPeriodFormConformanceTests(unittest.TestCase):
 
     def setUp(self):
         self.submissions = []
-        self.form = QtPeriodForm(period_form(), self.submissions.append)
+        self.form = QtPeriodForm(period_form(), self.submissions.append, lambda: None)
         self.form.show()
         self.application.processEvents()
 
@@ -31,16 +31,13 @@ class QtPeriodFormConformanceTests(unittest.TestCase):
         labels = {
             label.text() for label in self.form.findChildren(QLabel)
         }
-        groups = {
-            group.title() for group in self.form.findChildren(QGroupBox)
-        }
         self.assertIn("Період (РРРР-ММ):", labels)
-        self.assertEqual({"Електрика", "Газ (Розподіл)"}, groups)
+        self.assertTrue({"Електрика", "Газ (Розподіл)", "Період уже оплачено"}.issubset(labels))
 
         entries = self.form.findChildren(QLineEdit)
         by_key = {entry.objectName(): entry for entry in entries}
         self.assertEqual("2026-06", by_key["period"].text())
-        self.assertTrue(by_key["period"].isReadOnly())
+        self.assertFalse(by_key["period"].isEnabled())
         self.assertEqual(
             "4210", by_key["electricity.reading.night"].text()
         )
@@ -80,6 +77,7 @@ class QtPeriodFormConformanceTests(unittest.TestCase):
         create = QtPeriodForm(
             period_form(PeriodFormMode.CREATE, "2026-07"),
             self.submissions.append,
+            lambda: None,
         )
         create.show()
         self.application.processEvents()
@@ -116,7 +114,7 @@ class QtPeriodFormConformanceTests(unittest.TestCase):
             ),
         )
         with self.assertRaisesRegex(ValueError, "duplicate field keys"):
-            QtPeriodForm(invalid, self.submissions.append)
+            QtPeriodForm(invalid, self.submissions.append, lambda: None)
 
 
 if __name__ == "__main__":

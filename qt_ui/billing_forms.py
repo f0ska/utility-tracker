@@ -1,15 +1,6 @@
 from collections.abc import Callable
 
-from PySide6.QtWidgets import (
-    QButtonGroup,
-    QDialog,
-    QDialogButtonBox,
-    QLabel,
-    QLineEdit,
-    QRadioButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QButtonGroup, QRadioButton
 
 from application.desktop.contract import (
     BilledForm,
@@ -18,111 +9,89 @@ from application.desktop.contract import (
     SubmitPayment,
 )
 from core.payments import PaymentAmountChoice
+from presentation.entry_forms import (
+    BILLED_TITLE,
+    CANCEL_CAPTION,
+    CONFIRM_PAYMENT_CAPTION,
+    CUSTOM_AMOUNT_CAPTION,
+    PAYMENT_TITLE,
+    SAVE_CAPTION,
+    custom_amount_enabled,
+    field_caption,
+    validate_payment_form,
+)
+from qt_ui.form_style import FormPage, action_button, entry_row, focus_entry
 
 
-class QtBilledForm(QDialog):
+class QtBilledForm(FormPage):
+    """Qt adapter for entering a provider-billed amount."""
+
     def __init__(
         self,
         form: BilledForm,
         on_submit: Callable[[SubmitBilled], None],
-        parent: QWidget | None = None,
+        on_cancel: Callable[[], None],
     ):
-        super().__init__(parent)
+        super().__init__(BILLED_TITLE)
         self._form = form
         self._on_submit = on_submit
-        self.setWindowTitle(f"Нарахування — {form.utility_title}")
-        layout = QVBoxLayout(self)
-        unit = f" ({form.amount.unit})" if form.amount.unit else ""
-        layout.addWidget(QLabel(f"{form.amount.label}{unit}:"))
-        self._amount = QLineEdit(
-            "" if form.amount.initial is None else str(form.amount.initial)
+        self._amount = entry_row(
+            self.add_section(), field_caption(form.amount), form.amount.initial,
+            editable=form.amount.editable, lock_reason=form.amount.lock_reason,
         )
         self._amount.setObjectName(form.amount.key)
-        self._amount.setEnabled(form.amount.editable)
-        if form.amount.lock_reason:
-            self._amount.setToolTip(form.amount.lock_reason)
-        layout.addWidget(self._amount)
-        buttons = QDialogButtonBox()
-        save = buttons.addButton(
-            "Зберегти",
-            QDialogButtonBox.ButtonRole.AcceptRole,
-        )
+        save = action_button(SAVE_CAPTION, self._submit, "primary")
         save.setObjectName("billed-submit")
-        save.setProperty("role", "primary")
         save.setEnabled(form.amount.editable)
-        cancel = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
-        cancel.setText("Скасувати")
-        buttons.accepted.connect(self._submit)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.add_actions([action_button(CANCEL_CAPTION, on_cancel), save])
 
     def focus_amount(self) -> bool:
-        if not self._amount.isEnabled():
-            return False
-        self._amount.setFocus()
-        return self._amount.hasFocus()
+        return focus_entry(self._amount)
 
     def _submit(self) -> None:
         self._on_submit(self._form.submission(self._amount.text()))
 
 
-class QtPaymentForm(QDialog):
+class QtPaymentForm(FormPage):
+    """Qt adapter for choosing or entering a payment amount."""
+
     def __init__(
         self,
         form: PaymentForm,
         on_submit: Callable[[SubmitPayment], None],
-        parent: QWidget | None = None,
+        on_cancel: Callable[[], None],
     ):
-        super().__init__(parent)
-        self._validate(form)
+        validate_payment_form(form)
+        super().__init__(PAYMENT_TITLE)
         self._form = form
         self._on_submit = on_submit
         self._options: dict[PaymentAmountChoice, QRadioButton] = {}
-        self.setWindowTitle(f"Сплатити — {form.utility_title}")
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Виберіть суму для оплати:"))
         group = QButtonGroup(self)
+        choices = self.add_section()
         for option in form.options:
             button = QRadioButton(option.label)
+            button.setProperty("role", "choice")
             button.setProperty("choice", option.choice.value)
             button.setEnabled(option.available)
             button.setChecked(option.selected)
             group.addButton(button)
-            layout.addWidget(button)
+            choices.add(button)
             self._options[option.choice] = button
-        for button in self._options.values():
-            button.toggled.connect(
-                lambda _checked=False: self._sync_custom_amount()
-            )
-        self._custom = QLineEdit(
-            ""
-            if form.custom_amount.initial is None
-            else str(form.custom_amount.initial)
+        self._custom_section = self.add_section()
+        self._custom = entry_row(
+            self._custom_section, CUSTOM_AMOUNT_CAPTION, form.custom_amount.initial,
+            lock_reason=form.custom_amount.lock_reason,
         )
         self._custom.setObjectName(form.custom_amount.key)
-        self._custom.setPlaceholderText("Введіть суму...")
-        if form.custom_amount.lock_reason:
-            self._custom.setToolTip(form.custom_amount.lock_reason)
-        layout.addWidget(self._custom)
+        for button in self._options.values():
+            button.toggled.connect(self._sync_custom_amount)
         self._sync_custom_amount()
-        buttons = QDialogButtonBox()
-        confirm = buttons.addButton(
-            "Підтвердити оплату",
-            QDialogButtonBox.ButtonRole.AcceptRole,
-        )
+        confirm = action_button(CONFIRM_PAYMENT_CAPTION, self._submit, "primary")
         confirm.setObjectName("payment-submit")
-        confirm.setProperty("role", "primary")
-        cancel = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
-        cancel.setText("Скасувати")
-        buttons.accepted.connect(self._submit)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.add_actions([action_button(CANCEL_CAPTION, on_cancel), confirm])
 
     def focus_custom_amount(self) -> bool:
-        if not self._custom.isEnabled():
-            return False
-        self._custom.setFocus()
-        return self._custom.hasFocus()
+        return focus_entry(self._custom)
 
     def _selected_option(self):
         return next(
@@ -131,43 +100,12 @@ class QtPaymentForm(QDialog):
         )
 
     def _sync_custom_amount(self) -> None:
+        # While the choice moves, both buttons or neither can be checked.
+        if sum(button.isChecked() for button in self._options.values()) != 1:
+            return
         selected = self._selected_option()
-        self._custom.setEnabled(
-            selected.enables_custom_amount
-            and self._form.custom_amount.editable
-        )
+        self._custom_section.set_visible(selected.enables_custom_amount)
+        self._custom.setEnabled(custom_amount_enabled(self._form, selected))
 
     def _submit(self) -> None:
-        selected = self._selected_option()
-        self._on_submit(self._form.submission(
-            selected.choice,
-            self._custom.text(),
-        ))
-
-    @staticmethod
-    def _validate(form: PaymentForm) -> None:
-        choices = [option.choice for option in form.options]
-        if len(choices) != len(set(choices)):
-            raise ValueError("Payment form contains duplicate choices")
-        if any(
-            option.enables_custom_amount
-            != (option.choice is PaymentAmountChoice.CUSTOM)
-            for option in form.options
-        ):
-            raise ValueError(
-                "Only the custom payment choice may enable custom amount"
-            )
-        if any(
-            option.available
-            and option.choice is not PaymentAmountChoice.CUSTOM
-            and option.amount is None
-            for option in form.options
-        ):
-            raise ValueError(
-                "Available fixed payment choices must have an amount"
-            )
-        selected = [option for option in form.options if option.selected]
-        if len(selected) != 1 or not selected[0].available:
-            raise ValueError(
-                "Payment form must have one available selected choice"
-            )
+        self._on_submit(self._form.submission(self._selected_option().choice, self._custom.text()))

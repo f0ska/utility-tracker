@@ -11,8 +11,6 @@ from application.desktop.contract import (
     HouseholdFinancialForm,
     MutationResult,
     NotFoundError,
-    PaymentCancellationForm,
-    PaymentCancellationItem,
     PaymentChoiceOption,
     PaymentForm,
     RefreshTarget,
@@ -211,18 +209,6 @@ class HouseholdDesktopBilling:
         custom = parse_decimal(command.custom_amount, 'payment.custom_amount') if command.choice is PaymentAmountChoice.CUSTOM else None
         amount = choose_payment_amount(PaymentOptions(_option_amount(form, PaymentAmountChoice.CALCULATED), _option_amount(form, PaymentAmountChoice.BILLED), _option_amount(form, PaymentAmountChoice.OUTSTANDING)), command.choice, custom)
         return self._submit(command, 'payment', amount=amount, paid_date=self._clock().date().isoformat())
-
-    def payment_cancellation_form(self, period, service_key):
-        state = self._state(period, service_key)
-        details = self._period_reader.get_utility_details(period, service_key)
-        payments = tuple(p for p in self._account_ledger.list_payments(state.account_id) if p.source_month == period and p.service_id == service_key)
-        if not payments:
-            raise NotFoundError('Активну оплату не знайдено')
-        return PaymentCancellationForm(period, service_key, details.title, tuple(PaymentCancellationItem(p.fact_id, p.amount, p.paid_date) for p in payments), state.context, state)
-
-    def cancel_payment(self, command):
-        reason = self._reason(command.reason, 'payment_cancellation.reason')
-        return self._submit(command, 'reverse_payment', fact_id=command.payment_id, reason=reason)
 
     def skip_payment(self, period, service_key):
         from application.desktop.contract import SubmitHouseholdFinancial

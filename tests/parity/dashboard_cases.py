@@ -9,9 +9,13 @@ from application.desktop.contract import (
     DashboardCard,
     DashboardReminder,
     DashboardScreen,
+    DesktopActionCommand,
     ReminderTone,
     StatusTone,
 )
+from core.households import HouseholdContext
+
+DASHBOARD_CONTEXT = HouseholdContext("household", "dashboard", 1)
 
 
 class StubDashboardWorkflow:
@@ -39,13 +43,8 @@ class RecordingDashboardCallbacks:
         self.copy_amount(amount)
         return True
 
-    def perform_dashboard_action(
-        self,
-        key: ActionKey,
-        period: str,
-        service_key: str,
-    ) -> None:
-        self.calls.append(("action", key, period, service_key))
+    def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None:
+        self.calls.append(("action", command))
 
     def open_dashboard_details(self, period: str) -> None:
         self.calls.append(("details", period))
@@ -97,13 +96,12 @@ def maximal_dashboard_screen() -> DashboardScreen:
         ),
     )
     actions = tuple(
-        DashboardAction(key, key.value, tone)
+        DashboardAction(key, key.value, tone, DesktopActionCommand(DASHBOARD_CONTEXT, key, "2026-06", "gas"))
         for key, tone in (
             (ActionKey.BILLED, ActionTone.SECONDARY),
             (ActionKey.PAY, ActionTone.SUCCESS),
             (ActionKey.SKIP, ActionTone.WARNING),
             (ActionKey.CANCEL_SKIP, ActionTone.WARNING),
-            (ActionKey.CANCEL_PAYMENT, ActionTone.WARNING),
         )
     )
     return DashboardScreen(
@@ -167,12 +165,11 @@ def status_tone_dashboard_screen() -> DashboardScreen:
 
 
 EXPECTED_DASHBOARD_ACTION_CALLS = [
-    ("action", key, "2026-06", "gas")
+    ("action", DesktopActionCommand(DASHBOARD_CONTEXT, key, "2026-06", "gas"))
     for key in (
         ActionKey.BILLED,
         ActionKey.PAY,
         ActionKey.SKIP,
         ActionKey.CANCEL_SKIP,
-        ActionKey.CANCEL_PAYMENT,
     )
 ]

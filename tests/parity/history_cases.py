@@ -1,9 +1,10 @@
+from dataclasses import replace
+
 from application.desktop.contract import (
     ActionKey,
     ActionTone,
     DesktopActionCommand,
     HistoryAction,
-    HistoryFilter,
     HistoryPeriod,
     HistoryScreen,
     HistoryServiceSummary,
@@ -11,29 +12,21 @@ from application.desktop.contract import (
 )
 from core.households import HouseholdContext
 
+HISTORY_CONTEXT = HouseholdContext("household", "history", 1)
+
 
 class StubHistoryWorkflow:
     def __init__(self, screen: HistoryScreen):
         self.screen = screen
         self.context: HouseholdContext | None = None
 
-    def history(self, filters: HistoryFilter | None = None) -> HistoryScreen:
+    def history(self) -> HistoryScreen:
         return self.screen
 
 
 class RecordingHistoryCallbacks:
     def __init__(self):
         self.calls: list[tuple[object, ...]] = []
-
-    def apply_retained_history_filter(
-        self, filters: HistoryFilter, context: HouseholdContext | None,
-    ) -> None:
-        self.calls.append(("filter", filters, context))
-
-    def open_retained_history_reversal(
-        self, context: HouseholdContext, account_id: str, kind: str, fact_id: str,
-    ) -> None:
-        self.calls.append(("reversal", context, account_id, kind, fact_id))
 
     def open_retained_history_details(self, period, context):
         self.retained = (period, context)
@@ -78,6 +71,7 @@ def maximal_history_screen() -> HistoryScreen:
                         ActionKey.DETAILS,
                         "Детально",
                         ActionTone.SECONDARY,
+                        DesktopActionCommand(HISTORY_CONTEXT, ActionKey.DETAILS, "2026-06", ""),
                     ),
                 ),
             ),
@@ -89,16 +83,46 @@ def maximal_history_screen() -> HistoryScreen:
                 actions=(
                     HistoryAction(
                         ActionKey.DETAILS,
-                        "Недоступно",
+                        "Перевірити",
                         ActionTone.WARNING,
-                        enabled=False,
-                        disabled_reason="Немає деталей",
+                        DesktopActionCommand(HISTORY_CONTEXT, ActionKey.DETAILS, "2026-05", ""),
+                    ),
+                ),
+                payment_targets=(
+                    HistoryAction(
+                        ActionKey.PAY,
+                        "Сплатити · Газ",
+                        ActionTone.SUCCESS,
+                        DesktopActionCommand(HISTORY_CONTEXT, ActionKey.PAY, "2026-05", "gas"),
                     ),
                 ),
             ),
         ),
         empty_message=None,
         export_label="Експорт",
+    )
+
+
+def paged_history_screen(count: int, context: HouseholdContext | None = None) -> HistoryScreen:
+    """Periods «Month 00», «Month 01» … whose details command keeps the screen context."""
+    screen = maximal_history_screen()
+    template = screen.periods[0]
+    return replace(
+        screen, context=context, empty_message=None if count else "Історія порожня",
+        periods=tuple(
+            replace(template, period=f"period-{i:02}", title=f"Month {i:02}", actions=(replace(
+                template.actions[0],
+                command=DesktopActionCommand(context or HISTORY_CONTEXT, ActionKey.DETAILS, f"period-{i:02}", ""),
+            ),))
+            for i in range(count)
+        ),
+    )
+
+
+def misplaced_payment_action() -> HistoryAction:
+    return HistoryAction(
+        ActionKey.PAY, "Сплатити", ActionTone.SUCCESS,
+        DesktopActionCommand(HISTORY_CONTEXT, ActionKey.PAY, "2026-06", "gas"),
     )
 
 

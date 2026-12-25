@@ -13,11 +13,29 @@ from application.catalogue_storage import ProviderAvailabilityNotice
 from application.desktop.contract import (
     ActionKey,
     DashboardScreen,
+    DesktopActionCommand,
     ReminderTone,
 )
 from gtk_ui.form_style import action as notice_action
 from gtk_ui.form_style import actions as action_area
 from gtk_ui.form_style import apply_card_style, card_header, content_card, heading_row
+from presentation.dashboard import (
+    AMOUNT_COPIED_HINT,
+    CARD_MENU_CAPTION,
+    CARD_MENU_GLYPH,
+    COPY_AMOUNT_HINT,
+    COPY_FEEDBACK_MS,
+    DETAILS_CAPTION,
+    QUICK_REPORT_CAPTION,
+    SELECT_AMOUNT_HINT,
+    AmountSelection,
+    account_caption,
+    amount_copied_label,
+    card_commands,
+    card_menu,
+    copy_amount_label,
+    validate_dashboard,
+)
 
 
 def getting_started_guide(progress, navigate, *, has_active_households):
@@ -144,12 +162,7 @@ class DashboardReader(Protocol):
 
 
 class DashboardCallbacks(Protocol):
-    def perform_dashboard_action(
-        self,
-        key: ActionKey,
-        period: str,
-        service_key: str,
-    ) -> None: ...
+    def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None: ...
 
     def open_retained_dashboard_details(self, period: str, context: HouseholdContext | None) -> None: ...
 
@@ -173,9 +186,7 @@ class GtkDashboard:
         self._workflows = workflows
         self._callbacks = callbacks
         self._copy_feedback = {}
-        self._selected_amounts: dict[str, Decimal] = {}
-        self._selected_checks = {}
-        self._selection_summary_label = ""
+        self._selection = AmountSelection[Gtk.CheckButton]("")
 
         self._root = Gtk.ScrolledWindow()
         self._root.set_policy(
@@ -207,19 +218,13 @@ class GtkDashboard:
     def _reset(self):
         self._clear_copy_feedback()
         self._clear_container(self._box)
-        self._selected_amounts = {}
-        self._selected_checks = {}
 
     def refresh(self, screen: DashboardScreen | None = None):
         self._reset()
         if screen is None:
             screen = self._workflows.dashboard()
-        if screen.selection_policy != "one_per_service":
-            raise ValueError(
-                f"Unsupported dashboard selection policy: "
-                f"{screen.selection_policy!r}"
-            )
-        self._selection_summary_label = screen.selection_summary_label
+        validate_dashboard(screen)
+        self._selection = AmountSelection[Gtk.CheckButton](screen.selection_summary_label)
 
         self._utility = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
         self._box.append(self._utility)
@@ -237,7 +242,7 @@ class GtkDashboard:
         cards = _CardArea()
         self._box.append(cards)
         for card_model in screen.cards:
-            self._append_card(cards, screen.period, card_model, screen.context)
+            self._append_card(cards, card_model, screen.context)
 
     def _append_provider_notices(self, screen: DashboardScreen):
         for notice in screen.provider_notices:
@@ -332,7 +337,7 @@ class GtkDashboard:
         commands = action_area()
         commands.set_margin_top(0)
         if screen.show_quick_report:
-            report = Gtk.Button(label="Швидкий звіт")
+            report = Gtk.Button(label=QUICK_REPORT_CAPTION)
             report.add_css_class("btn-secondary")
             report.set_valign(Gtk.Align.CENTER)
             report.connect(
@@ -343,7 +348,7 @@ class GtkDashboard:
             commands.append(report)
 
         if screen.show_details:
-            details = Gtk.Button(label="Детально")
+            details = Gtk.Button(label=DETAILS_CAPTION)
             details.add_css_class("btn-secondary")
             details.set_valign(Gtk.Align.CENTER)
             details.connect(
@@ -355,17 +360,9 @@ class GtkDashboard:
 
         self._utility.prepend(heading_row(period_label, commands))
 
-    def _perform_action(self, action, period, service):
-        retained = getattr(self._callbacks, 'perform_retained_dashboard_action', None)
-        if retained is not None and action.command is not None:
-            retained(action.command)
-        else:
-            self._callbacks.perform_dashboard_action(action.key, period, service)
-
     def _append_card(
         self,
         cards,
-        period,
         model,
         context,
     ):
@@ -391,9 +388,7 @@ class GtkDashboard:
         reference.append(description)
 
         if model.account_number:
-            account = Gtk.Label(
-                label=f"Особовий рахунок: {model.account_number}"
-            )
+            account = Gtk.Label(label=account_caption(model.account_number))
             account.set_wrap(True)
             account.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
             account.set_width_chars(1)
@@ -427,50 +422,34 @@ class GtkDashboard:
         card.append(actions)
         menu_items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         popover = Gtk.Popover(child=menu_items, halign=Gtk.Align.END)
-        for action in model.actions:
-            if action.key not in {
-                ActionKey.BILLED,
-                ActionKey.PAY,
-                ActionKey.SKIP,
-                ActionKey.CANCEL_SKIP,
-                ActionKey.CANCEL_PAYMENT,
-            }:
-                raise ValueError(
-                    f"Unsupported dashboard action: {action.key!r}"
-                )
-            button = Gtk.Button(label=action.label)
-            if action.key is ActionKey.PAY:
-                button.add_css_class("btn-primary")
-                actions.append(button)
-            elif action.key is ActionKey.BILLED:
-                button.add_css_class("btn-secondary")
-                actions.append(button)
-            else:
-                button.add_css_class("flat")
-                button.get_child().set_xalign(0)
-                menu_items.append(button)
-            button.connect(
-                "clicked",
-                self._activate_card_action,
-                action,
-                period,
-                model.service_key,
-            )
+        for action in card_commands(model):
+            style = "btn-primary" if action.key is ActionKey.PAY else "btn-secondary"
+            actions.append(self._command_button(action, style))
+        for action in card_menu(model):
+            button = self._command_button(action, "flat")
+            button.get_child().set_xalign(0)
+            menu_items.append(button)
 
         if menu_items.get_first_child() is not None:
-            menu = Gtk.MenuButton(child=Gtk.Label(label="⋯"), popover=popover)
+            menu = Gtk.MenuButton(child=Gtk.Label(label=CARD_MENU_GLYPH), popover=popover)
             menu.add_css_class("dashboard-overflow")
-            menu.set_tooltip_text("Дії картки")
-            menu.update_property([Gtk.AccessibleProperty.LABEL], ["Дії картки"])
+            menu.set_tooltip_text(CARD_MENU_CAPTION)
+            menu.update_property([Gtk.AccessibleProperty.LABEL], [CARD_MENU_CAPTION])
             actions.append(menu)
 
         cards.append(card)
 
-    def _activate_card_action(self, button, action, period, service):
+    def _command_button(self, action, style):
+        button = Gtk.Button(label=action.label)
+        button.add_css_class(style)
+        button.connect("clicked", self._activate_card_action, action.command)
+        return button
+
+    def _activate_card_action(self, button, command):
         popover = button.get_ancestor(Gtk.Popover)
         if popover is not None:
             popover.popdown()
-        self._perform_action(action, period, service)
+        self._callbacks.perform_retained_dashboard_action(command)
 
     def _append_amount(self, card, model, context):
         amount = model.value
@@ -482,7 +461,7 @@ class GtkDashboard:
             row.add_css_class("amount-row-unavailable")
 
         check = Gtk.CheckButton()
-        check.set_tooltip_text("Додати суму до підсумку")
+        check.set_tooltip_text(SELECT_AMOUNT_HINT)
         check.set_sensitive(model.selectable and amount is not None)
         check.add_css_class("amount-selection-control")
         check.set_hexpand(True)
@@ -515,7 +494,7 @@ class GtkDashboard:
             value.add_css_class("bold-value")
             copy_content.append(value)
             if copyable:
-                copy.set_tooltip_text("Копіювати суму")
+                copy.set_tooltip_text(COPY_AMOUNT_HINT)
                 copy_icon = Gtk.Image.new_from_icon_name("edit-copy-symbolic")
                 copy_icon.set_pixel_size(16)
                 copy_icon.add_css_class("amount-copy-icon")
@@ -533,7 +512,7 @@ class GtkDashboard:
         if model.selectable and amount is not None:
             check.connect(
                 "toggled",
-                lambda button, group=model.selection_group, selected=amount, retained_context=context:
+                lambda button, group=model.selection_group, selected=amount:
                     self._amount_toggled(button, group, selected),
             )
         if copy is not None:
@@ -543,7 +522,7 @@ class GtkDashboard:
     def _restore_copy_feedback(self, button, icon, display):
         button.remove_css_class("amount-copied")
         icon.set_from_icon_name("edit-copy-symbolic")
-        button.set_tooltip_text("Копіювати суму")
+        button.set_tooltip_text(COPY_AMOUNT_HINT)
         self._set_copy_accessible_label(button, display)
 
     def _cancel_copy_feedback(self, button):
@@ -564,10 +543,10 @@ class GtkDashboard:
             return
         button.add_css_class("amount-copied")
         icon.set_from_icon_name("object-select-symbolic")
-        button.set_tooltip_text("Скопійовано")
+        button.set_tooltip_text(AMOUNT_COPIED_HINT)
         button.update_property(
             [Gtk.AccessibleProperty.LABEL],
-            [f"Скопійовано: {display}. Копіювати знову"],
+            [amount_copied_label(display)],
         )
 
         def expire():
@@ -575,34 +554,24 @@ class GtkDashboard:
             self._restore_copy_feedback(button, icon, display)
             return GLib.SOURCE_REMOVE
 
-        source = GLib.timeout_add(1500, expire)
+        source = GLib.timeout_add(COPY_FEEDBACK_MS, expire)
         self._copy_feedback[button] = (source, icon, display)
 
     @staticmethod
     def _set_copy_accessible_label(copy, display):
         copy.update_property(
             [Gtk.AccessibleProperty.LABEL],
-            [f"Копіювати суму: {display}"],
+            [copy_amount_label(display)],
         )
 
     def _amount_toggled(self, check, group, amount):
-        if check.get_active():
-            previous = self._selected_checks.get(group)
-            if previous is not None and previous is not check:
-                previous.set_active(False)
-            self._selected_checks[group] = check
-            self._selected_amounts[group] = amount
-        elif self._selected_checks.get(group) is check:
-            self._selected_checks.pop(group, None)
-            self._selected_amounts.pop(group, None)
-
-        total = sum(self._selected_amounts.values(), Decimal("0"))
-        count = len(self._selected_amounts)
+        replaced = self._selection.toggle(group, check, amount, check.get_active())
+        if replaced is not None:
+            replaced.set_active(False)
         self._total_label.set_markup(
-            f"<b>{self._selection_summary_label}: "
-            f"{total:.2f} грн</b>  ({count})"
+            f"<b>{GLib.markup_escape_text(self._selection.total_text)}</b>  ({self._selection.count})"
         )
-        self._total_box.set_visible(count > 0)
+        self._total_box.set_visible(self._selection.count > 0)
 
     @staticmethod
     def _clear_container(box):

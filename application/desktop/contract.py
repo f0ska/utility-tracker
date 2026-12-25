@@ -10,15 +10,12 @@ from core.households import HouseholdContext
 from core.payments import PaymentAmountChoice
 
 __all__ = [
-    "HistoryFilter", "HistoryFilterChoice", "HistoryFactRow", "HistoryReversalForm",
-    "DashboardGroup", "DashboardAccountSummary",
-    "DesktopActionCommand", "HouseholdFinancialForm", "SubmitHouseholdFinancial",
+    "HistoryFactRow", "HistoryReversalForm", "DesktopActionCommand", "HouseholdFinancialForm", "SubmitHouseholdFinancial",
     "PeriodFormMode", "ActionKey", "RefreshTarget", "ReminderTone",
     "ActionTone", "StatusTone", "RowRole", "DecimalField",
     "UtilityFieldGroup", "SubmitPeriod", "PeriodForm", "MutationResult",
     "SubmitBilled", "BilledForm", "PaymentChoiceOption", "SubmitPayment",
-    "PaymentForm", "PaymentCancellationItem", "SubmitPaymentCancellation",
-    "PaymentCancellationForm", "BalanceAdjustmentKind",
+    "PaymentForm", "BalanceAdjustmentKind",
     "SubmitBalanceAdjustment", "BalanceAdjustmentItem",
     "SubmitBalanceAdjustmentCancellation", "BalanceAdjustmentForm",
     "DashboardReminder", "DashboardAmount", "DashboardAction", "DashboardCard",
@@ -41,7 +38,6 @@ class ActionKey(Enum):
     PAY = "pay"
     SKIP = "skip"
     CANCEL_SKIP = "cancel_skip"
-    CANCEL_PAYMENT = "cancel_payment"
     DETAILS = "details"
 
 
@@ -189,38 +185,6 @@ class PaymentForm:
         )
 
 
-@dataclass(frozen=True)
-class PaymentCancellationItem:
-    id: int | str
-    amount: Decimal
-    paid_date: str | None
-
-
-@dataclass(frozen=True)
-class SubmitPaymentCancellation:
-    period: str
-    service_key: str
-    payment_id: int | str
-    reason: str
-    context: HouseholdContext | None = None
-    financial_state: "HouseholdFinancialForm | None" = None
-
-
-@dataclass(frozen=True)
-class PaymentCancellationForm:
-    period: str
-    service_key: str
-    utility_title: str
-    payments: tuple[PaymentCancellationItem, ...]
-    context: HouseholdContext | None = None
-    financial_state: "HouseholdFinancialForm | None" = None
-
-    def submission(self, payment_id, reason):
-        return SubmitPaymentCancellation(
-            self.period, self.service_key, payment_id, reason, self.context, self.financial_state,
-        )
-
-
 class BalanceAdjustmentKind(Enum):
     CREDIT = "credit"
     DEBT = "debt"
@@ -304,7 +268,7 @@ class DashboardAction:
     key: ActionKey
     label: str
     tone: ActionTone
-    command: "DesktopActionCommand | None" = None
+    command: "DesktopActionCommand"
 
 
 @dataclass(frozen=True)
@@ -318,25 +282,6 @@ class DashboardCard:
     status_tone: StatusTone
     amounts: tuple[DashboardAmount, ...]
     actions: tuple[DashboardAction, ...]
-    context: HouseholdContext | None = None
-    account_id: str | None = None
-    provider_id: str | None = None
-    service_type_id: str | None = None
-
-
-@dataclass(frozen=True)
-class DashboardGroup:
-    service_type_id: str | None
-    title: str
-    cards: tuple[DashboardCard, ...]
-
-
-@dataclass(frozen=True)
-class DashboardAccountSummary:
-    account_id: str
-    title: str
-    balance_display: str
-    status: str
 
 
 @dataclass(frozen=True)
@@ -351,8 +296,6 @@ class DashboardScreen:
     selection_policy: str
     selection_summary_label: str
     context: HouseholdContext | None = None
-    groups: tuple[DashboardGroup, ...] = ()
-    accounts: tuple[DashboardAccountSummary, ...] = ()
     provider_notices: tuple[ProviderAvailabilityNotice, ...] = ()
     has_saved_charge: bool = False
 
@@ -382,34 +325,12 @@ class HistoryAction:
     key: ActionKey
     label: str
     tone: ActionTone
-    enabled: bool = True
-    disabled_reason: str | None = None
-    command: "DesktopActionCommand | None" = None
-
-
-@dataclass(frozen=True)
-class HistoryFilter:
-    """Legacy selectors retained for callers; history ignores these values."""
-    account_id: str | None = None
-    provider_id: str | None = None
-    service_type_id: str | None = None
-    start_month: str | None = None
-    end_month: str | None = None
-    unknown_provider: bool = False
-    unknown_type: bool = False
-
-
-@dataclass(frozen=True)
-class HistoryFilterChoice:
-    identity: str | None
-    label: str
-    kind: Literal['all', 'unknown', 'id'] = 'id'
+    command: "DesktopActionCommand"
 
 
 @dataclass(frozen=True)
 class HistoryFactRow:
     fact: HouseholdHistoryFact
-    account_title: str
     kind_label: str
     amount_display: str
     explanation: str
@@ -425,10 +346,8 @@ class HistoryPeriod:
     paid_total_display: str
     services: tuple[HistoryServiceSummary, ...]
     actions: tuple[HistoryAction, ...]
-    context: HouseholdContext | None = None
     charges: tuple[HouseholdHistoryCharge, ...] = ()
     facts: tuple[HistoryFactRow, ...] = ()
-    scope_text: str = "Деталі містять повний збережений період"
     payment_targets: tuple[HistoryAction, ...] = ()
 
 
@@ -439,12 +358,6 @@ class HistoryScreen:
     empty_message: str | None
     export_label: str
     context: HouseholdContext | None = None
-    filters: HistoryFilter = HistoryFilter()
-    account_choices: tuple[HistoryFilterChoice, ...] = ()
-    provider_choices: tuple[HistoryFilterChoice, ...] = ()
-    type_choices: tuple[HistoryFilterChoice, ...] = ()
-    accounts: tuple[DashboardAccountSummary, ...] = ()
-    filter_explanation: str = ""
 
 
 @dataclass(frozen=True)

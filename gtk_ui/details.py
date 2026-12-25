@@ -9,6 +9,12 @@ from gi.repository import Gtk, Pango
 
 from application.desktop.contract import DetailsScreen, RowRole
 from gtk_ui.form_style import actions, heading_row
+from presentation.details import (
+    SETTLEMENTS_TITLE,
+    SUMMARY_TAB,
+    SUMMARY_TITLE,
+    is_numeric,
+)
 
 
 class DetailsCallbacks(Protocol):
@@ -84,7 +90,7 @@ class GtkDetails:
         notebook.add_controller(focus)
         notebook.append_page(
             self._summary_tab(screen),
-            Gtk.Label(label="Зведена"),
+            Gtk.Label(label=SUMMARY_TAB),
         )
         for utility in screen.utilities:
             notebook.append_page(
@@ -95,7 +101,7 @@ class GtkDetails:
 
     def _summary_tab(self, screen):
         summary = self._tab_box()
-        title = Gtk.Label(label="Зведена таблиця рахунків")
+        title = Gtk.Label(label=SUMMARY_TITLE)
         title.set_wrap(True)
         title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         title.set_width_chars(1)
@@ -104,7 +110,7 @@ class GtkDetails:
         summary.append(title)
         self._append_table(summary, screen.summary)
 
-        settlements_title = Gtk.Label(label="Оплати та баланс")
+        settlements_title = Gtk.Label(label=SETTLEMENTS_TITLE)
         settlements_title.set_wrap(True)
         settlements_title.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         settlements_title.set_width_chars(1)
@@ -160,7 +166,7 @@ class GtkDetails:
                 1,
             )
             totals.attach(
-                self._make_cell(value, is_numeric=self._is_numeric(value)),
+                self._make_cell(value, is_numeric=is_numeric(value)),
                 1,
                 row,
                 1,
@@ -188,7 +194,7 @@ class GtkDetails:
                     self._make_cell(
                         value,
                         is_bold=row_model.role is RowRole.TOTAL,
-                        is_numeric=self._is_numeric(value),
+                        is_numeric=is_numeric(value),
                     ),
                     column,
                     row,
@@ -212,13 +218,6 @@ class GtkDetails:
         else:
             label.add_css_class("details-grid-cell")
         return label
-
-    @staticmethod
-    def _is_numeric(value):
-        text = str(value).strip()
-        return any(character.isdigit() for character in text) and (
-            "грн" in text or text.replace(".", "").replace(",", "").isdigit()
-        )
 
     @staticmethod
     def _tab_box():

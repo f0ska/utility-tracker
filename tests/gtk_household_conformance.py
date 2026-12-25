@@ -1519,9 +1519,6 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
 
         from core.payments import PaymentAmountChoice
         from gtk_ui.billing_forms import GtkBilledForm, GtkPaymentForm
-        from gtk_ui.ledger_forms import (
-            GtkPaymentCancellationForm,
-        )
         app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
@@ -1535,7 +1532,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                 return form
             return create
         with ExitStack() as stack:
-            for constructor in (GtkBilledForm, GtkPaymentForm, GtkPaymentCancellationForm):
+            for constructor in (GtkBilledForm, GtkPaymentForm):
                 stack.enter_context(patch('gtk_ui.actions.' + constructor.__name__, side_effect=capture(constructor)))
             errors = stack.enter_context(patch.object(app, 'show_error_dialog'))
             stack.enter_context(patch.object(app, 'show_success_dialog'))
@@ -1544,11 +1541,9 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                     app.open_payment_form('2026-01', service)
                 elif kind == 'billed':
                     app.open_billed_form('2026-01', service)
-                elif kind == 'payment_cancel':
-                    app.open_payment_cancellation('2026-01', service)
                 form = forms[-1]
-                captions = {'payment': 'Підтвердити оплату', 'billed': 'Зберегти', 'payment_cancel': 'Скасувати оплату'}
-                fields = {name: getattr(form, '_' + name) for name in ('amount', 'reason', 'period') if hasattr(form, '_' + name)}
+                captions = {'payment': 'Підтвердити оплату', 'billed': 'Зберегти'}
+                fields = {name: getattr(form, '_' + name) for name in ('amount',) if hasattr(form, '_' + name)}
                 if kind == 'payment':
                     fields['amount'] = form._custom_entry
                 if kind == 'billed':

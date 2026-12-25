@@ -63,7 +63,8 @@ The application owns the typed desktop capability contracts in
 injects the shared quick-report formatter from `presentation`. GTK and Qt
 independently consume the shared presentation and application contracts.
 `presentation.navigation` owns the routes, their availability and the refresh order
-of both main windows, and `presentation.palette` their colours.
+of both main windows, `presentation.entry_forms` the entry forms, quick report and
+export they open, and `presentation.palette` their colours.
 Native adapters own widgets, clipboard and file chooser actions.
 Their export effects share the atomic file writer in `export_delivery.py`.
 GTK's keyed and string dropdowns live together in `gtk_ui.controls`.
@@ -297,9 +298,10 @@ production paths, including GTK restore siblings.
 
 Qt provides:
 
-- «Панель», «Історія» and bill details, the quick report and Excel export;
-- entry of readings for a new month, provider amounts, payments, skips and their
-  cancellation;
+- «Панель» with amount selection and copying, «Історія» by pages of 12 months with
+  payment of unpaid charges, bill details, the quick report and Excel export;
+- entry of readings for a new month, correction of saved readings, provider amounts,
+  payments, skips and their cancellation;
 - «Послуги оселі»: services based on the built-in presets except gas distribution, their
   account and tariff by month, disabling and resuming;
 - «Лічильники»: sources, their connection to services, meter installation and removal;
@@ -311,7 +313,6 @@ Qt provides:
 
 These functions are available only in GTK:
 
-- correcting saved readings;
 - «Послуги й тарифи»: the catalogue of providers, services and tariffs, and provider
   cutoffs with their dashboard notices;
 - connecting a household to a catalogue service and switching its provider;

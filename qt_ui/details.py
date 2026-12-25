@@ -1,16 +1,9 @@
+from collections.abc import Iterable, Sequence
 from typing import Protocol
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QGridLayout,
-    QHeaderView,
-    QLabel,
-    QPushButton,
-    QScrollArea,
-    QTableWidget,
-    QTableWidgetItem,
+    QFrame,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -22,7 +15,24 @@ from application.desktop.contract import (
     RowRole,
     UtilityDetailsTab,
 )
-from qt_ui.form_style import PageTitle, heading_row, page_layout
+from presentation.details import (
+    SETTLEMENTS_TITLE,
+    SUMMARY_TAB,
+    SUMMARY_TITLE,
+    is_numeric,
+)
+from qt_ui.controls import TextLabel
+from qt_ui.form_style import PageTitle, action_button, heading_row, page_layout
+from qt_ui.layouts import TableLayout
+from qt_ui.scrolling import ScrollArea
+
+
+class _Tabs(QTabWidget):
+    """Tabs as tall as their tallest page."""
+
+    def heightForWidth(self, width: int) -> int:
+        pages = [page for index in range(self.count()) if (page := self.widget(index)) is not None]
+        return self.tabBar().sizeHint().height() + max((page.heightForWidth(width) for page in pages), default=0)
 
 
 class DetailsCallbacks(Protocol):
@@ -34,113 +44,97 @@ class QtDetails:
 
     def __init__(self, callbacks: DetailsCallbacks):
         self._callbacks = callbacks
-        self._root = QScrollArea()
-        self._root.setWidgetResizable(True)
-        self._root.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._root = ScrollArea()
 
     @property
-    def widget(self) -> QScrollArea:
+    def widget(self) -> ScrollArea:
         return self._root
 
     def show(self, screen: DetailsScreen, *, parent_title: str | None = None) -> None:
-        content = self._build_content(screen, parent_title)
-        previous = self._root.takeWidget()
-        self._root.setWidget(content)
-        if previous is not None:
-            previous.deleteLater()
+        self._root.replace_content(self._build_content(screen, parent_title))
 
     def _build_content(self, screen: DetailsScreen, parent_title: str | None) -> QWidget:
         content = QWidget()
         content.setObjectName("details")
         layout = page_layout(content)
 
-        back = QPushButton(screen.back_label)
+        back = action_button(screen.back_label, self._callbacks.close_details)
         back.setObjectName("details-back")
-        back.clicked.connect(
-            lambda _checked=False: self._callbacks.close_details()
-        )
-        title = PageTitle(screen.title, parent_title)
-        layout.addLayout(heading_row(title, [back]))
+        layout.addLayout(heading_row(PageTitle(screen.title, parent_title), [back]))
 
-        tabs = QTabWidget()
-        tabs.addTab(self._summary_tab(screen), "Зведена")
+        surface = QFrame()
+        surface.setProperty("role", "tabs")
+        surface_layout = QVBoxLayout(surface)
+        surface_layout.setContentsMargins(0, 0, 0, 0)
+        tabs = _Tabs()
+        tabs.addTab(self._summary_tab(screen), SUMMARY_TAB)
         for utility in screen.utilities:
             tabs.addTab(self._utility_tab(utility), utility.title)
-        layout.addWidget(tabs, 1)
+        surface_layout.addWidget(tabs)
+        layout.addWidget(surface)
+        layout.addStretch(1)
         return content
 
-    def _summary_tab(self, screen: DetailsScreen) -> QWidget:
+    @staticmethod
+    def _tab(parts: Iterable[QWidget]) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.addWidget(self._section_title("Зведена таблиця рахунків"))
-        layout.addWidget(self._table(screen.summary))
-        layout.addWidget(self._section_title("Оплати та баланс"))
-        layout.addWidget(self._table(screen.settlements))
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(16)
+        for part in parts:
+            layout.addWidget(part)
         layout.addStretch(1)
         return tab
+
+    def _summary_tab(self, screen: DetailsScreen) -> QWidget:
+        return self._tab((
+            TextLabel(SUMMARY_TITLE, role="section-title"),
+            self._table(screen.summary),
+            TextLabel(SETTLEMENTS_TITLE, role="section-title"),
+            self._table(screen.settlements),
+        ))
 
     def _utility_tab(self, utility: UtilityDetailsTab) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.addWidget(self._section_title(utility.title))
+        parts: list[QWidget] = [TextLabel(utility.title, role="section-title")]
         if utility.account_text:
-            layout.addWidget(QLabel(utility.account_text))
+            parts.append(TextLabel(utility.account_text, role="value-label"))
         if utility.readings:
-            layout.addWidget(self._table(utility.readings))
+            parts.append(self._table(utility.readings))
         if utility.calculation:
-            layout.addWidget(self._table(utility.calculation))
+            parts.append(self._table(utility.calculation))
         elif utility.calculation_message:
-            message = QLabel(utility.calculation_message)
-            message.setWordWrap(True)
-            layout.addWidget(message)
+            parts.append(TextLabel(utility.calculation_message, role="value-label"))
+        if utility.totals:
+            parts.append(self._cells(2, [
+                cell
+                for label, value in utility.totals
+                for cell in (self._cell(label, total=True), self._cell(value, numeric=is_numeric(value)))
+            ]))
+        return self._tab(parts)
 
-        totals = QWidget()
-        totals_layout = QGridLayout(totals)
-        totals_layout.setContentsMargins(0, 0, 0, 0)
-        for row, (label_text, value_text) in enumerate(utility.totals):
-            label = QLabel(label_text)
-            value = QLabel(value_text)
-            label.setProperty("rowRole", RowRole.TOTAL.value)
-            value.setProperty("rowRole", RowRole.TOTAL.value)
-            label.setFont(self._bold_font(label.font()))
-            value.setFont(self._bold_font(value.font()))
-            totals_layout.addWidget(label, row, 0)
-            totals_layout.addWidget(value, row, 1)
-        totals_layout.setColumnStretch(1, 1)
-        layout.addWidget(totals)
-        layout.addStretch(1)
-        return tab
+    def _table(self, model: DataTable) -> QWidget:
+        return self._cells(len(model.headers), [
+            *(self._cell(heading, header=True) for heading in model.headers),
+            *(
+                self._cell(value, total=row.role is RowRole.TOTAL, numeric=is_numeric(value))
+                for row in model.rows for value in row.values
+            ),
+        ])
 
     @staticmethod
-    def _section_title(text: str) -> QLabel:
-        title = QLabel(text)
-        title.setProperty("role", "section-title")
-        return title
-
-    @staticmethod
-    def _bold_font(font: QFont) -> QFont:
-        bold = QFont(font)
-        bold.setWeight(QFont.Weight.DemiBold)
-        return bold
-
-    def _table(self, model: DataTable) -> QTableWidget:
-        table = QTableWidget(len(model.rows), len(model.headers))
-        table.setHorizontalHeaderLabels(model.headers)
-        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        table.verticalHeader().setVisible(False)
-        table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
-        )
-        table.setSizeAdjustPolicy(
-            QAbstractItemView.SizeAdjustPolicy.AdjustToContents
-        )
-        for row_index, row in enumerate(model.rows):
-            for column_index, value in enumerate(row.values):
-                item = QTableWidgetItem(value)
-                item.setData(Qt.ItemDataRole.UserRole, row.role.value)
-                if row.role is RowRole.TOTAL:
-                    item.setFont(self._bold_font(item.font()))
-                table.setItem(row_index, column_index, item)
-        table.resizeRowsToContents()
+    def _cells(columns: int, cells: Sequence[QWidget]) -> QWidget:
+        table = QWidget()
+        layout = TableLayout(columns, table)
+        for cell in cells:
+            layout.addWidget(cell)
         return table
+
+    @staticmethod
+    def _cell(text: str, *, header: bool = False, total: bool = False, numeric: bool = False) -> TextLabel:
+        cell = TextLabel(text, role="table-header" if header else "table-cell")
+        cell.setProperty("total", total)
+        cell.setAlignment(
+            (Qt.AlignmentFlag.AlignRight if numeric else Qt.AlignmentFlag.AlignLeft)
+            | Qt.AlignmentFlag.AlignVCenter
+        )
+        return cell

@@ -1,7 +1,4 @@
 """Assemble the Qt main window and render the shared window state in it."""
-from collections.abc import Callable
-from typing import Protocol
-
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -10,25 +7,15 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 import app_logging
 from application.desktop.contract import (
-    ConflictError,
     DashboardScreen,
     DesktopWorkflowError,
     DetailsScreen,
-    ExportArtifact,
-    MutationResult,
-    SubmitBilled,
-    SubmitExport,
-    SubmitPayment,
-    SubmitPaymentCancellation,
-    SubmitPeriod,
-    ValidationError,
 )
 from application.desktop.interfaces import DesktopWorkflows
 from presentation.navigation import (
@@ -49,12 +36,12 @@ from presentation.navigation import (
     SidebarRoute,
 )
 from presentation.sidebar_icons import ADD_ICON, WARNING_ICON
-from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.controls import ElidedLabel, GlyphLabel, IconButton, LogoLabel
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
 from qt_ui.dialogs import show_acknowledgement
 from qt_ui.effects import QtShellEffects
+from qt_ui.entry_forms import QtEntryForms, ShellEffects
 from qt_ui.form_style import PAGE_MARGIN
 from qt_ui.history import QtHistory
 from qt_ui.households.accounts import QtHouseholdAccounts
@@ -62,11 +49,7 @@ from qt_ui.households.meters import QtHouseholdMeters
 from qt_ui.households.services import QtHouseholdServices
 from qt_ui.households.tariffs import QtHouseholdTariffs
 from qt_ui.households.workspace import QtHouseholdShell
-from qt_ui.ledger_forms import (
-    QtPaymentCancellationForm,
-)
-from qt_ui.period_form import QtPeriodForm
-from qt_ui.reporting_forms import QtExportForm, QtQuickReport
+from qt_ui.scrolling import PageStack
 from qt_ui.sidebar_icons import SidebarButton
 
 # Pages that shared screens replace; they have no route of their own there.
@@ -79,12 +62,6 @@ _INTERIM_ROUTES = (
 _INTERIM_PAGES = {CATALOGUE: _TARIFFS, SERVICE_ACCOUNT: _ACCOUNTS}
 
 
-class ShellEffects(Protocol):
-    def copy(self, text: str) -> None: ...
-
-    def save_export(self, parent: QWidget, artifact: ExportArtifact) -> None: ...
-
-
 class QtShell(ShellNavigation, QMainWindow):
     """Qt pages, forms and effects behind the shared navigation."""
 
@@ -94,13 +71,13 @@ class QtShell(ShellNavigation, QMainWindow):
         super().__init__()
         self.workflows = workflows
         self.effects = effects or QtShellEffects(self.show_success_dialog, self.show_error_dialog)
-        self._dialogs_in_use: list[QWidget] = []
         self._initialize_shell_navigation()
+        self.entry_forms = QtEntryForms(self, self.effects, **self._entry_form_effects())
         self.setWindowTitle("UtilityTracker")
         self.setMinimumSize(1024, 700)
         self.resize(1200, 800)
 
-        self._stack = QStackedWidget()
+        self._stack = PageStack()
         self._pages: dict[str, QWidget] = {}
         self._build_pages()
 
@@ -118,6 +95,8 @@ class QtShell(ShellNavigation, QMainWindow):
         self.setCentralWidget(root)
 
         self._start_shell_navigation()
+        # The first Tab reaches the first command; none shows a focus ring before that.
+        root.setFocus()
         timer = QTimer(self)
         timer.timeout.connect(self.refresh_log_banner)
         timer.start(LOG_BANNER_REFRESH_SECONDS * 1000)
@@ -240,13 +219,14 @@ class QtShell(ShellNavigation, QMainWindow):
         self.household_shell.refresh()
 
     def refresh_page(self, route: str, *, restart: bool = False) -> None:
-        del restart  # These pages have only their first view.
         page = _INTERIM_PAGES.get(route, route)
         if page != SERVICES and not self._workspace_actions_allowed():
             return
         try:
+            if page == HISTORY:
+                self.history.refresh(restart=restart)
+                return
             {
-                HISTORY: self.history,
                 METERS: self.meters,
                 SERVICES: self.services,
                 _TARIFFS: self.tariffs,
@@ -297,211 +277,3 @@ class QtShell(ShellNavigation, QMainWindow):
         self, title: str, message: str, role: str, parent: QWidget | None = None,
     ) -> None:
         show_acknowledgement(title, message, role, parent or self)
-
-    # Reports and forms
-
-    def open_quick_report(self, period: str) -> None:
-        if not self._workspace_actions_allowed():
-            return
-        try:
-            screen = self.workflows.quick_report(period)
-            context = screen.context
-            def copy(text):
-                if not self._validate_retained_context(context):
-                    return False
-                self.effects.copy(text)
-                return True
-            dialog = QtQuickReport(screen, copy, self)
-        except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self._show_dialog(dialog)
-
-    def open_history_export(self) -> None:
-        if not self._workspace_actions_allowed():
-            return
-        try:
-            form = self.workflows.export_form()
-            dialog = QtExportForm(form, self._submit_export, self)
-        except (DesktopWorkflowError, ValueError) as error:
-            self.show_error_dialog("Помилка експорту", str(error))
-            return
-        self._show_dialog(dialog)
-
-    def show_readings_entry_dialog(self, period: str | None = None) -> None:
-        if not self._workspace_actions_allowed():
-            return
-        try:
-            form = self.workflows.period_form(period)
-            dialog: QtPeriodForm
-            dialog = QtPeriodForm(
-                form,
-                lambda command: self._submit_period(dialog, command),
-                self,
-            )
-        except (DesktopWorkflowError, ValueError) as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self._show_dialog(dialog)
-
-    def _submit_period(
-        self,
-        dialog: QtPeriodForm,
-        command: SubmitPeriod,
-    ) -> None:
-        try:
-            result = self.workflows.submit_period(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ConflictError):
-                dialog.mark_stale()
-            if isinstance(error, ValidationError):
-                for problem in error.fields:
-                    if dialog.focus_field(problem.field):
-                        break
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self._apply_refreshes(result.refresh)
-        dialog.accept()
-
-    def _submit_export(self, command: SubmitExport) -> None:
-        try:
-            artifact = self.workflows.build_export(command)
-        except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка експорту", str(error))
-            return
-        self.effects.save_export(self, artifact)
-
-    def _show_dialog(self, dialog: QWidget) -> None:
-        self._dialogs_in_use.append(dialog)
-        dialog.destroyed.connect(
-            lambda _object=None, selected=dialog:
-                self._forget_dialog(selected)
-        )
-        dialog.show()
-
-    def _forget_dialog(self, dialog: QWidget) -> None:
-        if dialog in self._dialogs_in_use:
-            self._dialogs_in_use.remove(dialog)
-
-    def open_billed_form(self, period: str, service_key: str) -> None:
-        try:
-            form = self.workflows.billed_form(period, service_key)
-            dialog: QtBilledForm
-            dialog = QtBilledForm(
-                form,
-                lambda command: self._submit_billed(dialog, command),
-                self,
-            )
-        except (DesktopWorkflowError, ValueError) as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self._show_dialog(dialog)
-
-    def _submit_billed(
-        self,
-        dialog: QtBilledForm,
-        command: SubmitBilled,
-    ) -> None:
-        try:
-            result = self.workflows.submit_billed(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                dialog.focus_amount()
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self._apply_refreshes(result.refresh)
-        dialog.accept()
-
-    def open_payment_form(self, period: str, service_key: str) -> None:
-        try:
-            form = self.workflows.payment_form(period, service_key)
-            dialog: QtPaymentForm
-            dialog = QtPaymentForm(
-                form,
-                lambda command: self._submit_payment(dialog, command),
-                self,
-            )
-        except (DesktopWorkflowError, ValueError) as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self._show_dialog(dialog)
-
-    def _submit_payment(
-        self,
-        dialog: QtPaymentForm,
-        command: SubmitPayment,
-    ) -> None:
-        try:
-            result = self.workflows.submit_payment(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError) and any(
-                problem.field == "payment.custom_amount"
-                for problem in error.fields
-            ):
-                dialog.focus_custom_amount()
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self._apply_refreshes(result.refresh)
-        dialog.accept()
-
-    def skip_payment(self, period: str, service_key: str) -> None:
-        self._run_immediate_billing_action(
-            lambda: self.workflows.skip_payment(period, service_key, self.workflows.context)
-        )
-
-    def cancel_skip(self, period: str, service_key: str) -> None:
-        self._run_immediate_billing_action(
-            lambda: self.workflows.cancel_skip(period, service_key, self.workflows.context)
-        )
-
-    def _run_immediate_billing_action(
-        self,
-        action: Callable[[], MutationResult],
-    ) -> None:
-        try:
-            result = action()
-        except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self.show_success_dialog("Успішно", result.notice)
-        self._apply_refreshes(result.refresh)
-
-    def open_payment_cancellation(
-        self,
-        period: str,
-        service_key: str,
-    ) -> None:
-        try:
-            form = self.workflows.payment_cancellation_form(
-                period,
-                service_key,
-            )
-            dialog: QtPaymentCancellationForm
-            dialog = QtPaymentCancellationForm(
-                form,
-                lambda command: self._submit_payment_cancellation(
-                    dialog,
-                    command,
-                ),
-                self,
-            )
-        except (DesktopWorkflowError, ValueError) as error:
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self._show_dialog(dialog)
-
-    def _submit_payment_cancellation(
-        self,
-        dialog: QtPaymentCancellationForm,
-        command: SubmitPaymentCancellation,
-    ) -> None:
-        try:
-            result = self.workflows.cancel_payment(command)
-        except DesktopWorkflowError as error:
-            if isinstance(error, ValidationError):
-                dialog.focus_reason()
-            self.show_error_dialog("Помилка", str(error))
-            return
-        self.show_success_dialog("Успішно", result.notice)
-        self._apply_refreshes(result.refresh)
-        dialog.accept()

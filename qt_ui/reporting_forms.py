@@ -1,163 +1,117 @@
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QComboBox,
-    QDialog,
-    QDialogButtonBox,
-    QFormLayout,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QScrollArea,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from application.desktop.contract import (
     ExportForm,
+    QuickReportItem,
     QuickReportScreen,
     SubmitExport,
 )
+from presentation.entry_forms import (
+    CANCEL_CAPTION,
+    EXPORT_END_CAPTION,
+    EXPORT_START_CAPTION,
+    EXPORT_TITLE,
+    REPORT_COPY_FEEDBACK_MS,
+    validate_export_form,
+)
+from qt_ui.controls import DropDown, TextLabel
+from qt_ui.form_style import (
+    MODAL_MARGIN,
+    FormPage,
+    PageTitle,
+    action_button,
+    card_header,
+    choice_row,
+    content_card,
+)
+from qt_ui.scrolling import ScrollArea
 
 
-class QtQuickReport(QDialog):
+class QtQuickReport(QWidget):
     """Qt projection of provider-specific values prepared for copying."""
 
-    def __init__(
-        self,
-        screen: QuickReportScreen,
-        on_copy: Callable[[str], bool | None],
-        parent: QWidget | None = None,
-    ):
-        super().__init__(parent)
-        self.setWindowTitle(screen.window_title)
-        self.resize(620, 520)
-
+    def __init__(self, screen: QuickReportScreen, on_copy: Callable[[str], bool]):
+        super().__init__()
+        self._screen = screen
+        self._on_copy = on_copy
         layout = QVBoxLayout(self)
-        title = QLabel(screen.title)
-        title.setProperty("role", "page-title")
-        layout.addWidget(title)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        layout.addWidget(scroll, 1)
+        layout.setContentsMargins(MODAL_MARGIN, MODAL_MARGIN, MODAL_MARGIN, MODAL_MARGIN)
+        layout.setSpacing(15)
+        layout.addWidget(PageTitle(screen.title))
         content = QWidget()
         cards = QVBoxLayout(content)
-        scroll.setWidget(content)
-
+        cards.setContentsMargins(0, 0, 0, 0)
+        cards.setSpacing(15)
         for report_card in screen.cards:
-            card = QFrame()
-            card.setProperty("role", "card")
-            card_layout = QVBoxLayout(card)
-            card_title = QLabel(report_card.title)
-            card_title.setProperty("role", "card-title")
-            card_layout.addWidget(card_title)
+            card, card_layout = content_card(spacing=10)
+            card_layout.addWidget(card_header(report_card.title))
             for item in report_card.items:
-                if item.label:
-                    label = QLabel(item.label)
-                    label.setProperty("role", "value-label")
-                    card_layout.addWidget(label)
-                row = QHBoxLayout()
-                value = QLabel(item.text)
-                value.setTextInteractionFlags(
-                    value.textInteractionFlags()
-                    | Qt.TextInteractionFlag.TextSelectableByMouse
-                )
-                row.addWidget(value, 1)
-                copy = QPushButton(screen.copy_label)
-                copy.setProperty("copyPayload", item.text)
-                copy.clicked.connect(
-                    lambda _checked=False, button=copy, text=item.text:
-                        self._copy(
-                            button,
-                            text,
-                            screen.copied_label,
-                            on_copy,
-                        )
-                )
-                row.addWidget(copy)
-                card_layout.addLayout(row)
+                card_layout.addWidget(self._item(item))
             cards.addWidget(card)
         cards.addStretch(1)
+        layout.addWidget(ScrollArea(content), 1)
 
-        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        close.rejected.connect(self.reject)
-        layout.addWidget(close)
+    def _item(self, item: QuickReportItem) -> QWidget:
+        holder = QWidget()
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 0, 6)
+        layout.setSpacing(4)
+        if item.label:
+            layout.addWidget(TextLabel(item.label, role="value-label"))
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        value = TextLabel(item.text)
+        value.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard,
+        )
+        row.addWidget(value, 1)
+        copy = action_button(self._screen.copy_label, lambda: self._copy(copy, item.text))
+        copy.setProperty("copyPayload", item.text)
+        row.addWidget(copy)
+        layout.addLayout(row)
+        return holder
 
-    @staticmethod
-    def _copy(
-        button: QPushButton,
-        text: str,
-        copied_label: str,
-        on_copy: Callable[[str], bool | None],
-    ) -> None:
-        if on_copy(text) is False:
+    def _copy(self, button: QPushButton, text: str) -> None:
+        if not self._on_copy(text):
             return
-        button.setText(copied_label)
+        button.setText(self._screen.copied_label)
+        QTimer.singleShot(REPORT_COPY_FEEDBACK_MS, button, lambda: button.setText(self._screen.copy_label))
 
 
-class QtExportForm(QDialog):
+class QtExportForm(FormPage):
     """Qt adapter for selecting the inclusive workbook period range."""
 
     def __init__(
         self,
         form: ExportForm,
         on_submit: Callable[[SubmitExport], None],
-        parent: QWidget | None = None,
+        on_cancel: Callable[[], None],
     ):
-        super().__init__(parent)
-        self._validate(form)
+        validate_export_form(form)
+        super().__init__(EXPORT_TITLE, form.prompt)
         self._form = form
         self._on_submit = on_submit
-        self.setWindowTitle(form.title)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(form.prompt))
-        fields = QFormLayout()
-        self._start = QComboBox()
-        self._start.setObjectName("export-start")
-        self._start.addItems(form.periods)
-        self._start.setCurrentText(form.default_start)
-        fields.addRow("Початковий місяць:", self._start)
-        self._end = QComboBox()
-        self._end.setObjectName("export-end")
-        self._end.addItems(form.periods)
-        self._end.setCurrentText(form.default_end)
-        fields.addRow("Кінцевий місяць:", self._end)
-        layout.addLayout(fields)
-        format_label = QLabel(form.format_text)
-        format_label.setProperty("role", "value-label")
-        layout.addWidget(format_label)
-
-        buttons = QDialogButtonBox()
-        export = buttons.addButton(
-            form.export_label,
-            QDialogButtonBox.ButtonRole.AcceptRole,
-        )
+        section = self.add_section()
+        self._start = self._month_choice(form, form.default_start, "export-start")
+        choice_row(section, EXPORT_START_CAPTION, self._start)
+        self._end = self._month_choice(form, form.default_end, "export-end")
+        choice_row(section, EXPORT_END_CAPTION, self._end)
+        self.add_widget(TextLabel(form.format_text, role="value-label"))
+        export = action_button(form.export_label, self._submit, "primary")
         export.setObjectName("export-submit")
-        export.setProperty("role", "primary")
-        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self._submit)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def _submit(self) -> None:
-        self._on_submit(self._form.submission(
-            self._start.currentText(),
-            self._end.currentText(),
-        ))
+        self.add_actions([action_button(CANCEL_CAPTION, on_cancel), export])
 
     @staticmethod
-    def _validate(form: ExportForm) -> None:
-        periods = form.periods
-        if not periods:
-            raise ValueError("Export form has no periods")
-        if len(periods) != len(set(periods)):
-            raise ValueError("Export form has duplicate periods")
-        if form.default_start not in periods or form.default_end not in periods:
-            raise ValueError("Export form defaults are not available")
-        if form.default_start > form.default_end:
-            raise ValueError("Export form default range is reversed")
+    def _month_choice(form: ExportForm, selected: str, name: str) -> DropDown:
+        control = DropDown()
+        control.setObjectName(name)
+        control.setProperty("role", "compact-choice")
+        control.addItems(form.periods)
+        control.setCurrentText(selected)
+        return control
+
+    def _submit(self) -> None:
+        self._on_submit(self._form.submission(self._start.currentText(), self._end.currentText()))

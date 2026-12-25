@@ -8,18 +8,20 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QLabel,
-    QLineEdit,
     QPushButton,
 )
 
 from application.desktop.contract import (
     ActionKey,
     ConflictError,
+    DesktopActionCommand,
     DesktopWorkflowError,
     FieldProblem,
     MutationResult,
@@ -41,17 +43,15 @@ from tests.parity.dashboard_cases import (
     maximal_dashboard_screen,
 )
 from tests.parity.details_cases import maximal_details_screen
-from tests.parity.history_cases import maximal_history_screen
-from tests.parity.ledger_form_cases import (
-    payment_cancellation_form,
-)
+from tests.parity.history_cases import paged_history_screen
 from tests.parity.period_form_cases import period_form
 from tests.parity.reporting_cases import export_form, quick_report_screen
+from tests.qt_dialog_helpers import open_windows
 
 
 class StubReadWorkflow(StubDashboardWorkflow):
     def validate_context(self, context):
-        if context is not None:
+        if context not in (None, self.context):
             raise ConflictError('Stale test context')
 
     def __init__(self):
@@ -79,7 +79,7 @@ class StubReadWorkflow(StubDashboardWorkflow):
         return maximal_details_screen()
 
     def history(self):
-        return maximal_history_screen()
+        return paged_history_screen(12, self.context)
 
     def quick_report(self, period: str):
         self.quick_report_period = period
@@ -88,7 +88,7 @@ class StubReadWorkflow(StubDashboardWorkflow):
     def export_form(self):
         return export_form()
 
-    def period_form(self, period: str | None = None):
+    def period_form(self, period: str | None = None, *, installation_labels=False, amend=False):
         self.period_form_periods.append(period)
         return period_form(
             PeriodFormMode.AMEND if period else PeriodFormMode.CREATE,
@@ -120,23 +120,9 @@ class StubReadWorkflow(StubDashboardWorkflow):
         self.billing_calls.append(("submit_payment", command))
         return self._billing_result("Оплату збережено")
 
-    def skip_payment(self, period, service_key, context):
-        self.billing_calls.append(("skip", period, service_key))
-        return self._billing_result("Пропущено")
-
-    def cancel_skip(self, period, service_key, context):
-        self.billing_calls.append(("cancel_skip", period, service_key))
-        return self._billing_result("Пропуск скасовано")
-
-    def payment_cancellation_form(self, period, service_key):
-        self.billing_calls.append(
-            ("payment_cancellation_form", period, service_key)
-        )
-        return payment_cancellation_form()
-
-    def cancel_payment(self, command):
-        self.billing_calls.append(("cancel_payment", command))
-        return self._billing_result("Оплату скасовано")
+    def execute_action(self, command):
+        self.billing_calls.append((command.action.value, command.period, command.service_key))
+        return self._billing_result("")
 
     @staticmethod
     def _billing_result(notice):
@@ -189,6 +175,7 @@ class QtShellConformanceTests(unittest.TestCase):
         failure = DesktopWorkflowError("fixture history failure")
         with patch.object(self.workflow, "history", side_effect=failure):
             self.shell.switch_tab("history")
+        self.shell._stack._transition.setCurrentTime(250)
         self.assertEqual(("danger", "Помилка", "fixture history failure"), self.acknowledged[-1])
         self.assertEqual("history", self.shell.active_tab)
         self.assertEqual(["history"], self.visible_pages())
@@ -349,7 +336,7 @@ class QtShellConformanceTests(unittest.TestCase):
 
         self.assertEqual(1, len(self.workflow.period_submissions))
         self.assertEqual(2, self.workflow.dashboard_calls)
-        self.assertFalse(dialog.isVisible())
+        self.assertEqual([], open_windows())
 
     def test_period_validation_keeps_dialog_open_and_focuses_field(self):
         self.workflow.period_error = ValidationError(
@@ -381,10 +368,7 @@ class QtShellConformanceTests(unittest.TestCase):
         )
 
     def test_billed_and_payment_dashboard_actions_open_real_forms(self):
-        self.shell.perform_dashboard_action(
-            ActionKey.BILLED, "2026-06", "water"
-        )
-        self.application.processEvents()
+        self.perform(ActionKey.BILLED)
         billed = [
             widget for widget in self.application.topLevelWidgets()
             if isinstance(widget, QDialog) and widget.isVisible()
@@ -393,10 +377,7 @@ class QtShellConformanceTests(unittest.TestCase):
         assert submit is not None
         submit.click()
 
-        self.shell.perform_dashboard_action(
-            ActionKey.PAY, "2026-06", "gas"
-        )
-        self.application.processEvents()
+        self.perform(ActionKey.PAY)
         payment = [
             widget for widget in self.application.topLevelWidgets()
             if isinstance(widget, QDialog) and widget.isVisible()
@@ -410,48 +391,74 @@ class QtShellConformanceTests(unittest.TestCase):
             [call[0] for call in self.workflow.billing_calls],
         )
 
-    def test_skip_cancel_skip_and_payment_cancellation_are_real(self):
-        self.shell.perform_dashboard_action(
-            ActionKey.SKIP, "2026-06", "gas"
-        )
-        self.shell.perform_dashboard_action(
-            ActionKey.CANCEL_SKIP, "2026-06", "gas"
-        )
-        self.shell.perform_dashboard_action(
-            ActionKey.CANCEL_PAYMENT, "2026-06", "gas"
+    def test_skip_commands_run_without_a_form(self):
+        for key in (ActionKey.SKIP, ActionKey.CANCEL_SKIP):
+            self.perform(key)
+        self.assertEqual([], open_windows())
+        self.assertEqual(["skip", "cancel_skip"], [call[0] for call in self.workflow.billing_calls])
+        self.assertEqual([], self.acknowledged)
+        self.assertEqual(3, self.workflow.dashboard_calls)
+
+    def perform(self, key: ActionKey) -> None:
+        self.shell.perform_retained_dashboard_action(
+            DesktopActionCommand(self.workflow.context, key, "2026-06", "gas"),
         )
         self.application.processEvents()
-        cancellation = [
-            widget for widget in self.application.topLevelWidgets()
-            if isinstance(widget, QDialog) and widget.isVisible()
-        ][0]
-        reason = cancellation.findChild(
-            QLineEdit, "payment_cancellation.reason"
-        )
-        assert reason is not None
-        reason.setText("Помилка")
-        submit = cancellation.findChild(
-            QPushButton, "payment-cancellation-submit"
-        )
-        assert submit is not None
-        submit.click()
 
-        self.assertEqual(
-            [
-                "skip",
-                "cancel_skip",
-                "payment_cancellation_form",
-                "cancel_payment",
-            ],
-            [call[0] for call in self.workflow.billing_calls],
-        )
-        self.assertEqual(
-            ["Пропущено", "Пропуск скасовано", "Оплату скасовано"],
-            [
-                message
-                for kind, title, message in self.acknowledged
-                if kind == "success" and title == "Успішно"
-            ],
+    def test_entry_form_opens_inside_the_window_and_answers_to_the_keyboard(self):
+        self.shell.resize(1024, 700)
+        self.shell.show_readings_entry_dialog("2026-06")
+        self.application.processEvents()
+        window, = open_windows()
+        self.assertTrue(window.isModal())
+        self.assertLessEqual(window.height(), 700 - 48)
+        self.assertEqual("electricity.reading.night", window.focusWidget().objectName())
+        QTest.keyClick(window.focusWidget(), Qt.Key.Key_Return)
+        self.assertEqual([], self.workflow.period_submissions)
+        self.assertTrue(window.isVisible())
+        QTest.keyClick(window.focusWidget(), Qt.Key.Key_Escape)
+        self.assertEqual([], open_windows())
+
+        self.shell.show_readings_entry_dialog("2026-06")
+        self.application.processEvents()
+        window, = open_windows()
+        save = window.findChild(QPushButton, "period-submit")
+        assert save is not None
+        save.setFocus()
+        QTest.keyClick(save, Qt.Key.Key_Return)
+        self.assertEqual(1, len(self.workflow.period_submissions))
+        self.assertEqual([], open_windows())
+
+    def test_page_change_slides_and_ends_on_the_requested_page(self):
+        self.shell.switch_tab("history")
+        self.assertEqual(["dashboard", "history"], sorted(self.visible_pages()))
+        stack = self.shell._stack
+        self.assertEqual(250, stack._transition.duration())
+        stack._transition.setCurrentTime(100)
+        history, dashboard = self.shell._pages["history"], self.shell._pages["dashboard"]
+        self.assertGreater(history.x(), 0)
+        self.assertEqual(history.x() - stack.width(), dashboard.x())
+        self.shell.switch_tab("dashboard")
+        stack._transition.setCurrentTime(100)
+        self.assertLess(dashboard.x(), 0)
+        QTest.qWait(300)
+        self.assertEqual(["dashboard"], self.visible_pages())
+        self.assertEqual(0, dashboard.x())
+
+    def test_refreshed_page_keeps_its_scroll_position(self):
+        self.shell.resize(1024, 700)
+        self.shell.switch_tab("history")
+        QTest.qWait(300)
+        bar = self.shell.history.widget.verticalScrollBar()
+        bar.setValue(400)
+        self.assertEqual(400, bar.value())
+        self.shell.history.refresh()
+        self.application.processEvents()
+        self.assertEqual(400, bar.value())
+        content = self.shell.history.widget.widget()
+        assert content is not None
+        self.assertLessEqual(
+            content.width(), self.shell.history.widget.viewport().width(),
         )
 
 if __name__ == "__main__":

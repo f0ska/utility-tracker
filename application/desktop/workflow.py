@@ -189,28 +189,6 @@ class DesktopWorkflow:
         self._check_command(command)
         return self._billing_call('submit_payment', command)
 
-    def payment_cancellation_form(
-        self,
-        period: str,
-        service_key: str,
-    ) -> PaymentCancellationForm:
-        return self._billing_call('payment_cancellation_form', period, service_key)
-
-    def cancel_payment(
-        self,
-        command: SubmitPaymentCancellation,
-    ) -> MutationResult:
-        self._check_command(command)
-        return self._billing_call('cancel_payment', command)
-
-    def skip_payment(self, period: str, service_key: str, context=None) -> MutationResult:
-        self.validate_context(context)
-        return self._billing_call('skip_payment', period, service_key)
-
-    def cancel_skip(self, period: str, service_key: str, context=None) -> MutationResult:
-        self.validate_context(context)
-        return self._billing_call('cancel_skip', period, service_key)
-
     def dashboard(self) -> DashboardScreen:
         if self.context.household_id is None:
             message = 'Оберіть оселю' if self.list_households() else 'Створіть оселю'
@@ -267,8 +245,8 @@ class DesktopWorkflow:
             meters_required=bool(metered_services),
         )
 
-    def history(self, filters: HistoryFilter | None = None) -> HistoryScreen:
-        return self._read_workflow().history(filters)
+    def history(self) -> HistoryScreen:
+        return self._read_workflow().history()
 
     def details(self, period: str) -> DetailsScreen:
         return self._read_workflow().details(period)

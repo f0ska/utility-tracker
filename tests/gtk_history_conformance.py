@@ -9,10 +9,6 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango
 
 from application.desktop.contract import (
-    ActionKey,
-    ActionTone,
-    HistoryAction,
-    HistoryFilter,
     HistoryPeriod,
     HistoryScreen,
     HistoryServiceSummary,
@@ -23,10 +19,13 @@ from gtk_ui.form_style import Adw
 from gtk_ui.history import GtkHistory
 from gtk_ui.styles import install_application_styles
 from tests.parity.history_cases import (
+    HISTORY_CONTEXT,
     RecordingHistoryCallbacks,
     StubHistoryWorkflow,
     empty_history_screen,
     maximal_history_screen,
+    misplaced_payment_action,
+    paged_history_screen,
 )
 
 
@@ -65,19 +64,13 @@ def buttons(widget, label=None):
     return matches
 
 
-class GtkHistoryWorkflow(StubHistoryWorkflow):
-    def history(self, filters=None):
-        self.filters = filters
-        return self.screen
-
-
 class GtkHistoryConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         Gtk.init()
 
     def setUp(self):
-        self.workflow = GtkHistoryWorkflow(maximal_history_screen())
+        self.workflow = StubHistoryWorkflow(maximal_history_screen())
         self.callbacks = RecordingHistoryCallbacks()
         self.history = GtkHistory(self.workflow, self.callbacks)
         self.history.refresh()
@@ -109,13 +102,6 @@ class GtkHistoryConformanceTests(unittest.TestCase):
         shell.allocate(shell_width, 700, -1, None)
         return main
 
-    def _many_periods(self, count, context=None):
-        screen = maximal_history_screen()
-        template = screen.periods[0]
-        return replace(screen, context=context, empty_message="Історія порожня" if count == 0 else None, periods=tuple(
-            replace(template, period=f"period-{i:02}", title=f"Month {i:02}") for i in range(count)
-        ))
-
     def _visible_months(self):
         return [label.get_text() for label in labels(self.history.widget)
                 if label.get_text().startswith("Month ")]
@@ -123,8 +109,8 @@ class GtkHistoryConformanceTests(unittest.TestCase):
     def test_page_population_and_boundaries(self):
         for count in (0, 1, 12, 13, 25):
             with self.subTest(count=count):
-                self.workflow.screen = self._many_periods(count)
-                self.history.refresh(HistoryFilter())
+                self.workflow.screen = paged_history_screen(count)
+                self.history.refresh(restart=True)
                 self.assertEqual([f"Month {i:02}" for i in range(min(count, 12))], self._visible_months())
                 if count <= 12:
                     self.assertFalse(buttons(self.history.widget, "Наступна"))
@@ -142,8 +128,8 @@ class GtkHistoryConformanceTests(unittest.TestCase):
     def test_page_state_context_and_retained_actions(self):
         context = HouseholdContext('household', 'synthetic-history', 3)
         self.workflow.context = context
-        self.workflow.screen = self._many_periods(25, context)
-        self.history.refresh(HistoryFilter(account_id='account'))
+        self.workflow.screen = paged_history_screen(25, context)
+        self.history.refresh(restart=True)
         buttons(self.history.widget, "Наступна")[0].emit("clicked")
         self.history.refresh()
         self.assertEqual("Month 12", self._visible_months()[0])
@@ -151,31 +137,30 @@ class GtkHistoryConformanceTests(unittest.TestCase):
         self.assertEqual(('period-12', context), self.callbacks.retained)
         buttons(self.history.widget, "Експорт")[0].emit("clicked")
         self.assertEqual(context, self.callbacks.retained)
-        self.history.refresh(HistoryFilter(account_id='account'))
+        self.history.refresh(restart=True)
         self.assertEqual("Month 00", self._visible_months()[0])
         buttons(self.history.widget, "Наступна")[0].emit("clicked")
         buttons(self.history.widget, "Наступна")[0].emit("clicked")
-        self.workflow.screen = self._many_periods(13, context)
+        self.workflow.screen = paged_history_screen(13, context)
         self.history.refresh()
         self.assertEqual(["Month 12"], self._visible_months())
-        self.workflow.screen = self._many_periods(0, context)
+        self.workflow.screen = paged_history_screen(0, context)
         self.history.refresh()
         self.assertFalse(self._visible_months())
-        self.workflow.screen = self._many_periods(25, context)
+        self.workflow.screen = paged_history_screen(25, context)
         self.history.refresh()
         self.assertEqual("Month 00", self._visible_months()[0])
         buttons(self.history.widget, "Наступна")[0].emit("clicked")
         self.workflow.context = replace(context, selection_generation=4)
-        self.workflow.screen = self._many_periods(25, self.workflow.context)
+        self.workflow.screen = paged_history_screen(25, self.workflow.context)
         self.history.refresh()
         self.assertEqual("Month 00", self._visible_months()[0])
-        self.assertEqual(HistoryFilter(), self.history._filters)
 
     def test_invalid_off_page_action_preserves_current_render(self):
-        screen = self._many_periods(13)
+        screen = paged_history_screen(13)
         self.workflow.screen = screen
         self.history.refresh()
-        invalid = replace(screen.periods[-1], actions=(HistoryAction(ActionKey.PAY, "Сплатити", ActionTone.SUCCESS),))
+        invalid = replace(screen.periods[-1], actions=(misplaced_payment_action(),))
         self.workflow.screen = replace(screen, periods=screen.periods[:-1] + (invalid,))
         with self.assertRaisesRegex(ValueError, "Unsupported history action"):
             self.history.refresh()
@@ -303,14 +288,9 @@ class GtkHistoryConformanceTests(unittest.TestCase):
             for widget in widgets
         ))
 
-    def test_export_details_and_disabled_action_contract(self):
+    def test_export_and_details_contract(self):
         buttons(self.history.widget, "Експорт")[0].emit("clicked")
         buttons(self.history.widget, "Детально")[0].emit("clicked")
-        disabled = buttons(self.history.widget, "Недоступно")[0]
-
-        self.assertFalse(disabled.get_sensitive())
-        self.assertEqual("Немає деталей", disabled.get_tooltip_text())
-        disabled.emit("clicked")
         self.assertEqual([
             ("export",),
             ("details", "2026-06"),
@@ -333,13 +313,7 @@ class GtkHistoryConformanceTests(unittest.TestCase):
             title=period.title,
             paid_total_display=period.paid_total_display,
             services=period.services,
-            actions=(
-                HistoryAction(
-                    ActionKey.PAY,
-                    "Сплатити",
-                    ActionTone.SUCCESS,
-                ),
-            ),
+            actions=(misplaced_payment_action(),),
         )
         self.workflow.screen = HistoryScreen(
             title=screen.title,
@@ -549,7 +523,7 @@ class GtkHistoryConformanceTests(unittest.TestCase):
         self.assertEqual(self.workflow.screen.context, self.callbacks.retained)
         buttons(self.history.widget, 'Детально')[0].emit('clicked')
         self.assertEqual([('export',), ('details', '2026-06')], self.callbacks.calls)
-        self.assertEqual(('2026-06', self.workflow.screen.context), self.callbacks.retained)
+        self.assertEqual(('2026-06', HISTORY_CONTEXT), self.callbacks.retained)
 
     def test_desktop_shell_allocates_history_cards_inside_main_pane(self):
         """History keeps vertical-only scrolling at the two supported desktop widths."""

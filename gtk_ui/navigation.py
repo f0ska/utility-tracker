@@ -5,9 +5,8 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib
 
 import app_logging
-from application.desktop.contract import HistoryFilter
 from gtk_ui.actions import (
-    GtkShellActions,
+    GtkEntryForms,
     show_acknowledgement,
     show_household_creation,
 )
@@ -37,14 +36,10 @@ class GtkShellNavigation(ShellNavigation):
             self.show_success_dialog,
             self.show_error_dialog,
         )
-        self._actions = GtkShellActions(
+        self.entry_forms = GtkEntryForms(
             parent=lambda: self.win,
-            workflows=lambda: self.workflows,
             effects=lambda: self.effects,
-            refresh=lambda targets: self._apply_refreshes(targets),
-            validate_context=lambda context: self._validate_retained_context(context),
-            show_success=lambda title, message: self.show_success_dialog(title, message),
-            show_error=lambda *args, **kwargs: self.show_error_dialog(*args, **kwargs),
+            **self._entry_form_effects(),
         )
 
     def _start_shell_navigation(self):
@@ -70,10 +65,7 @@ class GtkShellNavigation(ShellNavigation):
 
     def refresh_page(self, route, *, restart=False):
         if route == HISTORY:
-            if restart:
-                self.history.refresh(HistoryFilter())
-            else:
-                self.history.refresh()
+            self.history.refresh(restart=restart)
         elif route == SERVICES and restart:
             self.services.show_list()
         else:
@@ -167,33 +159,6 @@ class GtkShellNavigation(ShellNavigation):
             self.services.open_provider_followup(context, notice, switch=switch)
         except ValueError as error:
             self.show_error_dialog("Помилка", str(error))
-
-    def show_readings_entry_dialog(self, period=None, *, require_editable=False):
-        if self._workspace_actions_allowed():
-            self._actions.show_readings_entry_dialog(period, require_editable=require_editable)
-
-    def open_quick_report(self, period):
-        if self._workspace_actions_allowed():
-            self._actions.show_report_modal(period)
-
-    def open_history_export(self):
-        if self._workspace_actions_allowed():
-            self._actions.export()
-
-    def open_billed_form(self, period, service_key):
-        self._actions.on_enter_billed_clicked(period, service_key)
-
-    def open_payment_form(self, period, service_key):
-        self._actions.on_pay_clicked(period, service_key)
-
-    def open_payment_cancellation(self, period, service_key):
-        self._actions.on_cancel_payment_clicked(period, service_key)
-
-    def skip_payment(self, period, service_key):
-        self._actions.on_skip_clicked(period, service_key)
-
-    def cancel_skip(self, period, service_key):
-        self._actions.on_cancel_skip_clicked(period, service_key)
 
     # Effects
 

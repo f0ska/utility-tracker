@@ -3,15 +3,12 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from application.desktop.contract import (
-    ActionKey,
-    ActionTone,
-    HistoryAction,
-    HistoryPeriod,
-    HistoryScreen,
-)
+from application.desktop.contract import HistoryPeriod, HistoryScreen
+from core.households import HouseholdContext
+from presentation.palette import LIGHT
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.history import QtHistory
 from tests.parity.history_cases import (
@@ -19,6 +16,8 @@ from tests.parity.history_cases import (
     StubHistoryWorkflow,
     empty_history_screen,
     maximal_history_screen,
+    misplaced_payment_action,
+    paged_history_screen,
 )
 
 
@@ -52,27 +51,64 @@ class QtHistoryConformanceTests(unittest.TestCase):
             "Сплачено: <123.45> & грн",
             "Сплачено: 0.00 грн",
         }.issubset(labels))
-        for summary in maximal_history_screen().periods[0].services:
-            self.assertIn(f"{summary.title}: {summary.status_text}", labels)
-            matching = [
-                label for label in self.history.widget.findChildren(QLabel)
-                if label.text() == f"{summary.title}: {summary.status_text}"
-            ]
-            self.assertEqual(summary.tone.value, matching[0].property("tone"))
+        summaries = [
+            label for label in self.history.widget.findChildren(QLabel)
+            if label.property("role") == "history-summary"
+        ]
+        document = QTextDocument()
+        for summary, label in zip(maximal_history_screen().periods[0].services, summaries, strict=True):
+            document.setHtml(label.text())
+            self.assertEqual(f"{summary.title}: {summary.status_text}", document.toPlainText())
+        colors = [LIGHT[name].lower() for name in ("secondary_ink", "warning_ink", "danger_ink", "success_ink")]
+        for color in colors:
+            self.assertTrue(any(color in label.text().lower() for label in summaries), color)
 
-    def test_export_details_and_disabled_action_contract(self):
-        buttons = self.history.widget.findChildren(QPushButton)
-        by_text = {button.text(): button for button in buttons}
-        by_text["Експорт"].click()
-        by_text["Детально"].click()
-        by_text["Недоступно"].click()
+    def test_export_details_and_payment_commands(self):
+        self._button("Експорт").click()
+        self._button("Детально").click()
+        self._button("Сплатити · Газ").click()
 
-        self.assertFalse(by_text["Недоступно"].isEnabled())
-        self.assertEqual("Немає деталей", by_text["Недоступно"].toolTip())
+        payment = maximal_history_screen().periods[1].payment_targets[0].command
         self.assertEqual(
-            [("export",), ("details", "2026-06")],
+            [("export",), ("details", "2026-06"), ("action", payment)],
             self.callbacks.calls,
         )
+
+    def test_pages_keep_their_place_until_the_workspace_changes(self):
+        context = HouseholdContext("household", "history", 3)
+        self.workflow.context = context
+        self.workflow.screen = paged_history_screen(25, context)
+        self.history.refresh()
+        self.assertEqual([f"Month {index:02}" for index in range(12)], self._visible_months())
+        self.assertFalse(self._button("Попередня").isEnabled())
+        self.assertIn("Сторінка 1 з 3", self._labels())
+
+        self._button("Наступна").click()
+        self.history.refresh()
+        self.assertEqual("Month 12", self._visible_months()[0])
+        self._button("Детально").click()
+        self.assertEqual(("period-12", context), self.callbacks.retained)
+        self._button("Наступна").click()
+        self.assertEqual(["Month 24"], self._visible_months())
+        self.assertFalse(self._button("Наступна").isEnabled())
+        self._button("Попередня").click()
+        self.assertEqual("Month 12", self._visible_months()[0])
+
+        self.workflow.context = HouseholdContext("household", "history", 4)
+        self.history.refresh()
+        self.assertEqual("Month 00", self._visible_months()[0])
+        self.workflow.screen = paged_history_screen(12, context)
+        self.history.refresh()
+        self.assertNotIn("Наступна", [button.text() for button in self.history.widget.findChildren(QPushButton)])
+
+    def _labels(self) -> list[str]:
+        return [label.text() for label in self.history.widget.findChildren(QLabel)]
+
+    def _visible_months(self) -> list[str]:
+        return [text for text in self._labels() if text.startswith("Month ")]
+
+    def _button(self, text: str) -> QPushButton:
+        return next(button for button in self.history.widget.findChildren(QPushButton) if button.text() == text)
 
     def test_refresh_replaces_stale_periods_with_empty_message(self):
         self.workflow.screen = empty_history_screen()
@@ -92,11 +128,7 @@ class QtHistoryConformanceTests(unittest.TestCase):
             period.title,
             period.paid_total_display,
             period.services,
-            (HistoryAction(
-                ActionKey.PAY,
-                "Сплатити",
-                ActionTone.SUCCESS,
-            ),),
+            (misplaced_payment_action(),),
         )
         self.workflow.screen = HistoryScreen(
             screen.title,

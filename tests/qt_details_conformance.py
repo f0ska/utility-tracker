@@ -5,15 +5,12 @@ from typing import Any, cast
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
-    QTableWidget,
     QTabWidget,
 )
 
-from application.desktop.contract import RowRole
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.details import QtDetails
 from tests.parity.details_cases import (
@@ -45,11 +42,9 @@ class QtDetailsConformanceTests(unittest.TestCase):
             for label in self.details.widget.findChildren(QLabel)
         }
         table_text = {
-            item.text()
-            for table in self.details.widget.findChildren(QTableWidget)
-            for row in range(table.rowCount())
-            for column in range(table.columnCount())
-            if (item := table.item(row, column)) is not None
+            label.text()
+            for label in self.details.widget.findChildren(QLabel)
+            if label.property("role") in ("table-header", "table-cell")
         }
         self.assertTrue({
             "Деталі за Червень & <2026>",
@@ -74,27 +69,14 @@ class QtDetailsConformanceTests(unittest.TestCase):
         )
 
     def test_table_roles_and_back_callback_are_preserved(self):
-        bold_total_text = {
-            item.text()
-            for table in self.details.widget.findChildren(QTableWidget)
-            for row in range(table.rowCount())
-            for column in range(table.columnCount())
-            if (item := table.item(row, column)) is not None
-            and item.data(Qt.ItemDataRole.UserRole) == RowRole.TOTAL.value
-            and item.font().bold()
-        }
-        bold_labels = {
+        bold_cells = {
             label.text()
             for label in self.details.widget.findChildren(QLabel)
-            if label.property("rowRole") == RowRole.TOTAL.value
-            and label.font().bold()
+            if label.property("role") == "table-cell" and label.property("total")
         }
-        self.assertTrue({"Разом", "100.00 грн"}.issubset(bold_total_text))
         self.assertTrue({
-            "Розраховано",
-            "Сплачено",
-            "Нараховано",
-        }.issubset(bold_labels))
+            "Разом", "100.00 грн", "Розраховано", "Сплачено", "Нараховано",
+        }.issubset(bold_cells))
 
         back = self.details.widget.findChild(
             QPushButton,

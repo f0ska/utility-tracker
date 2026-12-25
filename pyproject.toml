@@ -26,7 +26,6 @@ include = [
     "gtk_ui/dashboard.py",
     "gtk_ui/details.py",
     "gtk_ui/history.py",
-    "gtk_ui/ledger_forms.py",
     "gtk_ui/period_form.py",
     "gtk_ui/reporting_forms.py",
     "gtk_ui/shell_effects.py",
@@ -96,7 +95,6 @@ known-first-party = [
 "gtk_ui/dashboard.py" = ["E402"]
 "gtk_ui/details.py" = ["E402"]
 "gtk_ui/history.py" = ["E402"]
-"gtk_ui/ledger_forms.py" = ["E402"]
 "gtk_ui/period_form.py" = ["E402"]
 "gtk_ui/reporting_forms.py" = ["E402"]
 "gtk_ui/shell_effects.py" = ["E402"]
@@ -105,7 +103,6 @@ known-first-party = [
 "tests/gtk_dashboard_conformance.py" = ["E402"]
 "tests/gtk_details_conformance.py" = ["E402"]
 "tests/gtk_history_conformance.py" = ["E402"]
-"tests/gtk_ledger_forms_conformance.py" = ["E402"]
 "tests/gtk_period_form_conformance.py" = ["E402"]
 "tests/gtk_reporting_forms_conformance.py" = ["E402"]
 "tests/gtk_shell_effects_conformance.py" = ["E402"]

@@ -20,12 +20,10 @@ from application.desktop.contract import (
     ExportArtifact,
     ExportForm,
     GettingStartedProgress,
-    HistoryFilter,
     HistoryReversalForm,
     HistoryScreen,
     HouseholdFinancialForm,
     MutationResult,
-    PaymentCancellationForm,
     PaymentForm,
     PeriodForm,
     QuickReportScreen,
@@ -35,7 +33,6 @@ from application.desktop.contract import (
     SubmitExport,
     SubmitHouseholdFinancial,
     SubmitPayment,
-    SubmitPaymentCancellation,
     SubmitPeriod,
 )
 from application.desktop.household_contract import (
@@ -108,7 +105,7 @@ class DesktopReadWorkflows(Protocol):
 
     def getting_started(self, screen: DashboardScreen) -> GettingStartedProgress: ...
 
-    def history(self, filters: HistoryFilter | None = None) -> HistoryScreen: ...
+    def history(self) -> HistoryScreen: ...
 
     def details(self, period: str) -> DetailsScreen: ...
 
@@ -150,21 +147,6 @@ class DesktopBillingWorkflows(Protocol):
     def payment_form(self, period: str, service_key: str) -> PaymentForm: ...
 
     def submit_payment(self, command: SubmitPayment) -> MutationResult: ...
-
-    def payment_cancellation_form(
-        self,
-        period: str,
-        service_key: str,
-    ) -> PaymentCancellationForm: ...
-
-    def cancel_payment(
-        self,
-        command: SubmitPaymentCancellation,
-    ) -> MutationResult: ...
-
-    def skip_payment(self, period: str, service_key: str, context: HouseholdContext | None = None) -> MutationResult: ...
-
-    def cancel_skip(self, period: str, service_key: str, context: HouseholdContext | None = None) -> MutationResult: ...
 
 
 class DesktopMeteringWorkflows(Protocol):

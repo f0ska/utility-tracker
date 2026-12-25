@@ -14,4 +14,5 @@ ADD_ICON = "assets/icons/adwaita/list-add-symbolic.svg"
 WARNING_ICON = "assets/icons/adwaita/dialog-warning-symbolic.svg"
 ARROW_ICON = "assets/icons/adwaita/pan-down-symbolic.svg"
 CHECK_ICON = "assets/icons/adwaita/object-select-symbolic.svg"
-CONTROL_ICONS = (ADD_ICON, WARNING_ICON, ARROW_ICON, CHECK_ICON)
+COPY_ICON = "assets/icons/adwaita/edit-copy-symbolic.svg"
+CONTROL_ICONS = (ADD_ICON, WARNING_ICON, ARROW_ICON, CHECK_ICON, COPY_ICON)

@@ -21,6 +21,14 @@ from gtk_ui.form_style import (
     content_card,
     heading_row,
 )
+from presentation.entry_forms import (
+    CANCEL_CAPTION,
+    EXPORT_END_CAPTION,
+    EXPORT_START_CAPTION,
+    EXPORT_TITLE,
+    REPORT_COPY_FEEDBACK_MS,
+    validate_export_form,
+)
 
 
 def _modal_box(spacing=12):
@@ -107,7 +115,7 @@ class GtkQuickReport:
             return
         button.set_label(self._screen.copied_label)
         GLib.timeout_add(
-            1500,
+            REPORT_COPY_FEEDBACK_MS,
             lambda: button.set_label(self._screen.copy_label) or False,
         )
 
@@ -121,27 +129,20 @@ class GtkExportForm:
         on_submit: Callable[[SubmitExport], None],
         on_cancel: Callable[[], None],
     ):
+        validate_export_form(form)
         periods = form.periods
-        if not periods:
-            raise ValueError("Export form has no periods")
-        if len(periods) != len(set(periods)):
-            raise ValueError("Export form has duplicate periods")
-        if form.default_start not in periods or form.default_end not in periods:
-            raise ValueError("Export form defaults are not available")
-        if form.default_start > form.default_end:
-            raise ValueError("Export form default range is reversed")
 
         self._form = form
         self._on_submit = on_submit
-        self._page = FormPage('Експорт', form.prompt, modal=True)
+        self._page = FormPage(EXPORT_TITLE, form.prompt, modal=True)
         self._root = self._page.body
         group = self._page.add_section()
         self._start = create_string_dropdown(periods)
         self._start.set_selected(periods.index(form.default_start))
-        choice_row(group, 'Початковий місяць:', self._start)
+        choice_row(group, EXPORT_START_CAPTION, self._start)
         self._end = create_string_dropdown(periods)
         self._end.set_selected(periods.index(form.default_end))
-        choice_row(group, 'Кінцевий місяць:', self._end)
+        choice_row(group, EXPORT_END_CAPTION, self._end)
 
         format_label = Gtk.Label(label=form.format_text)
         format_label.set_halign(Gtk.Align.START)
@@ -149,7 +150,7 @@ class GtkExportForm:
         self._root.append(format_label)
 
         buttons = self._page.add_actions()
-        cancel = action_button("Скасувати")
+        cancel = action_button(CANCEL_CAPTION)
         cancel.connect("clicked", lambda _button: on_cancel())
         buttons.append(cancel)
         export = action_button(form.export_label, "btn-primary")

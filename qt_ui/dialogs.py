@@ -1,46 +1,114 @@
-"""Application dialogs shown by the Qt shell."""
-from PySide6.QtCore import Qt
+"""Application windows shown by the Qt shell."""
+from typing import Any
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QKeyEvent, QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
-    QLabel,
-    QPushButton,
+    QLayout,
+    QLineEdit,
     QVBoxLayout,
     QWidget,
 )
 
-_MARGIN = 20
+from qt_ui.controls import TextLabel
+from qt_ui.form_style import MODAL_MARGIN, action_area, action_button
+from qt_ui.scrolling import ScrollArea
+
+_OUTER_MARGIN = 48
+_FORM_WIDTH = 360
+
+
+def _outermost(widget: QWidget) -> QWidget:
+    window = widget.window()
+    while (owner := window.parentWidget()) is not None:
+        window = owner.window()
+    return window
+
+
+class ModalWindow(QDialog):
+    """A modal window that opens as large as its content and stays inside the main window."""
+
+    def __init__(self, title: str, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        self._layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self._views: list[QWidget] = []
+        self._minimum_width = 1
+
+    @property
+    def current_view(self) -> QWidget:
+        return next(view for view in self._views if not view.isHidden())
+
+    def add_view(self, view: Any, *, visible: bool = True) -> None:
+        self._views.append(view)
+        self._layout.addWidget(view)
+        view.setVisible(visible)
+        if isinstance(view, ScrollArea):
+            self._minimum_width = _FORM_WIDTH
+
+    def show_view(self, view: Any) -> None:
+        for other in self._views:
+            other.setVisible(other is view)
+
+    def present(self) -> None:
+        self.show()
+        if self.focusWidget() is None:
+            self.focusNextChild()
+        focused = self.focusWidget()
+        if isinstance(focused, QLineEdit):
+            focused.selectAll()
+
+    def close_form(self) -> None:
+        self.accept()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        if not event.spontaneous():
+            self._fit()
+        super().showEvent(event)
+
+    def _fit(self) -> None:
+        limit = _outermost(self).size() - QSize(_OUTER_MARGIN, _OUTER_MARGIN)
+        view = self.current_view
+        areas = [view] if isinstance(view, ScrollArea) else view.findChildren(ScrollArea)
+        for area in areas:
+            area.request_content_size(True)
+        natural = view.sizeHint().width()
+        width = min(limit.width(), max(self._minimum_width, natural))
+        height = view.heightForWidth(width) if view.hasHeightForWidth() else view.sizeHint().height()
+        for area in areas:
+            area.request_content_size(False)
+        self.resize(width, min(limit.height(), height))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # Only the focused command reacts to Enter; a field does not submit its form.
+            event.ignore()
+            return
+        super().keyPressEvent(event)
 
 
 def show_acknowledgement(title: str, message: str, role: str, parent: QWidget) -> QDialog:
     """Report an outcome in a modal window with one dismissal command."""
-    dialog = QDialog(parent)
-    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    dialog.setWindowTitle(title)
-    dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
-    layout = QVBoxLayout(dialog)
-    layout.setContentsMargins(_MARGIN, _MARGIN, _MARGIN, _MARGIN)
+    dialog = ModalWindow(title, parent)
+    body = QWidget()
+    layout = QVBoxLayout(body)
+    layout.setContentsMargins(MODAL_MARGIN, MODAL_MARGIN, MODAL_MARGIN, MODAL_MARGIN)
     layout.setSpacing(16)
-
-    label = QLabel(message)
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    label.setProperty("role", "alert")
-    label.setProperty("tone", role)
-    label.ensurePolished()
-    # A window is as wide as its text needs and stays inside the outermost parent.
-    limit = max(1, parent.window().width() - 48 - 2 * _MARGIN)
-    if label.sizeHint().width() > limit:
-        label.setWordWrap(True)
-        label.setFixedWidth(limit)
-        label.setMinimumHeight(label.heightForWidth(limit))
-    layout.addWidget(label)
-
-    footer = QHBoxLayout()
-    footer.addStretch(1)
-    dismiss = QPushButton("OK")
+    row = QHBoxLayout()
+    # The message keeps its own width when the window is wider.
+    row.addWidget(TextLabel(message, role="alert", tone=role))
+    row.addStretch(1)
+    layout.addLayout(row)
+    dismiss = action_button("OK", dialog.accept)
     dismiss.setObjectName("acknowledge")
-    dismiss.clicked.connect(dialog.accept)
-    footer.addWidget(dismiss)
-    layout.addLayout(footer)
-    dialog.show()
+    layout.addWidget(action_area([dismiss]))
+    dialog.add_view(body)
+    dialog.present()
     return dialog

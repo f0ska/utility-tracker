@@ -3,11 +3,12 @@ from calendar import monthrange
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from enum import Enum
 from typing import TypeAlias, cast
 
 from core.billing import (
+    MONEY_QUANTUM,
     BillCalculation,
     BillingPlan,
     ChargeResult,
@@ -334,6 +335,25 @@ def _rate_intervals(
     return result
 
 
+def split_component_amounts(
+    quantity: Decimal, segments: Sequence[tuple[int, Decimal]], total_days: int,
+) -> tuple[Decimal, ...]:
+    """Price consecutive (days, rate) segments of one component.
+
+    Each amount is the step between running totals rounded half up, so the
+    amounts always add up to the component's exact total rounded once. Division
+    comes last because daily quantities are usually repeating decimals.
+    """
+    amounts: list[Decimal] = []
+    weighted = charged = Decimal(0)
+    for days, rate in segments:
+        weighted += quantity * rate * days
+        running = (weighted / total_days).quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP)
+        amounts.append(running - charged)
+        charged = running
+    return tuple(amounts)
+
+
 def _split_component(
     name: str,
     quantity: Decimal | None,
@@ -343,18 +363,19 @@ def _split_component(
     month_days: int | None = None,
 ) -> list[ChargeResult]:
     total_days = sum((finish - start).days for start, finish, _rate in intervals)
+    if fixed:
+        quantity, divisor = Decimal(1), month_days or total_days
+    else:
+        assert quantity is not None
+        divisor = total_days
+    amounts = split_component_amounts(
+        quantity, [((finish - start).days, rate) for start, finish, rate in intervals], divisor,
+    )
     result: list[ChargeResult] = []
-    for start, finish, rate in intervals:
-        days = (finish - start).days
-        if fixed:
-            allocated = None
-            raw = rate * Decimal(days) / Decimal(month_days or total_days)
-        else:
-            assert quantity is not None
-            allocated = quantity * Decimal(days) / Decimal(total_days)
-            raw = allocated * rate
+    for (start, finish, rate), amount in zip(intervals, amounts, strict=True):
+        allocated = None if fixed else quantity * Decimal((finish - start).days) / Decimal(total_days)
         result.append(ChargeResult(
-            name, raw.quantize(Decimal("0.01"), rounding=ROUND_DOWN), rate,
+            name, amount, rate,
             allocated, start.isoformat(), (finish - timedelta(days=1)).isoformat(),
         ))
     return result

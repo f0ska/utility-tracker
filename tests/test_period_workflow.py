@@ -41,7 +41,7 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
         self.assertEqual(1, len(result.lines))
         self.assertEqual((None, None), (result.lines[0].interval_start, result.lines[0].interval_end))
 
-    def test_changed_fixed_and_quantity_rates_split_with_round_down_intervals(self):
+    def test_changed_fixed_and_quantity_rates_split_with_component_half_up_total(self):
         definition = UtilityDefinition(
             key="hoa", title="HOA", billing_mode=BillingMode.FIXED,
             components=(
@@ -69,14 +69,41 @@ class PeriodWorkflowCalculationTests(unittest.TestCase):
 
         assert result is not None
         self.assertEqual([
-            ("monthly", Decimal("4.51"), "2026-07-01", "2026-07-14"),
+            ("monthly", Decimal("4.52"), "2026-07-01", "2026-07-14"),
             ("monthly", Decimal("10.97"), "2026-07-15", "2026-07-31"),
             ("area", Decimal("140.07"), "2026-07-01", "2026-07-14"),
-            ("area", Decimal("340.08"), "2026-07-15", "2026-07-31"),
+            ("area", Decimal("340.09"), "2026-07-15", "2026-07-31"),
         ], [
             (line.name, line.amount, line.interval_start, line.interval_end)
             for line in result.lines
         ])
+
+    def test_split_component_rounds_its_exact_total_once(self):
+        for quantity, before, after, changed, amounts in (
+            # Rounding each interval separately would total 266.77.
+            ("12", "14.17", "28.87", "2026-07-15", ("76.79", "189.99")),
+            # A repeating daily quantity must not lose a kopeck: 10 / 30 * 10 * 3 + 10 / 30 * 20 * 6.
+            ("10", "3", "6", "2026-04-11", ("10.00", "40.00")),
+        ):
+            with self.subTest(quantity=quantity):
+                definition = UtilityDefinition(
+                    key="water", title="Water", billing_mode=BillingMode.METERED,
+                    components=(TariffComponentDefinition(
+                        "supply", "Supply", ChargeKind.METERED, channel_key="main",
+                        rates=(
+                            TariffRateDefinition("2026-01-01", Decimal(before)),
+                            TariffRateDefinition(changed, Decimal(after)),
+                        ),
+                    ),),
+                )
+                result = calculate_utility_period(
+                    changed[:7], definition, UtilityPeriodInput("water"),
+                    metered_quantities=(NamedValue("supply", Decimal(quantity)),),
+                )
+                assert result is not None
+                self.assertEqual(tuple(map(Decimal, amounts)), tuple(line.amount for line in result.lines))
+                self.assertEqual(sum(map(Decimal, amounts)), result.total)
+
     def test_provider_agreement_prices_only_its_interval(self):
         definition = UtilityDefinition(
             key="electricity", title="Electricity", billing_mode=BillingMode.METERED,
@@ -285,7 +312,7 @@ class ExplicitMeterQuantityTests(unittest.TestCase):
         split_result = calculate_utility_period('2026-06', self.definition(True), UtilityPeriodInput('test', quantities=(NamedValue('area', Decimal('4')),)),
             metered_quantities=(NamedValue('supply', Decimal('27')), NamedValue('drain', Decimal('27')), NamedValue('night', Decimal('9'))))
         assert split_result is not None
-        self.assertEqual([line.amount for line in split_result.lines[:2]], [Decimal('27.06'), Decimal('40.56')])
+        self.assertEqual([line.amount for line in split_result.lines[:2]], [Decimal('27.07'), Decimal('40.57')])
 
     def test_explicit_contract_rejects_invalid_population_values_and_readings(self):
         valid = tuple(NamedValue(key, Decimal('1')) for key in ('supply', 'drain', 'night'))

@@ -65,10 +65,13 @@ an accepted UI/command contract with examples for those cases and partial failur
 
 Calendar-day splitting of fixed and quantity components is implemented, with saved
 intervals visible in details and Excel (`core/period_workflow.py`, `core/billing.py`).
-Unchanged rates do not require extra segments. A separate supplier-specific rounding
-policy needs actual supplier rules before a change can be justified. The next
-deliverable is documented rules and fixed expected examples for affected suppliers;
-completion evidence is agreement on those examples and the financial-history impact.
+Unchanged rates do not require extra segments. A split component's exact total is
+rounded half up once, and its interval amounts add up to that total. Enter the rate
+the supplier bills with, which can be rounded more coarsely than its published
+tariff. A separate supplier-specific rounding policy needs actual supplier rules
+before a change can be justified. The next deliverable is documented rules and fixed
+expected examples for affected suppliers; completion evidence is agreement on those
+examples and the financial-history impact.
 No new rates or rounding requirements are assumed here.
 
 ### Deferred meter operations

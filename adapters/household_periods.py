@@ -4,7 +4,7 @@ import sqlite3
 from calendar import monthrange
 from dataclasses import asdict, replace
 from datetime import date, timedelta
-from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from adapters.household_ledger import assert_reading_account_mutable
 from adapters.household_metering import HouseholdMetering
@@ -90,6 +90,7 @@ from core.period_workflow import (
     NamedValue,
     UtilityPeriodInput,
     calculate_utility_period,
+    split_component_amounts,
     validate_monthly_amount,
 )
 from core.reminders import Reminder, ReminderKind
@@ -1069,20 +1070,27 @@ class HouseholdPeriods:
             quantities = self._amend_native_history(charge, payload, changes)
         if charge.calculated is not None:
             total = Decimal(0)
+            segments = {}
+            for index, line in enumerate(charge.lines):
+                if (line.component_key in quantities and line.kind is ChargeKind.METERED
+                        and line.interval_start is not None and line.interval_end is not None):
+                    days = (date.fromisoformat(line.interval_end) - date.fromisoformat(line.interval_start)).days + 1
+                    segments.setdefault(line.component_key, []).append((index, days, line.rate))
+            split = {}
+            for component, items in segments.items():
+                component_days = sum(days for _, days, _ in items)
+                amounts = split_component_amounts(
+                    quantities[component], [(days, rate) for _, days, rate in items], component_days,
+                )
+                for (index, days, _), amount in zip(items, amounts, strict=True):
+                    split[index] = quantities[component] * Decimal(days) / Decimal(component_days), amount
             for index, line in enumerate(charge.lines):
                 if line.component_key not in quantities or line.kind is not ChargeKind.METERED:
                     total += line.amount
                     continue
                 quantity = quantities[line.component_key]
-                if line.interval_start is not None and line.interval_end is not None:
-                    days = (date.fromisoformat(line.interval_end) - date.fromisoformat(line.interval_start)).days + 1
-                    component_days = sum(
-                        (date.fromisoformat(other.interval_end) - date.fromisoformat(other.interval_start)).days + 1
-                        for other in charge.lines if other.component_key == line.component_key
-                        and other.interval_start is not None and other.interval_end is not None
-                    )
-                    quantity = quantity * Decimal(days) / Decimal(component_days)
-                    amount = (quantity * line.rate).quantize(MONEY_QUANTUM, rounding=ROUND_DOWN)
+                if index in split:
+                    quantity, amount = split[index]
                 else:
                     amount = (quantity * line.rate).quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP)
                 total += amount

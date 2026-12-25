@@ -239,6 +239,32 @@ class HouseholdPeriodTests(HouseholdFixture):
         following = self.save(household, '2026-03', '130')
         self.assertEqual((Decimal(39),), tuple(c.calculated for c in following.charges))
 
+    def test_split_tariff_rounds_component_once_when_saved_and_amended(self):
+        household, month = self.b, '2026-02'
+        plan = self.store.create_plan('water', 'Split', None, {
+            'supply': (TariffRateDefinition('2026-01-01', Decimal('14.17')),
+                       TariffRateDefinition('2026-02-15', Decimal('28.87'))),
+            'drainage': (TariffRateDefinition('2026-01-01', Decimal('2')),),
+            'subscription': (TariffRateDefinition('2026-01-01', Decimal('3')),),
+        })
+        service = self.store.create_service(
+            household, 'water', 'Split water', '2026-01', self.accounts[household].account_id, plan.plan_id,
+            bindings=(('supply', 'b', 'main'), ('drainage', 'b', 'main')),
+        ).service_id
+        episode = self.install(household, 'b').episodes[0].episode_id
+
+        def supply(snapshot):
+            charge = next(c for c in snapshot.charges if c.service_id == service)
+            return charge.calculated, tuple(line.amount for line in charge.lines if line.component_key == 'supply')
+
+        self.assertEqual((Decimal('214.68'), (Decimal('63.77'), Decimal('129.91'))),
+                         supply(self.save(household, month, '109')))
+        expected = self.periods.reading_editor(household, month, amend=True)
+        with self.reporting_clock(month):
+            amended = self.periods.amend(expected, (HouseholdStreamInput('b', episode, self.values('119')),))
+        # 9.5 x 14.17 + 9.5 x 28.87 = 408.88; rounding each interval would give 408.87 or 408.89.
+        self.assertEqual((Decimal('449.88'), (Decimal('134.62'), Decimal('274.26'))), supply(amended))
+
     def test_fixed_garbage_saved_without_readings(self):
         from adapters.household_periods import HouseholdPeriodReader
         from core.period_workflow import CalculationDetailsStatus

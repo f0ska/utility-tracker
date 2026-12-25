@@ -37,7 +37,7 @@ class QtQuickReport(QDialog):
 
         layout = QVBoxLayout(self)
         title = QLabel(screen.title)
-        title.setProperty("role", "screen-title")
+        title.setProperty("role", "page-title")
         layout.addWidget(title)
 
         scroll = QScrollArea()
@@ -138,6 +138,7 @@ class QtExportForm(QDialog):
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         export.setObjectName("export-submit")
+        export.setProperty("role", "primary")
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._submit)
         buttons.rejected.connect(self.reject)

@@ -40,6 +40,7 @@ from gtk_ui.form_style import (
 from presentation.household_display import (
     distinct_labels,
 )
+from presentation.navigation import has_selected_household
 
 from .accounts import account_labels, balance_label, supplier_account_labels
 from .meter_labels import meter_captions, tariff_channel_captions
@@ -48,7 +49,7 @@ from .meters import (
     meter_title,
     physical_date,
 )
-from .page import HouseholdPage, details_section, has_selected_household
+from .page import HouseholdPage, details_section
 from .terminal import endpoint_fields, endpoint_readings, terminal_editor
 
 SERVICES_TITLE = 'Послуги оселі'

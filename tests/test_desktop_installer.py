@@ -234,8 +234,8 @@ if __name__ == "__main__":
 
     create_application = app_qt.create_qt_application
 
-    def observe_application(argv):
-        application = create_application(argv)
+    def observe_application(argv, theme):
+        application = create_application(argv, theme)
 
         def observe():
             actual = application.windowIcon().pixmap(64, 64).toImage()

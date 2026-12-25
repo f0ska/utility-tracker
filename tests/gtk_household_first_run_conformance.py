@@ -179,15 +179,15 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 self.addCleanup(release.set)
                 try:
                     self.assertTrue(copying.wait(2))
-                    self.click(app.btn_guide)
+                    self.click(app.sidebar['getting-started'])
                     self.assertEqual("getting-started", app.stack.get_visible_child_name())
-                    self.click(app.btn_settings)
+                    self.click(app.sidebar['settings'])
                     first_settings = app.backup_settings
                     self.assertFalse(first_settings.commands.is_sensitive())
                     app.activate()
                     self.addCleanup(app.win.destroy)
                     self.assertIsNot(first_window, app.win)
-                    self.click(app.btn_settings)
+                    self.click(app.sidebar['settings'])
                     second_settings = app.backup_settings
                     self.assertFalse(second_settings.commands.is_sensitive())
                 finally:
@@ -355,7 +355,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 app.activate()
             self.addCleanup(app.do_shutdown)
             self.addCleanup(app.win.destroy)
-            self.click(app.btn_settings)
+            self.click(app.sidebar['settings'])
             settle()
             page = app.stack.get_visible_child()
             settings = app.backup_settings
@@ -434,9 +434,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                     self.assertTrue(started.wait(2))
                     self.assertFalse(button(page, create).is_sensitive())
                     inspect("busy")
-                    self.click(app.btn_guide)
+                    self.click(app.sidebar['getting-started'])
                     self.assertEqual("getting-started", app.stack.get_visible_child_name())
-                    self.click(app.btn_settings)
+                    self.click(app.sidebar['settings'])
                 finally:
                     release.set()
                 settle()
@@ -476,8 +476,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             app.backup_session.workflow = workflow
             entry = workflow.run_monthly()
             assert entry is not None
-            self.click(app.btn_guide)
-            self.click(app.btn_settings)
+            self.click(app.sidebar['getting-started'])
+            self.click(app.sidebar['settings'])
             settle()
             self.assertIn("На комп'ютері", self.rendered(page))
             self.assertIn(str(original), self.rendered(page))
@@ -535,8 +535,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.assertEqual((), workflows.list_catalog_services())
             self.assertEqual((), workflows.list_suppliers())
             self.assertEqual((), workflows.list_service_tariff_plans())
-            self.assertTrue(app.btn_settings.get_sensitive())
-            self.click(app.btn_settings)
+            self.assertTrue(app.sidebar['settings'].get_sensitive())
+            self.click(app.sidebar['settings'])
             self.assertEqual('settings', app.stack.get_visible_child_name())
             self.assertFalse(app.btn_readings.get_sensitive())
             selector = self.theme_selector(app)
@@ -593,7 +593,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 reopened.activate()
             self.addCleanup(reopened.win.destroy)
             self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())
-            self.click(reopened.btn_settings)
+            self.click(reopened.sidebar['settings'])
             reopened_selector = self.theme_selector(reopened)
             self.assertEqual('Темна', reopened_selector.get_selected_item().get_string())
             parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
@@ -608,7 +608,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.assertTrue(manager.get_dark())
             self.assertEqual('rgb(225,230,237)', reopened_heading.get_style_context().get_color().to_string())
             reopened.win.destroy()
-            self.click(app.btn_catalogue)
+            self.click(app.sidebar['catalogue'])
             catalogue = app.catalogue
             catalogue.widget.set_current_page(1)
             provider_page = catalogue.pages['providers']
@@ -640,7 +640,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                                            (TariffRateDefinition('2026-01-01', Decimal('250')),)),),
             )
             workflows.create_service_tariff_plan(tariff)
-            self.click(app.btn_catalogue)
+            self.click(app.sidebar['catalogue'])
             self.assertEqual('catalogue', app.stack.get_visible_child_name())
             self.assertFalse(app.btn_readings.get_sensitive())
             self.assert_single_catalogue_route(app)
@@ -660,7 +660,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.assertFalse(editor.window.get_visible())
             self.assertEqual((), workflows.list_services())
             self.assertEqual((tariff,), workflows.list_service_tariff_plans())
-            self.click(app.btn_catalogue)
+            self.click(app.sidebar['catalogue'])
             app.catalogue.widget.set_current_page(2)
             self.assertIn('Абонплата: 250 грн/місяць', self.rendered(app.catalogue.pages['tariffs']))
             tariff_page = catalogue.pages['tariffs']
@@ -795,14 +795,14 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertEqual({case[1] for case in catalogue_cases}, set(provider_ids))
         self.assertEqual({'Вода за водомірами', 'Три зони', 'Домашній інтернет'}, set(tariff_ids))
 
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         self.assertEqual('Виконано 3 з 5', progress_text(app.guide.widget))
         self.click(button(app.guide.widget, 'Постачальники'))
         self.assertEqual(1, app.catalogue.widget.get_current_page())
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         self.click(button(app.guide.widget, 'Тарифи'))
         self.assertEqual(2, app.catalogue.widget.get_current_page())
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         self.click(button(app.guide.widget, 'Послуги оселі'))
         self.assertEqual('services', app.stack.get_visible_child_name())
         accounts = app.services
@@ -823,7 +823,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             ('Гарячий водомір', 'м³', (('Гаряча вода', '200', '202'),)),
             ('Тризонний лічильник', 'МВт·год', (('День', '300', '310'), ('Ніч', '400', '404'), ('Пік', '500', '503'))),
         )
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         self.click(button(app.guide.widget, 'Лічильники'))
         self.assertEqual('meters', app.stack.get_visible_child_name())
         meters = app.meters
@@ -873,7 +873,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.fill(edit.entries['serial'], 'E-123')
         self.submit(edit)
 
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         for title, provider, tariff, method, components in reversed(catalogue_cases):
             connection = self.open(app.services, 'new')
             self.fill(connection.entries['month'], month)
@@ -896,14 +896,14 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             inspect(connection.window, f'connect-{method}-{len(components)}-components')
             self.submit(connection)
             if method in ('monthly_amount', 'fixed'):
-                self.click(app.btn_guide)
+                self.click(app.sidebar['getting-started'])
                 expected = 'Виконано 4 з 5' if method == 'monthly_amount' else 'Виконано 5 з 6'
                 self.assertEqual(expected, progress_text(app.guide.widget))
-                self.click(app.btn_services)
+                self.click(app.sidebar['services'])
         self.assertEqual(set(catalogue_ids), {service.title for service in workflow.list_services()})
 
         now = datetime(2026, 3, 21)
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         self.assertEqual('Виконано 6 з 7', progress_text(app.guide.widget))
         self.click(button(app.guide.widget, 'Відкрити форму періоду'))
         readings = dialog('Зареєструвати показники')
@@ -958,7 +958,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 )})
 
         self.assertEqual('Виконано 7 з 7', progress_text(app.guide.widget))
-        self.click(app.btn_dash)
+        self.click(app.sidebar['dashboard'])
         self.assertNotIn('Початок роботи', self.rendered(app.dashboard.widget))
         for title in expected_totals:
             card = next(widget for widget in descendants(app.dashboard.widget)
@@ -979,7 +979,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         for account in account_ids.values():
             self.assertEqual(Decimal('0'), workflow.account_settlement(account).balance)
 
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         retained = button(app.guide.widget, 'Відкрити форму періоду')
         self.click(button(app.guide.widget, 'Керування оселями'))
         self.assertEqual('household-management', app.stack.get_visible_child_name())
@@ -996,12 +996,12 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             error.assert_called_once()
         self.assertEqual('dashboard', app.stack.get_visible_child_name())
 
-        self.click(app.btn_meters)
+        self.click(app.sidebar['meters'])
         meter_page = app.meters
         removal = self.open(meter_page, (meter_ids['Гаряча вода'], 'remove'))
         self.fill(removal.entries[sources['Гаряча вода'][1]], '999')
         self.submit(removal, month='2026-03')
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         self.assertEqual('Виконано 6 з 7', progress_text(app.guide.widget))
         if environ.get('GTK_FORM_RENDER_DIR'):
             from tests.gtk_layout_polish_conformance import (
@@ -1014,12 +1014,12 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             for width in (450, 760):
                 allocate_stack(self, app, width)
                 capture(app.win, f'guide-meter-shortage-{width}')
-        self.click(app.btn_meters)
+        self.click(app.sidebar['meters'])
         replacement = self.open(meter_page, 'named')
         self.choose(replacement.choices['service'], catalogue_ids['Вода'])
         self.fill(replacement.entries['value', 0], '0')
         self.submit(replacement, name='Запасний водомір', month='2026-03')
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         self.assertEqual('Виконано 7 з 7', progress_text(app.guide.widget))
 
         with closing(connect(database)) as connection, connection:
@@ -1031,9 +1031,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.addCleanup(restarted.win.destroy)
         restarted.build_ui()
         self.assertNotIn('Початок роботи', self.rendered(restarted.dashboard.widget))
-        self.click(restarted.btn_guide)
+        self.click(restarted.sidebar['getting-started'])
         self.assertEqual('Виконано 7 з 7', progress_text(restarted.guide.widget))
-        self.click(restarted.btn_dash)
+        self.click(restarted.sidebar['dashboard'])
         self.assertEqual('dashboard', restarted.stack.get_visible_child_name())
 
     def exercise_catalogue_subscription_and_meter(self, app, database, provider, internet_id):
@@ -1064,7 +1064,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.addCleanup(editor.window.destroy)
             return editor
 
-        self.click(app.btn_meters)
+        self.click(app.sidebar['meters'])
         meters = app.meters
         before = facts()
         cancelled = open_editor(meters, 'named')
@@ -1086,7 +1086,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         def selected_caption(control):
             return control.get_model().get_string(control.get_selected())
 
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         before = facts()
         cancelled = open_editor(app.services, 'new')
         self.choose(cancelled.choices['service'], 'water')
@@ -1166,7 +1166,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertIsNone(internet_assignment.submission_supplier_account_id)
         self.assertIn('Інтернет', self.rendered(app.services.widget))
 
-        self.click(app.btn_meters)
+        self.click(app.sidebar['meters'])
         meters = app.meters
         self.assertIn('Зона 1: 10', self.rendered(meters.widget))
 
@@ -1174,7 +1174,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.fill(retained_meter.entries['name'], 'Прострочений')
         self.fill(retained_meter.entries['value', 0], '4')
         self.fill(retained_meter.entries['month'], '2026-02')
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         retained = open_editor(app.services, 'new')
         self.choose(retained.choices['service'], internet_id)
         self.choose(retained.choices['method'], 'monthly_amount')

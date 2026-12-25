@@ -31,6 +31,13 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def open(self, page, key):
+        if isinstance(page, QtHouseholdShell) and key == 'new':
+            assert page.selector is not None
+            page.selector.setCurrentIndex(page.creation_index)
+            return page.dialogs[-1]
+        return super().open(page, key)
+
     def make_page(self, kind):
         constructors = {'shell': QtHouseholdShell, 'services': QtHouseholdServices, 'accounts': QtHouseholdAccounts, 'tariffs': QtHouseholdTariffs, 'meters': QtHouseholdMeters}
         page = constructors[kind](self.workflow, lambda: None)
@@ -82,7 +89,9 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
 
     def shell(self):
         dialogs, effects = Mock(), Mock()
-        shell = QtShell(self.workflow, dialogs, effects)
+        shell = QtShell(self.workflow, effects)
+        setattr(shell, 'show_error_dialog', dialogs.show_error)
+        setattr(shell, 'show_success_dialog', dialogs.show_info)
         self.addCleanup(shell.close)
         return shell, dialogs, effects
 
@@ -124,7 +133,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
             self.click(shell.findChild(QPushButton, 'route-tariffs'))
             self.assertIn(self.plan.plan_id, self.rendered(shell.tariffs.widget))
             self.click(shell.findChild(QPushButton, 'route-meters'))
-            self.assertEqual('meters', shell.current_route)
+            self.assertEqual('meters', shell.active_tab)
             self.assertIn('Лічильник встановлено', self.rendered(shell.meters.widget))
 
     def test_native_financial_validation_recovery(self):
@@ -199,15 +208,15 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
             else:
                 self.choose(shell.household_shell.selector, self.b if transition == 'b' else self.a)
             before = self.native_facts()
-            route, origin, count = shell.current_route, shell._details_origin, len(shell._dialogs_in_use)
+            route, origin, count = shell.active_tab, shell.details_origin, len(shell._dialogs_in_use)
             effects.copy.reset_mock()
             for button in buttons + [copy]:
                 copy.setText('Копіювати')
                 dialogs.show_error.reset_mock()
                 self.click(button)
                 dialogs.show_error.assert_called_once()
-                self.assertEqual(route, shell.current_route)
-                self.assertEqual(origin, shell._details_origin)
+                self.assertEqual(route, shell.active_tab)
+                self.assertEqual(origin, shell.details_origin)
                 self.assertEqual(count, len(shell._dialogs_in_use))
                 self.assertEqual('Копіювати', copy.text())
                 effects.copy.assert_not_called()
@@ -238,7 +247,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
             page.refresh()
             return self.find_button(page.widget, 'Детально')
         with patch.object(shell, 'open_history_details', wraps=shell.open_history_details) as opened:
-            self.exercise_retained_history_authority(render, shell.open_retained_history_details, dialogs.show_error, lambda: (shell.current_route, shell._details_origin))
+            self.exercise_retained_history_authority(render, shell.open_retained_history_details, dialogs.show_error, lambda: (shell.active_tab, shell.details_origin))
             opened.assert_called_once_with('2026-01')
             self.assertIn('123.00', self.rendered(shell.details.widget))
 
@@ -247,7 +256,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.prepare_native_recovery()
         self.now = datetime(2026, 3, 21)
         shell, dialogs, _ = self.shell()
-        shell.open_period_form('2026-02')
+        shell.show_readings_entry_dialog('2026-02')
         dialog = shell._dialogs_in_use[-1]
         with patch.object(shell, '_apply_refreshes', wraps=shell._apply_refreshes) as refreshed:
             self.exercise_native_period_recovery(dialog, lambda: dialogs.show_error.called, lambda: refreshed.called)
@@ -259,18 +268,18 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.submit(new, name='Empty')
         household = next(h.household_id for h in self.workflow.list_households() if h.name == 'Empty')
         self.choose(shell.household_shell.selector, household)
-        shell.open_period_form('2026-02')
+        shell.show_readings_entry_dialog('2026-02')
         dialog = shell._dialogs_in_use[-1]
         assert isinstance(dialog, QtPeriodForm)
         self.assertEqual({}, dialog._entries)
         self.click(dialog._save)
         self.assert_empty_month_facts(household, True)
-        shell.open_period_form('2026-02')
+        shell.show_readings_entry_dialog('2026-02')
         locked = shell._dialogs_in_use[-1]
         assert isinstance(locked, QtPeriodForm)
         self.assertFalse(locked._save.isEnabled())
         self.now = datetime(2026, 4, 21)
-        shell.open_period_form('2026-03')
+        shell.show_readings_entry_dialog('2026-03')
         retained = shell._dialogs_in_use[-1]
         assert isinstance(retained, QtPeriodForm)
         self.choose(shell.household_shell.selector, self.b)
@@ -279,47 +288,48 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertFalse(retained._save.isEnabled())
         self.assertEqual(0, self.conn.execute("SELECT count(*) FROM household_periods WHERE month='2026-03'").fetchone()[0])
 
-    def test_neutral_startup_shell_creation_explicit_selection_and_stack_indices(self):
+    def test_neutral_startup_shell_creation_explicit_selection_and_routes(self):
         from composition import build_desktop_workflow
 
         self.conn.execute("UPDATE household_workspace_state SET workspace_kind='legacy', household_id=NULL")
         self.conn.commit()
         self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: self.now)
         shell, _, _ = self.shell()
-        self.assertIsNone(shell.household_shell.selector.get_selected_key())
-        self.assertEqual(2, shell.household_shell.selector.count())
-        self.assertIn('Оберіть оселю', self.rendered(shell.dashboard.widget))
+        selector = shell.household_shell.selector
+        assert selector is not None
+        self.assertIsNone(selector.get_selected_key())
+        self.assertEqual(['Оберіть оселю', 'A', 'B', '', 'Додати оселю'], [selector.itemText(i) for i in range(selector.count())])
+        self.assertIn('Оберіть оселю, щоб продовжити.', self.rendered(shell._pages['dashboard']))
+        self.assertFalse(shell.dashboard.widget.isVisibleTo(shell))
         readings = shell.findChild(QPushButton, 'open-period-form')
         assert readings is not None
         self.assertFalse(readings.isEnabled())
         new = self.open(shell.household_shell, 'new')
         self.submit(new, name='Created without selection')
-        self.assertIsNone(shell.household_shell.selector.get_selected_key())
+        selector = shell.household_shell.selector
+        assert selector is not None
+        self.assertIsNone(selector.get_selected_key())
         self.assertIsNone(self.workflow.context.household_id)
-        indices = {name: getattr(shell, '_' + name + '_index') for name in ('dashboard', 'history', 'details', 'tariffs', 'accounts', 'services', 'meters')}
         self.choose(shell.household_shell.selector, self.b)
         self.choose(shell.household_shell.selector, self.a)
-        for name, index in indices.items():
-            self.assertEqual(index, getattr(shell, '_' + name + '_index'))
-            self.assertIs(shell._stack.widget(index), getattr(shell, name).widget)
         for route in ('accounts', 'tariffs', 'meters', 'services', 'history', 'dashboard'):
             self.click(shell.findChild(QPushButton, 'route-' + route))
-            self.assertEqual(route, shell.current_route)
-            self.assertIs(shell._stack.currentWidget(), getattr(shell, route).widget)
+            self.assertEqual(route, shell.active_tab)
+            self.assertTrue(getattr(shell, route).widget.isVisibleTo(shell))
 
     def test_real_shell_navigation_destinations_scoped_reports_and_locked_month(self):
         self.now = self.now.replace(month=3)
         shell, dialogs, effects = self.shell()
         for route in ('accounts', 'tariffs', 'meters', 'services', 'history', 'dashboard'):
             self.click(shell.findChild(QPushButton, 'route-' + route))
-            self.assertEqual(route, shell.current_route)
+            self.assertEqual(route, shell.active_tab)
         self.assertIn('Water', self.rendered(shell.dashboard.widget))
         self.assertIn('Потрібні показники', self.rendered(shell.dashboard.widget))
         self.assertIn('a', self.rendered(shell.dashboard.widget))
         self.assertIn('0.00 грн', self.rendered(shell.history.widget))
         shell.open_dashboard_details('2026-01')
         self.assertIn('123.00', self.rendered(shell.details.widget))
-        shell.open_period_form('2026-01')
+        shell.show_readings_entry_dialog('2026-01')
         locked = shell._dialogs_in_use[-1]
         assert isinstance(locked, QtPeriodForm)
         self.assertFalse(locked._save.isEnabled())
@@ -347,8 +357,8 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         effects.save_export.assert_not_called()
         dialogs.show_error.assert_called()
         self.choose(shell.household_shell.selector, self.a)
-        shell.show_accounts()
-        shell.show_tariffs()
+        shell.switch_tab('accounts')
+        shell.switch_tab('tariffs')
         self.assertIn(self.plan.plan_id, self.rendered(shell.tariffs.widget))
 
     def test_stale_retained_dashboard_action(self):

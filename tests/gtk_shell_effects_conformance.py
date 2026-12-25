@@ -156,9 +156,9 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
         log = str(self.directory / "app.log")
 
         def open_log():
-            with (patch("gtk_ui.navigation.get_log_path", return_value=log),
+            with (patch("app_logging.get_log_path", return_value=log),
                   patch("gtk_ui.navigation.Gio.AppInfo.launch_default_for_uri", side_effect=OSError)):
-                app.on_open_log_clicked(None)
+                app.open_log()
 
         def export():
             with patch.object(app.effects, "_new_file_dialog", return_value=chooser):

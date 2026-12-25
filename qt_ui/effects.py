@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Protocol
 
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
@@ -7,12 +8,6 @@ from export_delivery import (
     normalize_xlsx_path,
     save_export_atomically,
 )
-
-
-class EffectMessages(Protocol):
-    def show_info(self, parent: QWidget, title: str, message: str) -> None: ...
-
-    def show_error(self, parent: QWidget, title: str, message: str) -> None: ...
 
 
 class SaveFileChooser(Protocol):
@@ -47,10 +42,12 @@ class QtShellEffects:
 
     def __init__(
         self,
-        messages: EffectMessages,
+        on_success: Callable[[str, str], None],
+        on_error: Callable[[str, str], None],
         chooser: SaveFileChooser | None = None,
     ):
-        self._messages = messages
+        self._on_success = on_success
+        self._on_error = on_error
         self._chooser = chooser or QtSaveFileChooser()
 
     def copy(self, text: str) -> None:
@@ -69,8 +66,7 @@ class QtShellEffects:
                 "Excel файли (*.xlsx)",
             )
         except Exception as error:
-            self._messages.show_error(
-                parent,
+            self._on_error(
                 "Помилка експорту",
                 f"Не вдалося відкрити діалог збереження:\n{error}",
             )
@@ -82,14 +78,12 @@ class QtShellEffects:
         try:
             save_export_atomically(artifact, destination)
         except Exception as error:
-            self._messages.show_error(
-                parent,
+            self._on_error(
                 "Помилка експорту",
                 f"Не вдалося виконати експорт:\n{error}",
             )
             return
-        self._messages.show_info(
-            parent,
+        self._on_success(
             "Успішно",
             f"Звіт успішно експортовано в файл:\n{destination}",
         )

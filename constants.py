@@ -4,6 +4,9 @@ Shared constants for the UtilityTracker application.
 Shared presentation constants.
 """
 
+# Logger whose warnings the main window of both desktops reports.
+APP_LOGGER_NAME = "utilitytracker"
+
 # Ukrainian month names keyed by month number (1-12).
 # Used for display purposes throughout the app.
 UKR_MONTHS = {

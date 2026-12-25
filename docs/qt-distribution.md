@@ -42,8 +42,9 @@ of an installer or a successful release run.
 `qt_packaging.py` is the authoritative inventory for source and frozen resource
 locations. The Windows delivery is a PyInstaller `onedir` layout archived as a
 portable ZIP; the Linux delivery is built inside an Ubuntu 22.04 container as
-an AppImage. Both layouts carry the icon, project licence, this notice index,
-and licence material copied from the exact installed PySide6-Essentials and
+an AppImage. Both layouts carry the icon, the sidebar and control
+icons with their licence and provenance files, the two logos, the project licence,
+this notice index, and licence material copied from the exact installed PySide6-Essentials and
 Shiboken6 wheels.
 
 The delivery inventory copies each wheel's `METADATA`, every declared

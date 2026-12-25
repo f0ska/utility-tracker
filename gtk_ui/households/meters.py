@@ -19,9 +19,10 @@ from gtk_ui.form_style import (
     section,
 )
 from presentation.household_display import distinct_labels
+from presentation.navigation import has_selected_household
 
 from .meter_labels import installation_labels
-from .page import HouseholdPage, clear, has_selected_household
+from .page import HouseholdPage, clear
 
 HISTORY_ZONES_PER_TABLE = 6
 READING_KINDS = {'opening': 'Початкові', 'monthly': 'Місячні', 'final': 'Кінцеві'}

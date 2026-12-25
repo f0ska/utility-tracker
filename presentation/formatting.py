@@ -1,3 +1,4 @@
+"""Number formatting shared by both desktops."""
 from decimal import Decimal
 
 

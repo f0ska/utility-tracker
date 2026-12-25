@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by ADR-0004 on layout ownership and navigation.
 
 ## Context
 

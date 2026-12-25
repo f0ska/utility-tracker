@@ -19,7 +19,7 @@ from application.desktop.contract import (
 )
 from gtk_ui.form_style import action, card_header, content_card, heading_row
 from gtk_ui.form_style import actions as action_area
-from gtk_ui.styles import palette_for
+from presentation.palette import palette_for
 
 _STATUS_INK = {
     StatusTone.NEUTRAL: "secondary_ink",

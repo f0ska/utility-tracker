@@ -215,7 +215,7 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
             compact = next(n for n in descendants(app.dashboard.widget)
                            if isinstance(n, Gtk.Button) and n.has_css_class('amount-copy-control'))
             banner = next(n for n in descendants(app.log_banner) if isinstance(n, Gtk.Button))
-            for role, button in (('compact', compact), ('sidebar', app.btn_hist), ('banner', banner)):
+            for role, button in (('compact', compact), ('sidebar', app.sidebar['history']), ('banner', banner)):
                 self.assert_button_focus_pixels(app.win, button, role, scheme)
             app.switch_tab('meters')
             settle()

@@ -64,7 +64,9 @@ The application owns the typed desktop capability contracts in
 `composition` wires the concrete desktop workflow to the SQLite adapters and
 injects the shared quick-report formatter from `presentation`. GTK and Qt
 independently consume the shared presentation and application contracts.
-Native adapters own widgets, navigation, clipboard and file chooser actions.
+`presentation.navigation` owns the routes, their availability and the refresh order
+of both main windows, and `presentation.palette` their colours.
+Native adapters own widgets, clipboard and file chooser actions.
 Their export effects share the atomic file writer in `export_delivery.py`.
 GTK's keyed and string dropdowns live together in `gtk_ui.controls`.
 
@@ -88,7 +90,7 @@ the run. Python starts with warnings treated as errors in both the test runner
 and its child processes.
 
 GTK data-entry forms follow the [shared form design](docs/form-design.md).
-Use it for new forms and future native Qt form standardization.
+It also describes the look both desktops share.
 
 ## Run
 
@@ -281,7 +283,7 @@ writer lock, creating no period, charge, payment or opening-money fact.
 The household selector restores a saved selection when that household is active.
 Otherwise the desktop prompts you to select or create a household. Accounting
 operations become available after selection. Creating or selecting a household
-does not import historical data. «Послуги», «Рахунки», «Тарифи» and «Лічильники» provide
+does not import historical data. «Послуги оселі», «Рахунки», «Тарифи» and «Лічильники» provide
 instance configuration, historical-account settlement, shared-plan preview/correction,
 defaults and month-effective lifecycle operations. Household reports/Excel retain
 frozen saved identities and exclude other households. See the
@@ -300,12 +302,13 @@ production paths, including GTK restore siblings.
 The Qt adapter currently implements Dashboard, Details, History, reporting,
 export, create/amend period entry, provider amounts, payments, skips, and
 immutable payment reversals. Tariff and account settings are also live,
-including shared-plan correction previews. Balance adjustments and their
+including shared-plan correction previews. Qt follows the theme saved by GTK and shows
+new log warnings above the page. Balance adjustments and their
 immutable reversals are live as well.
 
 In a household workspace, create/select an owned stream and bind the explicit
 service instance in «Лічильники». Install/remove uses manual complete channel values
-and a trusted automatic operation month. «Послуги» disables after the final active
+and a trusted automatic operation month. «Послуги оселі» disables after the final active
 month and resumes at an explicit month; a collection gap requires fresh openings,
 while an actively shared stream preserves its episode. Provider bills/payments stay
 available without an installed meter. Payment and submission accounts change through
@@ -339,4 +342,5 @@ installer.
 Local databases, spreadsheets, caches, and logs are intentionally ignored by git.
 
 Keep `assets/icons/gtk` with the GTK launcher. Qt distributions include their
-sidebar icons from `assets/icons/lucide` automatically.
+sidebar icons from `assets/icons/lucide`, control icons from `assets/icons/adwaita` and
+the two logos automatically.

@@ -1,87 +1,259 @@
-QT_STYLE = """
-QMainWindow, QWidget {
-    background: #f7f7f8;
-    color: #303238;
+"""Qt stylesheet and palette built from the shared application palette."""
+from colorsys import hls_to_rgb, rgb_to_hls
+
+from PySide6.QtGui import QColor, QPalette
+
+from presentation.palette import palette_for
+
+_BUTTON_ROLES = ("primary", "primary-soft", "secondary", "success", "warning", "danger")
+
+# GTK fades a disabled control itself, and the application style fades buttons once more.
+DISABLED_OPACITY = 0.5
+DISABLED_BUTTON_OPACITY = 0.45 * DISABLED_OPACITY
+DISABLED_SIDEBAR_OPACITY = 0.3
+
+
+def _channels(color: str) -> list[float]:
+    return [int(color[index:index + 2], 16) / 255 for index in (1, 3, 5)]
+
+
+def _hex(channels) -> str:
+    return "#" + "".join(f"{round(min(1, max(0, value)) * 255):02X}" for value in channels)
+
+
+def blend(color: str, background: str, opacity: float) -> str:
+    """Opaque result of a colour drawn at an opacity over a background."""
+    return _hex(
+        top * opacity + bottom * (1 - opacity)
+        for top, bottom in zip(_channels(color), _channels(background))
+    )
+
+
+def _shade(color: str, factor: float) -> str:
+    """GTK's shade(): scale lightness and saturation."""
+    hue, lightness, saturation = rgb_to_hls(*_channels(color))
+    return _hex(hls_to_rgb(hue, min(1, lightness * factor), min(1, saturation * factor)))
+
+
+def native_palette(dark: bool) -> QPalette:
+    colors = palette_for(dark)
+    palette = QPalette()
+    role = QPalette.ColorRole
+    for target, name in {
+        role.Window: "canvas", role.WindowText: "ink", role.Base: "input",
+        role.AlternateBase: "surface", role.Text: "ink", role.Button: "surface",
+        role.ButtonText: "ink", role.ToolTipBase: "surface", role.ToolTipText: "ink",
+        role.PlaceholderText: "muted", role.Highlight: "primary_soft",
+        role.HighlightedText: "primary_ink", role.Accent: "accent", role.Link: "accent",
+        role.Mid: "line", role.Light: "surface", role.Midlight: "line",
+        role.Dark: "input_line", role.Shadow: "line",
+    }.items():
+        palette.setColor(target, QColor(colors[name]))
+    for target in (role.WindowText, role.Text, role.ButtonText):
+        palette.setColor(QPalette.ColorGroup.Disabled, target, QColor(colors["muted"]))
+    return palette
+
+
+# Fonts belong here: the platform theme can restore its own fonts at run time.
+# Bold text uses 600: Qt draws 700 of the Ubuntu font heavier than GTK does.
+_BASE_STYLE = """
+QWidget { font-family: "Cantarell", "Ubuntu", "sans-serif"; font-size: 14px; }
+QMainWindow { background: @canvas; }
+QDialog { background: @surface; }
+QScrollArea { border: none; background: transparent; }
+QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
+QScrollBar::handle { background: @input_line; border-radius: 3px; margin: 2px; }
+QScrollBar::handle:vertical { min-height: 32px; }
+QScrollBar::handle:horizontal { min-width: 32px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QToolTip { background: @surface; color: @ink; border: 1px solid @line; padding: 6px; }
+
+QLabel { qproperty-indent: 0; }
+QDialogButtonBox { dialogbuttonbox-buttons-have-icons: 0; }
+QLabel[role="page-title"] { color: @ink; font-size: 19px; font-weight: 600; }
+QLabel[role="card-title"], QLabel[role="section-title"] {
+    color: @ink; font-size: 18px; font-weight: 600;
 }
-QScrollArea {
-    border: none;
+QLabel[role="value-label"] { color: @muted; font-size: 12px; }
+QLabel[role="amount-value"] { font-weight: 600; }
+
+QFrame[role="card"], QGroupBox {
+    background: @surface; border: 1px solid @line; border-radius: 12px;
 }
-QFrame[role="card"] {
-    background: white;
-    border: 1px solid #e3e5e8;
-    border-radius: 14px;
+QFrame[role="selection-total"] {
+    background: @primary_soft; border: 1px solid @line; border-radius: 12px;
 }
-QFrame[tone="warning"] {
-    background: #fff7ed;
-    border: 1px solid #fed7aa;
-    border-radius: 8px;
+QFrame[role="selection-total"] QLabel { color: @primary_ink; font-weight: 600; }
+QGroupBox { padding: 48px 20px 20px 20px; }
+QGroupBox::title {
+    subcontrol-origin: padding; subcontrol-position: top left; padding: 20px 20px 0 20px;
+    font-size: 18px; font-weight: 600;
 }
-QFrame[tone="info"] {
-    background: #eff6ff;
-    border: 1px solid #bfdbfe;
-    border-radius: 8px;
-}
-QLabel[role="screen-title"], QLabel[role="card-title"] {
-    color: #3b82f6;
-    font-weight: 700;
-}
-QLabel[role="screen-title"] {
-    font-size: 18px;
-}
+
 QLabel[role="status-badge"] {
-    padding: 4px 10px;
-    border-radius: 10px;
+    padding: 4px 9px; border-radius: 6px; font-size: 12px; font-weight: 600;
 }
-QLabel[tone="paid"], QLabel[tone="prepaid"] {
-    background: #dff7eb;
-    color: #15803d;
+QLabel[role="status-badge"][tone="unpaid"] { background: @danger_soft; color: @danger_ink; }
+QLabel[role="status-badge"][tone="paid"] { background: @success_soft; color: @success_ink; }
+QLabel[role="status-badge"][tone="prepaid"],
+QLabel[role="status-badge"][tone="warning"] { background: @warning_soft; color: @warning_ink; }
+QLabel[role="status-badge"][tone="neutral"] { background: @secondary_soft; color: @secondary_ink; }
+QLabel[role="history-summary"] { font-size: 12px; }
+QLabel[role="history-summary"][tone="unpaid"] { color: @danger_ink; }
+QLabel[role="history-summary"][tone="prepaid"],
+QLabel[role="history-summary"][tone="warning"] { color: @warning_ink; }
+QLabel[role="history-summary"][tone="neutral"] { color: @secondary_ink; }
+
+QFrame[role="reminder"], QLabel[role="prompt"] {
+    border: 1px solid transparent; border-radius: 8px;
 }
-QLabel[tone="unpaid"] {
-    background: #fee2e2;
-    color: #b91c1c;
+QLabel[role="prompt"] { padding: 16px; }
+QFrame[role="reminder"][tone="warning"], QLabel[role="prompt"] { background: @warning_soft; }
+QFrame[role="reminder"][tone="warning"] QLabel, QLabel[role="prompt"] { color: @warning_ink; }
+QFrame[role="reminder"][tone="info"] { background: @info_soft; }
+QFrame[role="reminder"][tone="info"] QLabel { color: @info_ink; }
+QLabel[role="reminder-title"] { font-size: 16px; font-weight: 600; }
+QLabel[role="alert"] { padding: 14px 16px; border-radius: 8px; }
+QLabel[role="alert"][tone="info"] { background: @info_soft; color: @info_ink; }
+QLabel[role="alert"][tone="success"] { background: @success_soft; color: @success_ink; }
+QLabel[role="alert"][tone="danger"], QLabel[role="form-error"] {
+    background: @danger_soft; color: @danger_ink;
 }
-QLabel[tone="warning"] {
-    background: #fef3c7;
-    color: #b45309;
+QLabel[role="form-error"] { padding: 12px 14px; border-radius: 8px; }
+
+QWidget#sidebar { background: @sidebar; border-right: 1px solid @line; }
+QFrame#sidebar-separator { background: @separator; border: none; }
+QPushButton[role="sidebar"] {
+    background: transparent; color: @ink; border: none; border-radius: 8px;
+    padding: 0 18px; min-height: 46px; text-align: left; font-weight: 500;
 }
-QLabel[tone="neutral"] {
-    color: #64748b;
+QPushButton[role="sidebar"]:hover { background: @primary_soft; }
+QPushButton[role="sidebar"][active="true"] {
+    background: @primary_soft; color: @primary_ink; font-weight: 600;
 }
-QLabel[role="history-summary"][tone="paid"] {
-    background: transparent;
-    color: #15803d;
+QPushButton[role="sidebar"][active="true"]:hover { background: @primary_hover; }
+QPushButton[role="sidebar"]:disabled { background: transparent; color: @sidebar_disabled; }
+
+QLineEdit, QComboBox {
+    background: @input; color: @ink; border: 1px solid @input_line; border-radius: 6px;
+    min-height: 18px; padding: 9px 12px;
+    selection-background-color: @primary_soft; selection-color: @primary_ink;
 }
-QLabel[role="history-summary"][tone="prepaid"] {
-    background: transparent;
-    color: #3b82f6;
+QComboBox { font-weight: 600; }
+QComboBox[role="workspace-selector"] { padding-left: 14px; padding-right: 14px; }
+QComboBox:hover { border-color: @accent; }
+QLineEdit:disabled, QComboBox:disabled {
+    color: @field_disabled; border-color: @field_line_disabled;
 }
-QLabel[role="history-summary"][tone="unpaid"] {
-    background: transparent;
-    color: #ef4444;
+QLineEdit:focus, QComboBox:focus { border: 2px solid @accent; padding: 8px 11px; }
+QComboBox[role="workspace-selector"]:focus { padding-left: 13px; padding-right: 13px; }
+QComboBox::drop-down { border: none; width: 28px; }
+QComboBox::down-arrow { image: none; }
+QComboBox QAbstractItemView {
+    background: @surface; color: @ink; border: 1px solid @line;
+    selection-background-color: @primary_soft; selection-color: @primary_ink; outline: none;
 }
-QLabel[role="history-summary"][tone="warning"] {
-    background: transparent;
-    color: #b45309;
+QComboBox QAbstractItemView::item { min-height: 32px; padding: 0 8px; }
+
+QCheckBox, QRadioButton { spacing: 4px; }
+QCheckBox::indicator, QRadioButton::indicator {
+    width: 16px; height: 16px; border: 2px solid @indicator; background: transparent;
 }
+QCheckBox::indicator { border-radius: 6px; }
+QRadioButton::indicator { border-radius: 10px; }
+QCheckBox::indicator:checked { background: @accent; border-color: @accent; }
+QCheckBox:disabled, QRadioButton:disabled { color: @choice_disabled; }
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: @indicator_disabled; }
+QCheckBox::indicator:checked:disabled {
+    background: @accent_disabled; border-color: @accent_disabled;
+}
+QRadioButton::indicator:checked {
+    width: 8px; height: 8px; border: 6px solid @accent; background: @canvas;
+}
+
+QTabWidget::pane { border: none; border-top: 1px solid @line; background: transparent; }
+QTabWidget::tab-bar { left: 8px; }
+QTabBar { background: transparent; }
+QTabBar::tab {
+    background: transparent; color: @muted; border: none; border-bottom: 2px solid transparent;
+    padding: 10px 4px; margin-right: 8px;
+}
+QTabBar::tab:hover { background: @primary_soft; }
+QTabBar::tab:selected { color: @primary_ink; border-bottom-color: @accent; }
+
+QTableWidget {
+    background: @surface; color: @ink; border: none; gridline-color: transparent;
+}
+QTableWidget::item { padding: 11px 10px; border-bottom: 1px solid @line; }
+QHeaderView { background: @secondary_soft; }
+QHeaderView::section {
+    background: @secondary_soft; color: @ink; border: none; border-bottom: 1px solid @line;
+    padding: 11px 10px; font-weight: 600;
+}
+
+QFrame#log-banner {
+    background: @warning_soft; border: 1px solid transparent; border-radius: 8px;
+}
+QFrame#log-banner QLabel { color: @warning_ink; font-size: 12px; }
+
 QPushButton, QToolButton {
-    background: #f4f4f5;
-    border: 1px solid #d4d4d8;
-    border-radius: 8px;
-    padding: 6px 10px;
+    border: none; border-radius: 8px; min-height: 20px; padding: 9px 14px; font-weight: 600;
 }
-QPushButton:hover, QToolButton:hover {
-    background: #e4e4e7;
-}
-QPushButton[tone="success"] {
-    background: #dcfce7;
-    color: #15803d;
-}
-QPushButton[tone="warning"] {
-    background: #fef3c7;
-    color: #92400e;
-}
-QPushButton:disabled {
-    color: #a1a1aa;
-    background: #fafafa;
-}
+QToolButton { background: transparent; color: @muted; min-height: 0; padding: 2px 4px; }
+QToolButton:disabled { color: @muted; }
+QPushButton:focus, QToolButton:focus { outline: 2px solid @accent; outline-offset: -3px; }
 """
+
+
+def _button_rules(colors: dict[str, str]) -> str:
+    rules = ""
+    for role in (*_BUTTON_ROLES, "log"):
+        tone = {"primary-soft": "primary", "log": "warning"}.get(role, role)
+        background = colors["primary"] if role == "primary" else colors[f"{tone}_soft"]
+        foreground = "#FFFFFF" if role == "primary" else colors[f"{tone}_ink"]
+        if role == "log":
+            background = blend(background, colors["surface"], 0.5)
+        # A button without a role is secondary.
+        selector = "QPushButton" if role == "secondary" else f'QPushButton[role="{role}"]'
+        rules += f"{selector} {{ background: {background}; color: {foreground}; }}\n"
+        rules += f"{selector}:hover {{ background: {_shade(background, 0.95)}; }}\n"
+        rules += f"{selector}:pressed {{ background: {_shade(background, 0.88)}; }}\n"
+        rules += (
+            f"{selector}:disabled {{ background: {blend(background, colors['surface'], DISABLED_BUTTON_OPACITY)};"
+            f" color: {blend(foreground, colors['surface'], DISABLED_BUTTON_OPACITY)}; }}\n"
+        )
+    primary, sidebar = colors["primary"], colors["sidebar"]
+    return rules + f"""
+QPushButton[role="primary"]:focus {{ outline-color: #FFFFFF; }}
+QWidget#sidebar QPushButton[role="primary"]:disabled {{
+    background: {blend(primary, sidebar, DISABLED_BUTTON_OPACITY)};
+    color: {blend("#FFFFFF", sidebar, DISABLED_BUTTON_OPACITY)};
+}}
+QPushButton[role="log"] {{
+    min-height: 24px; padding: 2px 9px; border-radius: 7px; font-size: 12px;
+}}
+"""
+
+
+def application_stylesheet(dark: bool) -> str:
+    colors = palette_for(dark)
+    named = {
+        **colors,
+        "sidebar_disabled": blend(colors["ink"], colors["sidebar"], DISABLED_SIDEBAR_OPACITY),
+        "separator": blend(colors["ink"], colors["sidebar"], 0.15),
+        "field_disabled": blend(colors["muted"], colors["input"], DISABLED_OPACITY),
+        "field_line_disabled": blend(colors["input_line"], colors["surface"], DISABLED_OPACITY),
+        "choice_disabled": blend(colors["ink"], colors["surface"], DISABLED_OPACITY),
+        "indicator_disabled": blend(colors["ink"], colors["surface"], 0.15 * DISABLED_OPACITY),
+        "accent_disabled": blend(colors["accent"], colors["surface"], DISABLED_OPACITY),
+        "indicator": blend(colors["ink"], colors["surface"], 0.15),
+    }
+    css = _button_rules(colors)
+    # Longer names first: one name can start with another.
+    base = _BASE_STYLE
+    for name in sorted(named, key=len, reverse=True):
+        base = base.replace(f"@{name}", named[name])
+    return base + css

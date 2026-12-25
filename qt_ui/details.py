@@ -5,7 +5,6 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QGridLayout,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
@@ -23,6 +22,7 @@ from application.desktop.contract import (
     RowRole,
     UtilityDetailsTab,
 )
+from qt_ui.form_style import PageTitle, heading_row, page_layout
 
 
 class DetailsCallbacks(Protocol):
@@ -42,31 +42,25 @@ class QtDetails:
     def widget(self) -> QScrollArea:
         return self._root
 
-    def show(self, screen: DetailsScreen) -> None:
-        content = self._build_content(screen)
+    def show(self, screen: DetailsScreen, *, parent_title: str | None = None) -> None:
+        content = self._build_content(screen, parent_title)
         previous = self._root.takeWidget()
         self._root.setWidget(content)
         if previous is not None:
             previous.deleteLater()
 
-    def _build_content(self, screen: DetailsScreen) -> QWidget:
+    def _build_content(self, screen: DetailsScreen, parent_title: str | None) -> QWidget:
         content = QWidget()
         content.setObjectName("details")
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(14)
+        layout = page_layout(content)
 
-        header = QHBoxLayout()
         back = QPushButton(screen.back_label)
         back.setObjectName("details-back")
         back.clicked.connect(
             lambda _checked=False: self._callbacks.close_details()
         )
-        header.addWidget(back)
-        title = QLabel(screen.title)
-        title.setProperty("role", "screen-title")
-        header.addWidget(title, 1)
-        layout.addLayout(header)
+        title = PageTitle(screen.title, parent_title)
+        layout.addLayout(heading_row(title, [back]))
 
         tabs = QTabWidget()
         tabs.addTab(self._summary_tab(screen), "Зведена")
@@ -121,13 +115,12 @@ class QtDetails:
     def _section_title(text: str) -> QLabel:
         title = QLabel(text)
         title.setProperty("role", "section-title")
-        title.setFont(QtDetails._bold_font(title.font()))
         return title
 
     @staticmethod
     def _bold_font(font: QFont) -> QFont:
         bold = QFont(font)
-        bold.setBold(True)
+        bold.setWeight(QFont.Weight.DemiBold)
         return bold
 
     def _table(self, model: DataTable) -> QTableWidget:

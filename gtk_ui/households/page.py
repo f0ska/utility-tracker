@@ -24,11 +24,6 @@ from gtk_ui.form_style import (
 from .meter_labels import meter_error_message
 
 
-def has_selected_household(workflows) -> bool:
-    context = getattr(workflows, 'context', None)
-    return context is not None and context.household_id is not None
-
-
 def clear(box):
     while child := box.get_first_child():
         box.remove(child)

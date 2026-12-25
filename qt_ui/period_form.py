@@ -67,6 +67,7 @@ class QtPeriodForm(QDialog):
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         save.setObjectName("period-submit")
+        save.setProperty("role", "primary")
         self._save = save
         if form.context is not None and form.context.household_id is not None:
             save.setEnabled(form.mode is PeriodFormMode.CREATE)

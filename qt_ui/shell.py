@@ -1,27 +1,28 @@
+"""Assemble the Qt main window and render the shared window state in it."""
 from collections.abc import Callable
-from decimal import Decimal
 from typing import Protocol
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QMessageBox,
     QPushButton,
-    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+import app_logging
 from application.desktop.contract import (
-    ActionKey,
     ConflictError,
+    DashboardScreen,
     DesktopWorkflowError,
+    DetailsScreen,
     ExportArtifact,
     MutationResult,
-    RefreshTarget,
     SubmitBilled,
     SubmitExport,
     SubmitPayment,
@@ -30,14 +31,34 @@ from application.desktop.contract import (
     ValidationError,
 )
 from application.desktop.interfaces import DesktopWorkflows
+from presentation.navigation import (
+    CATALOGUE,
+    DASHBOARD,
+    DETAILS,
+    HIDE_LOG_BANNER_CAPTION,
+    HISTORY,
+    LOG_BANNER_REFRESH_SECONDS,
+    METERS,
+    OPEN_LOG_CAPTION,
+    READINGS_CAPTION,
+    SERVICE_ACCOUNT,
+    SERVICES,
+    SIDEBAR_ROUTES,
+    GuideState,
+    ShellNavigation,
+    SidebarRoute,
+)
+from presentation.sidebar_icons import ADD_ICON, WARNING_ICON
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
+from qt_ui.controls import ElidedLabel, GlyphLabel, IconButton, LogoLabel
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
+from qt_ui.dialogs import show_acknowledgement
 from qt_ui.effects import QtShellEffects
+from qt_ui.form_style import PAGE_MARGIN
 from qt_ui.history import QtHistory
 from qt_ui.households.accounts import QtHouseholdAccounts
 from qt_ui.households.meters import QtHouseholdMeters
-from qt_ui.households.page import has_selected_household
 from qt_ui.households.services import QtHouseholdServices
 from qt_ui.households.tariffs import QtHouseholdTariffs
 from qt_ui.households.workspace import QtHouseholdShell
@@ -47,332 +68,271 @@ from qt_ui.ledger_forms import (
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.reporting_forms import QtExportForm, QtQuickReport
 from qt_ui.sidebar_icons import SidebarButton
-from qt_ui.styles import QT_STYLE
 
-
-class ShellDialogs(Protocol):
-    def show_info(self, parent: QWidget, title: str, message: str) -> None: ...
-
-    def show_error(self, parent: QWidget, title: str, message: str) -> None: ...
+# Pages that shared screens replace; they have no route of their own there.
+_TARIFFS = "tariffs"
+_ACCOUNTS = "accounts"
+_INTERIM_ROUTES = (
+    SidebarRoute(_TARIFFS, "Тарифи", "tariffs"),
+    SidebarRoute(_ACCOUNTS, "Рахунки", "accounts"),
+)
+_INTERIM_PAGES = {CATALOGUE: _TARIFFS, SERVICE_ACCOUNT: _ACCOUNTS}
 
 
 class ShellEffects(Protocol):
     def copy(self, text: str) -> None: ...
 
-    def save_export(
-        self,
-        parent: QWidget,
-        artifact: ExportArtifact,
-    ) -> None: ...
+    def save_export(self, parent: QWidget, artifact: ExportArtifact) -> None: ...
 
 
-class ShellWorkflows(DesktopWorkflows, Protocol):
-    pass
+class QtShell(ShellNavigation, QMainWindow):
+    """Qt pages, forms and effects behind the shared navigation."""
 
-class QtMessageDialogs:
-    def show_info(
-        self,
-        parent: QWidget,
-        title: str,
-        message: str,
-    ) -> None:
-        QMessageBox.information(parent, title, message)
+    application_log = app_logging
 
-    def show_error(
-        self,
-        parent: QWidget,
-        title: str,
-        message: str,
-    ) -> None:
-        QMessageBox.critical(parent, title, message)
-
-
-class QtShell(QMainWindow):
-    """Qt shell orchestrating read, reporting, period, and billing workflows."""
-
-    def __init__(
-        self,
-        workflows: ShellWorkflows,
-        dialogs: ShellDialogs | None = None,
-        effects: ShellEffects | None = None,
-    ):
+    def __init__(self, workflows: DesktopWorkflows, effects: ShellEffects | None = None):
         super().__init__()
-        self._workflows = workflows
-        self._dialogs = dialogs or QtMessageDialogs()
-        self._effects = effects or QtShellEffects(self._dialogs)
-        self._route = "dashboard"
-        self._details_origin = "dashboard"
-        self._details_period: str | None = None
+        self.workflows = workflows
+        self.effects = effects or QtShellEffects(self.show_success_dialog, self.show_error_dialog)
         self._dialogs_in_use: list[QWidget] = []
+        self._initialize_shell_navigation()
         self.setWindowTitle("UtilityTracker")
-        self.setMinimumSize(900, 640)
+        self.setMinimumSize(1024, 700)
         self.resize(1200, 800)
-        self.setStyleSheet(QT_STYLE)
-
-        root = QWidget()
-        root_layout = QHBoxLayout(root)
-        root_layout.setContentsMargins(0, 0, 0, 0)
-        root_layout.setSpacing(0)
-        root_layout.addWidget(self._build_sidebar())
 
         self._stack = QStackedWidget()
-        self.dashboard = QtDashboard(workflows, self)
-        self.history = QtHistory(workflows, self)
-        self.details = QtDetails(self)
-        self.tariffs = QtHouseholdTariffs(workflows, self._household_accounting_changed)
-        self.accounts = QtHouseholdAccounts(workflows, self._household_accounting_changed)
-        self.meters = QtHouseholdMeters(workflows, self._household_accounting_changed)
-        self._meters_index = self._stack.addWidget(self.meters.widget)
-        self._dashboard_index = self._stack.addWidget(self.dashboard.widget)
-        self._history_index = self._stack.addWidget(self.history.widget)
-        self._details_index = self._stack.addWidget(self.details.widget)
-        self._tariffs_index = self._stack.addWidget(self.tariffs.widget)
-        self._accounts_index = self._stack.addWidget(self.accounts.widget)
-        root_layout.addWidget(self._stack, 1)
+        self._pages: dict[str, QWidget] = {}
+        self._build_pages()
+
+        content = QVBoxLayout()
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+        content.addWidget(self._build_log_banner())
+        content.addWidget(self._stack, 1)
+        root = QWidget()
+        layout = QHBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_sidebar())
+        layout.addLayout(content, 1)
         self.setCentralWidget(root)
-        self.services = QtHouseholdServices(workflows, self._household_changed)
-        self._services_index = self._stack.addWidget(self.services.widget)
-        self._update_workspace_actions()
-        self._sync_route_icons()
-        self.refresh_dashboard()
 
-    def _sync_route_icons(self):
-        for route, button in self._route_buttons.items():
-            button.set_route_selected(route == self._route)
+        self._start_shell_navigation()
+        timer = QTimer(self)
+        timer.timeout.connect(self.refresh_log_banner)
+        timer.start(LOG_BANNER_REFRESH_SECONDS * 1000)
 
-    def _household_changed(self):
-        self.household_shell.refresh()
-        self._update_workspace_actions()
-        if has_selected_household(self._workflows):
-            self.services.refresh()
-            self.accounts.refresh()
-            self.tariffs.refresh()
-            self.meters.refresh()
-            self.history.refresh()
-        self.show_dashboard()
+    # Assembly
 
-    def _household_accounting_changed(self):
-        self.refresh_dashboard()
-        self.history.refresh()
+    def _build_pages(self) -> None:
+        self.dashboard = QtDashboard(self.workflows, self)
+        self.history = QtHistory(self.workflows, self)
+        self.details = QtDetails(self)
+        self.meters = QtHouseholdMeters(self.workflows, self._household_changed)
+        self.services = QtHouseholdServices(self.workflows, self._household_changed)
+        self.tariffs = QtHouseholdTariffs(self.workflows, self._household_changed)
+        self.accounts = QtHouseholdAccounts(self.workflows, self._household_changed)
 
-    def _update_workspace_actions(self):
-        selected = has_selected_household(self._workflows)
-        for route, button in self._route_buttons.items():
-            button.setEnabled(route == 'dashboard' or selected)
-        self._readings_button.setEnabled(selected)
+        dashboard_page = QWidget()
+        dashboard_layout = QVBoxLayout(dashboard_page)
+        dashboard_layout.setContentsMargins(0, 0, 0, 0)
+        dashboard_layout.setSpacing(0)
+        self._dashboard_prompt = QFrame()
+        prompt_layout = QVBoxLayout(self._dashboard_prompt)
+        prompt_layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, 0)
+        self._dashboard_prompt_label = QLabel()
+        self._dashboard_prompt_label.setProperty("role", "prompt")
+        self._dashboard_prompt_label.setWordWrap(True)
+        prompt_layout.addWidget(self._dashboard_prompt_label)
+        prompt_layout.addStretch(1)
+        self._dashboard_prompt.hide()
+        dashboard_layout.addWidget(self._dashboard_prompt)
+        dashboard_layout.addWidget(self.dashboard.widget, 1)
 
-    def show_services(self):
-        self.services.refresh()
-        self._route = 'services'
-        self._sync_route_icons()
-        self._stack.setCurrentIndex(self._services_index)
-
-    @property
-    def current_route(self) -> str:
-        return self._route
+        for route, page in (
+            (DASHBOARD, dashboard_page),
+            (HISTORY, self.history.widget),
+            (DETAILS, self.details.widget),
+            (METERS, self.meters.widget),
+            (SERVICES, self.services.widget),
+            (_TARIFFS, self.tariffs.widget),
+            (_ACCOUNTS, self.accounts.widget),
+        ):
+            self._pages[route] = page
+            self._stack.addWidget(page)
 
     def _build_sidebar(self) -> QWidget:
-        self._route_buttons = {}
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(200)
+        sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        sidebar.setFixedWidth(224)
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(16, 20, 16, 20)
-        title = QLabel("UtilityTracker")
-        title.setProperty("role", "sidebar-title")
-        layout.addWidget(title)
-        self.household_shell = QtHouseholdShell(self._workflows, self._household_changed)
-        self.household_shell.refresh()
+        layout.setContentsMargins(12, 12, 13, 12)
+        layout.setSpacing(0)
+        layout.addSpacing(9)
+        layout.addWidget(LogoLabel(168), 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(30)
+
+        self.sidebar: dict[str, SidebarButton] = {}
+        shown = [entry for entry in SIDEBAR_ROUTES if entry.route in self._pages]
+        for entry in (*shown, *_INTERIM_ROUTES):
+            button = SidebarButton(entry.icon, entry.caption)
+            button.setObjectName(f"route-{entry.route}")
+            button.clicked.connect(lambda _checked=False, route=entry.route: self.switch_tab(route))
+            self.sidebar[entry.route] = button
+            layout.addWidget(button)
+            layout.addSpacing(11)
+
+        self.household_shell = QtHouseholdShell(
+            self.workflows, self._workspace_changed, open_create=self._open_household_creation,
+        )
         layout.addWidget(self.household_shell.widget)
-        services = SidebarButton("services", "Послуги")
-        self._route_buttons["services"] = services
-        services.setObjectName('route-services')
-        services.clicked.connect(self.show_services)
-        layout.addWidget(services)
-        dashboard = SidebarButton("dashboard", "Панель")
-        self._route_buttons["dashboard"] = dashboard
-        dashboard.setObjectName("route-dashboard")
-        dashboard.clicked.connect(
-            lambda _checked=False: self.show_dashboard()
-        )
-        layout.addWidget(dashboard)
-        history = SidebarButton("history", "Історія")
-        self._route_buttons["history"] = history
-        history.setObjectName("route-history")
-        history.clicked.connect(
-            lambda _checked=False: self.show_history()
-        )
-        layout.addWidget(history)
-        tariffs = SidebarButton("tariffs", "Тарифи")
-        self._route_buttons["tariffs"] = tariffs
-        tariffs.setObjectName("route-tariffs")
-        tariffs.clicked.connect(
-            lambda _checked=False: self.show_tariffs()
-        )
-        layout.addWidget(tariffs)
-        accounts = SidebarButton("accounts", "Рахунки")
-        self._route_buttons["accounts"] = accounts
-        accounts.setObjectName("route-accounts")
-        accounts.clicked.connect(
-            lambda _checked=False: self.show_accounts()
-        )
-        layout.addWidget(accounts)
-        meters = SidebarButton("meters", "Лічильники")
-        self._route_buttons["meters"] = meters
-        meters.setObjectName("route-meters")
-        meters.clicked.connect(self.show_meters)
-        layout.addWidget(meters)
         layout.addStretch(1)
-        readings = QPushButton("Показники")
-        readings.setObjectName("open-period-form")
-        readings.clicked.connect(
-            lambda _checked=False: self.open_period_form()
-        )
-        self._readings_button = readings
-        layout.addWidget(readings)
-        preview = QLabel("Qt preview")
-        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        preview.setSizePolicy(
-            QSizePolicy.Policy.Preferred,
-            QSizePolicy.Policy.Fixed,
-        )
-        layout.addWidget(preview)
+
+        self.btn_readings = IconButton(ADD_ICON, READINGS_CAPTION, "#FFFFFF")
+        self.btn_readings.setObjectName("open-period-form")
+        self.btn_readings.setProperty("role", "primary")
+        self.btn_readings.clicked.connect(lambda _checked=False: self.show_readings_entry_dialog())
+        footer = QHBoxLayout()
+        footer.setContentsMargins(8, 0, 8, 16)
+        footer.addWidget(self.btn_readings)
+        layout.addLayout(footer)
         return sidebar
+
+    def _build_log_banner(self) -> QWidget:
+        self.log_banner = QWidget()
+        outer = QVBoxLayout(self.log_banner)
+        outer.setContentsMargins(16, 8, 16, 0)
+        frame = QFrame()
+        frame.setObjectName("log-banner")
+        outer.addWidget(frame)
+        layout = QHBoxLayout(frame)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(10)
+        layout.addWidget(GlyphLabel(WARNING_ICON, "warning_ink", 16))
+        self.log_banner_label = ElidedLabel()
+        layout.addWidget(self.log_banner_label, 1)
+        for name, caption, command in (
+            ("open-log", OPEN_LOG_CAPTION, self.open_log),
+            ("hide-log-banner", HIDE_LOG_BANNER_CAPTION, self.hide_log_banner),
+        ):
+            button = QPushButton(caption)
+            button.setObjectName(name)
+            button.setProperty("role", "log")
+            button.clicked.connect(lambda _checked=False, run=command: run())
+            layout.addWidget(button)
+        self.log_banner.hide()
+        return self.log_banner
+
+    # Shared window state
+
+    def show_page(self, route: str) -> None:
+        self._stack.setCurrentWidget(self._pages[route])
+
+    def apply_sidebar_state(self) -> None:
+        for route, button in self.sidebar.items():
+            button.setEnabled(self.route_enabled(route))
+            button.set_active(route == self.active_sidebar_route)
+        self.btn_readings.setEnabled(self.readings_enabled)
+
+    def show_household_selector(self, *, managing: bool, on_management_page: bool) -> None:
+        del managing, on_management_page  # Qt has no management page yet.
+        self.household_shell.refresh()
+
+    def refresh_page(self, route: str, *, restart: bool = False) -> None:
+        del restart  # These pages have only their first view.
+        page = _INTERIM_PAGES.get(route, route)
+        if page != SERVICES and not self._workspace_actions_allowed():
+            return
+        try:
+            {
+                HISTORY: self.history,
+                METERS: self.meters,
+                SERVICES: self.services,
+                _TARIFFS: self.tariffs,
+                _ACCOUNTS: self.accounts,
+            }[page].refresh()
+        except (DesktopWorkflowError, ValueError) as error:
+            self.show_error_dialog("Помилка", str(error))
 
     def refresh_dashboard(self) -> None:
         try:
-            self.dashboard.refresh()
+            super().refresh_dashboard()
         except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
 
-    def show_dashboard(self) -> None:
-        self._route = "dashboard"
-        self._sync_route_icons()
-        self._stack.setCurrentIndex(self._dashboard_index)
-        self.refresh_dashboard()
+    def show_dashboard_prompt(self, message: str | None) -> None:
+        self._dashboard_prompt_label.setText(message or "")
+        self._dashboard_prompt.setVisible(message is not None)
+        self.dashboard.widget.setVisible(message is None)
 
-    def show_history(self) -> None:
-        try:
-            self.history.refresh()
-        except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._route = "history"
-        self._sync_route_icons()
-        self._stack.setCurrentIndex(self._history_index)
+    def show_dashboard(self, screen: DashboardScreen) -> None:
+        self.dashboard.refresh(screen)
 
-    def show_tariffs(self) -> None:
-        try:
-            self.tariffs.refresh()
-        except (DesktopWorkflowError, ValueError) as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._route = "tariffs"
-        self._sync_route_icons()
-        self._stack.setCurrentIndex(self._tariffs_index)
+    def show_dashboard_guide(self, guide: GuideState, screen: DashboardScreen | None) -> None:
+        del guide  # The dashboard states what is missing until Qt has the guide.
+        self.dashboard.refresh(screen)
 
-    def show_meters(self) -> None:
-        try:
-            self.meters.refresh()
-        except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, 'Помилка', str(error))
-            return
-        self._route = 'meters'
-        self._sync_route_icons()
-        self._stack.setCurrentIndex(self._meters_index)
+    def show_details(self, screen: DetailsScreen, *, parent_title: str) -> None:
+        self.details.show(screen, parent_title=parent_title)
 
-    def show_accounts(self) -> None:
-        try:
-            self.accounts.refresh()
-        except (DesktopWorkflowError, ValueError) as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._route = "accounts"
-        self._sync_route_icons()
-        self._stack.setCurrentIndex(self._accounts_index)
+    def _open_household_creation(self) -> None:
+        self.household_shell.open_creation()
 
-    def _validate_retained_context(self, context):
-        try:
-            if not has_selected_household(self._workflows):
-                raise ConflictError("Оберіть оселю, щоб продовжити")
-            self._workflows.validate_context(context)
-        except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return False
-        return True
+    def show_log_banner(self, message: str | None) -> None:
+        self.log_banner.setVisible(message is not None)
+        if message is not None:
+            self.log_banner_label.set_message(message)
 
-    def open_retained_dashboard_details(self, period, context):
-        if self._validate_retained_context(context):
-            self.open_dashboard_details(period)
+    # Effects
 
-    def open_retained_history_details(self, period, context):
-        if self._validate_retained_context(context):
-            self.open_history_details(period)
+    def copy_text(self, text: str) -> None:
+        self.effects.copy(text)
 
-    def open_retained_quick_report(self, period, context):
-        if self._validate_retained_context(context):
-            self.open_quick_report(period)
+    def open_file(self, path: str) -> None:
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            raise OSError(f"No application opens {path}")
 
-    def open_retained_history_export(self, context):
-        if self._validate_retained_context(context):
-            self.open_history_export()
+    def show_acknowledgement(
+        self, title: str, message: str, role: str, parent: QWidget | None = None,
+    ) -> None:
+        show_acknowledgement(title, message, role, parent or self)
 
-    def copy_retained_amount(self, amount, context):
-        if self._validate_retained_context(context):
-            self.copy_amount(amount)
-
-    def open_dashboard_details(self, period: str) -> None:
-        self._open_details(period, "dashboard")
-
-    def open_history_details(self, period: str) -> None:
-        self._open_details(period, "history")
-
-    def _open_details(self, period: str, origin: str) -> None:
-        try:
-            screen = self._workflows.details(period)
-            self.details.show(screen)
-        except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
-            return
-        self._details_origin = origin
-        self._details_period = period
-        self._route = "details"
-        self._sync_route_icons()
-        self._stack.setCurrentIndex(self._details_index)
-
-    def close_details(self) -> None:
-        if self._details_origin == "history":
-            self.show_history()
-        else:
-            self.show_dashboard()
+    # Reports and forms
 
     def open_quick_report(self, period: str) -> None:
+        if not self._workspace_actions_allowed():
+            return
         try:
-            screen = self._workflows.quick_report(period)
+            screen = self.workflows.quick_report(period)
             context = screen.context
             def copy(text):
                 if not self._validate_retained_context(context):
                     return False
-                self._effects.copy(text)
+                self.effects.copy(text)
                 return True
             dialog = QtQuickReport(screen, copy, self)
         except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
         self._show_dialog(dialog)
 
     def open_history_export(self) -> None:
+        if not self._workspace_actions_allowed():
+            return
         try:
-            form = self._workflows.export_form()
+            form = self.workflows.export_form()
             dialog = QtExportForm(form, self._submit_export, self)
         except (DesktopWorkflowError, ValueError) as error:
-            self._dialogs.show_error(self, "Помилка експорту", str(error))
+            self.show_error_dialog("Помилка експорту", str(error))
             return
         self._show_dialog(dialog)
 
-    def open_period_form(self, period: str | None = None) -> None:
+    def show_readings_entry_dialog(self, period: str | None = None) -> None:
+        if not self._workspace_actions_allowed():
+            return
         try:
-            form = self._workflows.period_form(period)
+            form = self.workflows.period_form(period)
             dialog: QtPeriodForm
             dialog = QtPeriodForm(
                 form,
@@ -380,7 +340,7 @@ class QtShell(QMainWindow):
                 self,
             )
         except (DesktopWorkflowError, ValueError) as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
         self._show_dialog(dialog)
 
@@ -390,7 +350,7 @@ class QtShell(QMainWindow):
         command: SubmitPeriod,
     ) -> None:
         try:
-            result = self._workflows.submit_period(command)
+            result = self.workflows.submit_period(command)
         except DesktopWorkflowError as error:
             if isinstance(error, ConflictError):
                 dialog.mark_stale()
@@ -398,49 +358,18 @@ class QtShell(QMainWindow):
                 for problem in error.fields:
                     if dialog.focus_field(problem.field):
                         break
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
         self._apply_refreshes(result.refresh)
         dialog.accept()
 
-    def _apply_refreshes(
-        self,
-        targets: frozenset[RefreshTarget],
-    ) -> None:
-        requested = set(targets)
-        if RefreshTarget.METERS in requested:
-            self.meters.refresh()
-        if RefreshTarget.ACCOUNTS in requested:
-            try:
-                self.accounts.refresh()
-            except (DesktopWorkflowError, ValueError) as error:
-                self._dialogs.show_error(self, "Помилка", str(error))
-        if RefreshTarget.DASHBOARD in requested:
-            self.refresh_dashboard()
-        if RefreshTarget.HISTORY in requested:
-            try:
-                self.history.refresh()
-            except DesktopWorkflowError as error:
-                self._dialogs.show_error(self, "Помилка", str(error))
-        if RefreshTarget.TARIFFS in requested:
-            try:
-                self.tariffs.refresh()
-            except (DesktopWorkflowError, ValueError) as error:
-                self._dialogs.show_error(self, "Помилка", str(error))
-        if (
-            RefreshTarget.DETAILS in requested
-            and self._route == "details"
-            and self._details_period is not None
-        ):
-            self._open_details(self._details_period, self._details_origin)
-
     def _submit_export(self, command: SubmitExport) -> None:
         try:
-            artifact = self._workflows.build_export(command)
+            artifact = self.workflows.build_export(command)
         except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, "Помилка експорту", str(error))
+            self.show_error_dialog("Помилка експорту", str(error))
             return
-        self._effects.save_export(self, artifact)
+        self.effects.save_export(self, artifact)
 
     def _show_dialog(self, dialog: QWidget) -> None:
         self._dialogs_in_use.append(dialog)
@@ -454,43 +383,9 @@ class QtShell(QMainWindow):
         if dialog in self._dialogs_in_use:
             self._dialogs_in_use.remove(dialog)
 
-    def perform_retained_dashboard_action(self, command):
-        try:
-            if command.context != self._workflows.context:
-                raise ConflictError('Робочий простір змінився; відкрийте форму знову')
-            if command.action in (ActionKey.SKIP, ActionKey.CANCEL_SKIP):
-                result = self._workflows.execute_action(command)
-                self._apply_refreshes(result.refresh)
-                return
-        except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, 'Помилка', str(error))
-            return
-        self.perform_dashboard_action(command.action, command.period, command.service_key)
-
-    def perform_dashboard_action(
-        self,
-        key: ActionKey,
-        period: str,
-        service_key: str,
-    ) -> None:
-        handlers = {
-            ActionKey.BILLED: self.open_billed_form,
-            ActionKey.PAY: self.open_payment_form,
-            ActionKey.SKIP: self.skip_payment,
-            ActionKey.CANCEL_SKIP: self.cancel_skip,
-            ActionKey.CANCEL_PAYMENT: self.open_payment_cancellation,
-        }
-        try:
-            handler = handlers[key]
-        except KeyError as error:
-            raise ValueError(
-                f"Unsupported dashboard action: {key!r}"
-            ) from error
-        handler(period, service_key)
-
     def open_billed_form(self, period: str, service_key: str) -> None:
         try:
-            form = self._workflows.billed_form(period, service_key)
+            form = self.workflows.billed_form(period, service_key)
             dialog: QtBilledForm
             dialog = QtBilledForm(
                 form,
@@ -498,7 +393,7 @@ class QtShell(QMainWindow):
                 self,
             )
         except (DesktopWorkflowError, ValueError) as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
         self._show_dialog(dialog)
 
@@ -508,18 +403,18 @@ class QtShell(QMainWindow):
         command: SubmitBilled,
     ) -> None:
         try:
-            result = self._workflows.submit_billed(command)
+            result = self.workflows.submit_billed(command)
         except DesktopWorkflowError as error:
             if isinstance(error, ValidationError):
                 dialog.focus_amount()
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
         self._apply_refreshes(result.refresh)
         dialog.accept()
 
     def open_payment_form(self, period: str, service_key: str) -> None:
         try:
-            form = self._workflows.payment_form(period, service_key)
+            form = self.workflows.payment_form(period, service_key)
             dialog: QtPaymentForm
             dialog = QtPaymentForm(
                 form,
@@ -527,7 +422,7 @@ class QtShell(QMainWindow):
                 self,
             )
         except (DesktopWorkflowError, ValueError) as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
         self._show_dialog(dialog)
 
@@ -537,26 +432,26 @@ class QtShell(QMainWindow):
         command: SubmitPayment,
     ) -> None:
         try:
-            result = self._workflows.submit_payment(command)
+            result = self.workflows.submit_payment(command)
         except DesktopWorkflowError as error:
             if isinstance(error, ValidationError) and any(
                 problem.field == "payment.custom_amount"
                 for problem in error.fields
             ):
                 dialog.focus_custom_amount()
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
         self._apply_refreshes(result.refresh)
         dialog.accept()
 
     def skip_payment(self, period: str, service_key: str) -> None:
         self._run_immediate_billing_action(
-            lambda: self._workflows.skip_payment(period, service_key, self._workflows.context)
+            lambda: self.workflows.skip_payment(period, service_key, self.workflows.context)
         )
 
     def cancel_skip(self, period: str, service_key: str) -> None:
         self._run_immediate_billing_action(
-            lambda: self._workflows.cancel_skip(period, service_key, self._workflows.context)
+            lambda: self.workflows.cancel_skip(period, service_key, self.workflows.context)
         )
 
     def _run_immediate_billing_action(
@@ -566,9 +461,9 @@ class QtShell(QMainWindow):
         try:
             result = action()
         except DesktopWorkflowError as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
-        self._dialogs.show_info(self, "Успішно", result.notice)
+        self.show_success_dialog("Успішно", result.notice)
         self._apply_refreshes(result.refresh)
 
     def open_payment_cancellation(
@@ -577,7 +472,7 @@ class QtShell(QMainWindow):
         service_key: str,
     ) -> None:
         try:
-            form = self._workflows.payment_cancellation_form(
+            form = self.workflows.payment_cancellation_form(
                 period,
                 service_key,
             )
@@ -591,7 +486,7 @@ class QtShell(QMainWindow):
                 self,
             )
         except (DesktopWorkflowError, ValueError) as error:
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
         self._show_dialog(dialog)
 
@@ -601,15 +496,12 @@ class QtShell(QMainWindow):
         command: SubmitPaymentCancellation,
     ) -> None:
         try:
-            result = self._workflows.cancel_payment(command)
+            result = self.workflows.cancel_payment(command)
         except DesktopWorkflowError as error:
             if isinstance(error, ValidationError):
                 dialog.focus_reason()
-            self._dialogs.show_error(self, "Помилка", str(error))
+            self.show_error_dialog("Помилка", str(error))
             return
-        self._dialogs.show_info(self, "Успішно", result.notice)
+        self.show_success_dialog("Успішно", result.notice)
         self._apply_refreshes(result.refresh)
         dialog.accept()
-
-    def copy_amount(self, amount: Decimal) -> None:
-        self._effects.copy(f"{amount:.2f}")

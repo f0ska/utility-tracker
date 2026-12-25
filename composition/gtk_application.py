@@ -12,7 +12,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 from app_logging import APP_LOGGER_NAME
 from application.backups import BackupError
-from gtk_ui.appearance import AppearancePreference, load_scaled_texture
+from gtk_ui.appearance import apply_theme, load_scaled_texture
 from gtk_ui.controls import KeyDropDown
 from gtk_ui.form_style import FormPage, action, choice_row, feedback, present_feedback
 from gtk_ui.navigation import GtkShellNavigation
@@ -26,6 +26,7 @@ from paths import (
     project_path,
     resolve_linux_icon,
 )
+from presentation.appearance import AppearancePreference
 
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
 
@@ -212,7 +213,7 @@ class UtilityTrackerApp(Gtk.Application):
                 LOGGER.warning("Could not set window icon", exc_info=True)
 
         display = self.win.get_display()
-        self._appearance.apply(display)
+        apply_theme(display, self._appearance.mode)
         install_application_styles(display)
 
         self._present_launch()

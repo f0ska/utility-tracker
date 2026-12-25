@@ -37,6 +37,7 @@ class RecordingDashboardCallbacks:
     def copy_retained_amount(self, amount, context):
         self.retained = (amount, context)
         self.copy_amount(amount)
+        return True
 
     def perform_dashboard_action(
         self,

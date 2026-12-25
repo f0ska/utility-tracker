@@ -6,8 +6,9 @@ from decimal import Decimal
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
+from presentation.navigation import has_selected_household
 
-from .page import HouseholdPage, has_selected_household, label
+from .page import HouseholdPage, label
 
 
 class QtHouseholdServices(HouseholdPage):

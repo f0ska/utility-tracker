@@ -196,7 +196,7 @@ class QtPackagingInventoryTests(unittest.TestCase):
 
         from PySide6.QtSvg import QSvgRenderer
 
-        from presentation.sidebar_icons import SIDEBAR_ICONS
+        from presentation.sidebar_icons import CONTROL_ICONS, SIDEBAR_ICONS
         from qt_delivery.package_common import require_delivery_material
         with tempfile.TemporaryDirectory() as directory:
             bundle = Path(directory)
@@ -205,10 +205,14 @@ class QtPackagingInventoryTests(unittest.TestCase):
             shutil.copytree(ROOT / "assets", bundle / "assets")
             require_delivery_material(bundle)
             with patch.object(sys, "frozen", True, create=True), patch.object(sys, "_MEIPASS", directory, create=True):
-                for relative in SIDEBAR_ICONS.values():
+                for relative in (*SIDEBAR_ICONS.values(), *CONTROL_ICONS):
                     data = resource_path(relative).read_bytes().replace(b'currentColor', b'#123456')
                     self.assertTrue(QSvgRenderer(data).isValid())
-            for relative in [*SIDEBAR_ICONS.values(), "assets/icons/lucide/LICENSE", "assets/icons/lucide/PROVENANCE.md"]:
+            for relative in [
+                *SIDEBAR_ICONS.values(), "assets/icons/lucide/LICENSE", "assets/icons/lucide/PROVENANCE.md",
+                *CONTROL_ICONS, "assets/icons/adwaita/LICENSE", "assets/icons/adwaita/PROVENANCE.md",
+                "assets/logo-light.svg", "assets/logo-dark.svg",
+            ]:
                 target = bundle / relative
                 data = target.read_bytes()
                 target.unlink()
@@ -394,6 +398,9 @@ class QtPackagingWorkflowTests(unittest.TestCase):
                     _pyinstaller_positionals(commands[0]),
                 )
                 self.assertIn(f"{ROOT / 'assets/icons/lucide'}{os.pathsep}assets/icons/lucide", commands[0])
+                self.assertIn(f"{ROOT / 'assets/icons/adwaita'}{os.pathsep}assets/icons/adwaita", commands[0])
+                for logo in ("logo-light.svg", "logo-dark.svg"):
+                    self.assertIn(f"{ROOT / 'assets' / logo}{os.pathsep}assets", commands[0])
                 self.assertEqual(2 if has_followup else 1, len(commands))
                 if has_followup:
                     self.assertEqual(

@@ -1,0 +1,478 @@
+"""Routes, availability and page transitions of the main window of both desktops."""
+import logging
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from typing import Any, ClassVar, Protocol
+
+from application.desktop.contract import (
+    ActionKey,
+    ConflictError,
+    DashboardScreen,
+    DesktopActionCommand,
+    DesktopWorkflowError,
+    DetailsScreen,
+    GettingStartedProgress,
+    RefreshTarget,
+)
+from application.desktop.interfaces import DesktopWorkflows
+from constants import APP_LOGGER_NAME
+from core.households import HouseholdContext
+
+LOGGER = logging.getLogger(APP_LOGGER_NAME)
+
+DASHBOARD = "dashboard"
+HISTORY = "history"
+METERS = "meters"
+SERVICES = "services"
+CATALOGUE = "catalogue"
+SETTINGS = "settings"
+GETTING_STARTED = "getting-started"
+MANAGEMENT = "household-management"
+SERVICE_ACCOUNT = "service-account"
+DETAILS = "details"
+
+READINGS_CAPTION = "Показники"
+OPEN_LOG_CAPTION = "Відкрити лог"
+HIDE_LOG_BANNER_CAPTION = "Сховати"
+LOG_BANNER_REFRESH_SECONDS = 3
+SELECT_HOUSEHOLD = "Оберіть оселю, щоб продовжити"
+
+
+@dataclass(frozen=True)
+class SidebarRoute:
+    route: str
+    caption: str
+    icon: str
+    # Below the household selector, next to the readings command.
+    footer: bool = False
+
+
+SIDEBAR_ROUTES = (
+    SidebarRoute(DASHBOARD, "Панель", "dashboard"),
+    SidebarRoute(HISTORY, "Історія", "history"),
+    SidebarRoute(METERS, "Лічильники", "meters"),
+    SidebarRoute(SERVICES, "Послуги оселі", "services"),
+    SidebarRoute(CATALOGUE, "Послуги й тарифи", "tariffs"),
+    SidebarRoute(SETTINGS, "Налаштування", "settings"),
+    SidebarRoute(GETTING_STARTED, "Початок роботи", "getting-started", footer=True),
+)
+
+# Routes that need neither a selected household nor the end of household management.
+_WORKSPACE_FREE_ROUTES = frozenset({MANAGEMENT, GETTING_STARTED, CATALOGUE, SETTINGS})
+_SIDEBAR_OWNERS = {SERVICE_ACCOUNT: SERVICES, DETAILS: HISTORY}
+
+
+@dataclass(frozen=True)
+class GuideState:
+    """What the getting-started guide shows, bound to the workspace it was read from."""
+
+    context: HouseholdContext | None
+    progress: GettingStartedProgress | None
+    has_active_households: bool
+
+
+class ApplicationLog(Protocol):
+    def get_log_status(self) -> Mapping[str, Any]: ...
+
+    def get_log_path(self) -> str: ...
+
+    def mark_logs_seen(self) -> None: ...
+
+
+def has_selected_household(workflows: object) -> bool:
+    context = getattr(workflows, "context", None)
+    return context is not None and context.household_id is not None
+
+
+def log_banner_text(status: Mapping[str, Any]) -> str | None:
+    """Describe warnings the user has not dismissed, or None when there are none."""
+    unseen = status["unseen_count"]
+    if unseen <= 0:
+        return None
+    kind = "помилки" if status["error_count"] else "попередження"
+    return f"Є нові {kind} в журналі: {unseen}. Останній запис: {status['last_message']}"
+
+
+class ShellNavigation:
+    """Main window state and transitions. A desktop supplies the hooks below them."""
+
+    workflows: DesktopWorkflows
+    application_log: ClassVar[ApplicationLog]
+
+    def _initialize_shell_navigation(self) -> None:
+        self._managing_households = False
+        self._has_active_households = False
+        self.active_tab = DASHBOARD
+        self.details_period: str | None = None
+        self.details_origin = DASHBOARD
+
+    def _start_shell_navigation(self) -> None:
+        self._show_route(DASHBOARD)
+        self._refresh_household_selector()
+        self.refresh_dashboard()
+        self.refresh_log_banner()
+
+    # Availability
+
+    def _workspace_actions_allowed(self) -> bool:
+        return not self._managing_households and has_selected_household(self.workflows)
+
+    def route_enabled(self, route: str) -> bool:
+        if route == DASHBOARD:
+            return not self._managing_households or not self._has_active_households
+        if route in _WORKSPACE_FREE_ROUTES:
+            return True
+        if route == SERVICES and not self._has_active_households:
+            return False
+        return self._workspace_actions_allowed()
+
+    @property
+    def readings_enabled(self) -> bool:
+        return self._workspace_actions_allowed()
+
+    @property
+    def active_sidebar_route(self) -> str:
+        return _SIDEBAR_OWNERS.get(self.active_tab, self.active_tab)
+
+    # Page transitions
+
+    def _show_route(self, route: str) -> None:
+        self.active_tab = route
+        self.show_page(route)
+        self.apply_sidebar_state()
+
+    def switch_tab(self, route: str, *, preserve_history: bool = False) -> None:
+        if route == SERVICE_ACCOUNT or not self.route_enabled(route):
+            return
+        if route == MANAGEMENT and not self._managing_households:
+            self.workflows.enter_household_management()
+            self._managing_households = True
+            self.forget_household_pages()
+            self.details_period = None
+        self._show_route(route)
+        if route in (DASHBOARD, GETTING_STARTED):
+            self.refresh_dashboard()
+        elif route != SETTINGS:
+            self.refresh_page(route, restart=not preserve_history)
+        if self._managing_households or route == METERS:
+            self._refresh_household_selector()
+
+    def _refresh_household_selector(self) -> None:
+        self._has_active_households = bool(self.workflows.list_households())
+        self.apply_sidebar_state()
+        self.show_household_selector(
+            managing=self._managing_households,
+            on_management_page=self.active_tab == MANAGEMENT,
+        )
+
+    def _workspace_changed(self) -> None:
+        self._managing_households = False
+        self.details_period = None
+        self._refresh_household_selector()
+        if self._workspace_actions_allowed():
+            self.refresh_history()
+            self.refresh_meters()
+        self.refresh_page(SERVICES, restart=True)
+        self.refresh_page(SERVICE_ACCOUNT, restart=True)
+        self.switch_tab(DASHBOARD)
+
+    def show_details_view(self, period: str, origin: str = DASHBOARD) -> None:
+        if not self._workspace_actions_allowed():
+            return
+        try:
+            screen = self.workflows.details(period)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            self.switch_tab(origin)
+            return
+        self.show_details(
+            replace(screen, back_label="← Назад"),
+            parent_title="Історія" if origin == HISTORY else "Панель",
+        )
+        self.details_period = screen.period
+        self.details_origin = origin
+        self._show_route(DETAILS)
+
+    def close_details(self) -> None:
+        self.switch_tab(self.details_origin, preserve_history=True)
+
+    def open_dashboard_details(self, period: str) -> None:
+        self.show_details_view(period, origin=DASHBOARD)
+
+    def open_history_details(self, period: str) -> None:
+        self.show_details_view(period, origin=HISTORY)
+
+    # Refreshes
+
+    def refresh_dashboard(self) -> None:
+        active = self._has_active_households
+        allowed = active and self._workspace_actions_allowed()
+        help_open = self.active_tab == GETTING_STARTED
+        blocked = active and not allowed
+        screen = self.workflows.dashboard() if allowed else None
+        self.show_dashboard_prompt(f"{SELECT_HOUSEHOLD}." if blocked else None)
+        if screen is not None and screen.has_saved_charge:
+            self.show_dashboard(screen)
+            if not help_open:
+                return
+        if not help_open and blocked:
+            return
+        progress = self.workflows.getting_started(screen) if screen is not None else None
+        guide = GuideState(self.workflows.context, progress, active)
+        if not active or (screen is not None and not screen.has_saved_charge):
+            self.show_dashboard_guide(guide, screen)
+        if help_open:
+            self.show_guide(guide)
+
+    def refresh_history(self) -> None:
+        if self._workspace_actions_allowed():
+            self.refresh_page(HISTORY)
+
+    def refresh_meters(self) -> None:
+        if self._workspace_actions_allowed():
+            self.refresh_page(METERS)
+        self._refresh_household_selector()
+
+    def refresh_accounts(self) -> None:
+        if self._workspace_actions_allowed():
+            self.refresh_page(SERVICE_ACCOUNT)
+            self.refresh_page(SERVICES)
+
+    def refresh_tariffs(self) -> None:
+        self.refresh_page(CATALOGUE)
+
+    def _apply_refreshes(self, targets: Iterable[RefreshTarget]) -> None:
+        """Apply workflow refresh effects once, in a stable order."""
+        requested = frozenset(targets)
+        for target, refresh in (
+            (RefreshTarget.METERS, self.refresh_meters),
+            (RefreshTarget.ACCOUNTS, self.refresh_accounts),
+            (RefreshTarget.DASHBOARD, self.refresh_dashboard),
+            (RefreshTarget.HISTORY, self.refresh_history),
+            (RefreshTarget.TARIFFS, self.refresh_tariffs),
+        ):
+            if target in requested:
+                refresh()
+        if (
+            RefreshTarget.DETAILS in requested
+            and self.active_tab == DETAILS
+            and self.details_period is not None
+        ):
+            self.show_details_view(self.details_period, self.details_origin)
+
+    def _household_changed(self) -> None:
+        self.refresh_dashboard()
+        self.refresh_history()
+
+    def _provider_cutoff_changed(self) -> None:
+        if self._workspace_actions_allowed():
+            self.refresh_page(SERVICES)
+            self.refresh_meters()
+        self._household_changed()
+
+    # Getting-started guide
+
+    def _navigate_guide(self, guide: GuideState, target: str) -> None:
+        try:
+            self.workflows.validate_context(guide.context)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        if target == "household":
+            if self.workflows.list_households():
+                self.switch_tab(MANAGEMENT)
+            else:
+                self._open_household_creation()
+            return
+        if not self._workspace_actions_allowed():
+            return
+        categories = {
+            "providers": "providers" if guide.progress is not None and guide.progress.providers else "services",
+            "catalogue": "services",
+            "tariffs": "tariffs",
+        }
+        if target in categories:
+            self.switch_tab(CATALOGUE)
+            self.show_catalogue_category(categories[target])
+        elif target == "period":
+            self.show_readings_entry_dialog()
+        else:
+            self.switch_tab(target)
+
+    # Commands retained by rendered pages, bound to the workspace they were read from
+
+    def _validate_retained_context(self, context: HouseholdContext | None) -> bool:
+        try:
+            if not self._workspace_actions_allowed():
+                raise ConflictError(SELECT_HOUSEHOLD)
+            self.workflows.validate_context(context)
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return False
+        return True
+
+    def open_retained_dashboard_details(self, period: str, context: HouseholdContext | None) -> None:
+        if self._validate_retained_context(context):
+            self.open_dashboard_details(period)
+
+    def open_retained_history_details(self, period: str, context: HouseholdContext | None) -> None:
+        if self._validate_retained_context(context):
+            self.open_history_details(period)
+
+    def open_retained_quick_report(self, period: str, context: HouseholdContext | None) -> None:
+        if self._validate_retained_context(context):
+            self.open_quick_report(period)
+
+    def open_retained_history_export(self, context: HouseholdContext | None) -> None:
+        if self._validate_retained_context(context):
+            self.open_history_export()
+
+    def copy_retained_amount(self, amount: Decimal, context: HouseholdContext | None) -> bool:
+        if not self._validate_retained_context(context):
+            return False
+        try:
+            self.copy_amount(amount)
+        except Exception:
+            self.show_error_dialog("Помилка", "Не вдалося скопіювати суму")
+            return False
+        return True
+
+    def copy_amount(self, amount: Decimal) -> None:
+        self.copy_text(f"{amount:.2f}")
+
+    def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None:
+        try:
+            if not self._workspace_actions_allowed():
+                raise ConflictError(SELECT_HOUSEHOLD)
+            if command.context != self.workflows.context:
+                raise ConflictError("Робочий простір змінився; відкрийте форму знову")
+            if command.action in (ActionKey.SKIP, ActionKey.CANCEL_SKIP):
+                result = self.workflows.execute_action(command)
+                self._apply_refreshes(result.refresh)
+                return
+        except DesktopWorkflowError as error:
+            self.show_error_dialog("Помилка", str(error))
+            return
+        self.perform_dashboard_action(command.action, command.period, command.service_key)
+
+    def perform_dashboard_action(self, key: ActionKey, period: str, service_key: str) -> None:
+        if not self._workspace_actions_allowed():
+            return
+        handlers: dict[ActionKey, Callable[[str, str], None]] = {
+            ActionKey.BILLED: self.open_billed_form,
+            ActionKey.PAY: self.open_payment_form,
+            ActionKey.SKIP: self.skip_payment,
+            ActionKey.CANCEL_SKIP: self.cancel_skip,
+            ActionKey.CANCEL_PAYMENT: self.open_payment_cancellation,
+        }
+        if key not in handlers:
+            raise ValueError(f"Unsupported dashboard action: {key!r}")
+        handlers[key](period, service_key)
+
+    # Log banner and acknowledgements
+
+    def refresh_log_banner(self) -> bool:
+        """Show current warnings; True keeps a periodic toolkit timer running."""
+        self.show_log_banner(log_banner_text(self.application_log.get_log_status()))
+        return True
+
+    def open_log(self) -> None:
+        path = self.application_log.get_log_path()
+        try:
+            self.open_file(path)
+        except Exception:
+            self.show_info_dialog("Журнал", f"Файл журналу:\n{path}")
+
+    def hide_log_banner(self) -> None:
+        self.application_log.mark_logs_seen()
+        self.refresh_log_banner()
+
+    def show_info_dialog(self, title: str, message: str) -> None:
+        self.show_acknowledgement(title, message, "info")
+
+    def show_success_dialog(self, title: str, message: str) -> None:
+        self.show_acknowledgement(title, message, "success")
+
+    def show_error_dialog(self, title: str, message: str, transient_for: Any = None) -> None:
+        LOGGER.error("%s: %s", title, message)
+        self.refresh_log_banner()
+        self.show_acknowledgement(title, f"❌ {message}", "danger", transient_for)
+
+    # Hooks of one desktop: they render the given state and own no transition
+
+    def show_page(self, route: str) -> None:
+        raise NotImplementedError
+
+    def apply_sidebar_state(self) -> None:
+        """Mark active_sidebar_route and apply route_enabled and readings_enabled."""
+        raise NotImplementedError
+
+    def show_household_selector(self, *, managing: bool, on_management_page: bool) -> None:
+        raise NotImplementedError
+
+    def refresh_page(self, route: str, *, restart: bool = False) -> None:
+        """Reload one page; restart returns it to its first view."""
+        raise NotImplementedError
+
+    def forget_household_pages(self) -> None:
+        """Drop what the service and account pages opened, without reloading them."""
+        raise NotImplementedError
+
+    def show_dashboard_prompt(self, message: str | None) -> None:
+        """Replace the dashboard with a prompt, or show the dashboard for None."""
+        raise NotImplementedError
+
+    def show_dashboard(self, screen: DashboardScreen) -> None:
+        raise NotImplementedError
+
+    def show_dashboard_guide(self, guide: GuideState, screen: DashboardScreen | None) -> None:
+        raise NotImplementedError
+
+    def show_guide(self, guide: GuideState) -> None:
+        raise NotImplementedError
+
+    def show_catalogue_category(self, category: str) -> None:
+        raise NotImplementedError
+
+    def show_details(self, screen: DetailsScreen, *, parent_title: str) -> None:
+        raise NotImplementedError
+
+    def _open_household_creation(self) -> None:
+        raise NotImplementedError
+
+    def show_readings_entry_dialog(self, period: str | None = None) -> None:
+        raise NotImplementedError
+
+    def open_quick_report(self, period: str) -> None:
+        raise NotImplementedError
+
+    def open_history_export(self) -> None:
+        raise NotImplementedError
+
+    def open_billed_form(self, period: str, service_key: str) -> None:
+        raise NotImplementedError
+
+    def open_payment_form(self, period: str, service_key: str) -> None:
+        raise NotImplementedError
+
+    def open_payment_cancellation(self, period: str, service_key: str) -> None:
+        raise NotImplementedError
+
+    def skip_payment(self, period: str, service_key: str) -> None:
+        raise NotImplementedError
+
+    def cancel_skip(self, period: str, service_key: str) -> None:
+        raise NotImplementedError
+
+    def copy_text(self, text: str) -> None:
+        raise NotImplementedError
+
+    def show_log_banner(self, message: str | None) -> None:
+        raise NotImplementedError
+
+    def open_file(self, path: str) -> None:
+        raise NotImplementedError
+
+    def show_acknowledgement(self, title: str, message: str, role: str, parent: Any = None) -> None:
+        raise NotImplementedError

@@ -432,7 +432,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual('details', app.active_tab)
                 self.assertEqual(origin, app.details_origin)
                 self.assertEqual(details_period, app.details_period)
-                self.assertEqual([app.btn_hist], [b for b in sidebar if b.has_css_class('sidebar-button-active')])
+                self.assertEqual([app.sidebar['history']], [b for b in sidebar if b.has_css_class('sidebar-button-active')])
                 heading = f'{parent} > {app.workflows.details(details_period).title}'
                 self.details_back(app, heading, parent)
                 self.assert_native_tab_scroll(app)
@@ -446,7 +446,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                 self.assertEqual(origin, app.stack.get_visible_child_name())
                 if origin == 'history':
                     self.assertEqual(retained_filter, app.history._filters)
-                expected_active = app.btn_dash if origin == 'dashboard' else app.btn_hist
+                expected_active = app.sidebar['dashboard'] if origin == 'dashboard' else app.sidebar['history']
                 self.assertEqual([expected_active], [b for b in sidebar if b.has_css_class('sidebar-button-active')])
 
     def test_fresh_activation_highlights_visible_dashboard_after_settings(self):
@@ -460,20 +460,20 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             app.activate()
             first_window = app.win
             self.addCleanup(first_window.destroy)
-            app.btn_settings.emit('clicked')
+            app.sidebar['settings'].emit('clicked')
             self.assertEqual('settings', app.stack.get_visible_child_name())
-            self.assertTrue(app.btn_settings.has_css_class('sidebar-button-active'))
+            self.assertTrue(app.sidebar['settings'].has_css_class('sidebar-button-active'))
 
             app.activate()
             self.addCleanup(app.win.destroy)
             self.assertIsNot(first_window, app.win)
             self.assertEqual('dashboard', app.stack.get_visible_child_name())
-            self.assertFalse(app.btn_settings.has_css_class('sidebar-button-active'))
+            self.assertFalse(app.sidebar['settings'].has_css_class('sidebar-button-active'))
             active_buttons = [
                 node for node in descendants(app.win)
                 if isinstance(node, Gtk.Button) and node.has_css_class('sidebar-button-active')
             ]
-            self.assertEqual([app.btn_dash], active_buttons)
+            self.assertEqual([app.sidebar['dashboard']], active_buttons)
 
     def test_dashboard_even_and_odd_cards_fit_actual_narrow_and_wide_content(self):
         fixture = gtk_household_conformance.GtkHouseholdConformanceTests('runTest')
@@ -541,11 +541,11 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         self.addCleanup(household.doCleanups)
         app = self.shell(household.workflow)
 
-        app.btn_services.emit('clicked')
+        app.sidebar['services'].emit('clicked')
         app.services.controls['accounts'].emit('clicked')
         app.services.controls[household.accounts[household.a].account_id].emit('clicked')
         self.assertEqual('service-account', app.stack.get_visible_child_name())
-        self.assertTrue(app.btn_services.has_css_class('sidebar-button-active'))
+        self.assertTrue(app.sidebar['services'].has_css_class('sidebar-button-active'))
         household.submit(household.open(app.accounts, 'payment'),
                          amount='10', date='2026-02-21', month='2026-01')
         expander = next(node for node in descendants(app.accounts.widget) if isinstance(node, Gtk.Expander))

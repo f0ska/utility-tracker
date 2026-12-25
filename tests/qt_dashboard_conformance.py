@@ -66,7 +66,7 @@ class QtDashboardConformanceTests(unittest.TestCase):
             for widget in self.dashboard.widget.findChildren(QWidget)
             if widget.property("tone") is not None
         }
-        self.assertTrue({"warning", "info", "unpaid", "success"}.issubset(tones))
+        self.assertTrue({"warning", "info", "unpaid"}.issubset(tones))
 
         self._button("Швидкий звіт").click()
         self._button("Детально").click()

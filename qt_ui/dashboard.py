@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -23,6 +22,15 @@ from application.desktop.contract import (
     DashboardScreen,
 )
 from core.households import HouseholdContext
+from qt_ui.controls import CheckBox
+from qt_ui.form_style import (
+    SECTION_SPACING,
+    PageTitle,
+    card_header,
+    content_card,
+    heading_row,
+    page_layout,
+)
 
 
 class DashboardReader(Protocol):
@@ -41,7 +49,7 @@ class DashboardCallbacks(Protocol):
 
     def open_retained_quick_report(self, period: str, context: HouseholdContext | None) -> None: ...
 
-    def copy_retained_amount(self, amount: Decimal, context: HouseholdContext | None) -> None: ...
+    def copy_retained_amount(self, amount: Decimal, context: HouseholdContext | None) -> bool: ...
 
 
 class QtDashboard:
@@ -74,8 +82,9 @@ class QtDashboard:
     def widget(self) -> QScrollArea:
         return self._root
 
-    def refresh(self) -> None:
-        screen = self._workflows.dashboard()
+    def refresh(self, screen: DashboardScreen | None = None) -> None:
+        if screen is None:
+            screen = self._workflows.dashboard()
         if screen.selection_policy != "one_per_service":
             raise ValueError(
                 "Unsupported dashboard selection policy: "
@@ -100,34 +109,9 @@ class QtDashboard:
     def _build_content(self, screen: DashboardScreen) -> QWidget:
         content = QWidget()
         content.setObjectName("dashboard")
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(12)
+        layout = page_layout(content)
 
-        for reminder in screen.reminders:
-            banner = QFrame()
-            banner.setProperty("tone", reminder.tone.value)
-            banner_layout = QVBoxLayout(banner)
-            banner_layout.setContentsMargins(12, 10, 12, 10)
-            title = QLabel(reminder.title)
-            title.setProperty("role", "reminder-title")
-            banner_layout.addWidget(title)
-            banner_layout.addWidget(QLabel(reminder.message))
-            layout.addWidget(banner)
-
-        self._total_label = QLabel()
-        self._total_label.setProperty("role", "selection-total")
-        self._total_label.setVisible(False)
-        layout.addWidget(self._total_label)
-
-        header = QHBoxLayout()
-        title = QLabel(screen.title)
-        title.setProperty("role", "screen-title")
-        title.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Preferred,
-        )
-        header.addWidget(title)
+        commands = []
         if screen.show_quick_report:
             report = QPushButton("Швидкий звіт")
             report.setObjectName("quick-report")
@@ -135,7 +119,7 @@ class QtDashboard:
                 lambda _checked=False, period=screen.period, context=screen.context:
                     self._callbacks.open_retained_quick_report(period, context)
             )
-            header.addWidget(report)
+            commands.append(report)
         if screen.show_details:
             details = QPushButton("Детально")
             details.setObjectName("details")
@@ -143,8 +127,32 @@ class QtDashboard:
                 lambda _checked=False, period=screen.period, context=screen.context:
                     self._callbacks.open_retained_dashboard_details(period, context)
             )
-            header.addWidget(details)
-        layout.addLayout(header)
+            commands.append(details)
+        layout.addLayout(heading_row(PageTitle(screen.title), commands))
+
+        for reminder in screen.reminders:
+            banner = QFrame()
+            banner.setProperty("role", "reminder")
+            banner.setProperty("tone", reminder.tone.value)
+            banner_layout = QVBoxLayout(banner)
+            banner_layout.setContentsMargins(16, 16, 16, 16)
+            banner_layout.setSpacing(11)
+            title = QLabel(reminder.title)
+            title.setProperty("role", "reminder-title")
+            banner_layout.addWidget(title)
+            message = QLabel(reminder.message)
+            message.setWordWrap(True)
+            banner_layout.addWidget(message)
+            layout.addWidget(banner)
+
+        self._total = QFrame()
+        self._total.setProperty("role", "selection-total")
+        total_layout = QVBoxLayout(self._total)
+        total_layout.setContentsMargins(20, 20, 20, 20)
+        self._total_label = QLabel()
+        total_layout.addWidget(self._total_label)
+        self._total.setVisible(False)
+        layout.addWidget(self._total)
 
         if screen.empty_message:
             empty = QLabel(screen.empty_message)
@@ -154,7 +162,7 @@ class QtDashboard:
             return content
 
         cards = QGridLayout()
-        cards.setSpacing(12)
+        cards.setSpacing(SECTION_SPACING)
         for index, card_model in enumerate(screen.cards):
             cards.addWidget(
                 self._build_card(screen.period, card_model, screen.context),
@@ -168,36 +176,31 @@ class QtDashboard:
         return content
 
     def _build_card(self, period: str, model: DashboardCard, context: HouseholdContext | None) -> QFrame:
-        card = QFrame()
-        card.setProperty("role", "card")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
-        card_layout.setSpacing(8)
-
-        header = QHBoxLayout()
-        title = QLabel(model.title)
-        title.setProperty("role", "card-title")
-        header.addWidget(title, 1)
+        card, card_layout = content_card()
         badge = QLabel(model.status_label)
         badge.setProperty("tone", model.status_tone.value)
         badge.setProperty("role", "status-badge")
-        header.addWidget(badge)
-        card_layout.addLayout(header)
+        card_layout.addLayout(card_header(model.title, badge))
         card_layout.addWidget(QLabel(model.description))
         if model.account_number:
-            card_layout.addWidget(
-                QLabel(f"Особовий рахунок: {model.account_number}")
-            )
+            account = QLabel(f"Особовий рахунок: {model.account_number}")
+            account.setProperty("role", "value-label")
+            card_layout.addWidget(account)
         if model.account_balance_display:
-            card_layout.addWidget(QLabel(model.account_balance_display))
+            balance = QLabel(model.account_balance_display)
+            balance.setProperty("role", "value-label")
+            card_layout.addWidget(balance)
 
         for amount in model.amounts:
             card_layout.addWidget(self._build_amount(amount, context))
 
         actions = QHBoxLayout()
+        actions.setSpacing(6)
+        actions.addStretch(1)
         for action in model.actions:
             button = QPushButton(action.label)
-            button.setProperty("tone", action.tone.value)
+            if action.key is ActionKey.PAY:
+                button.setProperty("role", "primary")
             button.setProperty("actionKey", action.key.value)
             button.clicked.connect(
                 lambda _checked=False, retained=action,
@@ -205,7 +208,6 @@ class QtDashboard:
                     self._perform_action(retained, period, service_key)
             )
             actions.addWidget(button)
-        actions.addStretch(1)
         card_layout.addLayout(actions)
         return card
 
@@ -227,11 +229,13 @@ class QtDashboard:
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(5)
 
-        check = QCheckBox()
+        check = CheckBox()
         check.setToolTip("Додати суму до підсумку")
         check.setEnabled(model.selectable and amount is not None)
         layout.addWidget(check)
-        layout.addWidget(QLabel(f"{model.label}:"))
+        caption = QLabel(f"{model.label}:")
+        caption.setProperty("role", "value-label")
+        layout.addWidget(caption)
         value = QLabel(f" {model.display}")
         value.setProperty("role", "amount-value")
         layout.addWidget(value, 1)
@@ -281,4 +285,4 @@ class QtDashboard:
         self._total_label.setText(
             f"{self._selection_summary_label}: {total:.2f} грн  ({count})"
         )
-        self._total_label.setVisible(count > 0)
+        self._total.setVisible(count > 0)

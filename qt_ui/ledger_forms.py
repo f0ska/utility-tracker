@@ -55,6 +55,7 @@ class QtPaymentCancellationForm(QDialog):
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         confirm.setObjectName("payment-cancellation-submit")
+        confirm.setProperty("role", "primary")
         back = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         back.setText("Назад")
         buttons.accepted.connect(self._submit)

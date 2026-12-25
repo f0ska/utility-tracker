@@ -13,7 +13,9 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
+from adapters.settings import SettingsStore
 from adapters.sqlite_backups import SQLiteBackups
+from app_logging import setup_logging
 from application.desktop.household_workflow import kyiv_clock
 from application.onboarding import HouseholdOnboardingWorkflow
 from composition import build_desktop_application
@@ -43,6 +45,10 @@ from qt_storage import (
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.onboarding import QtInitialConfiguration
 from qt_ui.shell import QtShell
+
+
+def _start_interface() -> QApplication:
+    return create_qt_application([sys.argv[0]], SettingsStore().theme())
 
 
 def _uses_source_linux_icon() -> bool:
@@ -204,7 +210,7 @@ def main(arguments: list[str] | None = None) -> int:
     if parsed.gui_probe is not None:
         if parsed.gui_probe < 0:
             parser.error("--gui-probe must be non-negative")
-        application = create_qt_application([sys.argv[0]])
+        application = _start_interface()
 
         def ready():
             print(f"GUI_READY {os.getpid()}", flush=True)
@@ -244,7 +250,7 @@ def main(arguments: list[str] | None = None) -> int:
             parser.error(str(error))
         try:
             with DatabaseWriterLock(preview_path):
-                application = create_qt_application([sys.argv[0]])
+                application = _start_interface()
                 application.setWindowIcon(_application_icon(launcher_icon))
                 desktop = build_desktop_application(
                     connection_factory(preview_path)
@@ -263,7 +269,7 @@ def main(arguments: list[str] | None = None) -> int:
     production = packaged_qt_database_path()
     if not os.path.lexists(production):
         initialization_now = kyiv_clock()
-        application = create_qt_application([sys.argv[0]])
+        application = _start_interface()
         # A mocked/non-GUI bootstrap cannot present setup; retain the normal
         # storage error path used by command-level callers.
         if not isinstance(application, QApplication):
@@ -302,7 +308,7 @@ def main(arguments: list[str] | None = None) -> int:
 
 def _show_storage_error(message: str) -> int:
     # Keep a reference while the dialog runs: Qt destroys an unowned application.
-    _application = create_qt_application([sys.argv[0]])
+    _application = _start_interface()
     QMessageBox.critical(None, "UtilityTracker storage unavailable", message)
     return 1
 
@@ -319,7 +325,7 @@ def open_local_database_application(
                     writer_lock = locks.enter_context(DatabaseWriterLock(database))
             except (OSError, ValueError) as error:
                 return _show_storage_error(str(error))
-            application = create_qt_application([sys.argv[0]])
+            application = _start_interface()
             application.setWindowIcon(_application_icon(launcher_icon))
             if os.path.lexists(database):
                 desktop = build_desktop_application(
@@ -356,7 +362,7 @@ def open_local_database_application(
             wizard.show()
             return application.exec()
     except DatabaseWriterLockError:
-        application = create_qt_application([sys.argv[0]])
+        application = _start_interface()
         QMessageBox.critical(
             None,
             "UtilityTracker database already in use",
@@ -369,7 +375,7 @@ def open_local_database_application(
 def _open_existing_packaged_application(application=None, launcher_icon: str | None = None) -> int:
     try:
         with open_packaged_qt_database(clock=kyiv_clock) as runtime:
-            application = application or create_qt_application([sys.argv[0]])
+            application = application or _start_interface()
             application.setWindowIcon(_application_icon(launcher_icon))
             desktop = build_desktop_application(
                 runtime.connection_factory, clock=kyiv_clock,
@@ -390,7 +396,7 @@ def _open_existing_packaged_application(application=None, launcher_icon: str | N
             message = "The packaged database cannot be initialized. Check its integrity and available storage."
         else:
             message = "The packaged database is unavailable."
-        application = application or create_qt_application([sys.argv[0]])
+        application = application or _start_interface()
         QMessageBox.critical(
             None,
             "UtilityTracker storage unavailable",
@@ -400,4 +406,5 @@ def _open_existing_packaged_application(application=None, launcher_icon: str | N
 
 
 if __name__ == "__main__":
+    setup_logging()
     raise SystemExit(main())

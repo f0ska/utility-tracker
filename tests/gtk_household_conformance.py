@@ -91,7 +91,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         return app
 
     def open_shared_plans(self, app):
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         app.catalogue.widget.set_current_page(2)
         host = app.catalogue.pages['tariffs']
         shared, = catalogue_inline_buttons(host, 'Спільні тарифні плани')
@@ -286,11 +286,11 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             page = app.household_management
 
             self.assertIsNone(app.household_shell.selector)
-            self.assertTrue(app.btn_dash.get_sensitive())
-            self.assertTrue(app.btn_catalogue.get_sensitive())
+            self.assertTrue(app.sidebar['dashboard'].get_sensitive())
+            self.assertTrue(app.sidebar['catalogue'].get_sensitive())
             self.assert_single_catalogue_route(app)
-            for control in (app.btn_hist, app.btn_meters,
-                            app.btn_services, app.btn_readings):
+            for control in (app.sidebar['history'], app.sidebar['meters'],
+                            app.sidebar['services'], app.btn_readings):
                 self.assertFalse(control.get_sensitive())
             self.assertIn('Створіть першу оселю', self.rendered(app.dashboard.widget))
             self.assertEqual(Gtk.Align.FILL, app.household_shell.controls['new'].get_halign())
@@ -331,31 +331,31 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.assertEqual('household-management', app.stack.get_visible_child_name())
             self.assertNotEqual(old_context, desktop.workflows.context)
             self.assertEqual(first_id, self.workspace(desktop.workflows).household_id)
-            for button in (app.btn_dash, app.btn_hist,
-                           app.btn_meters, app.btn_services, app.btn_readings):
+            for button in (app.sidebar['dashboard'], app.sidebar['history'],
+                           app.sidebar['meters'], app.sidebar['services'], app.btn_readings):
                 self.assertFalse(button.get_sensitive())
-            self.assertTrue(app.btn_catalogue.get_sensitive())
+            self.assertTrue(app.sidebar['catalogue'].get_sensitive())
             for route in ('dashboard', 'history', 'service-account', 'meters', 'services', 'details'):
                 app.switch_tab(route)
                 self.assertEqual('household-management', app.stack.get_visible_child_name())
             with patch.object(app, 'show_error_dialog'):
                 self.assertFalse(app._validate_retained_context(prior_form.context))
-            self.click(app.btn_catalogue)
+            self.click(app.sidebar['catalogue'])
             self.assertEqual('catalogue', app.stack.get_visible_child_name())
             selected_item = self.shell_selector(app).get_selected_item()
             self.assertIsNotNone(selected_item)
             self.assertEqual('Оберіть оселю', selected_item.get_string())
-            self.assertFalse(app.btn_services.get_sensitive())
+            self.assertFalse(app.sidebar['services'].get_sensitive())
             self.assertFalse(app.btn_readings.get_sensitive())
             self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
             self.assertEqual('household-management', app.stack.get_visible_child_name())
 
-            self.click(app.btn_guide)
+            self.click(app.sidebar['getting-started'])
             self.assertIn('Оберіть оселю', self.rendered(app.guide.widget))
             self.assertFalse(app.btn_readings.get_sensitive())
             self.assertEqual('Оберіть оселю', self.shell_selector(app).get_selected_item().get_string())
             self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
-            self.click(app.btn_settings)
+            self.click(app.sidebar['settings'])
             self.assertEqual('settings', app.stack.get_visible_child_name())
             self.assertEqual('Оберіть оселю', self.shell_selector(app).get_selected_item().get_string())
             self.assertFalse(app.btn_readings.get_sensitive())
@@ -379,15 +379,15 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.assertEqual(GtkHouseholdShell.MANAGEMENT, self.shell_selector(app).get_selected_key())
             self.assertIsNone(self.workspace(desktop.workflows).household_id)
             self.assertEqual('household-management', app.stack.get_visible_child_name())
-            self.assertTrue(app.btn_dash.get_sensitive())
+            self.assertTrue(app.sidebar['dashboard'].get_sensitive())
             self.assertFalse(app.btn_readings.get_sensitive())
-            self.click(app.btn_dash)
+            self.click(app.sidebar['dashboard'])
             self.assertIn('Створіть першу оселю', self.rendered(app.dashboard.widget))
             self.assertEqual('dashboard', app.stack.get_visible_child_name())
             self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
             self.click(page.controls[(first_id, 'restore')])
             self.choose(app.household_shell.selector, first_id)
-            self.assertTrue(app.btn_hist.get_sensitive())
+            self.assertTrue(app.sidebar['history'].get_sensitive())
             self.assertFalse(self.shell_selector(app).set_selected_key(''))
             self.choose(app.household_shell.selector, GtkHouseholdShell.MANAGEMENT)
 
@@ -399,7 +399,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.assertEqual((), desktop.workflows.list_household_management())
             self.assertIsNone(app.household_shell.selector)
             self.assertEqual('Додати оселю', app.household_shell.controls['new'].get_label())
-            self.click(app.btn_dash)
+            self.click(app.sidebar['dashboard'])
             self.assertIn('Створіть першу оселю', self.rendered(app.dashboard.widget))
             self.assertFalse(app.btn_readings.get_sensitive())
 
@@ -408,7 +408,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         self.assertEqual('services', app.stack.get_visible_child_name())
         self.pages.append(app.services)
         return app
@@ -450,7 +450,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             for service_id, plan_id in (('canonical', 'canonical-plan'), ('other', 'unaffected'))
         )
         app = self.open_services_from_shell()
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         app.catalogue.widget.set_current_page(1)
         self.click(self.catalogue_button(app.catalogue.pages['providers'], 'Припинити пропозицію «Canonical service»'))
         dialog = next(w for w in getattr(Gtk.Window, 'list_toplevels')() if w.get_title() == 'Припинити пропозицію')
@@ -461,7 +461,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.click(self.find_button(dialog, 'Перевірити'))
         self.assertIn('Оселя без збережених періодів · Canonical service · з 2026-03', self.rendered(dialog))
         self.click(self.find_button(dialog, 'Підтвердити припинення'))
-        self.click(app.btn_dash)
+        self.click(app.sidebar['dashboard'])
         dashboard = app.dashboard.widget
         self.assertIn('Початок роботи', self.rendered(dashboard))
         self.assertIn('«Canonical service» · Canonical provider · припинення з 2026-03', self.rendered(dashboard))
@@ -480,7 +480,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             error.assert_called_once()
         self.choose(self.shell_selector(app), home)
 
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         setup_editor = self.open(app.services, 'new')
         self.fill(setup_editor.entries['month'], '2026-02')
         self.choose(setup_editor.choices['service'], 'other')
@@ -510,7 +510,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertTrue(setup_editor.choices['provider'].set_selected_key(provider.supplier_id))
         setup_editor.window.destroy()
 
-        self.click(app.btn_dash)
+        self.click(app.sidebar['dashboard'])
         retained_switch = self.find_button(dashboard, 'Змінити постачальника')
         notice_day = self.now
         self.now = datetime(2026, 5, 21)
@@ -1541,11 +1541,11 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             stack.enter_context(patch.object(app, 'show_success_dialog'))
             def open_form(kind):
                 if kind == 'payment':
-                    app.on_pay_clicked('2026-01', service)
+                    app.open_payment_form('2026-01', service)
                 elif kind == 'billed':
-                    app.on_enter_billed_clicked('2026-01', service)
+                    app.open_billed_form('2026-01', service)
                 elif kind == 'payment_cancel':
-                    app.on_cancel_payment_clicked('2026-01', service)
+                    app.open_payment_cancellation('2026-01', service)
                 form = forms[-1]
                 captions = {'payment': 'Підтвердити оплату', 'billed': 'Зберегти', 'payment_cancel': 'Скасувати оплату'}
                 fields = {name: getattr(form, '_' + name) for name in ('amount', 'reason', 'period') if hasattr(form, '_' + name)}
@@ -1561,7 +1561,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                 return result
             self.exercise_native_skip_recovery(lambda caption: self.click(self.find_button(app.dashboard.widget, caption)), errors)
             def account_editor(key):
-                self.click(app.btn_services)
+                self.click(app.sidebar['services'])
                 self.click(app.services.controls['accounts'])
                 self.click(app.services.controls[self.accounts[self.a].account_id])
                 editor = self.open(app.accounts, key)
@@ -1600,7 +1600,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
         with patch('gtk_ui.households.services.kyiv_clock', return_value=self.now):
-            self.click(app.btn_services)
+            self.click(app.sidebar['services'])
             self.assertIn('Спільний рахунок', self.rendered(app.services.widget))
             card = catalogue_card(app.services.widget, self.services[self.a].title)
             detail, = catalogue_inline_buttons(card, 'Детально')
@@ -1644,7 +1644,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.assertEqual('Деталі рахунку', app.services.controls[previous].get_label())
             self.click(app.services.controls[previous])
         self.assertEqual('service-account', app.stack.get_visible_child_name())
-        self.assertTrue(app.btn_services.has_css_class('sidebar-button-active'))
+        self.assertTrue(app.sidebar['services'].has_css_class('sidebar-button-active'))
         self.assertIn(shared.title, self.rendered(app.accounts.widget))
         service_parent = f'Послуги оселі > {self.services[self.a].title}'
         assert_muted_breadcrumb(self, app.accounts.box.get_first_child().title, service_parent)
@@ -1680,7 +1680,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         history = next(p for p in self.workflow.history().periods if p.period == '2026-01')
         target = next(t for t in history.payment_targets
                       if t.command is not None and t.command.service_key == service_id)
-        self.click(app.btn_hist)
+        self.click(app.sidebar['history'])
         forms = []
 
         def capture(*args):
@@ -1696,7 +1696,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         assert form._form.financial_state is not None
         self.assertEqual(account_id, form._form.financial_state.account_id)
         form.widget.get_root().destroy()
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         self.click(app.services.controls['accounts'])
         assert_muted_breadcrumb(self, app.services.box.get_first_child().title, 'Послуги оселі')
         table = next(grid for grid in descendants(app.services.widget)
@@ -1769,7 +1769,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
              ('imported-undated', self.a, account_id, '2025-11', '3', None)],
         )
         self.conn.commit()
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         self.click(app.services.controls['accounts'])
         self.click(app.services.controls[account_id])
         ledger = self.rendered(app.accounts.widget)
@@ -1792,7 +1792,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
         with patch('gtk_ui.households.services.kyiv_clock', return_value=self.now):
-            self.click(app.btn_services)
+            self.click(app.sidebar['services'])
             choice = app.services.controls[service.service_id, 'open']
             with self.subTest('The service card has a detail action'):
                 card = catalogue_card(app.services.widget, service.title)
@@ -1810,7 +1810,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                 self.submit(editor)
                 self.assertNotEqual(account.account_id, self.workflow.resolve_service(
                     service.service_id, '2026-04').assignment.account_id)
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         self.click(app.services.controls['accounts'])
         self.click(app.services.controls[account.account_id])
         for key in ('payment', 'adjustment'):
@@ -1858,7 +1858,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                 reports.append(report)
                 return report
             with patch('gtk_ui.actions.GtkQuickReport', side_effect=capture):
-                app.show_report_modal('2026-01')
+                app.open_quick_report('2026-01')
             report = reports[-1]
             window = report.widget.get_root()
             self.addCleanup(window.destroy)
@@ -1899,7 +1899,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             reports.append(report)
             return report
         with patch('gtk_ui.actions.GtkQuickReport', side_effect=capture), patch.object(app, 'show_error_dialog') as errors:
-            app.show_report_modal('2026-01')
+            app.open_quick_report('2026-01')
             copy = next(b for b in descendants(reports[-1].widget) if isinstance(b, Gtk.Button))
             self.click(copy)
             app.effects.copy.assert_called_once_with('110')
@@ -1926,7 +1926,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             app.refresh_dashboard()
             self.click(self.find_button(app.dashboard.widget, 'Детально'))
             self.assertIn('87.00', self.rendered(app.details.widget))
-            app.show_report_modal('2026-01')
+            app.open_quick_report('2026-01')
             fresh = next(b for b in descendants(reports[-1].widget) if isinstance(b, Gtk.Button))
             self.click(fresh)
             app.effects.copy.assert_called_once_with('107')
@@ -2044,7 +2044,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         HouseholdLedger(self.store, self.a).update_billed('2026-02', retiring, Decimal(0))
         self.now = datetime(2026, 3, 21)
         app = self.build_test_shell()
-        app.on_register_readings_clicked(None)
+        app.show_readings_entry_dialog()
         dialog = next(window for window in cast(Any, Gtk.Window).get_toplevels()
                       if window.get_transient_for() == app.win and window.get_visible())
         self.addCleanup(dialog.destroy)
@@ -2100,7 +2100,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             if period:
                 app.show_readings_entry_dialog(period)
             else:
-                app.on_register_readings_clicked(None)
+                app.show_readings_entry_dialog()
             dialog = next(window for window in cast(Any, Gtk.Window).get_toplevels()
                           if window.get_transient_for() == app.win and window.get_visible())
             dialog.set_default_size(width, 620)
@@ -2169,7 +2169,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertEqual(self.a, self.workflow.context.household_id)
         self.assertIn(created.household_id, self.shell_selector(app)._keys)
         self.choose(app.household_shell.selector, self.a)
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         context = self.workspace(self.workflow)
         provider = self.workflow.create_provider('Synthetic water').supplier_id
         self.workflow.save_catalog_service_with_providers(
@@ -2271,7 +2271,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app.win.present()
         self.drain()
         buttons = dict(zip(('dashboard','history','catalogue','meters','services'),
-                           (app.btn_dash,app.btn_hist,app.btn_catalogue,app.btn_meters,app.btn_services)))
+                           (app.sidebar['dashboard'],app.sidebar['history'],app.sidebar['catalogue'],app.sidebar['meters'],app.sidebar['services'])))
         self.assertEqual(['dashboard'], [key for key, button in buttons.items() if button.has_css_class('sidebar-button-active')])
         for route, button in buttons.items():
             self.click(button)
@@ -2286,7 +2286,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app.show_details_view('2026-01')
         self.assertEqual(['history'], [key for key, button in buttons.items() if button.has_css_class('sidebar-button-active')])
         app.close_details()
-        self.assertTrue(app.btn_dash.has_css_class('sidebar-button-active'))
+        self.assertTrue(app.sidebar['dashboard'].has_css_class('sidebar-button-active'))
 
     def test_real_shell_navigation_destinations_scoped_reports_and_locked_month(self):
         # January is saved for both households. In March, February's missing
@@ -2300,7 +2300,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.addCleanup(app.win.destroy)
         app.build_ui()
         for key in ('catalogue', 'meters', 'services', 'history', 'dashboard'):
-            self.click(getattr(app, {'catalogue': 'btn_catalogue', 'meters': 'btn_meters', 'services': 'btn_services', 'history': 'btn_hist', 'dashboard': 'btn_dash'}[key]))
+            self.click(app.sidebar[key])
             self.assertEqual(key, app.stack.get_visible_child_name())
         dashboard_text = self.rendered(app.dashboard.widget)
         self.assertIn('Потрібні показники', dashboard_text)
@@ -2425,8 +2425,8 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
-        self.click(app.btn_hist)
-        self.click(app.btn_dash)
+        self.click(app.sidebar['history'])
+        self.click(app.sidebar['dashboard'])
         app.show_details_view(period)
         copied, exports = [], []
         report = GtkQuickReport(self.workflow.quick_report(period), copied.append)
@@ -2596,7 +2596,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         retained_boxes = {}
         for selected in (self.a, self.b, self.a, empty, self.a):
             self.choose(app.household_shell.selector, selected)
-            self.click(app.btn_services)
+            self.click(app.sidebar['services'])
             adapter = app.services
             for _ in range(2):
                 adapter.refresh()
@@ -2610,7 +2610,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                     x, y, _, _ = bounds(adapter.box, app.stack)
                     self.assertEqual((24, 24), (x, y))
             app.catalogue.widget.set_current_page(2)
-            self.click(app.btn_catalogue)
+            self.click(app.sidebar['catalogue'])
             host = app.catalogue.pages['tariffs']
             scroll = host.get_first_child()
             self.assertIsInstance(scroll, Gtk.ScrolledWindow)
@@ -2622,8 +2622,8 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.choose(editor.choices['preset'], 'water')
         self.submit(editor, name='Synthetic embedded shared plan')
         self.assertIn('Synthetic embedded shared plan', self.rendered(shared.widget))
-        for route, command, key in (('services', app.btn_services, 'supplier'),
-                                    ('meters', app.btn_meters, 'named')):
+        for route, command, key in (('services', app.sidebar['services'], 'supplier'),
+                                    ('meters', app.sidebar['meters'], 'named')):
             self.click(command)
             page = getattr(app, route)
             if route == 'services':
@@ -2725,30 +2725,30 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                     subprocess.run(['import', '-window', str(xid), str(Path(capture) / (name + '-detail.png'))], check=True)
         for size in ((1024, 700), (1200, 800)):
             self.choose(app.household_shell.selector, self.b)
-            self.click(app.btn_meters)
+            self.click(app.sidebar['meters'])
             observe(app.win, f'household-metering-{size[0]}', size)
-            sidebar = app.btn_dash.get_parent()
+            sidebar = app.sidebar['dashboard'].get_parent()
             self.assertIsNone(sidebar.get_ancestor(Gtk.ScrolledWindow))
             previous_bottom = 0
-            for control in (app.btn_dash, app.btn_hist, app.btn_meters, app.btn_services,
-                            app.btn_catalogue, app.household_shell.widget, sidebar.get_last_child()):
+            for control in (app.sidebar['dashboard'], app.sidebar['history'], app.sidebar['meters'], app.sidebar['services'],
+                            app.sidebar['catalogue'], app.household_shell.widget, sidebar.get_last_child()):
                 ok, point = control.compute_point(app.win, Graphene.Point())
                 self.assertTrue(ok)
                 self.assertGreaterEqual(point.y, previous_bottom)
                 self.assertLessEqual(point.y + control.get_height(), app.win.get_height())
                 previous_bottom = point.y + control.get_height()
-            for control in (app.btn_dash, app.btn_hist, app.btn_catalogue, app.btn_meters, app.btn_services):
+            for control in (app.sidebar['dashboard'], app.sidebar['history'], app.sidebar['catalogue'], app.sidebar['meters'], app.sidebar['services']):
                 icon = control.get_child().get_first_child()
                 self.assertEqual(18, icon.get_pixel_size())
                 self.assertTrue(icon.get_paintable().get_file().get_basename().endswith('-symbolic.svg'))
-            self.assertTrue(app.btn_meters.has_css_class('sidebar-button-active'))
+            self.assertTrue(app.sidebar['meters'].has_css_class('sidebar-button-active'))
             self.choose(app.household_shell.selector, self.a)
-            for button, route in ((app.btn_meters, 'meters'), (app.btn_services, 'services'), (app.btn_catalogue, 'catalogue')):
+            for button, route in ((app.sidebar['meters'], 'meters'), (app.sidebar['services'], 'services'), (app.sidebar['catalogue'], 'catalogue')):
                 self.click(button)
                 self.assertEqual(route, app.stack.get_visible_child_name())
                 observe(app.win, f'household-{route}-{size[0]}', size)
         self.choose(app.household_shell.selector, self.a)
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         page = app.services
         service_id = self.services[self.a].service_id
         for key in ('new', 'supplier', 'supplier_account', 'account'):
@@ -2767,7 +2767,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         sizes = ((1024, 700), (1200, 800))
         with patch('gtk_ui.households.services.kyiv_clock', return_value=datetime(2026, 2, 21)):
             for size in sizes:
-                self.click(app.btn_services)
+                self.click(app.sidebar['services'])
                 observe(app.win, f'service-list-{size[0]}', size)
                 self.click(page.controls['accounts'])
                 observe(app.win, f'account-directory-{size[0]}', size)
@@ -2807,7 +2807,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             observe(app.win, f'account-filtered-{size[0]}', size)
         for key in ((service_id, 'assignment'), (service_id, 'cease'), (service_id, 'resume'),
                     (service_id, 'defaults'), (service_id, 'history')):
-            self.click(app.btn_services)
+            self.click(app.sidebar['services'])
             editor = self.open(page, key)
             observe(editor.window, 'service-' + key[1])
             editor.window.destroy()
@@ -2817,7 +2817,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             SharedRateEdit(canonical.components[0].key, '2027-01-01', Decimal('2.3450')),
         ))
         self.workflow.confirm_plan(preview, False)
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         app.catalogue.widget.set_current_page(2)
         tariff_page = app.catalogue.pages['tariffs']
         tariff_card = catalogue_card(tariff_page, canonical.name)
@@ -2844,7 +2844,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             observe(editor.window, 'tariff-preview-' + str(len(tariffs.dialogs)))
             self.click(self.find_button(editor.box, action))
             self.assertEqual('', editor.error.get_text())
-        self.click(app.btn_meters)
+        self.click(app.sidebar['meters'])
         meters = app.meters
         context = self.workflow.context
         self.catalogue_meter_service('electricity')
@@ -2917,7 +2917,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         history = self.open(meters, (identity, 'history'))
         self.assertIn('Зона 1', self.rendered(history.box))
         history.window.destroy()
-        self.click(app.btn_services)
+        self.click(app.sidebar['services'])
         service_id = self.services[self.workflow.context.household_id].service_id
         for size in sizes:
             binding = self.open(app.services, (service_id, 'binding'))
@@ -2935,7 +2935,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app.win.set_default_size(1024, 700)
         app.win.present()
         settle()
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         catalogue = app.catalogue
         editor = self.open_catalogue_editor(catalogue, catalogue.pages['services'], 'Додати послугу')
         settle()
@@ -2963,7 +2963,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         app = self.build_test_shell()
         self.assert_single_catalogue_route(app)
         self.assertIsNone(self.workflow.context.household_id)
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         catalogue = app.catalogue
         catalogue.widget.set_current_page(1)
         providers = catalogue.pages['providers']
@@ -2981,7 +2981,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                 "UPDATE utility_plan_metadata SET catalog_service_id=?, origin='explicit' WHERE plan_id=?",
                 (service.catalog_service_id, shared.plan_id),
             )
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         card = catalogue_card(providers, provider.name)
         self.assertFalse(catalogue_inline_buttons(card, 'Редагувати назву'))
         self.assertEqual(1, len(list(catalogue_menu_items(card, 'Редагувати назву'))))
@@ -3002,7 +3002,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         stale.window.destroy()
         self.assertIn(replace(provider, name='Newer provider'), self.workflow.list_suppliers())
 
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         catalogue.widget.set_current_page(2)
         self.assertIn('Newer provider · Overlap service', self.rendered(tariff_page))
         self.assertEqual(1, self.rendered(tariff_page).count(shared.name))
@@ -3031,7 +3031,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertTrue(overlap.error.get_visible())
         self.assertEqual(before, self.native_facts())
         overlap.window.destroy()
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         self.assertFalse(list(catalogue_menu_items(tariff_page, 'Редагувати / копіювати')))
         catalogue.widget.set_current_page(1)
         create = self.open_catalogue_editor(catalogue, providers, 'Додати постачальника')
@@ -3047,7 +3047,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         )
         self.store.create_utility_plan(TariffPlan('legacy-tariff', 'tariff-offer', 'Legacy tariff', (component,)))
         app = self.build_test_shell()
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         app.catalogue.widget.set_current_page(1)
         page = app.catalogue.pages['providers']
         card = catalogue_card(page, provider.name)
@@ -3093,7 +3093,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             ServiceTariffPlan('waste-tariff', provider.supplier_id, 'waste', title, (component,))
         )
         app = self.build_test_shell()
-        self.click(app.btn_catalogue)
+        self.click(app.sidebar['catalogue'])
         app.catalogue.widget.set_current_page(1)
         card = catalogue_card(app.catalogue.pages['providers'], provider.name)
         labels = [widget.get_text() for widget in descendants(card)

@@ -48,6 +48,7 @@ class QtBilledForm(QDialog):
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         save.setObjectName("billed-submit")
+        save.setProperty("role", "primary")
         save.setEnabled(form.amount.editable)
         cancel = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         cancel.setText("Скасувати")
@@ -110,6 +111,7 @@ class QtPaymentForm(QDialog):
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         confirm.setObjectName("payment-submit")
+        confirm.setProperty("role", "primary")
         cancel = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         cancel.setText("Скасувати")
         buttons.accepted.connect(self._submit)

@@ -17,12 +17,10 @@ class RecordingMessages:
         self.infos: list[tuple[str, str]] = []
         self.errors: list[tuple[str, str]] = []
 
-    def show_info(self, parent, title: str, message: str) -> None:
-        del parent
+    def show_info(self, title: str, message: str) -> None:
         self.infos.append((title, message))
 
-    def show_error(self, parent, title: str, message: str) -> None:
-        del parent
+    def show_error(self, title: str, message: str) -> None:
         self.errors.append((title, message))
 
 
@@ -68,7 +66,7 @@ class QtEffectsConformanceTests(unittest.TestCase):
         self.application.processEvents()
 
     def effects(self, chooser):
-        return QtShellEffects(self.messages, chooser)
+        return QtShellEffects(self.messages.show_info, self.messages.show_error, chooser)
 
     def test_copy_preserves_exact_text(self):
         self.effects(RecordingChooser()).copy(

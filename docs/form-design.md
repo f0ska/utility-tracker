@@ -1,8 +1,14 @@
 # Form design
 
-Forms share a toolkit-neutral UX contract. Native GTK and Qt implementations keep
-control ownership, navigation and workflow submission in their existing adapters.
-This document does not select a Qt widget library or require a QML migration.
+Forms share a toolkit-neutral UX contract. `presentation` owns navigation, texts
+and the definitions of shared screens; `gtk_ui` and `qt_ui` own native controls and
+render the shared state. [ADR-0004](adr/0004-shared-screens-and-navigation.md)
+records this split. A screen that is not shared yet keeps its definition and workflow
+submission in its toolkit adapter.
+
+The rules below apply to both desktops. The v8 design system
+(`assets/utilitytracker-design-system-v8.html`) is the source of their look. Where the
+GTK app and the catalogue differ, Qt follows the GTK app.
 
 - Give every full form one visible purpose and persistent field labels, including units.
   Place explanatory text beside its section or field. Never use placeholders as the
@@ -44,8 +50,9 @@ This document does not select a Qt widget library or require a QML migration.
   Avoid fixed field minimum widths and horizontal scrolling.
   Choices retain stable opaque keys, duplicate captions, optional blank identities and
   visible empty-state explanations. Dynamic fields use the same standard as static fields.
-- Presentation helpers never parse values, construct commands, save data or navigate.
-  Existing adapters retain validation, confirmation, stale-state and lifecycle ownership.
+- Native composition helpers (`gtk_ui.form_style`, `qt_ui.form_style`) never parse
+  values, construct commands, save data or navigate. Workflows own validation and
+  stale-state checks; the screen definition owns confirmations and error placement.
 
 ## Native GTK implementation
 
@@ -70,7 +77,10 @@ GTK requires libadwaita >= 1.2 and the `gir1.2-adw-1` system package. GTK owns n
 composition. Application CSS owns semantic action colors, geometry and feedback
 presentation across pages and dialogs.
 
-GTK takes its light and dark palette from the v8 design system. Standard
+## Shared look
+
+`presentation.palette` holds the light and dark palettes of the v8 design system for
+both desktops. `gtk_ui.styles` and `qt_ui.styles` derive their styles from it. Standard
 actions use 8 px corners with 9 px vertical and 14 px horizontal padding.
 Primary actions use a solid fill. Secondary, success, warning and danger actions
 use their soft fills. Hover, pressed and disabled treatments share the semantic
@@ -85,19 +95,37 @@ distinct geometry. Native check and radio selections use the primary accent.
 The tariff editors share `component_count_spinner` and own the associated field
 labels and component updates. Wrapped form feedback uses the danger alert role.
 
-GTK `heading_row` owns the shared 19 px page title and optional inline commands.
-Card and section headings use 18 px. Descriptions remain below the page title.
+`heading_row` owns the 19 px page title and optional inline commands. Titles use the
+normal ink colour. Card and section headings use 18 px. Descriptions remain below the page title.
 `content_card` uses a raised surface, a 1 px
 border, 12 px corners and 20 px padding across light, dark and inactive windows.
 Native section descendants share the card surface. Modal open sections retain
 their existing containment. Details uses a neutral raised header and cell
-padding of 11 px vertically and 10 px horizontally. Its synchronous
+padding of 11 px vertically and 10 px horizontally. In GTK its synchronous
 scroll-to-focus guard applies to exact notebook focus on the current viewport.
 
-## Qt visual guidance
+The sidebar is 224 px wide with 12 px padding. Its entries, their order and captions
+come from `presentation.navigation.SIDEBAR_ROUTES`. An entry has 8 px corners and an
+18 px icon. The window opens at 1200x800 and shrinks to 1024x700.
 
-Cards use 24 px padding, a 1 px subtle border, 20 px corners and a subtle shadow
-on the theme base surface, including modal cards and inactive windows. Page and
-form headings use blue text. Details grids use a 1 px border, 12 px corners and
-8 px padding, with a pale-blue header band, continuous row rules and cell
-padding of 10 px vertically and 14 px horizontally.
+## Native Qt implementation
+
+`qt_ui.appearance.QtAppearance` applies the Fusion style, the palette and the
+application stylesheet of `qt_ui.styles`. It follows the saved light, dark or automatic
+theme and changes it while the application runs. Widgets take their look from the
+dynamic properties `role` and `tone`; a page sets no colour or font of its own.
+
+| Element | Property or helper |
+| --- | --- |
+| Page heading with commands | `qt_ui.form_style.PageTitle`, `heading_row` |
+| Page margins and section spacing | `qt_ui.form_style.page_layout` |
+| Card and its heading | `qt_ui.form_style.content_card`, `card_header` |
+| Action | `role` `primary`, `primary-soft`, `success`, `warning` or `danger`; none is secondary |
+| Badge | `role` `status-badge` with the status `tone` |
+| Alert | `role` `alert` with `tone` `info`, `success` or `danger`; `role` `form-error` |
+| Muted caption | `role` `value-label` |
+| Choice, check box | `qt_ui.controls.KeyDropDown`, `CheckBox` |
+
+The layout margins of a card lie inside its 1 px border. Qt screens differ from GTK only
+in the window frame, system file and message dialogs, scroll bars, the open list of a
+drop-down, text rendering and the focus ring.

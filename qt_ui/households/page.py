@@ -2,7 +2,6 @@
 from collections.abc import Callable
 
 from PySide6.QtWidgets import (
-    QComboBox,
     QDialog,
     QLabel,
     QLineEdit,
@@ -13,19 +12,8 @@ from PySide6.QtWidgets import (
 )
 
 from application.desktop.interfaces import DesktopWorkflows
-
-
-class KeyDropDown(QComboBox):
-    def replace_choices(self, items, selected=None):
-        self.blockSignals(True)
-        self.clear()
-        for key, title in items:
-            self.addItem(title, key)
-        self.setCurrentIndex(max(0, self.findData(selected)))
-        self.blockSignals(False)
-
-    def get_selected_key(self):
-        return self.currentData()
+from qt_ui.controls import KeyDropDown
+from qt_ui.form_style import PageTitle, page_layout
 
 
 def label(text):
@@ -39,11 +27,6 @@ def button(box, caption, callback):
     control.clicked.connect(lambda _checked=False: callback())
     box.addWidget(control)
     return control
-
-
-def has_selected_household(workflows) -> bool:
-    context = getattr(workflows, 'context', None)
-    return context is not None and context.household_id is not None
 
 
 def clear(box):
@@ -119,7 +102,7 @@ class HouseholdPage:
         self.widget = QScrollArea()
         self.widget.setWidgetResizable(True)
         content = QWidget()
-        self.box = QVBoxLayout(content)
+        self.box = page_layout(content)
         self.widget.setWidget(content)
         self.dialogs = []
         self.controls = {}
@@ -146,7 +129,7 @@ class HouseholdPage:
     def start(self, title):
         clear(self.box)
         self.controls = {}
-        self.box.addWidget(label(title))
+        self.box.addWidget(PageTitle(title))
         self.error = label('')
         self.box.addWidget(self.error)
 

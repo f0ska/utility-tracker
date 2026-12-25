@@ -24,12 +24,10 @@ include = [
     "gtk_ui/form_style.py",
     "gtk_ui/billing_forms.py",
     "gtk_ui/dashboard.py",
-    "gtk_ui/dashboard_actions.py",
     "gtk_ui/details.py",
     "gtk_ui/history.py",
     "gtk_ui/ledger_forms.py",
     "gtk_ui/period_form.py",
-    "gtk_ui/refresh.py",
     "gtk_ui/reporting_forms.py",
     "gtk_ui/shell_effects.py",
     "tests/parity",
@@ -45,7 +43,6 @@ exclude = [
     "gtk_ui/navigation.py",
     "gtk_ui/shell.py",
     "gtk_ui/dialogs.py",
-    "gtk_ui/formatting.py",
     "gtk_ui/styles.py",
 ]
 pythonVersion = "3.12"

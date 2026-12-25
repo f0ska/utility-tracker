@@ -5,17 +5,18 @@ from importlib.metadata import Distribution, distribution
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copy2
 
-from presentation.sidebar_icons import SIDEBAR_ICONS
+from presentation.sidebar_icons import CONTROL_ICONS, SIDEBAR_ICONS
 from qt_packaging import distribution_files
 
 
 def require_delivery_material(root: Path) -> None:
-    icons = distribution_files(root).sidebar_icons
-    for name in [*(Path(value).name for value in SIDEBAR_ICONS.values()), "LICENSE", "PROVENANCE.md"]:
-        if not (icons / name).is_file():
-            raise RuntimeError(f"Required delivery material is missing: {name}")
-    for path in (distribution_files(root).icon, distribution_files(root).license,
-                 distribution_files(root).third_party_notices):
+    files = distribution_files(root)
+    notices = ("LICENSE", "PROVENANCE.md")
+    for path in (
+        *(files.sidebar_icons / name for name in (*(Path(icon).name for icon in SIDEBAR_ICONS.values()), *notices)),
+        *(files.control_icons / name for name in (*(Path(icon).name for icon in CONTROL_ICONS), *notices)),
+        *files.logos, files.icon, files.license, files.third_party_notices,
+    ):
         if not path.is_file():
             raise RuntimeError(f"Required delivery material is missing: {path.name}")
 

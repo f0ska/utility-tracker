@@ -167,7 +167,7 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         before = set(cast(Any, Gtk.Window).get_toplevels())
-        app.on_export_clicked(None)
+        app.open_history_export()
         window = next(window for window in cast(Any, Gtk.Window).get_toplevels() if window not in before)
         self.addCleanup(window.destroy)
         settle()

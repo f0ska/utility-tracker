@@ -81,7 +81,7 @@ class GtkHouseholdControls(TestCase):
         return editor
 
     def assert_single_catalogue_route(self, app):
-        sidebar = app.btn_catalogue.get_parent()
+        sidebar = app.sidebar['catalogue'].get_parent()
         titles = [widget.get_text() for widget in descendants(sidebar) if isinstance(widget, Gtk.Label)]
         self.assertEqual(1, titles.count('Послуги й тарифи'))
         self.assertNotIn('Тарифи', titles)

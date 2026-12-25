@@ -21,6 +21,13 @@ from gtk_ui.households.workspace import GtkHouseholdShell
 from gtk_ui.service_catalogue import GtkCatalogue
 from gtk_ui.sidebar_icons import sidebar_image
 from paths import project_path
+from presentation.navigation import (
+    HIDE_LOG_BANNER_CAPTION,
+    MANAGEMENT,
+    OPEN_LOG_CAPTION,
+    READINGS_CAPTION,
+    SIDEBAR_ROUTES,
+)
 
 
 def build_shell(shell, appearance, *, catalogue_only):
@@ -37,47 +44,30 @@ def build_shell(shell, appearance, *, catalogue_only):
     sidebar_box.append(_sidebar_brand())
 
     # Helper to create sidebar button with symbolic icon
-    def create_sidebar_btn(route, text_label):
+    def create_sidebar_btn(entry):
         btn = Gtk.Button()
         btn.add_css_class("sidebar-button")
 
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         box.set_halign(Gtk.Align.START)
 
-        box.append(sidebar_image(route))
+        box.append(sidebar_image(entry.icon))
 
-        lbl = Gtk.Label(label=text_label)
+        lbl = Gtk.Label(label=entry.caption)
         box.append(lbl)
 
         btn.set_child(box)
+        btn.connect("clicked", lambda _button: shell.switch_tab(entry.route))
         return btn
 
-    # Sidebar Navigation Buttons
-    shell.btn_dash = create_sidebar_btn("dashboard", "Панель")
-    shell.btn_dash.connect("clicked", lambda x: shell.switch_tab("dashboard"))
-    sidebar_box.append(shell.btn_dash)
-
-    shell.btn_hist = create_sidebar_btn("history", "Історія")
-    shell.btn_hist.connect("clicked", lambda x: shell.switch_tab("history"))
-    sidebar_box.append(shell.btn_hist)
-
-    shell.btn_meters = create_sidebar_btn("meters", "Лічильники")
-    shell.btn_meters.connect("clicked", lambda _button: shell.switch_tab("meters"))
-    sidebar_box.append(shell.btn_meters)
-
-    shell.btn_services = create_sidebar_btn("services", "Послуги оселі")
-    shell.btn_services.connect("clicked", lambda _button: shell.switch_tab("services"))
-    sidebar_box.append(shell.btn_services)
-    shell.btn_catalogue = create_sidebar_btn("tariffs", "Послуги й тарифи")
-    shell.btn_catalogue.connect("clicked", lambda _button: shell.switch_tab("catalogue"))
-    sidebar_box.append(shell.btn_catalogue)
-    shell.btn_settings = create_sidebar_btn("settings", "Налаштування")
-    shell.btn_settings.connect("clicked", lambda _button: shell.switch_tab("settings"))
-    sidebar_box.append(shell.btn_settings)
+    shell.sidebar = {entry.route: create_sidebar_btn(entry) for entry in SIDEBAR_ROUTES}
+    for entry in SIDEBAR_ROUTES:
+        if not entry.footer:
+            sidebar_box.append(shell.sidebar[entry.route])
 
     shell.household_shell = GtkHouseholdShell(
         shell.workflows, shell._workspace_changed,
-        open_management=lambda: shell.switch_tab("household-management"),
+        open_management=lambda: shell.switch_tab(MANAGEMENT),
         open_create=shell._open_household_creation,
     )
     sidebar_box.append(shell.household_shell.widget)
@@ -86,9 +76,9 @@ def build_shell(shell, appearance, *, catalogue_only):
     spacer.set_vexpand(True)
     sidebar_box.append(spacer)
 
-    shell.btn_guide = create_sidebar_btn("getting-started", "Початок роботи")
-    shell.btn_guide.connect("clicked", lambda _button: shell.switch_tab("getting-started"))
-    sidebar_box.append(shell.btn_guide)
+    for entry in SIDEBAR_ROUTES:
+        if entry.footer:
+            sidebar_box.append(shell.sidebar[entry.route])
 
     # Action button at the bottom of the sidebar
     btn_add = shell.btn_readings = Gtk.Button()
@@ -96,14 +86,14 @@ def build_shell(shell, appearance, *, catalogue_only):
     btn_add.set_margin_bottom(16)
     btn_add.set_margin_start(8)
     btn_add.set_margin_end(8)
-    btn_add.connect("clicked", shell.on_register_readings_clicked)
+    btn_add.connect("clicked", lambda _button: shell.show_readings_entry_dialog())
 
     box_add = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
     box_add.set_halign(Gtk.Align.CENTER)
     img_add = Gtk.Image.new_from_icon_name("list-add-symbolic")
     img_add.set_pixel_size(16)
     box_add.append(img_add)
-    lbl_add = Gtk.Label(label="Показники")
+    lbl_add = Gtk.Label(label=READINGS_CAPTION)
     box_add.append(lbl_add)
     btn_add.set_child(box_add)
 
@@ -150,7 +140,7 @@ def build_shell(shell, appearance, *, catalogue_only):
     shell.household_management = GtkHouseholdManagement(
         shell.workflows, shell._refresh_household_selector, open_final_period=shell._open_archive_final_period,
     )
-    shell.stack.add_named(shell.household_management.widget, "household-management")
+    shell.stack.add_named(shell.household_management.widget, MANAGEMENT)
 
 
 def _sidebar_brand():
@@ -201,11 +191,7 @@ def _sidebar_brand():
 def _build_dashboard_view(shell):
     shell.dashboard = GtkDashboard(shell.workflows, shell)
     dashboard_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-    shell.dashboard_warning = Gtk.Label(
-        label="Осель не знайдено. Додайте оселю, щоб почати.",
-        wrap=True,
-        xalign=0,
-    )
+    shell.dashboard_warning = Gtk.Label(wrap=True, xalign=0)
     shell.dashboard_warning.add_css_class("reminder-banner")
     shell.dashboard_warning.set_margin_top(24)
     shell.dashboard_warning.set_margin_start(24)
@@ -255,16 +241,16 @@ def _build_log_banner(shell):
     shell.log_banner_label.set_ellipsize(Pango.EllipsizeMode.END)
     banner.append(shell.log_banner_label)
 
-    btn_open = Gtk.Button(label="Відкрити лог")
+    btn_open = Gtk.Button(label=OPEN_LOG_CAPTION)
     btn_open.add_css_class("btn-secondary")
     btn_open.set_valign(Gtk.Align.CENTER)
-    btn_open.connect("clicked", shell.on_open_log_clicked)
+    btn_open.connect("clicked", lambda _button: shell.open_log())
     banner.append(btn_open)
 
-    btn_hide = Gtk.Button(label="Сховати")
+    btn_hide = Gtk.Button(label=HIDE_LOG_BANNER_CAPTION)
     btn_hide.add_css_class("btn-secondary")
     btn_hide.set_valign(Gtk.Align.CENTER)
-    btn_hide.connect("clicked", shell.on_hide_log_banner_clicked)
+    btn_hide.connect("clicked", lambda _button: shell.hide_log_banner())
     banner.append(btn_hide)
 
     return banner

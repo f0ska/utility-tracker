@@ -1,115 +1,170 @@
+"""Window state both desktops take from the shared navigation."""
 import unittest
+from types import SimpleNamespace
+from typing import cast
 
 from application import ActionKey, RefreshTarget
-from gtk_ui.dashboard_actions import apply_dashboard_action
-from gtk_ui.refresh import apply_refreshes
+from application.desktop.contract import ConflictError, DataTable, DetailsScreen
+from application.desktop.interfaces import DesktopWorkflows
+from core.households import HouseholdContext
+from presentation.navigation import (
+    SIDEBAR_ROUTES,
+    ApplicationLog,
+    GuideState,
+    ShellNavigation,
+)
+
+ACTIONS = {
+    ActionKey.BILLED: "open_billed_form",
+    ActionKey.PAY: "open_payment_form",
+    ActionKey.SKIP: "skip_payment",
+    ActionKey.CANCEL_SKIP: "cancel_skip",
+    ActionKey.CANCEL_PAYMENT: "open_payment_cancellation",
+}
 
 
-class RecordingRefreshHost:
-    def __init__(self, *, active_tab="dashboard", details_period=None):
-        self.active_tab = active_tab
-        self.details_period = details_period
-        self.details_origin = "history"
-        self.calls = []
-
-    def refresh_meters(self):
-        self.calls.append("meters")
-
-    def refresh_accounts(self):
-        self.calls.append("accounts")
-
-    def refresh_dashboard(self):
-        self.calls.append("dashboard")
-
-    def refresh_history(self):
-        self.calls.append("history")
-
-    def refresh_tariffs(self):
-        self.calls.append("tariffs")
-
-    def show_details_view(self, period, origin="dashboard"):
-        self.calls.append(("details", period, origin))
-
-
-class RecordingDashboardActionHost:
+class StubWorkflows:
     def __init__(self):
+        self.context: HouseholdContext | None = HouseholdContext("household", "home", 1)
+        self.households: tuple[str, ...] = ("home",)
+
+    def list_households(self):
+        return self.households
+
+    def enter_household_management(self):
+        self.context = None
+
+    def validate_context(self, context):
+        if context != self.context:
+            raise ConflictError("stale")
+
+    def details(self, period):
+        return DetailsScreen(period=period, title=period, summary=DataTable((), ()), settlements=DataTable((), ()), utilities=(), back_label="")
+
+    def dashboard(self):
+        return SimpleNamespace(has_saved_charge=True)
+
+    def getting_started(self, _screen):
+        return None
+
+
+class RecordingShell(ShellNavigation):
+    """Records every hook a desktop has to render."""
+
+    application_log = cast(ApplicationLog, SimpleNamespace(
+        get_log_status=lambda: {"unseen_count": 0, "error_count": 0, "last_message": None},
+    ))
+
+    def __init__(self):
+        self.stub = StubWorkflows()
+        self.workflows = cast(DesktopWorkflows, self.stub)
         self.calls = []
+        self._initialize_shell_navigation()
+        for name in (
+            "show_page", "apply_sidebar_state", "show_household_selector", "refresh_page",
+            "forget_household_pages", "show_dashboard_prompt", "show_dashboard", "show_dashboard_guide",
+            "show_guide", "show_catalogue_category", "show_details", "_open_household_creation",
+            "show_readings_entry_dialog", "show_log_banner", "show_acknowledgement", *ACTIONS.values(),
+        ):
+            setattr(self, name, self._recorder(name))
+        self._start_shell_navigation()
+        self.calls.clear()
 
-    def on_enter_billed_clicked(self, period, service_key):
-        self.calls.append((ActionKey.BILLED, period, service_key))
+    def _recorder(self, name):
+        return lambda *args, **kwargs: self.calls.append((name, *args, *kwargs.values()))
 
-    def on_pay_clicked(self, period, service_key):
-        self.calls.append((ActionKey.PAY, period, service_key))
-
-    def on_skip_clicked(self, period, service_key):
-        self.calls.append((ActionKey.SKIP, period, service_key))
-
-    def on_cancel_skip_clicked(self, period, service_key):
-        self.calls.append((ActionKey.CANCEL_SKIP, period, service_key))
-
-    def on_cancel_payment_clicked(self, period, service_key):
-        self.calls.append((ActionKey.CANCEL_PAYMENT, period, service_key))
+    def named(self, *names):
+        return [call for call in self.calls if call[0] in names]
 
 
-class GtkPresentationContractTests(unittest.TestCase):
-    def test_refresh_router_applies_every_requested_target_in_stable_order(self):
-        host = RecordingRefreshHost(active_tab="details", details_period="2026-06")
+class ShellNavigationTests(unittest.TestCase):
+    def setUp(self):
+        self.shell = RecordingShell()
 
-        apply_refreshes(host, set(RefreshTarget))
+    def enabled(self):
+        return [entry.route for entry in SIDEBAR_ROUTES if self.shell.route_enabled(entry.route)]
 
-        self.assertEqual([
-            "meters",
-            "accounts",
-            "dashboard",
-            "history",
-            "tariffs",
-            ("details", "2026-06", "history"),
-        ], host.calls)
+    def test_refreshes_apply_once_in_a_stable_order(self):
+        self.shell.show_details_view("2026-06", "history")
+        self.shell.calls.clear()
 
-    def test_refresh_router_ignores_details_when_the_screen_is_not_open(self):
-        host = RecordingRefreshHost(
-            active_tab="dashboard",
-            details_period="2026-06",
+        self.shell._apply_refreshes(set(RefreshTarget))
+
+        self.assertEqual(
+            [
+                ("refresh_page", "meters"), ("refresh_page", "service-account"),
+                ("refresh_page", "services"), ("show_dashboard",), ("refresh_page", "history"),
+                ("refresh_page", "catalogue"), ("show_details",),
+            ],
+            [call[:2] if call[0] == "refresh_page" else call[:1]
+             for call in self.shell.named("refresh_page", "show_dashboard", "show_details")],
         )
 
-        apply_refreshes(host, {RefreshTarget.DETAILS, RefreshTarget.DASHBOARD})
+    def test_closed_details_are_not_refreshed(self):
+        self.shell.show_details_view("2026-06")
+        self.shell.close_details()
+        self.shell.calls.clear()
 
-        self.assertEqual(["dashboard"], host.calls)
+        self.shell._apply_refreshes({RefreshTarget.DETAILS})
 
-    def test_refresh_router_ignores_details_without_a_period(self):
-        host = RecordingRefreshHost(active_tab="details")
+        self.assertEqual([], self.shell.calls)
 
-        apply_refreshes(host, {RefreshTarget.DETAILS})
-
-        self.assertEqual([], host.calls)
-
-    def test_dashboard_shell_routes_every_supported_action(self):
-        host = RecordingDashboardActionHost()
-        supported = (
-            ActionKey.BILLED,
-            ActionKey.PAY,
-            ActionKey.SKIP,
-            ActionKey.CANCEL_SKIP,
-            ActionKey.CANCEL_PAYMENT,
-        )
-
-        for key in supported:
-            apply_dashboard_action(host, key, "2026-06", "gas")
-
-        self.assertEqual([
-            (key, "2026-06", "gas") for key in supported
-        ], host.calls)
-
-    def test_dashboard_shell_rejects_actions_owned_by_other_screens(self):
-        host = RecordingDashboardActionHost()
-
+    def test_dashboard_actions_reach_their_form_or_command(self):
+        for key, hook in ACTIONS.items():
+            with self.subTest(action=key):
+                self.shell.calls.clear()
+                self.shell.perform_dashboard_action(key, "2026-06", "gas")
+                self.assertEqual([(hook, "2026-06", "gas")], self.shell.calls)
         with self.assertRaisesRegex(ValueError, "Unsupported dashboard action"):
-            apply_dashboard_action(
-                host,
-                ActionKey.DETAILS,
-                "2026-06",
-                "gas",
-            )
+            self.shell.perform_dashboard_action(ActionKey.DETAILS, "2026-06", "gas")
+
+    def test_routes_follow_household_selection_and_management(self):
+        self.assertEqual([entry.route for entry in SIDEBAR_ROUTES], self.enabled())
+
+        self.shell.switch_tab("household-management")
+        self.assertEqual(["catalogue", "settings", "getting-started"], self.enabled())
+        self.assertFalse(self.shell.readings_enabled)
+        self.shell.calls.clear()
+        self.shell.switch_tab("history")
+        self.assertEqual("household-management", self.shell.active_tab)
+        self.assertEqual([], self.shell.calls)
+
+        self.shell.stub.context = HouseholdContext("household", "home", 2)
+        self.shell._workspace_changed()
+        self.assertEqual("dashboard", self.shell.active_tab)
+        self.assertEqual([entry.route for entry in SIDEBAR_ROUTES], self.enabled())
+
+    def test_without_households_only_neutral_routes_are_available(self):
+        self.shell.stub.households = ()
+        self.shell.stub.context = None
+        self.shell._workspace_changed()
+
+        self.assertEqual(["dashboard", "catalogue", "settings", "getting-started"], self.enabled())
+        guide = self.shell.named("show_dashboard_guide")[-1][1]
+        self.assertFalse(guide.has_active_households)
+
+    def test_details_return_to_the_page_they_were_opened_from(self):
+        self.shell.show_details_view("2026-06", "history")
+        self.assertEqual("details", self.shell.active_tab)
+        self.assertEqual("history", self.shell.active_sidebar_route)
+        self.assertEqual("Історія", self.shell.named("show_details")[-1][2])
+
+        self.shell.calls.clear()
+        self.shell.close_details()
+
+        self.assertEqual("history", self.shell.active_tab)
+        self.assertEqual([("refresh_page", "history", False)], self.shell.named("refresh_page"))
+
+    def test_commands_of_a_replaced_workspace_are_refused(self):
+        stale = HouseholdContext("household", "other", 0)
+        self.shell.open_retained_history_details("2026-06", stale)
+        self.shell._navigate_guide(GuideState(stale, None, True), "period")
+
+        self.assertEqual("dashboard", self.shell.active_tab)
+        self.assertEqual(
+            [("show_acknowledgement", "Помилка", "❌ stale", "danger", None)] * 2,
+            self.shell.named("show_acknowledgement", "show_readings_entry_dialog"),
+        )
 
 
 if __name__ == "__main__":

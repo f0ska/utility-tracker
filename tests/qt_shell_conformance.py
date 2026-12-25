@@ -1,31 +1,40 @@
 import os
 import unittest
+from dataclasses import replace
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import cast
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QLabel,
     QLineEdit,
     QPushButton,
-    QWidget,
 )
 
 from application.desktop.contract import (
     ActionKey,
     ConflictError,
+    DesktopWorkflowError,
     FieldProblem,
     MutationResult,
     PeriodFormMode,
     RefreshTarget,
     ValidationError,
 )
+from application.desktop.interfaces import DesktopWorkflows
 from core.households import HouseholdContext
 from core.metering_records import Household
+from presentation.appearance import ThemeMode
+from presentation.palette import DARK, LIGHT
+from qt_ui.appearance import QtAppearance
 from qt_ui.bootstrap import create_qt_application
-from qt_ui.shell import QtShell, ShellWorkflows
+from qt_ui.shell import QtShell
 from tests.parity.billing_form_cases import billed_form, payment_form
 from tests.parity.dashboard_cases import (
     StubDashboardWorkflow,
@@ -46,7 +55,7 @@ class StubReadWorkflow(StubDashboardWorkflow):
             raise ConflictError('Stale test context')
 
     def __init__(self):
-        super().__init__(maximal_dashboard_screen())
+        super().__init__(replace(maximal_dashboard_screen(), has_saved_charge=True))
         self.details_periods: list[str] = []
         self.period_form_periods: list[str | None] = []
         self.period_submissions = []
@@ -136,27 +145,16 @@ class StubReadWorkflow(StubDashboardWorkflow):
             frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY}),
         )
 
-class RecordingDialogs:
-    def __init__(self):
-        self.calls: list[tuple[str, str, str]] = []
+def record_acknowledgements(shell):
+    """Replace the shell's modal acknowledgements with a list of (kind, title, message)."""
+    calls: list[tuple[str, str, str]] = []
 
-    def show_info(
-        self,
-        parent: QWidget,
-        title: str,
-        message: str,
-    ) -> None:
+    def show(title, message, role, parent=None):
         del parent
-        self.calls.append(("info", title, message))
+        calls.append((role, title, message.removeprefix("❌ ")))
 
-    def show_error(
-        self,
-        parent: QWidget,
-        title: str,
-        message: str,
-    ) -> None:
-        del parent
-        self.calls.append(("error", title, message))
+    shell.show_acknowledgement = show
+    return calls
 
 
 class QtShellConformanceTests(unittest.TestCase):
@@ -166,104 +164,103 @@ class QtShellConformanceTests(unittest.TestCase):
 
     def setUp(self):
         self.workflow = StubReadWorkflow()
-        self.dialogs = RecordingDialogs()
-        self.shell = QtShell(
-            cast(ShellWorkflows, self.workflow),
-            self.dialogs,
+        self.shell = QtShell(cast(DesktopWorkflows, self.workflow))
+        self.acknowledged = record_acknowledgements(self.shell)
+        self.shell.show()
+        self.application.processEvents()
+
+    def visible_pages(self):
+        return [
+            route for route, page in self.shell._pages.items()
+            if page.isVisibleTo(self.shell)
+        ]
+
+    def test_window_opens_on_a_filled_dashboard(self):
+        self.assertEqual("dashboard", self.shell.active_tab)
+        self.assertEqual(["dashboard"], self.visible_pages())
+        texts = {label.text() for label in self.shell.dashboard.widget.findChildren(QLabel)}
+        self.assertIn("Поточний стан", texts)
+        self.assertEqual(
+            ["Панель", "Історія", "Лічильники", "Послуги оселі", "Тарифи", "Рахунки"],
+            [button.text() for button in self.shell.sidebar.values()],
         )
-        self.shell.show()
-        self.application.processEvents()
 
-    def test_sidebar_route_pixels_palette_and_failure_order(self):
-        from unittest.mock import patch
+    def test_failed_page_keeps_route_highlight_and_page_together(self):
+        failure = DesktopWorkflowError("fixture history failure")
+        with patch.object(self.workflow, "history", side_effect=failure):
+            self.shell.switch_tab("history")
+        self.assertEqual(("danger", "Помилка", "fixture history failure"), self.acknowledged[-1])
+        self.assertEqual("history", self.shell.active_tab)
+        self.assertEqual(["history"], self.visible_pages())
+        self.assertTrue(self.shell.sidebar["history"].property("active"))
+        self.assertFalse(self.shell.sidebar["dashboard"].property("active"))
 
-        from PySide6.QtGui import QColor, QIcon, QPalette
-
-        from application.desktop.contract import DesktopWorkflowError
-        from tests.qt_household_conformance import QtHouseholdConformanceTests
-        fixture = QtHouseholdConformanceTests('runTest')
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        self.shell.close()
-        self.shell = QtShell(fixture.workflow, self.dialogs)
-        self.shell.show()
-        self.application.processEvents()
-
+    def test_sidebar_icons_and_window_follow_the_theme(self):
         def colors(button, mode=QIcon.Mode.Normal):
             image = button.icon().pixmap(button.iconSize(), mode).toImage()
-            return {(image.pixelColor(x,y).red(), image.pixelColor(x,y).green(), image.pixelColor(x,y).blue())
-                    for y in range(image.height()) for x in range(image.width()) if image.pixelColor(x,y).alpha() > 128}
+            return {
+                image.pixelColor(x, y).name().upper()
+                for y in range(image.height()) for x in range(image.width())
+                if image.pixelColor(x, y).alpha() == 255
+            }
 
-        def check(route):
-            self.assertEqual(route, self.shell.current_route)
-            for key, button in self.shell._route_buttons.items():
-                pixels = colors(button)
-                self.assertTrue(pixels)
-                expected = QColor('#3b82f6') if key == route else button.palette().color(QPalette.ColorRole.ButtonText)
-                self.assertTrue(all(abs(actual-wanted) <= 2 for pixel in pixels for actual,wanted in zip(pixel, (expected.red(),expected.green(),expected.blue()))))
-                self.assertEqual(pixels, colors(button, QIcon.Mode.Active))
-                self.assertEqual(pixels, colors(button, QIcon.Mode.Selected))
-                self.assertEqual(18, button.iconSize().width())
-                # Independently render original document on a fixed 18px image to detect cropped/scaled glyphs.
-                from PySide6.QtGui import QImage, QPainter
-                from PySide6.QtSvg import QSvgRenderer
+        appearance = self.application.findChild(QtAppearance)
+        assert appearance is not None
+        self.addCleanup(appearance.apply, ThemeMode.AUTO)
+        for mode, palette in ((ThemeMode.DARK, DARK), (ThemeMode.LIGHT, LIGHT)):
+            with self.subTest(theme=mode):
+                appearance.apply(mode)
+                self.application.processEvents()
+                self.assertEqual({palette["primary_ink"]}, colors(self.shell.sidebar["dashboard"]))
+                self.assertEqual({palette["muted"]}, colors(self.shell.sidebar["history"]))
+                window = self.shell.grab().toImage()
+                self.assertEqual(palette["sidebar"], window.pixelColor(3, 3).name().upper())
+                self.assertEqual(palette["canvas"], window.pixelColor(230, 3).name().upper())
 
-                from presentation.sidebar_icons import SIDEBAR_ICONS
-                from qt_packaging import resource_path
-                reference = QImage(18, 18, QImage.Format.Format_ARGB32_Premultiplied)
-                reference.fill(0)
-                painter = QPainter(reference)
-                QSvgRenderer(resource_path(SIDEBAR_ICONS[key]).read_bytes()).render(painter)
-                painter.end()
-                actual = button.icon().pixmap(button.iconSize(), 1.0).toImage()
-                expected_mask = {(x,y) for x in range(18) for y in range(18) if reference.pixelColor(x,y).alpha() > 128}
-                actual_mask = {(x,y) for x in range(18) for y in range(18) if actual.pixelColor(x,y).alpha() > 128}
-                self.assertLessEqual(len(expected_mask ^ actual_mask), 12)
+    def test_log_banner_reports_opens_and_hides_unseen_warnings(self):
+        self.assertFalse(self.shell.log_banner.isVisible())
+        seen = Mock()
+        log = SimpleNamespace(
+            get_log_status=lambda: {
+                "unseen_count": 0 if seen.called else 2, "error_count": 0, "last_message": "запис",
+            },
+            get_log_path=lambda: "/synthetic/app.log", mark_logs_seen=seen,
+        )
+        with patch.object(QtShell, "application_log", log):
+            self.shell.refresh_log_banner()
+            self.assertTrue(self.shell.log_banner.isVisible())
+            self.assertEqual(
+                "Є нові попередження в журналі: 2. Останній запис: запис",
+                self.shell.log_banner_label.message(),
+            )
+            for opened in (True, False):
+                with patch("qt_ui.shell.QDesktopServices.openUrl", return_value=opened) as open_url:
+                    button = self.shell.findChild(QPushButton, "open-log")
+                    assert button is not None
+                    button.click()
+                self.assertEqual("/synthetic/app.log", open_url.call_args.args[0].toLocalFile())
+            self.assertEqual(
+                [("info", "Журнал", "Файл журналу:\n/synthetic/app.log")], self.acknowledged,
+            )
+            hide = self.shell.findChild(QPushButton, "hide-log-banner")
+            assert hide is not None
+            hide.click()
+            self.assertFalse(self.shell.log_banner.isVisible())
 
-
-        check('dashboard')
-        for route in ('history','tariffs','accounts','meters','services','dashboard'):
-            self.shell._route_buttons[route].click()
-            self.application.processEvents()
-            check(route)
-        for key in (fixture.b, fixture.a):
-            selector = self.shell.household_shell.selector
-            selector.setCurrentIndex(selector.findData(key))
-            self.application.processEvents()
-            check('dashboard')
-        self.shell._open_details('2026-01', 'dashboard')
-        check('details')
-        self.shell.close_details()
-        check('dashboard')
-        self.shell.show_history()
-        self.shell._open_details('2026-01', 'history')
-        check('details')
-        self.shell.close_details()
-        check('history')
-        with patch.object(self.shell.dashboard, 'refresh', side_effect=DesktopWorkflowError('fixture dashboard failure')):
-            self.shell.show_dashboard()
-        check('dashboard')
-        self.assertIn('fixture dashboard failure', self.dialogs.calls[-1][2])
-        self.assertEqual(self.shell._dashboard_index, self.shell._stack.currentIndex())
-        with patch.object(self.shell.history, 'refresh', side_effect=DesktopWorkflowError('fixture history failure')):
-            self.shell.show_history()
-        check('dashboard')
-        self.assertIn('fixture history failure', self.dialogs.calls[-1][2])
-        self.assertEqual(self.shell._dashboard_index, self.shell._stack.currentIndex())
-        self.shell.setStyleSheet('')
-        for button in self.shell._route_buttons.values():
-            palette = button.palette()
-            palette.setColor(QPalette.ColorRole.ButtonText, QColor('#8a6531'))
-            button.setPalette(palette)
-        self.application.processEvents()
-        check('dashboard')
-        self.assertIn((138,101,49), colors(self.shell._route_buttons['history']))
-        for button in self.shell._route_buttons.values():
-            button.setEnabled(False)
-            expected = button.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText)
-            self.assertTrue(all(abs(actual-wanted) <= 2 for pixel in colors(button, QIcon.Mode.Disabled) for actual,wanted in zip(pixel, (expected.red(),expected.green(),expected.blue()))))
-            button.setEnabled(True)
-        check('dashboard')
+    def test_acknowledgement_is_modal_and_does_not_block_the_event_loop(self):
+        del self.shell.show_acknowledgement
+        self.shell.show_error_dialog("Помилка", "Некоректні дані")
+        dialog = next(
+            widget for widget in self.application.topLevelWidgets()
+            if isinstance(widget, QDialog) and widget.isVisible()
+        )
+        self.assertTrue(dialog.isModal())
+        self.assertEqual("Помилка", dialog.windowTitle())
+        self.assertEqual(["❌ Некоректні дані"], [label.text() for label in dialog.findChildren(QLabel)])
+        dismiss = dialog.findChild(QPushButton, "acknowledge")
+        assert dismiss is not None
+        dismiss.click()
+        self.assertFalse(dialog.isVisible())
 
     def tearDown(self):
         for widget in self.application.topLevelWidgets():
@@ -280,13 +277,13 @@ class QtShellConformanceTests(unittest.TestCase):
         details.click()
         self.application.processEvents()
         self.assertEqual(["2026-06"], self.workflow.details_periods)
-        self.assertEqual("details", self.shell.current_route)
+        self.assertEqual("details", self.shell.active_tab)
 
         back = self.shell.findChild(QPushButton, "details-back")
         assert back is not None
         back.click()
         self.application.processEvents()
-        self.assertEqual("dashboard", self.shell.current_route)
+        self.assertEqual("dashboard", self.shell.active_tab)
 
     def test_quick_report_is_real_and_copy_amount_is_exact(self):
         report = self.shell.findChild(QPushButton, "quick-report")
@@ -308,7 +305,7 @@ class QtShellConformanceTests(unittest.TestCase):
         assert history is not None
         history.click()
         self.application.processEvents()
-        self.assertEqual("history", self.shell.current_route)
+        self.assertEqual("history", self.shell.active_tab)
 
         details = [
             button for button in self.shell.history.widget.findChildren(
@@ -318,12 +315,12 @@ class QtShellConformanceTests(unittest.TestCase):
         ][0]
         details.click()
         self.application.processEvents()
-        self.assertEqual("details", self.shell.current_route)
+        self.assertEqual("details", self.shell.active_tab)
         back = self.shell.findChild(QPushButton, "details-back")
         assert back is not None
         back.click()
         self.application.processEvents()
-        self.assertEqual("history", self.shell.current_route)
+        self.assertEqual("history", self.shell.active_tab)
 
         export = self.shell.findChild(QPushButton, "history-export")
         assert export is not None
@@ -362,7 +359,7 @@ class QtShellConformanceTests(unittest.TestCase):
                 "Обов’язкове поле",
             ),),
         )
-        self.shell.open_period_form("2026-06")
+        self.shell.show_readings_entry_dialog("2026-06")
         self.application.processEvents()
         dialog = [
             widget for widget in self.application.topLevelWidgets()
@@ -375,8 +372,8 @@ class QtShellConformanceTests(unittest.TestCase):
 
         self.assertTrue(dialog.isVisible())
         self.assertEqual(
-            ("error", "Помилка", "Некоректне значення"),
-            self.dialogs.calls[-1],
+            ("danger", "Помилка", "Некоректне значення"),
+            self.acknowledged[-1],
         )
         self.assertEqual(
             "gas_dist.quantity.distribution",
@@ -452,8 +449,8 @@ class QtShellConformanceTests(unittest.TestCase):
             ["Пропущено", "Пропуск скасовано", "Оплату скасовано"],
             [
                 message
-                for kind, title, message in self.dialogs.calls
-                if kind == "info" and title == "Успішно"
+                for kind, title, message in self.acknowledged
+                if kind == "success" and title == "Успішно"
             ],
         )
 

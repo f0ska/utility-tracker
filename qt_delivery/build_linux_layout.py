@@ -37,6 +37,8 @@ def main() -> None:
     subprocess.run([
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
         "--add-data", f"{files.sidebar_icons}{os.pathsep}assets/icons/lucide",
+        "--add-data", f"{files.control_icons}{os.pathsep}assets/icons/adwaita",
+        *(option for logo in files.logos for option in ("--add-data", f"{logo}{os.pathsep}assets")),
         "--name", NAME, "--add-data", f"{files.icon}{os.pathsep}.",
         "--add-data", f"{files.license}{os.pathsep}.",
         "--add-data", f"{files.third_party_notices}{os.pathsep}.", str(ROOT / "app_qt.py"),

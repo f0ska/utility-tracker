@@ -4,9 +4,9 @@ import threading
 import warnings
 from logging.handlers import RotatingFileHandler
 
+from constants import APP_LOGGER_NAME
 from paths import log_path
 
-APP_LOGGER_NAME = "utilitytracker"
 _STATUS_HANDLER = None
 
 

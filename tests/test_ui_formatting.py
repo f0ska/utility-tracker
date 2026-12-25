@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 
-from gtk_ui.formatting import format_decimal
+from presentation.formatting import format_decimal
 
 
 class DecimalFormattingTests(unittest.TestCase):

@@ -208,7 +208,7 @@ class GtkDriveTests(GtkHouseholdControls):
         ))
 
     def settings(self, app):
-        self.click(app.btn_settings)
+        self.click(app.sidebar['settings'])
         return app.backup_settings
 
     def shown(self, root, title):
@@ -421,7 +421,7 @@ class GtkDriveTests(GtkHouseholdControls):
         self.assertIn("Копіювання на Google Диск не виконано", settings.drive.alert.get_text())
 
         drive.client = False
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         self.settings(app)
         self.assertEqual({DISCONNECT}, self.enabled(section))
         self.click(self.shown(section, DISCONNECT))
@@ -541,9 +541,9 @@ class GtkDriveTests(GtkHouseholdControls):
         render("connected-schedule-off")
         rows("list-every-mark")
         self.backups.configure(True, 3)
-        self.click(app.btn_guide)
+        self.click(app.sidebar['getting-started'])
         settings._needs_refresh = True
-        self.click(app.btn_settings)
+        self.click(app.sidebar['settings'])
         self.idle(app)
         render("connected-never-copied")
 

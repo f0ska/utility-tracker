@@ -7,12 +7,18 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QVBoxLayout,
     QWidget,
 )
 
 from application.desktop.contract import ActionKey, HistoryScreen
 from core.households import HouseholdContext
+from qt_ui.form_style import (
+    PageTitle,
+    card_header,
+    content_card,
+    heading_row,
+    page_layout,
+)
 
 
 class HistoryReader(Protocol):
@@ -55,21 +61,14 @@ class QtHistory:
     def _build_content(self, screen: HistoryScreen) -> QWidget:
         content = QWidget()
         content.setObjectName("history")
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(12)
+        layout = page_layout(content)
 
-        header = QHBoxLayout()
-        title = QLabel(screen.title)
-        title.setProperty("role", "screen-title")
-        header.addWidget(title, 1)
         export = QPushButton(screen.export_label)
         export.setObjectName("history-export")
         export.clicked.connect(
             lambda _checked=False, context=screen.context: self._callbacks.open_retained_history_export(context)
         )
-        header.addWidget(export)
-        layout.addLayout(header)
+        layout.addLayout(heading_row(PageTitle(screen.title), [export]))
 
         if screen.empty_message:
             empty = QLabel(screen.empty_message)
@@ -79,22 +78,17 @@ class QtHistory:
             return content
 
         for period in screen.periods:
-            card = QFrame()
-            card.setProperty("role", "card")
-            card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(16, 14, 16, 14)
-            card_layout.setSpacing(8)
-
-            top = QHBoxLayout()
-            period_title = QLabel(period.title)
-            period_title.setProperty("role", "card-title")
-            top.addWidget(period_title, 1)
+            card, card_layout = content_card()
             paid = QLabel(f"Сплачено: {period.paid_total_display}")
+            paid.setProperty("role", "status-badge")
             paid.setProperty("tone", "paid")
-            top.addWidget(paid)
+            card_layout.addLayout(card_header(period.title, paid))
+
+            actions = QHBoxLayout()
+            actions.addStretch(1)
             for action in period.actions:
                 button = QPushButton(action.label)
-                button.setProperty("tone", action.tone.value)
+                button.setProperty("role", action.tone.value)
                 button.setProperty("actionKey", action.key.value)
                 button.setEnabled(action.enabled)
                 if action.disabled_reason:
@@ -105,8 +99,7 @@ class QtHistory:
                         context=action.command.context if action.command else screen.context:
                             self._callbacks.open_retained_history_details(retained_period, context)
                     )
-                top.addWidget(button)
-            card_layout.addLayout(top)
+                actions.addWidget(button)
 
             summaries = QHBoxLayout()
             for service in period.services:
@@ -116,6 +109,7 @@ class QtHistory:
                 summaries.addWidget(summary)
             summaries.addStretch(1)
             card_layout.addLayout(summaries)
+            card_layout.addLayout(actions)
             layout.addWidget(card)
 
         layout.addStretch(1)

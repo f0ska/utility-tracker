@@ -18,11 +18,11 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, GLib, Gtk
 
+from adapters.settings import SettingsStore
 from application.desktop.contract import DataTable, HistoryFilter, RefreshTarget
 from composition import DesktopApplication
 from composition.gtk_application import UtilityTrackerApp
-from composition.gtk_startup import run_gtk_application
-from database_safety import DatabaseWriterLock
+from composition.launch import WorkspaceLaunch, run_desktop
 from gtk_ui.styles import install_application_styles
 from paths import APP_ID
 from tests import gtk_household_conformance, test_desktop_installer
@@ -61,7 +61,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         self.records = []
 
     def shell(self, workflows):
-        app = UtilityTrackerApp(DesktopApplication(workflows))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(workflows)))
         app.win = Gtk.Window(title='Synthetic surface route matrix')
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -453,7 +453,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         fixture = gtk_household_conformance.GtkHouseholdConformanceTests('runTest')
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        app = UtilityTrackerApp(DesktopApplication(fixture.workflow), standalone=True)
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(fixture.workflow), standalone=True))
         app.set_application_id(f'{app.get_application_id()}.SidebarActivationTest')
         with patch.object(UtilityTrackerApp, 'install_system_icon'):
             app.register(None)
@@ -649,8 +649,8 @@ def _read_x11_window_icon(xid: int) -> list[int]:
 
 
 if __name__ == "__main__":
-    def observed_application(**kwargs):
-        app = UtilityTrackerApp(**kwargs)
+    def observed_application(launch):
+        app = UtilityTrackerApp(launch)
 
         def activated(application):
             def observe():
@@ -679,6 +679,7 @@ if __name__ == "__main__":
 
     with TemporaryDirectory(prefix="utilitytracker-icon-") as directory:
         database = Path(directory) / "fixture.db"
-        raise SystemExit(run_gtk_application(
-            sys.argv[1:], lambda: database, DatabaseWriterLock, observed_application,
+        raise SystemExit(run_desktop(
+            sys.argv[1:], lambda: database, observed_application,
+            settings=SettingsStore(), restart=print,
         ))

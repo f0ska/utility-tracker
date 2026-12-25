@@ -1,9 +1,14 @@
+import errno
+import json
 import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+import database_safety
 from database_safety import (
     DatabaseWriterLock,
     DatabaseWriterLockError,
@@ -11,7 +16,6 @@ from database_safety import (
 )
 
 
-@unittest.skipUnless(os.name == "posix", "fcntl lock is a POSIX gate")
 class DatabaseWriterLockTests(unittest.TestCase):
     def test_same_inode_alias_cannot_be_locked_twice_and_preserves_lock_directory(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -25,6 +29,11 @@ class DatabaseWriterLockTests(unittest.TestCase):
             first.acquire()
             try:
                 self.assertEqual(root / "locks", first.lock_path.parent)
+                for path in (first.lock_path, first.path_lock_path):
+                    self.assertEqual(
+                        {"pid": os.getpid(), "database": str(database.resolve())},
+                        json.loads(path.read_text(encoding="utf-8")),
+                    )
                 self.assertEqual(first.lock_path, second.lock_path)
                 with self.assertRaisesRegex(
                     DatabaseWriterLockError,
@@ -106,6 +115,34 @@ class DatabaseWriterLockTests(unittest.TestCase):
                 first.release()
             after.acquire()
             after.release()
+
+
+@unittest.skipUnless(os.name == "posix", "Windows runs the same scenarios natively")
+class WindowsDatabaseWriterLockTests(DatabaseWriterLockTests):
+    """The same results through msvcrt's interface, backed here by POSIX locks."""
+
+    def setUp(self):
+        import fcntl
+
+        locked = {}
+
+        def locking(descriptor, mode, size):
+            region = os.lseek(descriptor, 0, os.SEEK_CUR), size
+            if mode == "unlock":
+                self.assertEqual(locked.pop(descriptor), region)
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+                return
+            self.assertGreater(region[0], os.fstat(descriptor).st_size)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise PermissionError(errno.EACCES, "Permission denied") from error
+            locked[descriptor] = region
+
+        self.enterContext(patch.object(database_safety, "fcntl", None))
+        self.enterContext(patch.object(database_safety, "msvcrt", SimpleNamespace(
+            locking=locking, LK_NBLCK="lock", LK_UNLCK="unlock",
+        )))
 
 
 class DatabaseBackupTests(unittest.TestCase):

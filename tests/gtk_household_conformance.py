@@ -37,6 +37,7 @@ from composition import (
     build_desktop_workflow,
 )
 from composition.gtk_application import UtilityTrackerApp
+from composition.launch import WorkspaceLaunch
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import HouseholdError, MeasurementBinding, MeterCapability
 from core.metering import ChannelValue, MeasurementChannel
@@ -83,7 +84,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         return page
 
     def build_test_shell(self):
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -278,7 +279,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             database = Path(directory) / 'initialized.sqlite'
             SQLiteCatalogueInitialConfiguration(database).complete()
             desktop = build_desktop_application(database=database)
-            app = UtilityTrackerApp(desktop=desktop, database=database)
+            app = UtilityTrackerApp(WorkspaceLaunch(desktop=desktop, database=database))
             app.win = Gtk.Window()
             self.addCleanup(app.win.destroy)
             app.build_ui()
@@ -403,7 +404,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.assertFalse(app.btn_readings.get_sensitive())
 
     def open_services_from_shell(self):
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -616,7 +617,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         cutoff = ProviderCutoff(provider, 'water', '2026-02')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
 
-        app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=desktop, database=database))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -1521,7 +1522,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         from gtk_ui.ledger_forms import (
             GtkPaymentCancellationForm,
         )
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -1835,7 +1836,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
     def test_native_saved_role_report_clipboard(self):
         from unittest.mock import Mock
         household, service, account, plan = self.saved_role_fixture()
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -1868,7 +1869,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         observe()
         self.change_saved_role_configuration(household, service, account, plan)
         self.restart_role_workflow(household)
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -1879,7 +1880,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         from unittest.mock import Mock
 
         from gtk_ui.reporting_forms import GtkQuickReport
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -1937,7 +1938,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         from gtk_ui.history import GtkHistory
         from tests.parity.history_cases import StubHistoryWorkflow
 
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2067,7 +2068,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         from gtk_ui.period_form import GtkPeriodForm
         self.prepare_native_recovery()
         self.now = datetime(2026, 3, 21)
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2090,7 +2091,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         now = [datetime(2026, 7, 10)]
         workflow = build_desktop_workflow(fixture.factory, clock=lambda: now[0])
         workflow.select_household(fixture.household)
-        app = UtilityTrackerApp(desktop=DesktopApplication(workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2150,7 +2151,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
                           self.rendered(dialog))
 
     def test_shell_creation_selection_and_stale_service_creation(self):
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2196,7 +2197,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         from gtk_ui.period_form import GtkPeriodForm
 
         self.now = datetime(2026, 3, 21)
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2239,7 +2240,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.conn.execute("UPDATE household_workspace_state SET workspace_kind='legacy', household_id=NULL")
         self.conn.commit()
         self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: self.now)
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2263,7 +2264,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         self.assertEqual(self.a, self.workflow.context.household_id)
 
     def test_sidebar_bundled_symbolic_route_images(self):
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2294,7 +2295,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             self.store.connection_factory, clock=lambda: datetime(2026, 3, 21),
         )
         workflow.select_household(self.a)
-        app = UtilityTrackerApp(desktop=DesktopApplication(workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2333,7 +2334,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
 
     def test_stale_retained_dashboard_action(self):
         from application.desktop.contract import ActionKey
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2420,7 +2421,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
     def observe_native_outputs(self, period):
         from gtk_ui.reporting_forms import GtkExportForm, GtkQuickReport
 
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2585,7 +2586,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
             exact_stack_host,
         )
 
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window(title='Synthetic single scroll regression')
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -2691,7 +2692,7 @@ class GtkHouseholdConformanceTests(GtkHouseholdControls, household_cases.Househo
         errors = []
         provider.connect('parsing-error', lambda _p, _section, error: errors.append(str(error)))
         self.assertEqual([], errors)
-        app = UtilityTrackerApp(desktop=DesktopApplication(self.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
         app.win = Gtk.Window(title='Fixture form matrix')
         self.addCleanup(app.win.destroy)
         app.build_ui()

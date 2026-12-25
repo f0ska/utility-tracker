@@ -19,6 +19,7 @@ from gi.repository import Adw, Gdk, Gtk
 from PIL import Image
 
 from composition.gtk_application import UtilityTrackerApp
+from composition.launch import WorkspaceLaunch
 from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.sidebar_icons import sidebar_image
 from gtk_ui.styles import install_application_styles
@@ -189,7 +190,7 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
             CatalogServiceCommand(CatalogService('water', 'Вода')), (), ('Водоканал',),
         )
         workflows.create_named_meter(context, 'Kitchen', 'water', 1)
-        app = UtilityTrackerApp(desktop)
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=desktop))
         app.win = Gtk.Window(title='Synthetic focus roles', default_width=1200, default_height=900)
         self.addCleanup(app.win.destroy)
         with patch.object(app, 'refresh_log_banner', return_value=False):

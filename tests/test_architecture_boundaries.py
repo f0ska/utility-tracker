@@ -75,14 +75,15 @@ def imports(module, path, tree):
 STORAGE_PORTS = ('application.catalogue_storage', 'application.household_storage')
 DESKTOP_NAMESPACE = {'application.desktop'}
 GTK_HOST = 'composition.gtk_application'
-GTK_STARTUP = 'composition.gtk_startup'
-GTK_ONLY = {'app_gtk', GTK_HOST, GTK_STARTUP, 'gtk_ui', 'gi'}
+LAUNCH = 'composition.launch'
+GTK_ONLY = {'app_gtk', GTK_HOST, 'gtk_ui', 'gi'}
 QT_ONLY = {'app_qt', 'qt_ui', 'PySide6'}
 ENTRY_EXCLUSIONS = {
     'app_gtk': QT_ONLY,
     'app_qt': GTK_ONLY,
     'composition': GTK_ONLY | QT_ONLY,
-    GTK_STARTUP: (GTK_ONLY - {GTK_STARTUP}) | QT_ONLY,
+    LAUNCH: GTK_ONLY | QT_ONLY,
+    'composition.backup_session': GTK_ONLY | QT_ONLY,
 }
 DESKTOP_EXCLUSIONS = RETIRED_MODULES | {
     'legacy_recovery', 'household_migration', 'adapters.household_migration',
@@ -338,7 +339,7 @@ assert importlib.import_module(port) is sys.modules[port]
         for start, forbidden in ENTRY_EXCLUSIONS.items():
             with self.subTest(start=start):
                 self.assertIn(start, graph)
-                if start != GTK_STARTUP:
+                if start != 'composition.backup_session':
                     seen = {path[-1] for path in import_paths(graph, start)}
                     self.assertTrue(storage.issubset(seen), storage - seen)
                 self.assertIsNone(forbidden_path(graph, start, forbidden | DESKTOP_EXCLUSIONS))
@@ -423,9 +424,9 @@ class ArchitectureEnforcementTests(unittest.TestCase):
             ('composition', 'from . import builder', {
                 'composition.builder': 'import importlib as loader\nloader.import_module("qt_ui.effects")',
             }, 'composition -> composition.builder -> qt_ui.effects'),
-            (GTK_STARTUP, 'import standalone', {
+            (LAUNCH, 'import standalone', {
                 'standalone': 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import app_gtk',
-            }, 'composition.gtk_startup -> standalone -> app_gtk'),
+            }, 'composition.launch -> standalone -> app_gtk'),
         )
         for start, entry_source, other_sources, expected in fixtures:
             with self.subTest(start=start):

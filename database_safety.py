@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import os
@@ -11,12 +12,54 @@ from paths import user_state_dir
 
 try:
     import fcntl
-except ImportError:  # pragma: no cover - Windows packaging gate
+except ImportError:  # pragma: no cover - Windows
     fcntl = None
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
+
+# Windows denies reading a locked byte, so lock one far beyond the lock file's content.
+_WINDOWS_LOCK_OFFSET = 1 << 30
 
 
 class DatabaseWriterLockError(RuntimeError):
     pass
+
+
+def _windows_lock(descriptor: int, mode: str) -> None:
+    position = os.lseek(descriptor, 0, os.SEEK_CUR)
+    os.lseek(descriptor, _WINDOWS_LOCK_OFFSET, os.SEEK_SET)
+    try:
+        # typeshed declares these members for Windows only.
+        getattr(msvcrt, "locking")(descriptor, getattr(msvcrt, mode), 1)
+    finally:
+        os.lseek(descriptor, position, os.SEEK_SET)
+
+
+def _try_lock(descriptor: int) -> bool:
+    """Lock an open file until it is unlocked or closed; return False if another handle has it."""
+    try:
+        if fcntl is not None:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            _windows_lock(descriptor, "LK_NBLCK")
+    except BlockingIOError:
+        return False
+    except OSError as error:
+        # msvcrt reports a byte locked elsewhere as EACCES.
+        if fcntl is None and error.errno == errno.EACCES:
+            return False
+        raise
+    return True
+
+
+def _unlock(descriptor: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    else:
+        _windows_lock(descriptor, "LK_UNLCK")
 
 
 class DatabaseWriterLock:
@@ -44,37 +87,39 @@ class DatabaseWriterLock:
 
     @property
     def path_lock_path(self) -> Path:
-        identity = f"path:{self._database}"
+        identity = self._path_identity()
         digest = hashlib.sha256(identity.encode()).hexdigest()[:24]
         return self._lock_directory / f"database-{digest}.lock"
 
     def acquire(self) -> None:
         if self._path_handle is not None:
             return
-        if fcntl is None:
+        if fcntl is None and msvcrt is None:
             raise DatabaseWriterLockError(
                 "Database writer locking is not supported on this platform"
             )
-        locking = fcntl
         self._lock_directory.mkdir(parents=True, exist_ok=True)
-        self._path_handle = self._acquire_lock(self.path_lock_path, locking)
+        self._path_handle = self._acquire_lock(self.path_lock_path)
         if self._database.exists():
             try:
-                self._inode_handle = self._acquire_lock(self.lock_path, locking)
+                self._inode_handle = self._acquire_lock(self.lock_path)
             except Exception:
                 self._release_handle(self._path_handle)
                 self._path_handle = None
                 raise
 
-    def _acquire_lock(self, lock_path: Path, locking):
+    def _acquire_lock(self, lock_path: Path):
         handle = lock_path.open("a+", encoding="utf-8")
         try:
-            locking.flock(handle.fileno(), locking.LOCK_EX | locking.LOCK_NB)
-        except BlockingIOError as error:
+            locked = _try_lock(handle.fileno())
+        except OSError:
+            handle.close()
+            raise
+        if not locked:
             handle.close()
             raise DatabaseWriterLockError(
                 "Database is already open by another UtilityTracker process"
-            ) from error
+            )
         handle.seek(0)
         handle.truncate()
         json.dump({"pid": os.getpid(), "database": str(self._database)}, handle)
@@ -83,8 +128,7 @@ class DatabaseWriterLock:
 
     @staticmethod
     def _release_handle(handle) -> None:
-        if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        _unlock(handle.fileno())
         handle.close()
 
     def release(self) -> None:
@@ -100,15 +144,17 @@ class DatabaseWriterLock:
         """Also lock the inode identity after an atomically-created target appears."""
         if self._path_handle is None or self._inode_handle is not None:
             return
-        if fcntl is None:
-            raise DatabaseWriterLockError("Database writer locking is not supported on this platform")
-        self._inode_handle = self._acquire_lock(self.lock_path, fcntl)
+        self._inode_handle = self._acquire_lock(self.lock_path)
+
+    def _path_identity(self) -> str:
+        # Unchanged on POSIX; Windows paths of an absent file may differ in case only.
+        return f"path:{os.path.normcase(self._database)}"
 
     def _database_identity(self) -> str:
         try:
             stat = self._database.stat()
         except FileNotFoundError:
-            return f"path:{self._database}"
+            return self._path_identity()
         return f"inode:{stat.st_dev}:{stat.st_ino}"
 
     def __enter__(self) -> "DatabaseWriterLock":

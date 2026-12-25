@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 from adapters.google_drive import build_drive_workflow
-from adapters.google_drive.tokens import SecretServiceTokens
+from adapters.google_drive.tokens import SystemPasswordTokens
 from adapters.google_drive.transport import Transport
 from application.backups import BackupContent, BackupEntry, BackupView
 from application.drive_copies import (
@@ -158,9 +158,9 @@ class DriveConnectionTests(DriveFixture):
             lambda _url: self.fail("The browser was opened"),
         )
         with patch.dict(sys.modules, {"keyring.backends.SecretService": None}):
-            self.fails(DriveFailure.PASSWORD_STORE_UNAVAILABLE, SecretServiceTokens().read, "id")
+            self.fails(DriveFailure.PASSWORD_STORE_UNAVAILABLE, SystemPasswordTokens().read, "id")
 
-    def test_tokens_are_kept_in_the_secret_service_by_workspace(self):
+    def test_tokens_are_kept_in_the_platform_store_by_workspace(self):
         passwords = {}
 
         class Keyring:
@@ -173,22 +173,34 @@ class DriveConnectionTests(DriveFixture):
             def delete_password(self, service, username):
                 del passwords[service, username]
 
-        def get_keyring():
-            raise AssertionError("keyring.get_keyring() may select another backend")
+        def rejected(*_arguments):
+            raise AssertionError("Another password backend was selected")
 
-        tokens = SecretServiceTokens()
-        with patch.dict(sys.modules, {
-            "keyring": SimpleNamespace(get_keyring=get_keyring),
-            "keyring.backends.SecretService": SimpleNamespace(Keyring=Keyring),
-        }):
-            self.assertIsNone(tokens.read("here"))
-            tokens.save("here", "first")
-            tokens.save("other", "second")
-            self.assertEqual(("first", "second"), (tokens.read("here"), tokens.read("other")))
-            tokens.delete("here")
-            tokens.delete("here")
-            self.assertEqual((None, "second"), (tokens.read("here"), tokens.read("other")))
-        self.assertEqual(["second"], list(passwords.values()))
+        secret_service = "keyring.backends.SecretService", "Keyring"
+        credential_manager = "keyring.backends.Windows", "WinVaultKeyring"
+        for platform, (chosen, backend), (other, unused) in (
+            ("linux", secret_service, credential_manager),
+            ("win32", credential_manager, secret_service),
+        ):
+            passwords.clear()
+            tokens = SystemPasswordTokens()
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform), patch.dict(
+                sys.modules, {
+                    "keyring": SimpleNamespace(get_keyring=rejected),
+                    chosen: SimpleNamespace(**{backend: Keyring}),
+                    other: SimpleNamespace(**{unused: rejected}),
+                },
+            ):
+                self.assertIsNone(tokens.read("here"))
+                tokens.save("here", "first")
+                tokens.save("other", "second")
+                self.assertEqual(("first", "second"), (tokens.read("here"), tokens.read("other")))
+                tokens.delete("here")
+                tokens.delete("here")
+                self.assertEqual((None, "second"), (tokens.read("here"), tokens.read("other")))
+            self.assertEqual(
+                {("io.github.f0ska.utilitytracker.google-drive", "other"): "second"}, passwords,
+            )
 
     def test_missing_client_file_blocks_connecting_but_not_disconnecting(self):
         self.drive.connect(self.google.open_browser)

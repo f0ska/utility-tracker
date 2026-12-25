@@ -18,6 +18,7 @@ from application.desktop.contract import (
     ExportArtifact,
 )
 from composition.gtk_application import UtilityTrackerApp
+from composition.launch import WorkspaceLaunch
 from gtk_ui.shell_effects import GtkShellEffects
 
 
@@ -141,7 +142,7 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
         fixture = HouseholdCases()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
-        app = UtilityTrackerApp(desktop=DesktopApplication(fixture.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(fixture.workflow)))
         app.win = self.parent
         self.parent.present()
         display = self.parent.get_display()

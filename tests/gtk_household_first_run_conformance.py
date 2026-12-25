@@ -25,6 +25,7 @@ from composition import (
     build_desktop_application,
 )
 from composition.gtk_application import UtilityTrackerApp
+from composition.launch import WorkspaceLaunch
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.service_catalogue import (
     CatalogService,
@@ -62,7 +63,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         from adapters import sqlite_backup_files
         from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
         from adapters.settings import SettingsStore
-        from composition.gtk_startup import run_gtk_with_backups
+        from composition.launch import run_desktop
         from database_safety import DatabaseWriterLock
 
         with TemporaryDirectory() as directory:
@@ -84,8 +85,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 release.wait(2)
                 verify(connection)
 
-            def app_factory(**startup):
-                app = UtilityTrackerApp(**startup)
+            def create(launch):
+                app = UtilityTrackerApp(launch)
                 app.set_application_id(f"{app.get_application_id()}.BackupCloseTest")
 
                 def close_when_verifying():
@@ -101,11 +102,11 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                     return GLib.SOURCE_REMOVE
 
                 def begin(_application):
-                    if app._backup_busy:
+                    if app.backup_session.busy:
                         return GLib.SOURCE_CONTINUE
                     workflow = app.backup_workflow
                     assert workflow is not None
-                    app.submit_backup(
+                    app.backup_session.submit(
                         lambda: workflow.create_manual(target),
                         lambda _entry: observed.append("completed"),
                         lambda _error: observed.append("failed"),
@@ -120,9 +121,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 patch.object(UtilityTrackerApp, "install_system_icon"),
                 patch.object(sqlite_backup_files, "_verify", side_effect=wait_before_verification),
             ):
-                run_gtk_with_backups(
+                run_desktop(
                     ["app", "--database", str(original)], lambda: original,
-                    DatabaseWriterLock, app_factory, settings=SettingsStore(), restart=lambda _: None,
+                    create, settings=SettingsStore(), restart=lambda _: None,
                 )
             self.assertEqual(["GTK still dispatches"], observed)
             self.assertFalse(target.exists())
@@ -160,10 +161,10 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                     raise AssertionError("GTK did not release snapshot verification")
                 verify(connection)
 
-            app = UtilityTrackerApp(
+            app = UtilityTrackerApp(WorkspaceLaunch(
                 desktop=build_desktop_application(database=original),
-                backup_startup=lambda: workflow,
-            )
+                commit=lambda: workflow,
+            ))
             self.addCleanup(app.do_shutdown)
             app.set_application_id(f"{app.get_application_id()}.MonthlyActivationTest")
             with (
@@ -238,11 +239,11 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 patch.object(recovery, "prepare_switch", side_effect=observed_prepare),
                 patch.object(UtilityTrackerApp, "install_system_icon"),
             ):
-                app = UtilityTrackerApp(
-                    database=restored.path, standalone=True, startup_issue=issue,
-                    backup_recovery=lambda _error: (recovery, recovery.view().previous),
-                    backup_restart=lambda entry: calls.append((entry.path, get_ident())),
-                )
+                app = UtilityTrackerApp(WorkspaceLaunch(
+                    database=restored.path, standalone=True, issue=issue,
+                    recover=lambda _error: (recovery, recovery.view().previous),
+                    restart_with=lambda entry: calls.append((entry.path, get_ident())),
+                ))
                 app.set_application_id(f"{app.get_application_id()}.BackupRecoveryTest")
                 app.register(None)
                 app.activate()
@@ -283,10 +284,10 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             restarts = []
             for index, command in enumerate(("Скасувати", "Перезапустити з поточною базою")):
                 with self.subTest(command=command):
-                    app = UtilityTrackerApp(
+                    app = UtilityTrackerApp(WorkspaceLaunch(
                         database=candidate, standalone=True,
-                        backup_restart_current=lambda: restarts.append("current"),
-                    )
+                        restart_current=lambda: restarts.append("current"),
+                    ))
                     app.set_application_id(f"{app.get_application_id()}.CurrentRecoveryTest{index}")
                     with patch.object(UtilityTrackerApp, "install_system_icon"):
                         app.register(None)
@@ -344,10 +345,10 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             initial = registry.select(None, lambda: original)
             workflow = registry.bind(initial)
             restart = []
-            app = UtilityTrackerApp(
+            app = UtilityTrackerApp(WorkspaceLaunch(
                 desktop=build_desktop_application(database=original),
-                backup_startup=lambda: workflow, backup_restart=restart.append,
-            )
+                commit=lambda: workflow, restart_with=restart.append,
+            ))
             app.set_application_id(f"{app.get_application_id()}.BackupSettingsTest")
             with patch.object(UtilityTrackerApp, "install_system_icon"):
                 app.register(None)
@@ -472,7 +473,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
 
             selection = registry.commit_switch(initial, restored)
             workflow = registry.bind(selection)
-            app.backup_workflow = workflow
+            app.backup_session.workflow = workflow
             entry = workflow.run_monthly()
             assert entry is not None
             self.click(app.btn_guide)
@@ -522,8 +523,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.addCleanup(parent_manager.set_color_scheme, parent_manager.get_color_scheme())
             parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
             with (patch.object(UtilityTrackerApp, 'install_system_icon'),
-                  patch.object(UtilityTrackerApp, '_build_desktop', side_effect=build)):
-                app = UtilityTrackerApp(database=database, standalone=True)
+                  patch('composition.launch.build_desktop_application', side_effect=build)):
+                app = UtilityTrackerApp(WorkspaceLaunch(database=database, standalone=True))
                 app.register(None)
                 app.activate()
             self.addCleanup(app.win.destroy)
@@ -584,9 +585,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             # Reset the shared test display to ensure the next app loads its scheme from disk.
             manager.set_color_scheme(system_scheme)
             with patch.object(UtilityTrackerApp, 'install_system_icon'):
-                reopened = UtilityTrackerApp(
+                reopened = UtilityTrackerApp(WorkspaceLaunch(
                     database=Path(directory) / 'other.sqlite', standalone=True,
-                )
+                ))
                 reopened.set_application_id(f'{app.get_application_id()}.ThemeReloadTest')
                 reopened.register(None)
                 reopened.activate()
@@ -690,8 +691,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             return build_desktop_application(database=database, clock=lambda: now)
 
         with (patch.object(UtilityTrackerApp, 'install_system_icon'),
-              patch.object(UtilityTrackerApp, '_build_desktop', side_effect=build)):
-            app = UtilityTrackerApp(database=database, standalone=True)
+              patch('composition.launch.build_desktop_application', side_effect=build)):
+            app = UtilityTrackerApp(WorkspaceLaunch(database=database, standalone=True))
             app.set_application_id(f'{app.get_application_id()}.FirstBillingTest{uuid4().hex}')
             self.assertTrue(app.register(None))
             app.activate()
@@ -1024,8 +1025,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         with closing(connect(database)) as connection, connection:
             connection.execute('INSERT INTO household_periods(household_id,month) VALUES (?,?)',
                                (home.household_id, '2026-03'))
-        restarted = UtilityTrackerApp(desktop=build_desktop_application(
-            database=database, clock=lambda: datetime(2026, 3, 21)))
+        restarted = UtilityTrackerApp(WorkspaceLaunch(desktop=build_desktop_application(
+            database=database, clock=lambda: datetime(2026, 3, 21))))
         restarted.win = Gtk.Window()
         self.addCleanup(restarted.win.destroy)
         restarted.build_ui()

@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 import db
 from adapters.settings import SettingsStore
+from adapters.sqlite_backup_files import publish_snapshot, verify_existing_database
 from adapters.sqlite_backups import SQLiteBackups
 from application.backups import BackupContent, BackupError
 from database_safety import (
@@ -221,6 +222,27 @@ class SQLiteBackupTests(unittest.TestCase):
         ):
             workflow.copy_current()
         self.assertEqual([], list(self.root.glob(".utility-tracker-backup-*")))
+
+    @unittest.skipUnless(sys.platform == "linux", "Substitutes the platform")
+    def test_windows_snapshot_is_flushed_through_a_writable_handle(self):
+        import fcntl
+
+        flushed = []
+
+        def flush(descriptor):
+            if fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+                raise OSError(errno.EBADF, "Bad file descriptor")
+            flushed.append(descriptor)
+
+        target = self.root / "manual.sqlite3"
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch("adapters.sqlite_backup_files.os.fsync", side_effect=flush),
+            patch("adapters.sqlite_backup_files.os.link", side_effect=OSError(errno.EINVAL, "no hardlinks")),
+        ):
+            publish_snapshot(self.original, target)
+        self.assertEqual(1, len(flushed))
+        verify_existing_database(target)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux no-replace rename")
     def test_manual_publication_without_hardlinks_and_with_competing_destination(self):

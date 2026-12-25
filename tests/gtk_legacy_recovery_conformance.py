@@ -11,6 +11,7 @@ import db  # noqa: E402
 from adapters.household_migration import apply, preview  # noqa: E402
 from adapters.legacy_recovery import recover_legacy_database  # noqa: E402
 from composition.gtk_application import UtilityTrackerApp  # noqa: E402
+from composition.launch import WorkspaceLaunch  # noqa: E402
 from tests.test_household_migration import MigrationFixture  # noqa: E402
 
 
@@ -31,7 +32,7 @@ class GtkLegacyRecoveryConformance(MigrationFixture):
                 return {table: tuple(tuple(row) for row in snapshot.execute(f'SELECT * FROM {table}'))
                         for table in source_tables}
             before = facts()
-            app = UtilityTrackerApp(database=destination, standalone=True)
+            app = UtilityTrackerApp(WorkspaceLaunch(database=destination, standalone=True))
             self.assertTrue(app.get_flags() & Gio.ApplicationFlags.NON_UNIQUE)
             app.win = Gtk.Window()
             self.addCleanup(app.win.destroy)

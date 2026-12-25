@@ -1,5 +1,6 @@
 """Refresh tokens in the system password store."""
 
+import sys
 from collections.abc import Callable
 from typing import Protocol
 
@@ -17,8 +18,19 @@ class TokenStore(Protocol):
     def delete(self, workspace: str) -> None: ...
 
 
-class SecretServiceTokens:
-    """Keep tokens in the Secret Service, and in no other keyring backend."""
+def _system_keyring():
+    # keyring.get_keyring() may select a plaintext or user-configured backend.
+    if sys.platform == "win32":
+        from keyring.backends.Windows import WinVaultKeyring
+
+        return WinVaultKeyring()
+    from keyring.backends.SecretService import Keyring
+
+    return Keyring()
+
+
+class SystemPasswordTokens:
+    """Keep tokens in Windows Credential Manager or the Secret Service, and nowhere else."""
 
     def read(self, workspace: str) -> str | None:
         return self._use(lambda keyring: keyring.get_password(_SERVICE, workspace))
@@ -36,10 +48,7 @@ class SecretServiceTokens:
     @staticmethod
     def _use[Result](operation: Callable[..., Result]) -> Result:
         try:
-            # keyring.get_keyring() may select a plaintext or user-configured backend.
-            from keyring.backends.SecretService import Keyring
-
-            return operation(Keyring())
-        except Exception:  # D-Bus, prompt and import failures share no base class.
+            return operation(_system_keyring())
+        except Exception:  # Platform, prompt and import failures share no base class.
             pass
         raise DriveError(DriveFailure.PASSWORD_STORE_UNAVAILABLE)

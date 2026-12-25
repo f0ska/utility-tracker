@@ -34,6 +34,7 @@ from application.drive_copies import (
 )
 from composition import build_desktop_application
 from composition.gtk_application import UtilityTrackerApp
+from composition.launch import WorkspaceLaunch
 from tests.gtk_form_style_conformance import settle
 from tests.gtk_household_controls import GtkHouseholdControls, descendants
 from tests.gtk_layout_polish_conformance import capture
@@ -175,11 +176,11 @@ class GtkDriveTests(GtkHouseholdControls):
 
     def launch(self, drive=None):
         workflow = None if drive is None else DriveWorkflow(drive, lambda: NOW)
-        app = UtilityTrackerApp(
+        app = UtilityTrackerApp(WorkspaceLaunch(
             desktop=build_desktop_application(database=self.database),
-            backup_startup=lambda: self.backups, backup_restart=self.restarts.append,
+            commit=lambda: self.backups, restart_with=self.restarts.append,
             drive_workflow=workflow,
-        )
+        ))
         GtkDriveTests.number += 1
         app.set_application_id(f"{app.get_application_id()}.DriveTest{GtkDriveTests.number}")
         app.register(None)
@@ -202,7 +203,7 @@ class GtkDriveTests(GtkHouseholdControls):
         self.drain()
 
     def idle(self, app):
-        self.wait(lambda: not app._backup_busy and (
+        self.wait(lambda: not app.backup_session.busy and (
             app.drive is None or app.drive.status.activity is None
         ))
 
@@ -368,12 +369,12 @@ class GtkDriveTests(GtkHouseholdControls):
             app = self.launch(drive)
             settings = self.settings(app)
             self.wait(reached.is_set)
-            self.wait(lambda: not app._backup_busy and self.restores(settings))
+            self.wait(lambda: not app.backup_session.busy and self.restores(settings))
             target = self.root / "manual.sqlite3"
-            app.submit_backup(
+            app.backup_session.submit(
                 lambda: self.backups.create_manual(target), lambda _entry: None, self.fail,
             )
-            self.wait(lambda: not app._backup_busy)
+            self.wait(lambda: not app.backup_session.busy)
             self.assertTrue(target.is_file())
             self.assertEqual(set(), self.enabled(settings.drive.section))
             local = self.restores(settings)[0]
@@ -401,7 +402,7 @@ class GtkDriveTests(GtkHouseholdControls):
             started.set()
             release.wait(10)
 
-        app.submit_backup(held, lambda _none: None, self.fail)
+        app.backup_session.submit(held, lambda _none: None, self.fail)
         self.wait(started.is_set)
         self.assertEqual({DISCONNECT}, self.enabled(section))
         release.set()

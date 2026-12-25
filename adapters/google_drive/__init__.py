@@ -21,7 +21,7 @@ from .client import read_client
 from .files import DriveFiles
 from .retained import digest_retained, read_retained
 from .state import DriveStateFile
-from .tokens import SecretServiceTokens, TokenStore
+from .tokens import SystemPasswordTokens, TokenStore
 from .transport import GOOGLE, Endpoints, Transport
 
 
@@ -100,7 +100,7 @@ def build_drive_workflow(
     return DriveWorkflow(GoogleDrive(
         client_file=client_file or user_config_dir() / "google-client.json",
         state_file=state_file or Path(user_state_dir()) / "google-drive.json",
-        tokens=tokens or SecretServiceTokens(),
+        tokens=tokens or SystemPasswordTokens(),
         endpoints=endpoints,
         transport=transport or Transport(),
         authorization_timeout=authorization_timeout,

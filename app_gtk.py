@@ -17,8 +17,8 @@ from gi.repository import GLib
 from adapters.settings import SettingsStore
 from application.backups import BackupError
 from composition.gtk_application import UtilityTrackerApp
-from composition.gtk_startup import run_gtk_with_backups
-from database_safety import DatabaseWriterLock, DatabaseWriterLockError
+from composition.launch import run_desktop
+from database_safety import DatabaseWriterLockError
 from db_location import working_database_path
 
 
@@ -30,8 +30,8 @@ if __name__ == "__main__":
     GLib.set_prgname(APP_ID)
     GLib.set_application_name('UtilityTracker')
     try:
-        sys.exit(run_gtk_with_backups(
-            sys.argv, working_database_path, DatabaseWriterLock, UtilityTrackerApp,
+        sys.exit(run_desktop(
+            sys.argv, working_database_path, UtilityTrackerApp,
             settings=SettingsStore(), restart=_restart,
         ))
     except (BackupError, DatabaseWriterLockError, OSError, ValueError) as error:

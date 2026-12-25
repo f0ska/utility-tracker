@@ -155,6 +155,7 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
     def test_production_export_initial_geometry(self):
         from composition import DesktopApplication
         from composition.gtk_application import UtilityTrackerApp
+        from composition.launch import WorkspaceLaunch
         from tests.gtk_form_standardization_conformance import initial_modal_geometry
         from tests.gtk_form_style_conformance import settle
         from tests.parity.household_cases import HouseholdCases
@@ -162,7 +163,7 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
         fixture = HouseholdCases()
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
-        app = UtilityTrackerApp(desktop=DesktopApplication(fixture.workflow))
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(fixture.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         before = set(cast(Any, Gtk.Window).get_toplevels())

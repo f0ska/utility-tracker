@@ -80,6 +80,10 @@ def read_only(path: Path) -> sqlite3.Connection:
 
 
 def _publish_new(staging: Path, destination: Path) -> None:
+    if sys.platform == "win32":
+        # Never replaces a file there, and also works on drives without hard links.
+        os.rename(staging, destination)
+        return
     try:
         os.link(staging, destination)
     except OSError as error:
@@ -142,7 +146,8 @@ def publish_snapshot(
             if cancelled is not None:
                 copy.set_progress_handler(cancelled, 1000)
             _verify(copy)
-        with staging.open("rb") as stream:
+        # Windows flushes only through a writable handle.
+        with staging.open("r+b") as stream:
             os.fsync(stream.fileno())
         _require_free_destination(destination)
         _check_cancelled(cancelled)

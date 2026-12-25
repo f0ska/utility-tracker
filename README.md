@@ -19,7 +19,7 @@ A small native GTK 4 and Qt desktop app for tracking household utility readings,
 - GTK 4 / PyGObject and libadwaita >= 1.2 (`Adw` GI namespace)
 - openpyxl
 - keyring, which keeps the Google Drive authorization in the system password
-  storage (Secret Service, such as GNOME Keyring)
+  storage (Secret Service, such as GNOME Keyring, or Windows Credential Manager)
 
 Install Python dependencies:
 
@@ -79,7 +79,7 @@ package layers, adapter independence and catalogue ownership, and retains the
 narrow metering, household and catalogue reader contracts. The architecture
 tests also check standalone modules, package initializers, imports used only
 for type checking and explicit import cycles. Each launcher loads its own
-toolkit, and the shared builders and GTK startup coordinator stay toolkit-free.
+toolkit, and the shared builders and the launch and backup session stay toolkit-free.
 Migration, recovery and delivery have separate entry paths.
 The GTK conformance suite is a separate required gate because GTK widgets need
 a virtual display and must not be silently skipped. The suite uses GTK's test
@@ -198,7 +198,7 @@ The copies contain the whole database without added encryption. See the
 
 Drive is offered only on ordinary launches, not with `--database` or in the demo
 workspace. The Google authorization is kept in the system password storage, so
-connecting needs `keyring` and an unlocked Secret Service.
+connecting needs `keyring` and, on Linux, an unlocked Secret Service.
 
 When run from source, the app needs the OAuth client file of a Google Cloud
 desktop app with the Drive API enabled. Save it as `google-client.json` in

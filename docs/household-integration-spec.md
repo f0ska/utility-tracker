@@ -267,7 +267,7 @@ to those revisions. See [current desktop operation](../README.md#run).
 | Ownership/presets | `core/catalog.py`, `core/service_presets.py`, `core/accounts.py`, `core/households.py`, `core/service_catalogue.py`, `core/metering_records.py`; distinguish instance/preset/account identities |
 | Storage/composition | All `adapters/*.py` and `composition/__init__.py`; classify each old global adapter as retained legacy or integrated generic; add the six named new adapters/schema |
 | Desktop commands/forms | `application/desktop/contract.py`, `desktop/interfaces.py`, `desktop/workflow.py`, `desktop/metering_contract.py`, `desktop/metering_workflow.py`, all four existing desktop subworkflows, `metering_storage.py`, new household protocol/contracts/workflow |
-| Startup | `application/onboarding.py`, `composition/gtk_startup.py`, `composition/gtk_application.py`, `adapters/onboarding_sqlite.py`, `app_gtk.py`, `app_qt.py` |
+| Startup | `application/onboarding.py`, `composition/launch.py`, `composition/backup_session.py`, `composition/gtk_application.py`, `adapters/onboarding_sqlite.py`, `app_gtk.py`, `app_qt.py` |
 | GTK destinations/effects | `gtk_ui/households/`, `catalogue_editors.py`, `billing_forms.py`, `controls.py`, `dashboard.py`, `dashboard_actions.py`, `details.py`, `history.py`, `ledger_forms.py`, `period_form.py`, `refresh.py`, `reporting_forms.py`, `service_catalogue.py`, `shell_effects.py`, `gtk_ui/navigation.py`, `gtk_ui/shell.py` and `gtk_ui/actions.py` |
 | Qt destinations/effects | `qt_ui/households/`, `billing_forms.py`, `dashboard.py`, `details.py`, `effects.py`, `history.py`, `ledger_forms.py`, `onboarding.py`, `period_form.py`, `reporting_forms.py`, `shell.py` and `app_qt.py` |
 | Reports | `presentation/quick_report.py`, `adapters/excel_export.py`, `export_delivery.py`; scoped build/output and retained physical-delivery boundary |
@@ -451,7 +451,7 @@ to those revisions. See [current desktop operation](../README.md#run).
 - Staging contains empty source schema prerequisites and explicit household facts. It contains no source tariff, account or catalogue seed rows.
 - Publication uses restrictive sibling staging, no-clobber link and existing writer-lock promotion. Cancel/validation/error leaves the target absent; a competing target remains byte-identical.
 - An active selected household persists across restart. Missing, old, and unavailable selections open the desktop without accounting access. Explicit household creation and selection do not translate source facts.
-- Verification: test_household_onboarding.py covers duplicate instances, present/absent baseline, empty financial tables, failure cleanup, competing publication; test_gtk_onboarding_startup.py covers empty catalogue publication and retry; test_household_transition.py compares all synthetic legacy tables across creation/selection/restart.
+- Verification: test_household_onboarding.py covers duplicate instances, present/absent baseline, empty financial tables, failure cleanup, competing publication; test_desktop_launch.py covers empty catalogue publication and retry; test_household_transition.py compares all synthetic legacy tables across creation/selection/restart.
 
 - Additional independent native output scenario: `test_duplicate_instances_render_outputs_after_restart` in both toolkit modules renders Water and Hot water across dashboard/history/details/report after composition restart, copies exact payloads `[120,120]`, and observes workbook January 123/February 246 with household A metadata.
 
@@ -539,7 +539,8 @@ The tables cover the current source tree. Earlier design and rollout notes retai
 | `application/desktop/settings_workflow.py` | integrated | Desktop composition, contracts and policy use explicit household context | application/desktop/settings_workflow.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_stale_forms_and_all_retained_command_families_reject_without_facts |
 | `application/desktop/support.py` | generic-non-target | Pure calculation/value policy consumes explicit inputs; no workspace resolution | application/desktop/support.py:1 |
 | `application/desktop/workflow.py` | integrated | Facade validates household selection and context generation | application/desktop/workflow.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_validate_context_rejects_every_selection_roundtrip |
-| `composition/gtk_startup.py` | integrated | Publishes an empty catalogue before GTK composition and promotes the writer lock before opening it | composition/gtk_startup.py:GtkStartupCoordinator.initialize_catalogue; tests/test_gtk_onboarding_startup.py |
+| `composition/launch.py` | integrated | Selects and locks the database, publishes an empty catalogue before composition and promotes the writer lock before opening it | composition/launch.py:WorkspaceLaunch.open; tests/test_desktop_launch.py |
+| `composition/backup_session.py` | generic-non-target | Runs whole-database backup operations on one worker and shares their status. | `BackupSession` |
 | `application/catalogue_storage.py` | integrated | Shared catalogue storage capability for providers, services and tariffs | application/catalogue_storage.py:CatalogueStorage; tests/test_utility_configuration_workflow.py:test_global_catalogue_and_shared_plan_routes_preserve_context_authority |
 | `application/household_storage.py` | integrated | Desktop composition, contracts and policy use explicit household context | application/household_storage.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_stale_forms_and_all_retained_command_families_reject_without_facts |
 | `application/onboarding.py` | integrated | Staged initial configuration creates explicit household/service identities without money | application/onboarding.py:1; tests/test_household_onboarding.py |
@@ -589,7 +590,7 @@ The tables cover the current source tree. Earlier design and rollout notes retai
 | `gtk_ui/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | gtk_ui/__init__.py:1 |
 | `gtk_ui/actions.py` | integrated | GTK modal actions retain workflow context through submission and delivery and use the shared fit policy | gtk_ui/actions.py:GtkShellActions; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
 | `gtk_ui/appearance.py` | generic-non-target | GTK theme selection and per-user appearance preference without household or financial ownership | gtk_ui/appearance.py:1 |
-| `composition/gtk_application.py` | integrated | GTK application lifecycle attaches the shell after initializing the catalogue and workflows | composition/gtk_application.py:UtilityTrackerApp._open_catalogue_database; tests/gtk_household_first_run_conformance.py |
+| `composition/gtk_application.py` | integrated | GTK application lifecycle shows the workspace, first-run retry or recovery the shared launch asks for | composition/gtk_application.py:UtilityTrackerApp.show_workspace; tests/gtk_household_first_run_conformance.py |
 | `gtk_ui/billing_forms.py` | integrated | GTK destinations consume shared scoped DTOs/forms and household controls | gtk_ui/billing_forms.py:1; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |
 | `gtk_ui/catalogue_editors.py` | integrated | Retained global catalogue and shared tariff plan editors | gtk_ui/catalogue_editors.py:1; tests/gtk_household_conformance.py:test_plan_copy_preview_save_only_and_correct_all |
 | `gtk_ui/dashboard.py` | integrated | GTK dashboard and guide render scoped charge presence, setup progress, retained navigation and period controls | gtk_ui/dashboard.py:getting_started_guide; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
@@ -678,7 +679,7 @@ The tables cover the current source tree. Earlier design and rollout notes retai
 | `adapters/google_drive/redirect.py` | generic-non-target | Receives the browser redirect on the loopback address. | `RedirectListener` |
 | `adapters/google_drive/retained.py` | generic-non-target | Reads retained monthly backup files. | `read_retained` |
 | `adapters/google_drive/state.py` | generic-non-target | Persists the Google Drive connection status. | `DriveStateFile` |
-| `adapters/google_drive/tokens.py` | generic-non-target | Keeps the Google token in the system password store. | `SecretServiceTokens` |
+| `adapters/google_drive/tokens.py` | generic-non-target | Keeps the Google token in the system password store. | `SystemPasswordTokens` |
 | `adapters/google_drive/transport.py` | generic-non-target | Sends Google requests with retries and closed failure reasons. | `Transport` |
 | `composition/drive_session.py` | generic-non-target | Runs Google Drive operations for whole-database copies and shares their status. | `DriveSession` |
 | `gtk_ui/drive_settings.py` | generic-non-target | Presents the Google Drive connection and copying commands. | `GtkDriveSettings` |

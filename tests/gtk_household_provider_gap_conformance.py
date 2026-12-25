@@ -28,6 +28,7 @@ from composition import (
     build_desktop_workflow,
 )
 from composition.gtk_application import UtilityTrackerApp
+from composition.launch import WorkspaceLaunch
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import MeasurementBinding, MeterCapability
 from core.metering import ChannelValue, MonthlyReading
@@ -145,7 +146,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         now[0] = datetime(2026, 3, 21)
         workflow.submit_meter(workflow.meter_form(stream, 'remove'), self.values('120'))
         now[0] = datetime(2026, 5, 21)
-        app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=desktop, database=database))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -210,7 +211,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
             expected_revision=original.revision,
         )
         now[0] = datetime(2026, 4, 21)
-        app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=desktop, database=database))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -252,7 +253,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         workflow = desktop.workflows
         now[0] = datetime(2026, 4, 21)
         original, = workflow.list_streams()
-        app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=desktop, database=database))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -276,7 +277,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
 
         database, now, desktop, home, other, service, stream, _, second = self.provider_gap_fixture()
         workflow = desktop.workflows
-        app = UtilityTrackerApp(desktop=desktop, database=database)
+        app = UtilityTrackerApp(WorkspaceLaunch(desktop=desktop, database=database))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()

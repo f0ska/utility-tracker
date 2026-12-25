@@ -7,9 +7,10 @@ production file or runs automatically at application startup.
 
 ## Supported input and remaining operational inputs
 
-Use a separately obtained offline copy, with normalized schema 21 authoritative,
-metering schema 2 and household schema 1. Older versions require the existing,
-separately rehearsed upgrade procedure first. The tool initializes only additive
+Use a separately obtained offline copy, with normalized schema 21 authoritative and
+metering schema 2. The household target uses schema 2. A copy with version 1 targets
+needs [`--rebuild-household-target`](service-model.md#isolated-copy-regeneration).
+Upgrade older normalized or metering versions first. The tool initializes only additive
 migration metadata in its destination. Unknown tables, changed supported schemas,
 malformed provenance, unmapped facts and conflicting target identities reject.
 
@@ -18,7 +19,6 @@ component mapping, account role, current meter presence, cutover activity and
 selected workspace. Account-number text does not establish identity. Supply an
 explicit cutover month later than saved charges/readings. Include account-wide
 financial facts, inactive definitions and the household receiving empty periods.
-No production data or mapping has been inspected by the synthetic tests.
 
 ## Procedure
 
@@ -82,7 +82,7 @@ synthetic pass does not validate actual production mappings.
 An imported period at or after cutover can be an unsaved placeholder when the
 completed migration owns its exact household/month identity, its revision is zero
 and it has no household charges. Its first ordinary public save uses current
-defaults and atomically advances that same period to revision one. Failed saves
+configuration and atomically advances that same period to revision one. Failed saves
 leave it retryable; successful saves, including an empty active-service set, prevent
 a second initial save. Confirmed saved readings have the same preceding-calendar-month correction
 window as native readings. A correction requires identifiable saved observations,
@@ -99,7 +99,6 @@ this CLI has no publication command.
 Monthly endpoints do not prove installation or replacement events. Without explicit
 continuous-history confirmation, new streams use cutover-only manual/confirmed
 openings or an explicit absent state; real existing episodes retain their identity.
-The operator has confirmed no historical replacements for the intended source.
 Manifest v2 can explicitly select a continuous `historical_episode` with
 `continuity_confirmed: true` and one of these baselines:
 
@@ -131,18 +130,7 @@ Cleanup is outside this tool. Later SQLite schema upgrades or accepted feature
 extensions can still be needed; they do not require repeating this bounded
 legacy-to-household transfer.
 
-## Evidence
-
-`tests.test_household_migration_rehearsal` exercises synthetic backup, preview,
-rehearsal, restore, source equality, stale preview rejection, existing destinations,
-production inode aliases and foreign-key failure. `tests.test_database_safety`
-exercises reusable backup and writer safety. The M1–M3 migration suites cover schema
-inventory, exact historical output preservation, transactional rollback, continuous
-baseline variants, ownership and idempotence. Run the focused file gate with:
-
-```sh
-.venv/bin/python -m unittest tests.test_household_migration_rehearsal tests.test_database_safety -q
-```
+## Accepted source layout
 
 The SQLite inventory accepts the fresh `utility_services` layout and the exact
 historical ten-column layout followed by `obligation_basis` and then
@@ -151,7 +139,7 @@ the actual column order, SQL, rows and typed digests; it does not rebuild source
 tables. Other column orders, altered constraints, indexes or protective triggers
 remain unsupported.
 
-### Isolated legacy continuation
+## Isolated legacy continuation
 
 Stop all writers to the migrated database before recovery. Create a separate
 legacy database from the completed migration archive with an absent destination:

@@ -58,6 +58,14 @@ plans until an explicit dated fixed or monthly-amount assignment replaces them.
 Migration does not infer a recurring amount from a rate, area, occupants,
 defaults or an earlier bill.
 
+## Rate changes within a month
+
+A new rate applies from its date inclusive. Quantities and fixed fees are split by
+calendar days, and a month with one rate has no extra lines. The exact total of a
+component is rounded half up once, and the amounts of its lines add up to that total.
+Enter the rate the provider bills with, which can be rounded more coarsely than its
+published tariff.
+
 ## Dated changes and history
 
 Provider, account, plan and method changes take effect at an explicit month.
@@ -65,6 +73,8 @@ Preparation captures the relevant revisions, saved periods, later boundaries
 and source consumers; commit rechecks the state transactionally and rejects
 stale changes or changes affecting saved months. A later explicit assignment
 retains its own configuration. An unchanged request does not churn revisions.
+The meter sources of a preset service are fixed after its first saved charge. A
+catalogue service can change them by month if saved months keep their meaning.
 
 A provider switch preserves the service identity and all old charges and
 ledger facts. Later charges use the new account; debt or credit on the old
@@ -74,14 +84,11 @@ shared stream continues collecting for other consumers. A switch to metering
 requires complete explicit compatible bindings and any episode openings required
 by the meter lifecycle.
 
-Saving a month validates its inputs and writes readings, charges and provenance
-in one transaction. Invalid input rolls back the entire month, and a saved month
-cannot be saved again. New provenance freezes catalogue and subscription identities and titles, method,
+New provenance freezes catalogue and subscription identities and titles, method,
 provider, optional plan, roles, bindings and stream snapshots. Historical payloads remain decodable
 without re-encoding; history uses frozen charge and provenance data rather than
-live catalogue labels. The narrowly authorized previous-month tariff correction
-and ledger rules remain as described in [ADR 0002](adr/0002-payment-ledger-and-immutable-history.md).
-Migration and provider switches do not invoke that correction.
+live catalogue labels. Migration and provider switches never invoke the
+[tariff correction](household-integration-spec.md#tariff-corrections).
 
 ## Ownership and compatibility
 

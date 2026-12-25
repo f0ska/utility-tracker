@@ -87,9 +87,7 @@ tested artifacts and uploads them with clobber, without rebuilding.
 The workflow definitions establish implemented checks, not evidence that the
 latest run passed. Before publication, record the relevant CI run and artifact
 results, clean-machine manual acceptance (including export, clipboard, dialogs
-and desktop integration), and the final legal review. See
-[remaining integration work](remaining-integration-work.md) for this evidence
-boundary and other open integration decisions.
+and desktop integration), and the final legal review.
 
 Official references:
 

@@ -1,31 +1,29 @@
-# Monthly meter accounting
+# Meter accounting
 
-## Household workspace integration
+This document owns the rules for meter sources, episodes, quantities, and meter
+installation and removal. [Household accounting](household-integration-spec.md)
+owns months, saved charges and readings. The [service model](service-model.md) owns
+the binding of a service to its sources.
 
-[Household integration](household-integration-spec.md) describes explicit service
-instance IDs and owned component bindings. GTK and Qt expose installation, removal
-and read-only episode history through «Лічильники». An absent meter has no episode.
-Household onboarding may save complete manual openings without creating financial facts.
+## Streams and episodes
 
-Household Services disables after the final active month and resumes at an explicit
-first active month. A dormant collection gap requires a fresh episode and complete
-openings. A continuously collected shared stream keeps its episode. Payment and
-submission account assignments are independent and month-effective.
+- A measurement stream belongs to one household and survives meter replacement. Its
+  channels have stable IDs, roles and units. Day and night are separate channels of
+  one stream.
+- Components are bound to a channel explicitly. Water supply and drainage can use the
+  same quantity. Equal units never imply a shared source.
+- An episode records one interval from installation to removal with its own opening and
+  closing readings. A new installation always starts a new episode, even with the same
+  physical meter. Removed episodes stay in the history.
+- An absent meter has no episode. Provider amounts and payments remain available.
+- Changing a provider or account does not require reinstalling the meter.
 
-Installation and removal belong to billing months. A sequence orders operations within
-one stream and month. Returning a physical meter creates a fresh accounting episode.
+## Quantity calculation
 
-## Ownership and identities
-
-A household is a stable property with a name and optional address. A supplier is an independent company identity. A supplier account belongs to one household and supplier, and several services may share it. Services retain distinct payment-account and reading-submission-account roles. Changing a supplier or account must not require reinstalling a meter or reassign historical financial ownership; existing settlement keys and saved financial snapshots must survive integration.
-
-A measurement stream belongs to a household and survives meter replacement. Its channels have stable explicit IDs, semantic roles and units. A service's metered component explicitly binds to a stream/channel quantity in the backend. Water supply and wastewater can reuse one quantity; day and night remain separate channels of one meter record. Equal units do not imply shared identity or authorize aggregation. Parallel measurement belongs to separate streams.
-
-A meter episode is an accounting record for one installation-to-removal interval, with its own initial and final readings. A returned meter is a fresh episode even when the same physical object returns. Removed episodes remain historical inputs. The pure module accepts an opaque household ID and implements no household, supplier or account CRUD.
-
-## Implemented public contract
-
-`calculate_monthly_consumption(stream, episodes, month)` validates the entire supplied history before returning a result. Callers supply all episodes for that stream. Malformed input raises `MeteringError`, a `ValueError` subtype. Public records are frozen dataclasses; collection fields require tuples and readings require `Decimal` values.
+`calculate_monthly_consumption(stream, episodes, month, *, allow_reporting_gaps=False)`
+in `core/metering.py` checks the complete history of the stream before it returns a
+result. Invalid input raises `MeteringError`, a `ValueError`. Records are frozen
+dataclasses. Collections are tuples, and readings are `Decimal`.
 
 | Public record | Fields and meaning |
 | --- | --- |
@@ -39,24 +37,34 @@ A meter episode is an accounting record for one installation-to-removal interval
 | `ChannelConsumption` | `channel_id`, `known_subtotal` from complete episode-local differences, and complete `quantity` or `None`. |
 | `MissingEndpoint` | `episode_id`, `channel_id`, required `month`, and `kind` (`previous_month` or `current_month`). |
 
-Opening and closing endpoints contain exactly one value for every stream channel. Duplicate or empty identities, duplicate channel values or reading months, unknown channels, incompatible stream IDs, invalid months/sequences, mutable collection inputs, non-Decimal readings, NaN, infinity, negative values and decreasing readings are rejected. Supplied values are checked chronologically per episode/channel, including opening and closing values; no clamping, reset or rollover interpretation occurs.
+Opening and closing readings contain exactly one value for every channel. These are
+rejected: duplicate or empty identities, duplicate values or reading months, unknown
+channels, foreign stream IDs, invalid months or sequences, mutable collections, values
+that are not finite nonnegative `Decimal`, and readings that decrease within an episode.
+A decrease is never interpreted as a reset or rollover.
 
-Boundaries sort by month and sequence. All boundary positions in a stream are unique; opening is strictly before closing. Episodes cannot overlap, and an open-ended episode must be last. Tuple order has no semantic effect. Gaps are allowed and infer no consumption. A monthly reading represents the episode's month-end endpoint: it is allowed from its opening month while active at month end, but never in its closing month or outside its lifetime. Closing values are authoritative for removal months.
+Boundaries are ordered by month and sequence and are unique within a stream. An opening
+precedes its closing, episodes do not overlap, and an open episode is the last one. The
+order of the input tuples has no effect. A gap between episodes adds no consumption. A
+monthly reading is the month-end value of an episode that is active at that month end.
+In the month of removal the closing value is used instead.
 
-The module owns no mutations, clock or sequence allocation. The SQLite storage adapter allocates sequences and persists install/remove operations.
+For each episode that intersects the month and each channel:
 
-## Monthly quantities and missing values
+1. The start is the opening value if the episode opened in that month. Otherwise it is
+   the reading of the preceding month. With `allow_reporting_gaps=True` it is the last
+   earlier reading of the same episode, or its opening.
+2. The end is the closing value if the episode closed in that month, otherwise the
+   reading of that month.
+3. The difference is added only when both values exist. Values of different episodes are
+   never subtracted from each other.
+4. Every missing endpoint is reported. The channel's `quantity` is then `None`, and
+   `known_subtotal` holds the complete part.
 
-For each episode intersecting the requested month and each channel:
-
-1. Use its opening value if installed that month; otherwise require exactly the immediately preceding calendar month's reading from that episode.
-2. Use its closing value if removed that month; otherwise require the requested month's reading from that episode.
-3. Add end minus start only when both values exist. Never subtract values belonging to different episodes or substitute an older baseline.
-4. Report each missing endpoint, omit that incomplete difference from `known_subtotal`, and set only that channel's complete `quantity` to `None`.
-
-A known complete `Decimal("0")` is measured zero. A missing quantity is incomplete input. No episode intersecting a month yields complete zero measured quantities without requesting readings; this makes no assertion about unmetered household usage. `active_episode_id=None` independently means there is no active episode at month end. A removed episode still contributes in its removal month even when no meter remains active.
-
-Only missing current endpoints of an active meter are current-reading prompts. Missing historical baselines remain separately identifiable for later UI handling. When no meter is active at the selected month end, both native period forms omit current reading fields and explain that provider amounts and payments remain available. Users enter provider bill amounts and pay through existing financial ownership during periods without a meter. No dated-gap attribution, inferred unmetered quantity or provider-assessment subsystem is required.
+Household accounting always allows reporting gaps, so a skipped month adds its usage to
+the next saved month. A complete zero is a measured zero, while `None` is incomplete
+input. A month without episodes gives zero and requests no readings.
+`active_episode_id=None` means that no meter is installed at month end.
 
 ## Worked scenarios
 
@@ -65,192 +73,70 @@ Only missing current endpoints of an active meter are current-reading prompts. M
 | Same-month old → temporary → returned | Old opens 1000 and closes 1012; temporary opens 50 and closes 57; returned opens 1015 and ends month at 1023: `(1012−1000)+(57−50)+(1023−1015)=27`. Three episodes; return never uses 1012 as its baseline. |
 | Multiple same-month replacements | Close old at sequence 1, open temporary at 2, close it at 3, open returned at 4; reversed input tuple order gives the same result. |
 | Continuous episode | June opening 10, June month-end 15, July month-end 15, August month-end 19 gives 5, 0, 4. Month boundaries do not reinstall the meter. |
-| Missing preceding month | June reading 15, missing July, August reading 19 makes August incomplete; do not report 4 as August usage. |
+| Missing preceding month | June reading 15, missing July, August reading 19. Strict calculation: August is incomplete. With reporting gaps: August is 4, measured from June. |
 | Removal without replacement | Opening 1000 and closing 1012 in June gives June quantity 12 and no active meter; July needs no reading and has zero measured quantity. |
 | Return after several months | Keep a temporary episode continuous until its removal month; create a fresh returned episode with its own new opening values. No return duration is assumed. |
 | Partial day/night input | Closed episode contributes day 10/night 4; new episode contributes day 3 but lacks night endpoint: day quantity 13, night known subtotal 4, night quantity `None`. |
 
-## Delivered tariff seam
+## Quantities in billing
 
-`calculate_utility_period(period, definition, period_input, previous_readings=(), *, metered_quantities=None)` accepts an explicit immutable tuple of `NamedValue` entries keyed by metered tariff component. The tuple must cover exactly all METERED components, with finite nonnegative Decimal values; duplicate, missing, unknown and invalid values reject with `PeriodCalculationError`. Nonempty current or previous readings are ambiguous and reject, even when their values are None. Validation precedes the billed-only return. Omitting the argument preserves legacy behavior; ordinary QUANTITY inputs remain independent.
+`calculate_utility_period(..., metered_quantities=...)` accepts named quantities that
+cover every metered component exactly once with finite nonnegative `Decimal` values.
+Otherwise it raises `PeriodCalculationError`. Nonempty current or previous readings are
+ambiguous together with these quantities and are rejected. This check also applies to
+billed-only services. An `agreement_interval` must lie within the month.
 
-## Historical source-format specification
+## Storage
 
-The sections below describe the previous application's activation and submission
-format, which remains readable through [offline household migration and archive
-recovery](household-migration.md). Commands in this historical record belong to
-the earlier runtime.
+- `SQLiteMetering.initialize()` is additive and safe to repeat. It creates only
+  `metering_*` structures.
+- Streams and identities are insert-only. Persisted opening and closing values are
+  changed only by the reading correction of household accounting.
+- `install`, `remove` and `save_monthly_reading` require the expected stream revision
+  and increase it by one. A stale or repeated command raises `MeteringConflictError`.
+- Each write is one transaction. A failure restores all rows and the revision.
+- Final readings may replace a saved reading of the same month only with values that are
+  not lower.
+- Streams of a household are changed only through the household workflow, and an
+  archived household rejects every change.
+- A stream activated by the previous accounting stays unavailable until the
+  [household migration](household-migration.md) transfers it. The tables
+  `metering_write_scope` and the activation records remain for that purpose only.
+- Months before the migration cutover are immutable.
 
-## Remaining migration boundary
+## Automatic operation month
 
-Storage, opt-in pricing and both native desktop integrations described here are
-implemented. The remaining preparation and deferred product decisions are tracked
-in [remaining integration work](remaining-integration-work.md). Production legacy
-migration requires reviewed mapping, synthetic fixtures, backups and restore
-rehearsal before any separately authorized execution.
+Qt installation and removal, and an installation during Qt first-run setup, have no month
+field. The operation uses the previous calendar month by the Kyiv clock unless that month
+is closed. It then uses the current month. The previous month is closed when:
 
-Migration must preserve existing charge/payment snapshots, ledger facts and settlement keys without recalculation. Existing monthly readings cannot establish historical episode openings or replacement events: do not invent them from unavailable evidence. Review legacy-to-stream mapping and an explicit opening/cutover boundary before adopting episode accounting. Unadopted services keep their existing runtime authority; adoption uses explicit confirmed or manual opening values and never reconstructs historical replacements.
+- its household period is saved;
+- the relevant episode has readings saved for it; or
+- no episode is relevant and a payment effective in that month exists on an account of a
+  service that uses the stream.
 
-Reset/rollover policy, retrospective replacement corrections, independent-stream aggregation and production-data migration execution are outside this increment.
+The current month is also used when collection starts in it. The form is prepared again
+and compared when it is saved. Any difference, including a change of the calendar month,
+is a conflict without writes.
 
-## Verification
+## Physical meters in GTK
 
-The focused command is `.venv/bin/python -m unittest tests.test_period_workflow tests.test_metering tests.test_metering_storage tests.test_metering_pricing -v`. Tests exercise the public calculation interface, the 27-unit example, deterministic ordering, continuous months, missing endpoints, zero/absent distinctions, removed-meter contributions, explicit multichannel bindings and malformed history rejection. Repository regression gates remain unittest discovery, GTK conformance, basedpyright and ruff as recorded in the accepted implementation plan.
+- «Лічильники» creates the source, the physical meter and its opening readings together.
+  The month is chosen explicitly and cannot be in the future. The dates of
+  installation and removal are optional.
+- The name, serial number and dates of a meter can be edited. The accounting history stays
+  as saved.
+- A removed meter cannot be used for later months or installed again. Add it as a new meter
+  and connect the service to it.
+- Replacement adds the usage of both meters in the month of the change.
 
-## Explicit SQLite backend
+## Collection gaps
 
-Initialize the existing normalized database first, then explicitly call
-`SQLiteMetering(connection_factory).initialize()` from
-`adapters.sqlite_metering`. The default factory is `db.get_connection`;
-tests inject `db.connection_factory(path)`. Initialization is restart-safe and
-adds only `metering_*` tables with an independent version marker. Both desktop builders initialize the additive schema at startup. Initialization
-creates no household, stream, activation, reading or financial facts; users adopt
-services explicitly.
-
-The adapter exports frozen `Household`, `Supplier`, `SupplierAccount`,
-`ComponentBinding`, `ServiceBinding`, and `StreamSnapshot` records.
-Identity creation and stream creation are insert-only. Supplier accounts belong
-to a household and supplier; service bindings independently select nullable
-payment and submission accounts. Binding replacement requires the complete
-expected prior binding. Components explicitly select a stream/channel owned by
-the same household. Multiple components may reuse one quantity, including water
-supply and drainage; day and night select separate channels. Measurement units
-come from the component's referenced legacy measurement channel, which must
-belong to the same service and match the new channel exactly. Component tariff
-units do not substitute for measurement units.
-
-`install`, `remove`, and `save_monthly_reading` require the caller's
-`expected_revision`; each successful command increments it once. Stale commands
-and replays raise `MeteringConflictError`; callers reload before retrying.
-`load_stream` returns an immutable snapshot of the complete history and revision;
-`calculate_monthly_consumption(stream_id, month)` calculates from one consistent
-stored snapshot. Values round-trip as Decimal text without float conversion.
-Each write uses one transaction and rolls back all rows and the revision on
-failure. Removal can supersede a same-month monthly reading only with final
-values at least as large as saved values. Persisted opening and closing boundaries
-and their values are immutable. Monthly readings may be replaced under complete-history
-validation and revision checks, including readings before a closed episode's
-closing month.
-
-This backend leaves existing financial snapshots, settlement keys and billing
-consumers unchanged. Historical financial ownership remains with existing settlement keys and saved
-snapshots. Activated catalog measurement sources are protected; period saves retain
-explicit quantities and provenance. Production legacy mapping and migration execution
-remain deferred. Configured foreign
-keys may reject legacy deletion of referenced catalog entries.
-
-
-## Automatic-month preparation
-
-`DesktopMeteringWorkflow(storage, clock)` now provides shared read-only
-`prepare_adoption(household_id, stream_id, meter_present)`,
-`prepare_operation(household_id, stream_id, action)` and
-`validate_preparation(form, values, baseline_confirmed=False)` entry points.
-The injected trusted clock is sampled once inside each adapter read transaction.
-Forms contain immutable facts, the derived current or preceding month, a warning
-when applicable, all declared endpoint fields and exact prior-month baseline
-suggestions. Available suggestions require explicit confirmation; missing values
-require manual entry. Adoption without a meter accepts no opening values.
-
-A saved preceding period always selects the current month. Otherwise, saved
-readings (including zero and incomplete channel sets) close eligibility when a
-meter is present; without a meter, effective positive settlement-account payments
-close it. Bill amounts and compatibility paid columns do not establish payment.
-Shared source bindings use one context. No user-selectable operation month exists.
-
-Validation reloads the entire context in one consistent transaction and rejects
-any relevant change, including clock rollover, even if the resulting month would
-stay equal. Invalid, missing or unknown endpoints and decreasing removal values
-are rejected without writes. A validated preparation carries parsed Decimal
-values; it is not a write authorization token. A later commit must reload and
-compare the context under its own write transaction.
-
-Both desktop builders inject the trusted clock into this preparation owner. GTK
-and Qt display its fixed month, warning and candidate source month and submit the
-complete retained preparation to the atomic commit path. Preparing a form alone
-changes no financial or reading snapshots.
-The focused preparation check is `.venv/bin/python -m unittest
-tests.test_desktop_metering_workflow tests.test_metering_storage
-tests.test_metering_pricing -v`; all databases in these checks are synthetic.
-
-## Backend activation and saved monthly facts
-
-The opt-in backend boundary is now `DesktopMeteringWorkflow.commit_preparation`.
-Callers first obtain `prepare_adoption` or `prepare_operation`, retain that complete
-immutable form, and submit all returned channel fields. Commit rechecks the form
-under the same SQLite write transaction that creates activation or transitions.
-Each channel whose supplied value equals its exact prior-month candidate requires
-explicit confirmation, including when other channels are entered manually. The
-activation source is `confirmed_legacy` when every opening value reuses a candidate,
-`mixed_confirmed_legacy` when only some do, and `manual` when none do, regardless of
-whether confirmation was supplied. Adoption without a meter records `absent` and persists activation
-without creating a synthetic episode. Legacy service/channel ownership is exclusive
-and the adopted measurement bindings remain pinned.
-
-`SQLiteMetering.initialize` explicitly upgrades metering schema v1 to v2 without
-adopting services or rewriting existing charges. Activated streams reject the
-standalone install/remove/monthly-reading methods. Operation-month selection still
-comes from the trusted clock and submitted-period/payment facts; replay, stale
-forms and month rollover conflict before any commit.
-
-The shared period editor and desktop form carry `expected_metering_context` through
-`PeriodForm.submission` into `SQLiteNormalizedPeriodWorkflow.save`. Callers must
-return the displayed context unchanged. Activated period saves require every
-applicable stream's complete month-end endpoint, while absent streams require no
-endpoint and retain removed-episode consumption. All endpoints, revisions, ordinary
-quantities, calculated charge lines and versioned provenance commit together.
-Legacy channel keys remain input aliases; saved provenance retains the actual
-stream, episode and channel identities. Activated endpoints never enter legacy
-`meter_readings`.
-
-Tariff correction dispatches on each charge's saved provenance. Episode charges
-use saved explicit quantities and saved ordinary quantity inputs, even after later
-meter replacement. Legacy charges retain the legacy correction path. Unknown or
-malformed episode provenance rejects correction. Historical details expose typed
-`episode_provenance`; submission reports contain only real submitted month-end
-endpoints, with no synthetic cross-device cumulative reading. Absent meters produce
-no reading fields or missing-reading reminders.
-
-Persistent ordinary-SQL guards reject old-writer attempts to change activated
-legacy inputs, calculated amounts, quantities or charge lines. Authorized period
-save/correction owns exact transaction-local rows in `metering_write_scope`, removes
-them before commit, and rolls the whole transaction back on failure. SQLite writer
-serialization prevents another connection from borrowing uncommitted scope.
-Provider billed amounts and account-ledger payments retain their existing paths.
-These guards protect against accidental older writers; older readers do not gain
-episode-aware presentation. Both native widgets consume these episode-aware projections.
-
-
-## Native management and verification
-
-Open «Лічильники», create/select an оселя, optionally create a постачальник and
-особовий рахунок, then create a stream from the service template and explicitly
-bind every metered component. Water supply and drainage select the same source;
-electricity retains separate day/night fields. Payment and submission roles are
-independent and can be unset. After adoption, source bindings are pinned while
-account-role changes remain available without reinstalling a meter. These roles
-configure metering only: existing payment/report account settings remain in
-«Рахунки» and saved financial ownership never moves silently.
-
-Explicit adoption asks whether a meter is present. Candidate opening values begin
-unconfirmed; missing values require manual entry. Installation/removal capture all
-channel endpoints and show the automatically selected current or eligible preceding
-month without a month picker. A returned meter starts a new episode. History shows
-opening/closing months and all endpoints, including removed episodes. Identity
-editing/deletion and retrospective episode corrections/deletion are deferred.
-
-Validation preserves entered values and offers a retry. A conflicting binding,
-preparation or period context preserves values for inspection and disables stale
-submission; close and reopen to load fresh facts. Successful mutations refresh the
-meter screen and relevant existing destinations without changing open forms.
-
-Focused shared integration checks:
-`.venv/bin/python -m unittest tests.test_metering_desktop_integration tests.test_metering_activation tests.test_desktop_metering_workflow -q`.
-Native lifecycle checks:
-`xvfb-run -a .venv/bin/python -m unittest tests.gtk_metering_conformance -q` and
-`QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest tests.qt_metering_conformance -q`.
-Both exercise real creation/selection/click controls, confirmed/manual/mixed/absent
-adoption, same-month replacement and a real period submission yielding 27, removed
-month quantity 12, later absence, provider bill/payment controls, stale forms and
-rendered saved details/report endpoints after restart. Synthetic checks do not
-certify production migration. GTK requires a working native display environment.
+- Collection from a stream continues while at least one active service uses it. An
+  inactive service does not interrupt other services.
+- When collection stops after a month, the episode closes with the readings of that month.
+  If they are already saved, they become the closing readings and the saved charge stays
+  unchanged. Until they are entered, the source cannot be resumed.
+- After a month without collection, resumption needs complete opening readings and starts
+  a new episode. The value may be equal to or lower than the previous one.
+- Without such a gap the episode continues, and extra opening readings are rejected.

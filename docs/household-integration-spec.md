@@ -1,299 +1,240 @@
-# Household integration specification
+# Household accounting
 
-## Implementation status
-- H1–H9 implement additive schema, household configuration, periods/meter lifecycle, immutable ledger, shared plans, scoped outputs, desktop dispatch and both native toolkit controls.
-- Both desktops restore an active saved household or open without an accounting selection. Household selection is explicit, and an old workspace row requires no conversion.
-- Offline migration inventory, mapping validation, historical preservation, reconciliation and backup/restore rehearsal are described in [household migration](household-migration.md).
-- Production mapping, production rehearsal/execution and any later source-data cleanup remain separate operational work; retain immutable source for one or two successful monthly cycles before separately authorized cleanup.
-- Evidence below uses synthetic local fixtures; independent terminal assurance remains the task owner’s responsibility after the I8 handoff.
+This document owns the rules for household data: identity and storage, the
+selected workspace, periods and readings, payments, tariff corrections and
+outputs. Its tables account for every runtime file and desktop command.
 
+Related rules live elsewhere:
 
-## Utility configuration integration (I1–I8)
+- [service model](service-model.md): catalogue, subscriptions, billing methods and
+  dated configuration;
+- [meter accounting](meter-replacement-spec.md): meter episodes, quantities,
+  installation, removal and collection gaps;
+- [end of service availability](service-catalogue-followups.md): provider cutoffs;
+- [ADR-0002](adr/0002-payment-ledger-and-immutable-history.md): ledger and history;
+- [household migration](household-migration.md): transfer from the previous accounting.
 
-- This section supersedes earlier preset-instance-only identity and fixed-zone design descriptions; earlier lifecycle and saved-fact contracts remain applicable.
-- Global service types and existing provider identities are independent catalogues with explicit provider offerings; provider/type tariffs own components, dated rates and measurement roles.
-- Household connections group billing agreements; each agreement has one account and tariff snapshot, while multiple agreements may share an account.
-- Named meters retain physical installation episodes and explicit compatible registers; dated measurement bindings select a source or a finite SUM, rejecting duplicates, incompatible units and missing required readings.
-- Saved financial snapshots, source provenance, payments, adjustments, reversals, balances and workbook values remain immutable under later configuration changes.
-- GTK and Qt expose the seven destinations Dashboard, History, Services, Providers, Tariffs, Accounts and Meters; Accounts links to filtered History, which owns financial facts and exact retained reversal targets.
-- Additive extension initialization and migration inventory use explicit schema-family partitions; source digests, archives and completed migration records retain their compatibility contract.
-- Production backup, mapping, rehearsal, migration execution and source-data cleanup require separate authorization; local fixture checks do not establish production readiness.
+## Identity and ownership
 
-## I8 executed local evidence
+- Providers, catalogue services and tariffs are shared by all households. Services,
+  accounts, meters, periods, charges and ledger facts belong to one household.
+- Every household-owned record carries `household_id`, and every child join includes
+  it even when its own ID is unique.
+- Identities are generated opaque strings. A display name, account number, preset
+  key, month or provider name never establishes identity.
+- `service_id` identifies a household service. The preset key only classifies it for
+  formatting. Component and input keys include the service, so services of one
+  preset cannot overwrite each other.
+- A financial account may exist without a provider account. No company, number or
+  opening balance is invented for it. A provider account has at most one financial
+  account in its household, and several services of the household may share it.
+- A plan and a payment account from different known providers are rejected.
+- The submission account is independent of the payment account. When it is not set,
+  the app shows that it is absent and does not substitute the payment account.
+- Household commands never write the tables of the previous accounting.
 
-- G9c -> 49 tests passed, covering exact accounting, pinned assets and configuration workflow contracts.
-- G8 -> 103 Qt conformance tests passed with the offscreen platform.
-- G6 -> 213 GTK conformance tests passed through Xvfb; the previously observed Gtk window-child critical diagnostic remains non-fatal.
-- G9 -> 734 unit tests passed, including composed/reopened destination and literal workbook falsifiers.
-- G10a/G10b/G10c -> Ruff passed; Basedpyright reported zero errors/warnings/notes; all five import contracts kept.
-- G0/G7 -> escalated Xvfb display initialization and the realized form geometry/capture test passed; DRI3 acceleration warnings remained non-fatal.
-- Evidence boundary -> temporary synthetic databases, transient windows and local fixture captures; independent terminal assurance and production operations remain separate.
+## Storage
 
-## Calendar examples
-- Disable water in June 2026: June remains active; inactivity starts July 2026; June requires final endpoints.
-- Resume in October 2026 after dormant July–September: require complete October opening values and a fresh episode even when the opening equals June's closing value.
-- Resume in July immediately after June: there is no inactive collection month; preserve the continuous episode.
-- Another active consumer of the same stream keeps collection continuous throughout the disabled service's interval.
-- Change account A to B from August 2026: July's frozen charge and credit remain on A; August charges use B; A remains payable separately.
-- Two named water instances in household A may share one global plan while household B uses the same plan with independent accounts and periods.
-- A shared-rate preview lists every attached household/instance; explicit correction changes all eligible previous-month snapshots atomically, or saves rates only.
+- Household tables use the prefix `household_`, shared catalogue tables `utility_`.
+  Initialization is additive and safe to repeat. It creates structures only, never
+  assignments, balances, readings or payments.
+- Measurements and money are stored separately. Episodes own readings, charges own
+  a snapshot of the calculation, and the ledger owns payments and reversals.
+- Saved charges change only through the [reading correction](#periods-and-readings),
+  the [tariff correction](#tariff-corrections) and the entry of a provider amount.
+  Their account, assignment and plan identity never changes.
+- Triggers keep payments, adjustments, skips and reversals append-only.
+- A command rechecks the retained state inside one `BEGIN IMMEDIATE` transaction.
+  A failure rolls back all its writes.
+- Rows of `household_write_scope` authorize writes to saved charge data for one
+  purpose and an exact set of `(household_id, month, service_id)` identities:
 
-## Delivery evidence matrix
-| Package | Implementation | Focused evidence |
+  | Data | Insert | Update | Delete |
+  | --- | --- | --- | --- |
+  | Charge | `period_save` | calculated value: `correction`; identity: never | never |
+  | Charge line | `period_save`, `correction` | `correction`, same charge | `correction` |
+  | Ordinary input | `period_save` | never | never |
+  | Provenance | `period_save` | `correction`, same charge | never |
+
+  The helper in `adapters/sqlite_households/saved_state.py` opens a scope inside the
+  caller's write transaction and removes it before commit. Scopes do not nest, and
+  initialization rejects a database with a stored scope. The guard protects against
+  accidental writers. It is not a security boundary.
+
+## Selected workspace
+
+- A desktop restores the saved household if it is active. Otherwise it opens without
+  accounting access and asks for a selection. It never picks the first household or
+  one with a matching name.
+- `HouseholdContext` is immutable. Every form, action, export and confirmation keeps
+  the context it was opened with, plus the revisions it depends on.
+- A new selection makes earlier forms, actions and confirmations stale, clears the
+  details origin and refreshes every page. The selection generation is valid only
+  within the running process.
+- The workflow checks the context before dispatch, and the adapter checks ownership
+  and revisions again in its transaction. A callback never looks up the household
+  selected at the moment of the click.
+- A rejected stale command keeps the entered values and writes nothing.
+- An archived household is read-only. Archiving is refused while a service is active
+  or scheduled, or a final reading is pending. A household can be deleted only when no
+  dependent data exists, after confirmation.
+
+## Periods and readings
+
+- Ordinary entry and correction of readings are possible only for the previous
+  calendar month by the Kyiv clock. Each month is saved once.
+- Saving writes the endpoints, one charge for each active service, lines, inputs,
+  revisions and provenance in one transaction. A source shared by several services is
+  entered once. An empty month is allowed when no service is active.
+- Skipped months stay absent. The form asks only for readings of the target month.
+  The whole difference from the last applicable reading is charged to that month at
+  its rates, and Details shows the baseline used.
+- Services on a legacy quantity plan block saving until their billing method is
+  replaced.
+- A month created by dated final readings remains open for one ordinary save of the
+  other services.
+- A correction updates only the calculations of that month. It is refused when any
+  charge that uses the reading:
+  - has a provider amount, including zero;
+  - has an active nonzero payment;
+  - belongs to an account with an active nonzero account-wide payment effective in
+    that month;
+  - is a later saved charge.
+- A calculated amount, credit, adjustment, skip or reversed payment does not block a
+  correction.
+
+## Activity and assignments
+
+- A service resolves to its latest assignment and activity not later than the month.
+  Changes start with a calendar month. Dated final readings, resource stops and
+  provider switches use an exact date.
+- A change that would alter a saved charge is refused. A repeated request without
+  changes writes nothing.
+- An inactive service gets no charges, reading prompts or new obligations. Debts on
+  its accounts remain payable. Its last assignment is kept for resumption.
+- Resumption and any required opening readings are saved together.
+
+Examples:
+
+- Water is disabled in June: June stays active and needs final readings. July is the
+  first inactive month.
+- Water resumes in October after inactive July to September: October needs complete
+  opening readings and starts a new episode, even if the value equals the June one.
+- Water resumes in July right after June: no month was inactive, so the episode
+  continues.
+- Another active service uses the same source: collection is continuous throughout.
+- The payment account changes from A to B in August: the July charge and its credit
+  stay on A, August uses B, and A remains payable.
+
+### Dated end and provider switch
+
+- Dated final readings close one interval independently of ordinary entry. If a saved
+  charge already used a month-end reading, closure before that month-end is refused.
+- Stopping a resource closes every service that uses the stopped measurement. Debts
+  stay on their accounts.
+- A provider switch within a month creates a successor agreement on the same meter.
+  Both agreements must be metered and use the same sources. The old tariff applies
+  through the day before the switch, the new one from the switch date.
+- One handoff reading ends the old interval and starts the new one. Each quantity is
+  split only across rates inside its own interval, and fixed fees use shares of
+  calendar days. Other services on the meter keep their own month-end readings.
+- A future switch can be scheduled. Its handoff is entered on or after the switch
+  date, before readings that depend on it.
+- The two charges keep separate identities and frozen payment accounts. Services
+  shows the supply once, and History offers separate payment actions.
+
+## Payments and accounts
+
+- The ledger alone writes payments, skips, adjustments and reversals. Money is
+  allocated to the oldest charge first, with charges of one account grouped by month.
+- Commands on a charge resolve its frozen account inside the transaction. An
+  account-wide payment works for any household account, including one without a
+  current service.
+- Credit stays on its account. Nothing transfers it to another account.
+- A skip hides an obligation without creating money. A skipped charge cannot be paid,
+  and a paid one cannot be skipped.
+- A fact is reversed in full, once, within the same household and account.
+- After service on an account is closed, a new payment on it must use the current Kyiv
+  date and a payment month after the closed interval. This also holds after the
+  service resumes. Earlier payments keep their dates.
+
+## Tariff corrections
+
+- New rates of a shared tariff apply to every household that uses it. The preview
+  lists all affected services and every saved charge that would change.
+- The user can save the rates only, or also correct all listed charges. There is no
+  partial selection. To change one household only, copy the tariff first. A copy has
+  no assignments or financial facts.
+- Only charges of the previous calendar month can be corrected, whatever their payment
+  state. Monthly amounts, legacy quantity charges and archived households are excluded.
+- The confirmation is single use and bound to the context, month, plan and complete
+  list of affected charges. Any change of these is a conflict without partial writes.
+- A correction uses the saved quantities and frozen identities. It changes calculated
+  amounts, lines and the correction record only.
+
+## Error messages of financial commands
+
+- `HouseholdConflictError` and `PeriodCalculationError` become `ConflictError`, and
+  other `HouseholdError` become `ValidationError`, with the original exception chained.
+  A `DesktopWorkflowError` passes unchanged. Other exceptions are not translated.
+- Field keys: `payment.custom_amount`, `billed.amount`, `balance_adjustment.period`,
+  `balance_adjustment.amount`, `balance_adjustment.reason`,
+  `payment_cancellation.reason`, `balance_adjustment.cancellation_reason`.
+- Reasons are stripped before submission. A rejection keeps the financial facts and
+  the entered values, and neither closes the form nor refreshes the pages.
+
+## Saved readings and outputs
+
+- History, Details, quick report and Excel show only the selected household. They use
+  frozen names, accounts, tariffs and readings, also after later configuration changes.
+- Readings are resolved through the saved plan and bindings. Components that share a
+  source share one reading. Different roles on different sources stay separate.
+- A missing endpoint is shown as missing. No other channel or value replaces it.
+- A shared account's balance and payments are counted once in household totals and in
+  the workbook.
+- The quick report has one card for each service and uses the submission account and
+  readings saved for that month.
+
+## First run
+
+- GTK publishes an empty catalogue, then offers to create a household on the dashboard.
+- Qt collects a household with named preset services, optional account numbers, rates,
+  the first month and meter openings, and publishes it as the selected household. A
+  service without a meter gets an empty source and no episode. A present meter is
+  installed in the [automatic operation month](meter-replacement-spec.md#automatic-operation-month),
+  which must not precede the first month.
+- The gas distribution preset has a quantity component, which new configuration does not
+  accept. Setup with it fails.
+- Neither desktop creates a period, charge, payment or opening balance, and neither imports
+  data from the previous accounting.
+- Publication uses a private staging file, never replaces an existing file and holds
+  the writer lock. A cancelled or failed setup leaves no database.
+
+## GTK business records
+
+Opening, filling, previewing or cancelling a form writes nothing. These actions do:
+
+| Entity | Explicit write trigger | Persistence boundary |
 | --- | --- | --- |
-| H1 | core/households.py; db_households.py | tests/test_household_domain.py; tests/test_household_schema.py |
-| H2 | adapters/sqlite_households/ | tests/test_household_configuration.py |
-| H3 | adapters/household_metering.py; adapters/household_periods.py | tests/test_household_metering.py; tests/test_household_periods.py |
-| H4 | adapters/household_ledger.py | tests/test_household_ledger.py |
-| H5 | adapters/household_tariffs.py | tests/test_household_tariffs.py |
-| H6 | scoped readers and workbook projection | tests/test_household_destinations.py |
-| H7 | application/desktop/workflow.py and household workflows | tests/test_household_desktop.py |
-| H8/H9 | gtk_ui/households/; qt_ui/households/; both native shells | tests/gtk_household_conformance.py; tests/gtk_household_first_run_conformance.py; tests/gtk_household_provider_gap_conformance.py; tests/qt_household_conformance.py |
-| H10 | staged onboarding and startup | tests/test_household_onboarding.py; tests/test_household_transition.py; tests/test_household_completeness.py |
+| Household | Save the new household from the shell or management. Archive, restore and delete use their management actions. | `gtk_ui/navigation.py`, `gtk_ui/households/management.py`, `adapters/sqlite_households/workspace.py` |
+| Provider, membership and catalogue service | Save the catalogue service to persist the service, drafted new providers and memberships in one transaction. Standalone provider creation and renaming have their own saves. Confirm a cutoff after preview. | `gtk_ui/service_catalogue.py`, `gtk_ui/catalogue_editors.py`, `gtk_ui/households/services.py`, `adapters/sqlite_households/catalogue.py`, `adapters/sqlite_households/accounts.py` |
+| Tariff and rates | Save or explicitly copy a tariff, or confirm a rate change. Charge corrections occur only for the explicit correction option. | `gtk_ui/service_catalogue.py`, `gtk_ui/catalogue_editors.py`, `adapters/sqlite_households/plans.py`, `adapters/household_tariffs.py` |
+| Personal account and payment account | Save each account independently, or confirm the payment-account replacement that atomically inserts its selected new account records. | `gtk_ui/households/services.py`, `gtk_ui/households/accounts.py`, `adapters/sqlite_households/accounts.py`, `adapters/sqlite_households/payment_accounts.py` |
+| Connection, lifecycle and assignment | Submit the catalogue connection or provider change, or confirm the retained lifecycle or assignment form. Connection and provider changes recheck physical meter eligibility and persist assignment and binding facts together. Confirming a due dated handoff commits its retiring charge with the provider change. | `gtk_ui/households/services.py`, `adapters/household_periods.py`, `adapters/sqlite_households/subscription_configuration.py`, `adapters/sqlite_households/subscriptions.py` |
+| Meter and readings | Explicit installation submits the stream, owned installation, episode and opening together. Rebinding, removal, resumption and due opening readings use separate submissions. A child installation save persists even when its parent connection is later cancelled. Final readings use an exact dated settlement form from Services, Meters or archive management. | `gtk_ui/households/terminal.py`, `gtk_ui/households/meters.py`, `gtk_ui/households/services.py`, `adapters/household_metering.py`, `adapters/sqlite_metering.py` |
+| Period, readings and charge | Save an unsaved reporting month, correct eligible saved readings in the reporting month, or submit the provider’s billed amount for an eligible charge. | `gtk_ui/actions.py`, `adapters/household_periods.py`, `adapters/household_ledger.py` |
+| Ledger facts | Submit the selected payment, adjustment, reversal, skip or skip cancellation. | `gtk_ui/actions.py`, `presentation/navigation.py`, `gtk_ui/households/accounts.py`, `adapters/household_ledger.py` |
 
-## Historical household integration record
-
-The original implementation design and evidence below record the H1–H10 and
-I1–I8 delivery stages. Their legacy desktop routes and old API locators refer
-to those revisions. See [current desktop operation](../README.md#run).
-
-### Accepted target design
-
-- Contract status: accepted executable design; implementation delivery is recorded separately below.
-- Design evidence boundary: repository source inspected in the designated worktree on 2026-10-18; no production database, remote execution or native runtime acceptance inspected.
-- Semantic completion claim: explicitly selected household workspace supports every existing desktop destination and command with household-owned data, repeatable preset instances, month-effective assignments/activity, shared plans, preserved saved history and accessible historical account settlement in both toolkits.
-- Authoritative product answers: the settled decision sections above, especially Final settled lifecycle and temporal decisions.
-- Tracked contract destination: `docs/household-integration-spec.md`.
-- Tracked contract content: ownership/key table; calendar-month examples; shared-plan correction preview; old-account settlement; inactivity/shared-source/resume scenarios; empty/new workspace transition; both toolkit entry controls; deferred production mapping/removal boundary.
-
-## Architecture selection and current ownership
-| Concern | Current owner/evidence | Target owner |
-| --- | --- | --- |
-| Presets | `core/service_presets.py:BUILT_IN_PRESETS`; catalog key also acts as instance | Presets remain immutable classification; household service identity is a generated opaque ID with preset key/version |
-| Identities | `db_metering.py:_TABLES` households/suppliers/supplier_accounts/streams | Reuse these exact identities/tables; no second household or supplier registry |
-| Global catalog/pricing | `utility_services`, `tariff_components`, `tariff_rates`; `adapters/sqlite_catalog_reader.py` | Existing path retained; new instance definitions resolve preset structure plus month assignment and shared plan |
-| Month storage | `adapters/normalized_workflow.py`, `adapters/normalized_periods.py`; global period key | Dedicated household repositories own composite household/month identities and saved instance charges |
-| Meter policy | `core/metering.py`; existing `SQLiteMetering` owns old bindings/activation | Reuse pure episode calculation and persistent streams/episodes; new instance bindings use household tables; no fake legacy catalog rows |
-| Financial facts | `adapters/sqlite_account_ledger.py`; settlement pure module | New household ledger adapter owns household financial facts; reuse `core/settlement.py` allocation |
-| Desktop policy | `application/desktop/*_workflow.py` and accepted ADR-0001 | Keep shared desktop seam; scoped adapters and explicit retained context; toolkit widgets own layout/effects |
-| Selection | Meter screen has local selected household and fallback to first | One shared desktop context owns workspace selection; meter page consumes that selection |
-| Startup | `gtk_ui/startup.py`, `app_qt.py`, staged `SQLiteInitialConfiguration` | Preserve writer lock/staged publish; new configuration explicitly establishes household workspace without financial facts |
-- Selected storage strategy: additive household tables and explicitly selected scoped adapters alongside the unchanged global runtime adapters.
-- Rejected alternative: adding household columns/default ownership to existing global facts would implicitly map legacy history and conflict with deferred migration authority.
-- Rejected alternative: encoding household and instance identities into preset/catalog keys would retain hidden global joins and make historical settlement ownership depend on mutable catalog state.
-- Boundary justification: household repositories hide ownership, month resolution, atomic persistence and old/new storage selection behind the existing desktop capability seam.
-- Dependency rule: core imports no framework/persistence/application modules; application owns commands/policy and depends on storage protocols; composition imports concrete adapters; toolkit modules consume application contracts.
-- Execution owner: framework UI thread owns selected workspace and selection generation; SQLite owns serialized transactions; no background coordinator or polling loop is added.
-- New module boundaries: `core/households.py` immutable household records, billing method and measurement-binding policy; `core/service_catalogue.py` shared provider, service and tariff policy; `application/household_storage.py` household configuration storage protocol; `application/catalogue_storage.py` shared catalogue storage protocol and operation records; `application/desktop/household_contract.py` retained forms/context; `application/desktop/household_workflow.py` selection and configuration policy.
-- New persistence boundaries: `db_households.py` schema; `adapters/sqlite_households/` configuration/resolution; `adapters/household_periods.py` monthly editor/write/read; `adapters/household_metering.py` instance meter preparation/operations; `adapters/household_ledger.py` financial commands/projection; `adapters/household_tariffs.py` shared rate/correction transactions.
-- Shared computation remains in `core/period_workflow.py`, `core/billing.py`, `core/metering.py`, `core/settlement.py`; adapters translate records rather than copying pricing/allocation algorithms.
-
-## Identity and additive persistence contract
-- New schema prefix: `household_`; initialize with an independent schema-version marker in one restart-safe transaction after normalized and metering schemas exist.
-- Initialization creates empty structures only; no household assignment, balance, opening reading, activation, payment or migrated financial row is inferred.
-- Every household-owned record carries `household_id`; every child join includes that identity even when its opaque ID is globally unique.
-- Measurement history and financial history remain separate stores: streams/episodes/endpoints own measurements; charge lines and versioned quantities/provenance snapshot the calculation; ledger facts own money and reversals.
-- Closing/replacing a measurement episode never rewrites saved financial history; the explicit previous-month tariff correction is the only accepted recalculated-charge exception.
-- Household definition projections use service_id as instance key and a separate preset_key for formatting; component/input keys include instance identity so duplicate presets cannot overwrite form values.
-- IDs use generated opaque strings; display name, account-number text, preset key, month and supplier name never establish identity.
-- Month validation uses real calendar validation equivalent to `validate_period`, including rejecting invalid month numbers and invalid years.
-| Table | Identity / essential columns / constraints |
-| --- | --- |
-| `household_schema_versions` | one supported version |
-| `household_services` | `service_id` PK; `household_id` FK metering households; preset key/version; title; sort order; revision; UNIQUE(household_id,service_id); repeat preset keys allowed |
-| `household_accounts` | `account_id` PK; household FK; nullable supplier_account_id FK; title; revision; UNIQUE(household_id,account_id); UNIQUE(supplier_account_id) for nonnull links |
-| `household_plans` | `plan_id` PK; optional supplier_id FK; name; preset structure signature; revision; global shared configuration |
-| `household_plan_components` | PK(plan_id,component_key); immutable kind/unit/channel-role structure from preset |
-| `household_plan_rates` | PK(plan_id,component_key,effective_from); Decimal text/null following existing missing-rate rules; FK plan component; actual ISO effective dates retain existing within-month tariff interval behavior |
-| `household_assignments` | PK(household_id,service_id,effective_month); payment account_id; nullable submission supplier account ID; plan_id; revision; composite FK service/account owner; account roles resolve independently |
-| `household_activity` | PK(household_id,service_id,effective_month); active boolean; initial true event at service start; revision guarded |
-| `household_component_bindings` | PK(household_id,service_id,component_key); stream_id/channel_id FK metering channel; exact preset component coverage and channel compatibility |
-| `household_quantity_defaults` | PK(household_id,service_id,component_key); Decimal text; service FK; ordinary quantity components only |
-| `household_periods` | PK(household_id,month); revision; household FK |
-| `household_partial_periods` | PK and FK on household period. Identifies a month with terminal billing whose ordinary save is still available. |
-| `household_terminal_settlements` | Composite PK and FK on the frozen charge. Stores the actual closure date in the charge month and evidence of the assignment, contributing installations and dated readings. |
-| `household_charges` | PK(household_id,month,service_id); frozen account_id, plan_id, assignment month, preset key/version, title, payment/submission account text and IDs; calculated/provider amount; obligation basis; revision; FK household period/service/account |
-| `household_charge_lines` | PK(household_id,month,service_id,line_index); same saved component/quantity/rate/amount/interval columns as existing charge lines; composite charge FK |
-| `household_charge_inputs` | PK(household_id,month,service_id,component_key); ordinary input Decimal text; composite charge FK |
-| `household_charge_provenance` | PK(household_id,month,service_id); versioned typed episode/stream/channel quantities and actual submitted endpoint payload; composite charge FK |
-| `household_payments` | opaque fact ID PK; household/account FK; effective month; amount; paid date; nullable source charge identity; source reference uses all household/month/service fields |
-| `household_payment_reversals` | original fact ID PK/FK; household/account scope; reason; recorded time |
-| `household_adjustments` | opaque fact ID PK; household/account FK; effective month; signed amount; reason; recorded time |
-| `household_adjustment_reversals` | original adjustment ID PK/FK; household/account scope; reason; recorded time |
-| `household_skips` | opaque fact ID PK; household/month/service charge FK |
-| `household_skip_reversals` | skip ID PK/FK; household scope; reason; recorded time |
-| `household_workspace_state` | singleton selected workspace kind and optional household ID; explicit user selection only |
-| `household_stream_collection` | stream_id PK/FK; household FK; last-active month/nullable dormant-after month; revision; distinguish service inactivity from ordinary meter absence |
-- Add indexes for (household_id,month DESC), (household_id,service_id,month DESC), (household_id,account_id,effective_month), and assignment/activity resolution by service/effective month.
-- Enable foreign keys on every connection; enforce cross-household account/stream/submission references using composite constraints where possible and transaction-local validation otherwise.
-- Guard financial fact/reversal UPDATE and DELETE with SQLite triggers matching existing append-only behavior.
-- Keep saved charge ownership/provenance immutable except the exact existing explicit previous-month tariff correction projection; provider amount edits retain account and identity.
-- H1 schema authorization: persistent `household_write_scope` rows provide accidental-writer guards analogous to `metering_write_scope`; they are internal SQL implementation state, not a public authorization API or a security boundary against arbitrary database access.
-- Scope matching requires the complete `(household_id,month,service_id)` identity and the operation's exact purpose; UPDATE guards match both OLD and NEW identities and forbid changing saved identity.
-- Guard matrix: charge INSERT requires `period_save`; a changed charge calculated value requires `correction`; charge DELETE and frozen identity changes always reject.
-- Guard matrix: charge-line INSERT requires `period_save` or `correction`; line UPDATE/DELETE requires `correction`; line UPDATE cannot move a line to another charge identity.
-- Guard matrix: ordinary charge-input INSERT requires `period_save`; ordinary input UPDATE/DELETE always reject.
-- Guard matrix: provenance INSERT requires `period_save`; provenance UPDATE requires `correction` without changing charge identity; provenance DELETE always rejects.
-- Existing provider-bill/obligation command semantics and charge revision changes receive no calculated-value/line/input/provenance authority from these guards; preserve their separately accepted identity and financial constraints.
-- H1 initializer rejects a nonempty persisted write-scope table without deleting its contents; successful initialization leaves that table empty.
-- H3 internal scope owner: define the connection-bound context helper in `adapters/sqlite_households/saved_state.py`; accept one purpose and a nonempty duplicate-free tuple of exact charge identities; require an already-open caller-owned write transaction and an empty scope table before inserting any scope rows.
-- H3 helper validates purpose, identities and months before inserting scope rows; nested scopes and unexpected existing rows reject rather than widening or reusing authority.
-- Transaction owner recipe: open `BEGIN IMMEDIATE`; revalidate expected state/context; enter scope; perform bounded writes; leave scope and delete all its rows; assert scope empty; commit.
-- Transaction failure recipe: any scope-entry, write, cleanup or commit failure rolls back the complete owner transaction before connection reuse/close; scope blocks cannot commit, roll back or start independent transactions.
-- Scope helper never commits; normal exit removes scope rows before control returns to the transaction owner; exceptional exit propagates to the owner for rollback, preserving the original failure.
-- H3 period-save owner: `adapters/household_periods.py` enumerates exact active instances and opens only `period_save` scope for new charge snapshots; it never overwrites existing saved charge calculations, inputs, lines or provenance.
-- Empty household-period save uses no charge scope; endpoints, period rows and all first-save snapshots still belong to the same owner transaction.
-- The lifecycle transaction can settle an eligible dated agreement through `HouseholdPeriods.save_terminal`. The command revalidates the retained interval, date and sources, records the settlement against a new or reused charge and closes the accounting episode when collection ends. A continuing shared source keeps the dated reading separate from its ordinary month-end.
-- A terminal-created month stays available for one ordinary save covering the remaining services. Previously completed ordinary saves can supply their frozen charge to a later closure. An ordinary save on a continuing agreement uses its own prior terminal observation when it remains the applicable baseline.
-- H5 correction owner: `adapters/household_tariffs.py` revalidates trusted previous month, token, revisions and complete affected population before opening `correction` scope for precisely that population; rate edits and all corrected snapshots commit together.
-- H5 correction preserves saved ordinary inputs and measurement provenance fields byte-for-byte; provenance UPDATE may change only explicit correction metadata in the versioned payload, with adapter validation of retained measurement fields before writing.
-- H5 correction can replace priced lines and update calculated totals/revisions; it cannot change saved account/assignment/plan identity, provider amount, obligation basis, original quantities/endpoints or any ledger fact.
-- H1 V1 scope tests cover unscoped rejection for every guarded operation, foreign identity/wrong purpose rejection, valid first-save insertion, valid correction of calculated totals/lines, immutable inputs/identity, transaction rollback restoring snapshots/empty scope and initializer rejection of persisted scope.
-- H3 V3 tests exercise the actual helper for normal cleanup, nesting rejection, a later charge/endpoint failure rolling back the entire save, and subsequent connection reuse without scope leakage.
-- H5 V5 tests prove exact previous-month population authority, immutable saved quantities/endpoints, unaffected charge/provider/ledger snapshots, stale-token/population rejection and late-failure rollback of rates/corrections/scope rows.
-- Account creation without a known supplier creates an explicit internal financial account with null supplier-account link, without inventing a company, account number or opening balance.
-- Linking/selecting an actual supplier account uses its unique household financial account; a service can share that account explicitly with another service of the same household.
-- A changed selected payment account affects a new month assignment; it does not merge internal/old account money or relabel historical financial ownership.
-- Existing metering account roles remain nullable; pricing/settlement resolves the financial account independently from nullable supplier-account presentation.
-- Shared plan supplier link is optional; choosing a plan and payment account from known different suppliers rejects; unassigned supplier metadata does not invent a match.
-- Component compatibility requires exact supported preset component keys, charge kinds, measurement roles and units; a plan cannot change structure after use.
-- Service title is configurable at instance creation, including separate cold/hot water instances using the existing water preset; component editing/new calculation kinds remain excluded.
-- New adapters never write legacy `periods`, `charges`, payments, catalog definitions, metering legacy mappings, active-service mappings or activation provenance.
-- Existing streams already attached to legacy activated services are visible as historical context but cannot be consumed/mutated by the new workspace until separately reviewed migration mapping; synthetic new streams can share within the new workspace.
-
-## Temporal resolution, lifecycle and invariants
-- `resolve_service(household_id,service_id,month)` returns immutable instance, latest assignment effective no later than month, latest activity event effective no later than month, compatible plan definition and exact component bindings.
-- Reject before initial service month, absent required configuration, foreign IDs, incompatible plan/component binding, overlapping/contradictory effective records and stale expected revision.
-- Account/plan assignment transitions take effect at the start of the selected calendar month.
-- Assignment/activity edits reject whenever the changed resolved state would alter any already saved affected service-month charge; a redundant event with identical resolution may be treated as no-op.
-- Backdated changes without affected saved charges remain month-effective and must revalidate the entire affected interval through the next event under the same transaction.
-- Disconnection input D records inactive from D+1; D remains active and requires its final readings/ordinary charges.
-- Reactivation input R records active from R; R is the first new active month.
-- Suppress new charges, current-reading prompts and service obligations in fully inactive service months; outstanding old-account obligations/reminders remain.
-- GTK shows dated provider and offering closures on affected household dashboards, including before a household has saved a period. The provider switch and cessation routes preselect the exact affected service and its earliest editable month.
-- GTK can open the ordinary readings form for the exact eligible final month from Meters and from an archive rejection. The shortcut only appears after the final calendar month ends. Meters also offers it when a replacement service is already active after a gap. Submitting the readings, installing the replacement meter with fresh openings, and confirming archive are separate actions.
-- Retain the last plan/account assignment through inactivity; reactivation prices the retained plan's effective rate for R unless a new assignment is explicitly selected.
-- Compute stream collection eligibility from all bound active service instances for each month; a single inactive consumer never interrupts another active consumer's stream/episode.
-- If collection stops after D, close the accounting episode at D with complete last-active endpoints; missing final endpoints leave closure pending and block later resumption until D endpoints are explicitly supplied.
-- A D monthly endpoint already saved is the authoritative closing endpoint; normalize its episode representation to closing values without rewriting the saved charge/line/provenance snapshot.
-- If D is not yet saved, D period submission atomically writes final endpoints, closes the episode and saves D charge snapshots.
-- After a genuinely inactive collection gap, require explicit complete opening readings and always open a new episode at R, including equal/lower values relative to the old episode; validate nondecreasing values within each episode only.
-- With a continuously collected shared stream, a reactivated consumer uses that stream's last applicable observation within the same episode for R and creates no new episode.
-- Contiguous D then R=D+1 has no inactive collection month; retain the continuous episode rather than synthesize a gap.
-- Service reactivation and opening after dormancy commit together; a scheduled future reactivation may retain a needs-opening preparation and cannot save/calculate R until confirmed complete baseline values are committed.
-- Each household reporting channel uses its last applicable observation before the target month, or the current episode’s opening. The form requests missing target-month endpoints only. The target month is charged for the full measured difference at its rates, with no endpoints, periods or bills created for skipped months. Saved details show the actual baseline from the frozen measurement history.
-- Existing install/remove operations and missing-meter provider-bill/payment flows remain available in household mode through the same pure meter semantics and trusted automatic operation-month rules.
-- Collection resumption after dormancy is a lifecycle month operation; it does not add arbitrary dates or physical-device identity.
-- Pin metered component bindings after their first saved use; replacing meters changes episodes, not stream bindings; account/plan changes do not reinstall meters.
-- Null submission account displays absence of submission account rather than silently substituting the payment account.
-- Saving one household/month persists one charge per active configured instance, one set of endpoints per distinct stream, ordinary quantities, revisions, lines and immutable provenance in one transaction.
-- Ordinary household reading entry and correction require the preceding calendar month under the Kyiv clock. Skipped months remain absent. The next endpoint uses the last applicable confirmed reading or episode opening, and the reporting month's tariff prices the measured quantity.
-- The GTK readings command creates an unsaved reporting month or prefills confirmed saved readings for correction. Valid corrections atomically update only the affected reporting-month calculations and refresh Dashboard, History, Details, Accounts and Meters.
-- A reading is locked if a dependent charge has a supplier amount, including zero, or an active nonzero charge payment. An active nonzero account-wide payment effective in the reporting month locks the account's dependent readings. A calculated amount, existing credit, adjustment, skip or reversed payment does not by itself lock a reading. A later frozen charge that uses the reading also prevents correction.
-- Dedicated final readings close an eligible dated interval independently of ordinary entry. A saved charge that used a month-end reading prevents closure before that month-end. A provider change preserves collection where the same meter continues. Stopping a resource closes each service that consumes the stopped measurement, with outstanding debt retained on its account.
-- A mid-month provider switch links the retiring and successor agreements. Their charges retain distinct service identities and frozen payment accounts. The handoff endpoint ends the retiring interval and starts measurement for the successor on the same meter. Independent consumers retain their own month-end endpoints and baselines.
-- The retiring tariff applies through the day before the switch. The successor tariff starts on the switch date. Each measured quantity is split only across the rates inside its agreement interval, and fixed fees use calendar-month day shares. Complete a scheduled handoff when its date arrives or later, before saving dependent successor readings.
-- The GTK provider-change editor offers an optional calendar date when both agreements use meter readings. Its dated handoff confirmation identifies the retiring and successor payment accounts, the agreement intervals and one field per missing meter register. A future switch schedules the boundary, and its handoff becomes available through the existing final-reading actions from the switch date.
-- Services presents the continuing supply once through the dated switch. Saved Details exposes the dated charge intervals, and History keeps independent payment actions for the frozen accounts. Ordinary reporting retains its reporting-month controls.
-- Native GTK destination evidence for the dated switch includes a 100 opening, 150 handoff, and 180 ordinary month-end. The retiring, successor and shared-consumer charges measure 50, 30 and 80 respectively. The same scenario exercises rejection of invalid and stale submissions, separate payment actions, and a future switch completed via the retained final-reading route. See `tests/gtk_household_conformance.py:test_native_dated_provider_switch_uses_one_handoff_and_two_accounts`.
-- Saving no active service is permitted only as an empty household month with no fabricated charges/readings; financial facts can reference an account/month independently.
-- Failed validation or stale context rolls back endpoints, charge rows, revisions and ledger facts together.
-
-## Financial and shared-plan contracts
-- Account Ledger remains the sole financial command/projection owner; use existing oldest-first `settle_account` rules without monetary algorithm changes.
-- Charge-scoped payment/skip/provider commands identify (household,month,service_id), then resolve frozen charge account inside the write transaction.
-- Account-wide payment command accepts household/account/effective month/amount/paid date, including retired/unassigned old accounts without a current service charge.
-- Accounts screen lists all household accounts with current/previous assignment and balances; old-account payment, payment reversal, balance adjustment and adjustment reversal remain directly reachable.
-- Old credit remains on its account; no balance-transfer command or automatic cross-account allocation is introduced.
-- Skips suppress obligations/reminders without creating money; full reversals reference only same-household original facts and cannot be repeated.
-- Settlement groups all same-account charges in a month once before allocation; service cards cannot double-count shared account balances or payments in household totals/export.
-- After a dedicated closure, or once a month-only boundary takes effect and its metered charge is saved, a new payment on the frozen account must use the current Kyiv date and a payment month after every closed interval on that account. The restriction survives resumption and configuration changes. Charge payments retain the source service and month for reading locks, history and reversal. Both payment routes match alternate obligations and record cash by effective month. Existing payment facts keep their original dates and effective months.
-- Shared plan rate changes update the global plan for all assigned services, independent of selected household; explain shared effect in the settings form.
-- New assignment/lifecycle boundaries are calendar months; existing tariff rate dates and split-tariff rounding remain date-effective within months.
-- Rate save preview enumerates every attached household/service and separately every eligible saved charge whose priced interval would change.
-- Saved-charge correction is optional, explicit and limited to the immediately preceding calendar month under ADR-0002, regardless of settlement state.
-- Confirmation offers save-only or correct-all-eligible; correction selection is one all-affected transaction, without arbitrary subset semantics.
-- Offer copying a shared plan to a new plan identity before editing when divergence is intended; copying carries structure/rates but no service assignments or financial facts.
-- Bind the opaque single-use confirmation token to plan revision, exact proposed rates, trusted calendar month, affected service/assignment revisions, affected charge revisions and selected context generation.
-- Recompute and compare the full affected population under `BEGIN IMMEDIATE`; mismatch conflicts without partial rates/corrections.
-- Correct using saved quantities/ordinary inputs and frozen plan/account/assignment identity; never read a later current assignment or newly replaced meter as historical authority.
-- Recalculation changes eligible charge calculated values/lines and correction provenance only; payment/skip/adjustment/reversal facts and every older/current/future charge remain byte-for-byte unchanged.
-
-## Desktop context and destination contract
-- `HouseholdContext(workspace_kind,household_id,selection_generation)` is immutable and captured by every screen/form/action/export/confirmation.
-- Configuration and write forms additionally carry expected relevant service/account/plan/stream/charge revisions or complete snapshots.
-- Context selection increments generation, cancels outstanding confirmation tokens, clears dashboard selection/details origin, recreates scoped repositories/workflows and refreshes all destinations.
-- Persist only explicitly chosen workspace kind/household ID; generation is session-local and must never be recovered as authority from a prior process.
-- Household-mode unscoped mutations reject; legacy-mode retained commands also become stale after workspace/household switch.
-- Verify selected context in the shared workflow before dispatch; verify household entity ownership and expected persisted state again within the adapter transaction.
-- Direct actions currently using positional period/service arguments gain a retained typed action command/context; UI callbacks must not look up the newly selected household at click time.
-- Export form retains household identity/generation and build rejects stale form; file save remains toolkit-owned and uses existing atomic export delivery.
-- Shared configuration mutation is the sole intentional cross-household effect; its preview names the full affected population and still binds initiating selection context.
-| Destination | Required observable behavior |
-| --- | --- |
-| Shell | Workspace/household selector; explicit new household action; selected household in visible shell; safe return to legacy workspace when it exists |
-| Services | Create multiple named preset instances; inspect assignments/activity; month selectors for account/plan/disable/reactivate; explicit opening values on dormant resume |
-| Accounts | Household accounts including historical/unassigned accounts, supplier linkage, old-account payment/adjustments/reversals and independent submission role |
-| Metering | Uses shell selection; instance choices instead of global preset service IDs; only household streams; explicit same-household sharing; install/remove/episode history retained |
-| Period form | Active instances for requested month; distinct stream endpoint entry once; service/component IDs avoid duplicate preset collisions; stale context preserves input and disables submission |
-| Tariffs/defaults | Shared plans and copy; explicit effective rate date; all-affected confirmation; household instance quantity defaults |
-| Dashboard/reminders | Household totals/cards and outstanding historical accounts; inactive services omit new obligations; collection prompts deduplicate shared streams |
-| History/details | Household periods, all saved inactive/old-account service history, frozen names/account/plan and actual submitted endpoints; no catalog relabeling |
-| Quick report/clipboard | One card per eligible instance; classification by preset kind; instance title distinguishes duplicates; submission account from saved month assignment; actual saved endpoints only |
-| Excel | Household name/ID in workbook metadata and filename; household-only rows; frozen historical identities; separate old-account settlement rows; no shared-account double counting |
-| Onboarding | Household name/address, repeatable named preset instances, optional accounts, compatible plan/rate and baseline preparation; no period/payment/opening money facts |
-- Refactor `presentation/quick_report.py` to iterate instance projections and dispatch formatting by explicit preset key; legacy definitions provide the old key as classification only.
-- Preserve existing electricity/gas/water formatting rules and support multiple water/electricity/gas cards without a dictionary dropping duplicate presets.
-- Extend export metadata/version to explain frozen household snapshots; legacy export keeps existing metadata semantics.
-- Both native adapters expose every listed workflow using shared forms/commands; the `gtk_ui.households` and `qt_ui.households` packages own selectors and configuration screens.
-
-## Transition and rollout
-- Existing initialized database without explicit household workspace selection continues using exactly existing global workflow and settlement identity authority.
-- Creating/selecting a household workspace is an explicit desktop action with empty new business storage; explain that legacy records have not been migrated.
-- Existing metering household identity may be selected explicitly; this does not adopt its global legacy financial/service records.
-- Clean GTK startup publishes an empty catalogue through the existing staged-file and writer-lock boundary. The global catalogue is available before the first household is created. The configured household onboarding flow remains available to Qt and existing compatibility callers.
-- New mode startup must not call legacy seed/import paths to populate new household business facts; schema prerequisites may exist empty or as existing compatibility structures.
-- Avoid automatic conversion based on table existence, first listed household, matching labels/numbers or startup detection.
-- Schema upgrades and restart round-trips are tested only on synthetic databases; production mapping/execution and deleting/rebuilding legacy storage remain later tasks.
-- `docs/remaining-integration-work.md` must mark delivered ownership/lifecycle boundaries and retain production migration/removal and genuinely unaccepted options.
-- `docs/adr/0002-payment-ledger-and-immutable-history.md` must replace the current forever-frozen service account statement with frozen charge ownership plus month assignments, explicitly preserving the legacy path's restriction until migration.
-
-## Required completeness universe and accounting
-- Evidence universe: every root-level Python module and recursive Python runtime modules under core/adapters/application/composition/presentation/gtk_ui/qt_ui; runtime-facing docs; all existing test and conformance families.
-- Target qualifies when a member owns or emits household-varying identity, service configuration, period/charge/input, account financial fact, tariff assignment/rate, defaults, measurement binding/collection, screen command/projection, submission text or workbook output.
-- Otherwise -> non-target, with explicit exceptions/dispositions below.
-| Population/class | Required disposition and accountable files |
-| --- | --- |
-| Ownership/presets | `core/catalog.py`, `core/service_presets.py`, `core/accounts.py`, `core/households.py`, `core/service_catalogue.py`, `core/metering_records.py`; distinguish instance/preset/account identities |
-| Storage/composition | All `adapters/*.py` and `composition/__init__.py`; classify each old global adapter as retained legacy or integrated generic; add the six named new adapters/schema |
-| Desktop commands/forms | `application/desktop/contract.py`, `desktop/interfaces.py`, `desktop/workflow.py`, `desktop/metering_contract.py`, `desktop/metering_workflow.py`, all four existing desktop subworkflows, `metering_storage.py`, new household protocol/contracts/workflow |
-| Startup | `application/onboarding.py`, `composition/launch.py`, `composition/backup_session.py`, `composition/gtk_application.py`, `adapters/onboarding_sqlite.py`, `app_gtk.py`, `app_qt.py` |
-| GTK destinations/effects | `gtk_ui/households/`, `catalogue_editors.py`, `billing_forms.py`, `controls.py`, `dashboard.py`, `details.py`, `history.py`, `ledger_forms.py`, `period_form.py`, `reporting_forms.py`, `service_catalogue.py`, `shell_effects.py`, `gtk_ui/navigation.py`, `gtk_ui/shell.py` and `gtk_ui/actions.py` |
-| Qt destinations/effects | `qt_ui/households/`, `billing_forms.py`, `dashboard.py`, `details.py`, `effects.py`, `history.py`, `ledger_forms.py`, `onboarding.py`, `period_form.py`, `reporting_forms.py`, `shell.py` and `app_qt.py` |
-| Reports | `presentation/quick_report.py`, `adapters/excel_export.py`, `export_delivery.py`; scoped build/output and retained physical-delivery boundary |
-| Existing calculation | `core/billing.py`, `core/period_workflow.py`, `core/metering.py`, `core/settlement.py`, `core/reminders.py`; reuse pure algorithms with household inputs; no independent pricing/rounding changes |
-| Documentation | New tracked spec; `CONTEXT.md`, `README.md`, `docs/remaining-integration-work.md`, meter spec and payment ADR |
-| Test dimensions | Synthetic storage, shared desktop, parity cases, GTK controls, Qt controls, restart/upgrade/legacy compatibility, report workbook/clipboard outputs |
-- Exclusion: packaging/delivery/installers, logging, lock implementation, widget styling/formatting primitives, path helpers, icons/assets and third-party notices -> no household business ownership or changed product contract.
-- Exclusion: legacy financial/catalog/migration implementations -> preserve behavior; only composition routing/schema prerequisites are integrated; later mapping/deletion is not assigned now.
-- Exclusion: generalized custom service kinds/zone editor, aggregate cross-household reporting, data deletion and unaccepted product options -> explicit scope dispositions above.
-- Primary accounting recipe: enumerate `rg --files core adapters application composition presentation gtk_ui qt_ui tests`, entry/schema files and docs; enumerate every `DesktopWorkflows` method and its callers with `rg -n`; classify every match by the target predicate and destination matrix.
-- Primary accounting deliverable: record the final per-method/read/write/UI destination matrix in tracked spec, with exact implementation/test locator and any retained legacy-only disposition.
-- Primary residual check: search household-mode implementation for bare preset-key instance lookup, global account joins, global month lookup, local meter household fallback and captured callbacks that read current selection; every hit has an explicit same-scope/generic/legacy-only disposition.
-- New candidate class, unassigned destination or ambiguous residual -> stop and return to Root for plan disposition; do not silently exclude or defer it.
-- Independent falsifier: use real shared workflow and actual native controls against two households with identical month/account text and duplicate water preset instances; inspect every rendered destination, clipboard payload and saved workbook cells after restart.
-- Independent falsifier coverage: all destination rows above, all financial command classes, cross-household ID injection, stale forms/actions/confirmations/exports, fully dormant/shared-active source branches and shared-plan cross-household correction preview.
-- Completeness claim is limited to this current repository feature population and synthetic/native local fixtures; no production-migration or clean-machine release conclusion follows.
+An installation saved from a connection form remains when that form is later cancelled.
 
 ## Household capability accounting
-- Universe: every method declaration in all Desktop* protocols in application/desktop/interfaces.py, every public DesktopWorkflow facade method, both native shell destinations and effects, plus the core/adapters/application/composition/presentation/gtk_ui/qt_ui source populations listed in the accepted target inventory.
-- Target predicate: a public product read, command or native destination capable of observing or changing selected-workspace business state, including legacy compatibility getters and rejected commands.
-- Otherwise -> infrastructure/non-target: constructors, private helpers and read-only context property; legacy persistence implementations remain compatibility-only, not household business authority; packaging/theme/widget resources remain presentation or delivery infrastructure.
-- Per-method accounting covers duplicate declarations by method identity; the finance protocol's context-bound settlement signature and facade's selected-account signature both retain the same household ownership check.
-- Primary check: tests/test_household_completeness.py:PrimaryAccountingTests extracts all public protocol/facade declarations and requires exactly one row below, and requires both toolkit rows for every native destination.
-- Independent falsifier: DestinationFalsifierTests observes literal rendered projection values and serialized/reopened workbook cells through real composed adapters, including duplicate water instances and household selection after composition restart.
-- Native falsifier boundary: real GTK and Qt controls observe every destination below using synthetic households A/B with the same calendar month/account text, actual adapter workflows, literal copy payloads and workbook cells; shared scenarios independently exercise duplicate instances, old-account settlement, shared plans/defaults and stale commands.
-- Coverage limit: no production database, remote publication, clean-machine release or actual system clipboard/file chooser is claimed; toolkit effect callbacks capture the exact delivered payload/artifact.
+
+- Universe: every method of the `Desktop*` protocols in
+  `application/desktop/interfaces.py` and every public method of `DesktopWorkflow`.
+  Constructors, private helpers and the read-only context property are excluded.
+- Each method has exactly one row. Methods declared more than once are counted once by
+  name.
+- `tests/test_household_completeness.py` compares the rows with the source.
 
 <!-- METHOD ACCOUNTING START -->
 | Method | Household disposition | Read/write owner | Native destination | Evidence |
@@ -375,28 +316,28 @@ to those revisions. See [current desktop operation](../README.md#run).
 | `submit_defaults` | Shared complete preview; explicit all-or-nothing correction; per-instance defaults | application/desktop/settings_workflow.py; adapters/household_tariffs.py | Tariffs/Services | tests/test_household_tariffs.py |
 | `execute_action` | Retained typed action; context-free household mutations rejected | application/desktop/workflow.py; application/desktop/billing_workflow.py | Dashboard/History | tests/test_household_desktop.py; native test_stale_native_legacy_creation_and_retained_dashboard_action |
 | `validate_context` | Exact immutable context equality; no storage access | tests/test_household_desktop.py:HouseholdDesktopTests.test_validate_context_rejects_every_selection_roundtrip; tests/gtk_household_conformance.py:test_native_canonical_provider_switch_retains_explicit_sum_and_authority |
-| `catalogue_form` | Global catalogue or retained context/revision-bound agreement operation; translated ServiceChange also protects recorded stream continuity | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; GTK and Qt Services/Providers/Tariffs entry points; tests/qt_household_conformance.py |
-| `create_provider` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/accounts.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; GTK and Qt Services/Providers/Tariffs entry points; tests/qt_household_conformance.py |
+| `catalogue_form` | Global catalogue or retained context/revision-bound agreement operation; translated ServiceChange also protects recorded stream continuity | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/qt_household_conformance.py |
+| `create_provider` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/accounts.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/qt_household_conformance.py |
 | `rename_provider` | Rename a supplier by stable ID and expected name in one write transaction | application/desktop/workflow.py; adapters/sqlite_households/accounts.py | GTK catalogue Providers | tests/test_household_desktop.py:test_provider_rename_preserves_identity_and_rejects_stale_edits; tests/gtk_household_conformance.py:test_catalogue_provider_and_shared_actions_follow_workspace_context |
 | `history_reversal_form` | Retained exact fact/account/context reversal preparation | application/desktop/billing_workflow.py; adapters/household_ledger.py | Services/Providers/Tariffs/History | tests/test_household_desktop.py:test_shared_account_dashboard_skip_and_payment_transitions |
 | `list_meters` | Retained named meter preparation and authoritative metadata read | application/desktop/household_workflow.py; adapters/household_metering.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/gtk_household_conformance.py:test_named_meter_creation_without_agreements_and_global_catalogue |
-| `list_provider_offerings` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; GTK and Qt Services/Providers/Tariffs entry points; tests/qt_household_conformance.py |
-| `list_service_types` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; GTK and Qt Services/Providers/Tariffs entry points; tests/qt_household_conformance.py |
-| `list_utility_plans` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/plans.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; GTK and Qt Services/Providers/Tariffs entry points; tests/qt_household_conformance.py |
+| `list_provider_offerings` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/qt_household_conformance.py |
+| `list_service_types` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/qt_household_conformance.py |
+| `list_utility_plans` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/plans.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/qt_household_conformance.py |
 | `meter_creation_form` | Retained named meter preparation and authoritative metadata read | application/desktop/household_workflow.py; adapters/household_metering.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/gtk_household_conformance.py:test_named_meter_creation_without_agreements_and_global_catalogue |
-| `submit_catalogue` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; GTK and Qt Services/Providers/Tariffs entry points; tests/qt_household_conformance.py |
+| `submit_catalogue` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/qt_household_conformance.py |
 | `submit_meter_creation` | Retained named meter preparation and authoritative metadata read | application/desktop/household_workflow.py; adapters/household_metering.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/gtk_household_conformance.py:test_named_meter_creation_without_agreements_and_global_catalogue |
-| `submit_utility` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/household_workflow.py; adapters/sqlite_households/legacy_configuration.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; GTK and Qt Services/Providers/Tariffs entry points; tests/qt_household_conformance.py; tests/test_household_desktop.py:test_dated_change_cannot_split_saved_stream_episode |
-| `utility_form` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/household_workflow.py; adapters/sqlite_households/legacy_configuration.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; GTK and Qt Services/Providers/Tariffs entry points; tests/qt_household_conformance.py |
-| `prepare_catalog_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
-| `commit_catalog_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
+| `submit_utility` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/household_workflow.py; adapters/sqlite_households/legacy_configuration.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/qt_household_conformance.py; tests/test_household_desktop.py:test_dated_change_cannot_split_saved_stream_episode |
+| `utility_form` | Global catalogue or retained context/revision-bound agreement operation | application/desktop/household_workflow.py; adapters/sqlite_households/legacy_configuration.py | Services/Providers/Tariffs/History | tests/test_utility_configuration_workflow.py; tests/qt_household_conformance.py |
+| `prepare_catalog_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | No desktop caller; the catalogue form uses `save_catalog_service_with_providers` | tests/test_service_model.py |
+| `commit_catalog_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | No desktop caller; the catalogue form uses `save_catalog_service_with_providers` | tests/test_service_model.py |
 | `save_catalog_service_with_providers` | Canonical catalogue service and provider relationships | application/desktop/workflow.py, adapters/sqlite_households/catalogue.py | GTK catalogue saves the service, selected new providers, and additive memberships atomically | tests/test_service_model.py |
-| `list_catalog_services` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
-| `prepare_provider_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
-| `commit_provider_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
-| `list_provider_services` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
-| `create_service_tariff_plan` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/plans.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
-| `list_service_tariff_plans` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/plans.py | Toolkit-neutral service model; UI deferred | tests/test_service_model.py |
+| `list_catalog_services` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | GTK catalogue, Household Services and Meters | tests/test_service_model.py |
+| `prepare_provider_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | No desktop caller; the catalogue form uses `save_catalog_service_with_providers` | tests/test_service_model.py |
+| `commit_provider_service` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | No desktop caller; the catalogue form uses `save_catalog_service_with_providers` | tests/test_service_model.py |
+| `list_provider_services` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py | GTK catalogue | tests/test_service_model.py |
+| `create_service_tariff_plan` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/plans.py | GTK catalogue | tests/test_service_model.py |
+| `list_service_tariff_plans` | Canonical catalogue, membership, tariff or subscription operation | application/desktop/workflow.py; adapters/sqlite_households/plans.py | GTK catalogue, Household Services and Meters | tests/test_service_model.py |
 | `prepare_service` | Validate selected household and editable month before preparing a canonical subscription and retaining current configuration | application/desktop/household_workflow.py:DesktopHouseholdWorkflow.validate_service_edit; application/desktop/workflow.py:DesktopWorkflow.prepare_service; adapters/sqlite_households/subscription_configuration.py | GTK Household Services and toolkit-neutral service model | tests/test_service_model.py; tests/test_household_desktop.py:test_service_effective_month_checked_at_prepare_and_submit; tests/gtk_household_first_run_conformance.py:test_missing_database_opens_catalogue_before_first_household; tests/gtk_household_conformance.py:test_native_canonical_provider_switch_retains_explicit_sum_and_authority |
 | `commit_service` | Recheck selected household and editable month before transactional revalidation and persistence of subscription, assignment and bindings; protect recorded stream continuity and composed meter eligibility | application/desktop/household_workflow.py:DesktopHouseholdWorkflow.validate_service_edit; application/desktop/workflow.py:DesktopWorkflow.commit_service; adapters/sqlite_households/subscription_configuration.py | GTK Household Services and toolkit-neutral service model | tests/test_service_model.py; tests/test_household_desktop.py:test_service_effective_month_checked_at_prepare_and_submit; tests/gtk_household_first_run_conformance.py:test_missing_database_opens_catalogue_before_first_household; tests/test_household_desktop.py:test_gained_stream_needs_usable_episode_or_ordinary_installation; tests/test_household_desktop.py:test_provider_switch_bills_new_account_and_keeps_frozen_old_charge_payable |
 | `list_provider_cutoffs` | Read the distinct provider and offering cutoff facts | application/desktop/workflow.py; adapters/sqlite_households/catalogue.py:CatalogueOperations.list_provider_cutoffs | GTK catalogue Providers | tests/gtk_service_catalogue_conformance.py:test_provider_and_offering_cutoff_drafts_require_fresh_confirmation |
@@ -411,7 +352,12 @@ to those revisions. See [current desktop operation](../README.md#run).
 | `displaced_account_ids` | Read durable prior account identities for the exact retained household and service | application/desktop/household_workflow.py; adapters/sqlite_households/ | Services/Accounts | tests/test_household_desktop.py:test_preset_payment_account_replacement_retains_each_displaced_identity |
 <!-- METHOD ACCOUNTING END -->
 
-## Independent native output evidence
+## Native output evidence
+
+Each of the 14 destinations has one row for each toolkit. The named tests exist in the
+conformance modules of that toolkit or in `tests/parity/household_cases.py` and use
+synthetic databases.
+
 <!-- DESTINATION EVIDENCE START -->
 | Toolkit | Destination | Scenario/test method in toolkit conformance module | Literal observation | Result |
 | --- | --- | --- | --- | --- |
@@ -445,50 +391,16 @@ to those revisions. See [current desktop operation](../README.md#run).
 | Qt | Excel | test_real_shell_navigation_destinations_scoped_reports_and_locked_month; test_native_retained_navigation_and_clipboard | Metadata B4 household A; period B5 123; endpoint F5 110; A→B/A→B→A retained details/report/export/amount-copy reject; route/dialogs/clipboard/facts unchanged; fresh B details 87 and copy 107 | PASS (synthetic local native check) |
 <!-- DESTINATION EVIDENCE END -->
 
-## New-workspace onboarding and transition
-- GTK publishes an empty catalogue and offers household creation on the dashboard. The selected household shows setup progress until its first saved charge. The sidebar opens the guide on demand. Qt first-run setup collects household name/address, explicit repeatable titled preset instances, optional supplier account numbers, complete component rates, first active month, and explicit meter presence/manual channel openings.
-- In Qt onboarding, a missing meter creates an owned empty stream and no episode; later install uses the normal retained-context meter workflow. A present meter uses the trusted automatic operation month; the selected first active month must include that operation month.
-- Staging contains empty source schema prerequisites and explicit household facts. It contains no source tariff, account or catalogue seed rows.
-- Publication uses restrictive sibling staging, no-clobber link and existing writer-lock promotion. Cancel/validation/error leaves the target absent; a competing target remains byte-identical.
-- An active selected household persists across restart. Missing, old, and unavailable selections open the desktop without accounting access. Explicit household creation and selection do not translate source facts.
-- Verification: test_household_onboarding.py covers duplicate instances, present/absent baseline, empty financial tables, failure cleanup, competing publication; test_desktop_launch.py covers empty catalogue publication and retry; test_household_transition.py compares all synthetic legacy tables across creation/selection/restart.
-
-- Additional independent native output scenario: `test_duplicate_instances_render_outputs_after_restart` in both toolkit modules renders Water and Hot water across dashboard/history/details/report after composition restart, copies exact payloads `[120,120]`, and observes workbook January 123/February 246 with household A metadata.
-
-<!-- R1 EVIDENCE START -->
-| Contract | Focused evidence | Literal result |
-|---|---|---|
-| Full tariff dates | Both native modules: test_tariff_list_exposes_all_dated_rates_without_opening_editor | PASS: rendered dated rates include zero and unset values without opening an editor |
-| Empty months | Both native modules: test_empty_month_shell_save_and_stale_dialog | PASS: one empty household period; zero financial/input/stream facts; saved and stale Save disabled |
-| Old stored selection | gtk_household_conformance.GtkHouseholdConformanceTests.test_old_persisted_selection_keeps_shell_neutral_until_choice; qt_household_conformance.QtHouseholdConformanceTests.test_neutral_startup_shell_creation_explicit_selection_and_routes | PASS: a prior legacy selection opens the household prompt; explicit selection enables accounting; Qt destination indices are preserved |
-<!-- R1 EVIDENCE END -->
-
-## GTK business record creation
-
-The creation inventory uses the tracked and nonignored untracked worktree population from `git ls-files -co --exclude-standard`. GTK controls were traced from opening, field changes, preparation, preview, repeated actions, failure and cancellation through desktop dispatch to each persistence boundary. The retired preset setup’s source-preparation action inserted an empty stream. No other premature business record creation was found in the inspected paths.
-
-| Entity | Explicit write trigger | Persistence boundary |
-| --- | --- | --- |
-| Household | Save the new household from the shell or management. Archive, restore and delete use their management actions. | `gtk_ui/navigation.py`, `gtk_ui/households/management.py`, `adapters/sqlite_households/workspace.py` |
-| Provider, membership and catalogue service | Save the catalogue service to persist the service, drafted new providers and memberships in one transaction. Standalone provider creation and renaming have their own saves. Confirm a cutoff after preview. | `gtk_ui/service_catalogue.py`, `gtk_ui/catalogue_editors.py`, `gtk_ui/households/services.py`, `adapters/sqlite_households/catalogue.py`, `adapters/sqlite_households/accounts.py` |
-| Tariff and rates | Save or explicitly copy a tariff, or confirm a rate change. Charge corrections occur only for the explicit correction option. | `gtk_ui/service_catalogue.py`, `gtk_ui/catalogue_editors.py`, `adapters/sqlite_households/plans.py`, `adapters/household_tariffs.py` |
-| Personal account and payment account | Save each account independently, or confirm the payment-account replacement that atomically inserts its selected new account records. | `gtk_ui/households/services.py`, `gtk_ui/households/accounts.py`, `adapters/sqlite_households/accounts.py`, `adapters/sqlite_households/payment_accounts.py` |
-| Connection, lifecycle and assignment | Submit the catalogue connection or provider change, or confirm the retained lifecycle or assignment form. Connection and provider changes recheck physical meter eligibility and persist assignment and binding facts together. Confirming a due dated handoff commits its retiring charge with the provider change. | `gtk_ui/households/services.py`, `adapters/household_periods.py`, `adapters/sqlite_households/subscription_configuration.py`, `adapters/sqlite_households/subscriptions.py` |
-| Meter and readings | Explicit installation submits the stream, owned installation, episode and opening together. Rebinding, removal, resumption and due opening readings use separate submissions. A child installation save persists even when its parent connection is later cancelled. Final readings use an exact dated settlement form from Services, Meters or archive management. | `gtk_ui/households/terminal.py`, `gtk_ui/households/meters.py`, `gtk_ui/households/services.py`, `adapters/household_metering.py`, `adapters/sqlite_metering.py` |
-| Defaults | Save the parsed default quantities for the selected legacy service. | `gtk_ui/households/services.py`, `adapters/sqlite_households/subscriptions.py` |
-| Period, readings and charge | Save an unsaved reporting month, correct eligible saved readings in the reporting month, or submit the provider’s billed amount for an eligible charge. | `gtk_ui/actions.py`, `adapters/household_periods.py`, `adapters/household_ledger.py` |
-| Ledger facts | Submit the selected payment, adjustment, reversal, skip or skip cancellation. | `gtk_ui/actions.py`, `presentation/navigation.py`, `gtk_ui/households/accounts.py`, `adapters/household_ledger.py` |
-
-Catalogue bootstrap publishes the empty database before GTK composition. Preferences and household selection use their own storage. The supported Qt and shared compatibility paths, test fixtures for historical data and historical rollout evidence remain in the reference inventory.
-
 ## Runtime-file and residual accounting
 
-The tables cover the current source tree. Earlier design and rollout notes retain their historical context.
+The tables cover the current source tree. A new, moved, removed or changed runtime file
+updates them in the same change.
 
-- Universe: every root-level Python file and every recursive Python file in core/adapters/application/composition/presentation/gtk_ui/qt_ui, including initializers; tests, docs, delivery and scratch trees are outside this runtime path population.
-- Candidate identity: class, relative path, enclosing callable/module, canonical AST expression and occurrence ordinal; SHA-256 prefix is the serialized row key.
-- Primary boundary: preset-key lookups/comparisons, global-table SQL strings, month reads, household fallback expressions and callbacks reading current selection/context attributes; all files are scanned before disposition.
-- Coverage limitation: syntax accounting cannot certify native outputs; the destination matrix and DestinationFalsifierTests challenge semantic omissions independently.
+- Universe: every root-level Python file and every recursive Python file in core/adapters/application/composition/presentation/gtk_ui/qt_ui, including initializers. Tests, documents, delivery and scratch trees are excluded.
+- A residual row is identified by class, path, enclosing callable, canonical AST expression and occurrence number. Its key is a prefix of their SHA-256.
+- Residual classes: preset-key lookups and comparisons, SQL on the tables of the previous accounting, month reads, household fallback expressions, and callbacks that read the current selection or context.
+- Dispositions: `integrated`, `retained-legacy`, `generic-non-target`. An `integrated` residual names a test.
+- Limit: this accounting is syntactic. The output evidence and `DestinationFalsifierTests` check what users see.
 
 <!-- RUNTIME ACCOUNTING START -->
 | Path | Disposition | Ownership/destination reason | Implementation/test locator |
@@ -885,17 +797,3 @@ The tables cover the current source tree. Earlier design and rollout notes retai
 | `month-read:4ec26a4e6a260fc0b41b` | integrated | Receiver is the demo's own workflow, whose only household was selected explicitly before any month is read | composition/demo_content.py:_DemoHistory._submit_readings; tests/test_demo_workspace.py |
 | `preset-instance:a3895591b94c64fa8eb8` | integrated | The key is a service instance identity returned by commit_service, not a preset key | composition/demo_content.py:_DemoHistory._submit_readings; tests/test_demo_workspace.py |
 <!-- RESIDUAL ACCOUNTING END -->
-
-## Financial desktop rejection contract and saved bound readings
-- Household desktop financial entries translate HouseholdConflictError to ConflictError with a reopen-form message, PeriodCalculationError to ConflictError for unavailable calculation/payment state, and other HouseholdError to ValidationError; original exception chaining is retained.
-- Existing DesktopWorkflowError and its FieldProblem tuple pass through unchanged; arbitrary ValueError, SQLite, TypeError and environment/programming errors retain their contracts.
-- Blank household CUSTOM and billed inputs identify payment.custom_amount and billed.amount; adjustment month, positive magnitude and reason identify balance_adjustment.period, balance_adjustment.amount and balance_adjustment.reason.
-- Blank reversal reasons identify payment_cancellation.reason and balance_adjustment.cancellation_reason; accepted reasons are stripped before submission.
-- Retained financial context, identity and revision checks remain authoritative; rejection preserves financial facts and native dialog inputs, without success refresh or close.
-- Saved reading projections resolve component roles from the saved plan and exact stream/channel sources from saved bindings; immutable preset sort_order owns role order and titles.
-- Only bound role/source pairs emit readings; repeated water components share one main reading, distinct roles on separate streams remain distinct even when physical channel IDs match.
-- active_channel_keys retains bound semantic roles with missing endpoints; absent episodes/current endpoints never substitute an unbound channel or invent a value.
-- Saved projection/report/details/workbook reads preserve provenance, amounts and endpoint facts after future assignments, live shared-plan edits and restart.
-- R3 native financial recovery -> PASS: tests.gtk_household_conformance.GtkHouseholdConformanceTests.test_native_financial_validation_recovery; tests.qt_household_conformance.QtHouseholdConformanceTests.test_native_financial_validation_recovery.
-- R3 native frozen role clipboard/details -> PASS: tests.gtk_household_conformance.GtkHouseholdConformanceTests.test_native_saved_role_report_clipboard; tests.qt_household_conformance.QtHouseholdConformanceTests.test_native_saved_role_report_clipboard.
-- R3 literal report/details/workbook -> PASS: tests.test_household_completeness.DestinationFalsifierTests.test_literal_bound_role_report_details_and_workbook_after_restart; tests.test_household_destinations.HouseholdDestinationTests.test_literal_saved_bound_roles_reach_report_details_and_workbook.

@@ -51,11 +51,9 @@ ruff check .
 lint-imports --no-cache
 ```
 
-The type-checking scope covers framework-neutral code and tests.
-Most of the legacy GTK adapter remains temporarily excluded until PyGObject
-typing is configured; newly extracted framework-neutral, Dashboard, History,
-Details, Period Form, Billing Forms, Ledger Forms, Reporting
-Forms and Shell Effects modules are checked.
+The type-checking scope covers framework-neutral code, the Qt desktop and tests.
+Most GTK modules are excluded because PyGObject typing is not configured;
+`pyproject.toml` lists the GTK modules that are checked.
 The basedpyright check has no diagnostic baseline, so every diagnostic fails
 the check. The repository remains in `standard` mode while strict checking is
 enabled for the already-clean core modules listed in `pyproject.toml`.
@@ -89,8 +87,7 @@ accessibility backend. Native GTK and GLib warnings and critical messages fail
 the run. Python starts with warnings treated as errors in both the test runner
 and its child processes.
 
-GTK data-entry forms follow the [shared form design](docs/form-design.md).
-It also describes the look both desktops share.
+Both desktops follow the [form design and shared look](docs/form-design.md).
 
 ## Run
 
@@ -232,7 +229,7 @@ You can also download a copy from Drive in the browser and open it with
 «Відключити» revokes the access for the whole Google account, so other computers
 with this account must connect again. The copies stay on Drive.
 
-### Legacy accounting and Qt
+### Legacy accounting
 
 To continue legacy accounting after household migration, stop applications using
 the migrated database and create a separate restored database:
@@ -245,17 +242,21 @@ Open the restored database in your separately kept old application. Keep both da
 Household changes made after migration remain in the original
 and must be entered separately into household accounting later.
 
-The Qt adapter has a separate dependency set. With no arguments it uses its
+### Qt
+
+The Qt app has a separate dependency set. With no arguments it uses its
 own durable packaged-runtime database (Linux: `$XDG_DATA_HOME/utilitytracker-qt`
 or `~/.local/share/utilitytracker-qt`; Windows: `%LOCALAPPDATA%/utilitytracker-qt`).
-It never imports GTK data automatically. An explicit `--database` still opens
-an isolated preview copy:
+It never imports GTK data automatically. An explicit `--database` opens an
+isolated preview copy, which `--prepare-preview-from` can create.
 
 On Linux Mint/Ubuntu, install the native XCB cursor dependency used by Qt:
 
 ```bash
 sudo apt install libxcb-cursor0
 ```
+
+Install the dependencies and choose one of the launch modes:
 
 ```bash
 pip install -r requirements-qt.txt
@@ -271,23 +272,18 @@ Preparation refuses to overwrite an existing destination and conservatively
 rejects the packaged location plus every possible GTK legacy location before it
 creates backup files. Packaged Qt holds an adjacent, pathname-keyed writer lock
 for its complete event loop; hardlink aliases are unsupported. Storage errors
-are shown as actionable startup errors and the process exits nonzero.
+are shown at startup and the process exits nonzero.
 
-For a new database, GTK opens the household catalogue and lets you create or
-select a household. Qt first-run setup stages a selected household with its name,
-address, named services, optional account numbers, tariff rates and explicit meter
-presence and opening values. A missing
-meter creates no episode. Setup publishes through restrictive staging and the shared
-writer lock, creating no period, charge, payment or opening-money fact.
+For a new database, GTK opens the catalogue and lets you create a household. Qt
+first-run setup creates a selected household with its name, address, named
+services, optional account numbers, tariff rates and meter openings. Neither
+creates a period, charge, payment or opening balance.
 
-The household selector restores a saved selection when that household is active.
-Otherwise the desktop prompts you to select or create a household. Accounting
-operations become available after selection. Creating or selecting a household
-does not import historical data. «Послуги оселі», «Рахунки», «Тарифи» and «Лічильники» provide
-instance configuration, historical-account settlement, shared-plan preview/correction,
-defaults and month-effective lifecycle operations. Household reports/Excel retain
-frozen saved identities and exclude other households. See the
-[household contract](docs/household-integration-spec.md).
+Both desktops restore the saved household when it is active. Otherwise they ask you
+to select or create one before accounting is available. Reports and Excel files
+contain only the selected household. See the
+[household accounting rules](docs/household-integration-spec.md) and the
+[meter accounting rules](docs/meter-replacement-spec.md).
 
 Source Qt mode (`--local-database`) opens the [working database](#working-database)
 location and takes the same process-lifetime writer lock as GTK. Close a running
@@ -299,27 +295,32 @@ relocation until the relocation is completed. Packaged Qt storage is outside GTK
 Qt `--database` opens an isolated preview and refuses packaged and local
 production paths, including GTK restore siblings.
 
-The Qt adapter currently implements Dashboard, Details, History, reporting,
-export, create/amend period entry, provider amounts, payments, skips, and
-immutable payment reversals. Tariff and account settings are also live,
-including shared-plan correction previews. Qt follows the theme saved by GTK and shows
-new log warnings above the page. Balance adjustments and their
-immutable reversals are live as well.
+Qt provides:
 
-In a household workspace, create/select an owned stream and bind the explicit
-service instance in «Лічильники». Install/remove uses manual complete channel values
-and a trusted automatic operation month. «Послуги оселі» disables after the final active
-month and resumes at an explicit month; a collection gap requires fresh openings,
-while an actively shared stream preserves its episode. Provider bills/payments stay
-available without an installed meter. Payment and submission accounts change through
-separate month-effective assignments; old accounts retain their own debt/credit.
+- «Панель», «Історія» and bill details, the quick report and Excel export;
+- entry of readings for a new month, provider amounts, payments, skips and their
+  cancellation;
+- «Послуги оселі»: services based on the built-in presets except gas distribution, their
+  account and tariff by month, disabling and resuming;
+- «Лічильники»: sources, their connection to services, meter installation and removal;
+- «Тарифи»: preset tariffs, rate changes with a preview, and optional correction of
+  the previous month's charges;
+- «Рахунки»: accounts, account payments, balance adjustments and their reversal;
+- creating and selecting a household, the theme saved by GTK, and new log warnings above
+  the page.
 
-Production migration, identity editing and deletion, and retrospective episode
-correction remain separate work. See
-[the meter specification](docs/meter-replacement-spec.md).
+These functions are available only in GTK:
 
-Remaining integration boundaries and unaccepted product options are recorded in
-[remaining integration work](docs/remaining-integration-work.md).
+- correcting saved readings;
+- «Послуги й тарифи»: the catalogue of providers, services and tariffs, and provider
+  cutoffs with their dashboard notices;
+- connecting a household to a catalogue service and switching its provider;
+- editing meters and accounts, and separate final readings;
+- archiving, restoring and deleting households;
+- «Налаштування»: the theme, backups and Google Drive;
+- «Початок роботи» and startup recovery.
+
+Ideas without a decision are listed in [product ideas](docs/product-ideas.md).
 
 ## Install Desktop Shortcut
 

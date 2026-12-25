@@ -10,21 +10,20 @@
 Версійне, повне вбудоване визначення послуги: її канали лічильника, складові
 тарифу, рахунки та правила нарахування. У v1 доступні electricity, gas,
 gas_dist, water і garbage. Шаблон не є рядком SQL-каталогу і не змінює вже
-збережене походження вибраного шаблону автоматично. Створення custom Service
-Preset є майбутнім розширенням, не частиною v1.
+збережене походження вибраного шаблону автоматично.
 
 **Початкова конфігурація**:
 
-New-installation setup explicitly creates a selected household and repeatable named
-preset instances, optional accounts, complete rates and manual meter openings (or
-an absent meter). It creates no periods, charges, payments or monetary opening facts.
-GTK first publishes an empty household catalogue. Qt publishes the first selected household.
+The setup of a new database. GTK publishes an empty catalogue, and the household is
+created afterwards. Qt publishes a selected household with named preset services,
+optional accounts, complete rates and manual meter openings or an absent meter.
+Neither creates periods, charges, payments or monetary opening facts.
 
 **Household workspace and service instance**:
 
 A stable household owns business periods, services, financial accounts, charges,
 ledger facts and outputs. A preset classifies an instance; it is not the instance ID.
-Suppliers and tariff plans are shared configuration. Selection is explicit and
+Suppliers, catalogue services and tariff plans are shared configuration. Selection is explicit and
 survives restart; selecting an existing metering household does not adopt legacy
 services or money. Account assignments and activity are month-effective; saved
 charge identity remains frozen and old accounts remain separately payable.
@@ -42,8 +41,10 @@ charges and payments are recorded.
 
 **Послуга**:
 
-A catalog entry representing one provider charge. A utility may be metered,
-fixed, quantity-based, or billed-only.
+A household's own service, based on a catalogue service or a built-in preset. It is
+metered, fixed, or billed by a monthly provider amount. Quantity-based services remain
+only in older history.
+See [the service model](docs/service-model.md).
 
 **Платіжний особовий рахунок**:
 
@@ -60,9 +61,8 @@ fixed, quantity-based, or billed-only.
 
 **Введення за період**:
 
-The complete set of editable meter readings and charge quantities submitted
-for a period. Billed-only amounts are not meter readings and do not belong to
-period entry.
+The complete set of editable meter readings submitted for a period, with the
+monthly provider amounts that services without a tariff require.
 
 **Група лічильника**:
 
@@ -143,6 +143,6 @@ The source selected for a payment amount: calculated, billed, or custom.
 одного перевизначення після першого дня місяця; зміна дати замінює попереднє
 перевизначення. Вибір значення на початок місяця прибирає перевизначення
 всередині місяця. Кількості й суми в місяці переходу обчислюються за
-реалізованим поділом за календарними днями та чинним правилом округлення
-рядків поділу; для незмінених місяців або місяців з однією ставкою
+поділом за календарними днями та
+[правилом округлення рядків поділу](docs/service-model.md#rate-changes-within-a-month); для незмінених місяців або місяців з однією ставкою
 застосовується звичайний розрахунок.

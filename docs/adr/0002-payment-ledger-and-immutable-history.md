@@ -6,7 +6,9 @@ Accepted
 
 Charges, payments and skips are recorded as separate facts; settlement status,
 debt and overpayment are derived per `account_key`, applying available money to
-the oldest charge first. Historical readings are immutable in normal UI flows.
+the oldest charge first. Historical readings are immutable, except that readings of the
+previous calendar month can be corrected under the
+[period rules](../household-integration-spec.md#periods-and-readings).
 Tariff corrections may recalculate the exact immediately previous
 calendar-month charge regardless of payment, overpayment, or adjustment facts;
 older, current and future snapshots are never rewritten. Tariff corrections

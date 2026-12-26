@@ -7,6 +7,12 @@ __pycache__/
 *.db
 *.sqlite*
 
+# Local packaged builds; they can contain the Google client
+/dist/
+/build/
+/AppDir/
+/UtilityTracker.spec
+
 # Local Python environment
 .venv/
 /.tmp.codex/

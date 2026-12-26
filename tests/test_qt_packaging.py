@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -207,7 +208,7 @@ class QtPackagingInventoryTests(unittest.TestCase):
 class QtPackagingWorkflowTests(unittest.TestCase):
     def test_quality_job_provisions_system_gui_bindings_and_precedes_build(self):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
-        quality = workflow.split("  quality:", 1)[1].split("\n  build:", 1)[0]
+        quality = workflow.split("  quality:", 1)[1].split("\n  release-gate:", 1)[0]
         self.assertIn("runs-on: ubuntu-24.04", quality)
         self.assertNotIn("actions/setup-python", workflow)
         quality_checkout = quality.split(
@@ -239,15 +240,50 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertIn("bash qt_delivery/verify_quality_diff.sh", static_checks)
         self.assertNotIn("continue-on-error", quality)
         self.assertNotIn("if: ${{ false }}", quality)
-        build = workflow.split("  build:", 1)[1].split("\n  release-gate:", 1)[0]
-        self.assertIn("needs: quality", build)
+        build = workflow.split("  build:", 1)[1].split("\n  release:", 1)[0]
+        self.assertIn("needs: [quality, release-gate]", build)
+        self.assertIn("needs: [build, release-gate]", workflow.split("\n  release:", 1)[1])
+
+    def test_release_gate_accepts_only_an_exact_version_tag(self):
+        workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
+        gate = workflow.split("\n  release-gate:", 1)[1].split("\n  build:", 1)[0]
+        for name, value in (("REF", "ref_name"), ("REF_TYPE", "ref_type"), ("EVENT", "event_name")):
+            self.assertIn(f"{name}: ${{{{ github.{value} }}}}\n", gate)
+        script = textwrap.dedent(gate.split("run: |\n", 1)[1])
+        for event, kind, name, expected in (
+            ("push", "tag", "v1.2.3", "true"), ("push", "tag", "v10.20.30", "true"),
+            ("push", "branch", "v1.2.3", "false"), ("push", "tag", "v1.2.3-rc1", "false"),
+            ("push", "tag", "v1.2", "false"), ("push", "tag", "v1x2x3", "false"),
+            ("pull_request", "branch", "7/merge", "false"), ("pull_request", "tag", "v1.2.3", "false"),
+        ):
+            with self.subTest(event=event, kind=kind, name=name), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
+                subprocess.run(["bash", "-eo", "pipefail", "-c", script], check=True, env=os.environ | {
+                    "EVENT": event, "REF_TYPE": kind, "REF": name, "GITHUB_OUTPUT": str(output),
+                })
+                self.assertEqual(f"exact-version={expected}\n", output.read_text(encoding="utf-8"))
+
+    def test_only_the_build_steps_of_a_push_get_the_google_client(self):
+        workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
+        steps = [step for step in workflow.split("\n      - ") if "GOOGLE_OAUTH_CLIENT" in step]
+        self.assertEqual(
+            ["name: Build Windows portable ZIP", "name: Build AppImage on Ubuntu 22.04 glibc baseline"],
+            [step.splitlines()[0] for step in steps],
+        )
+        for step in steps:
+            self.assertIn(
+                "GOOGLE_OAUTH_CLIENT: ${{ github.event_name == 'push' && secrets.GOOGLE_OAUTH_CLIENT || '' }}\n", step,
+            )
+            self.assertIn(
+                "GOOGLE_OAUTH_CLIENT_REQUIRED: ${{ needs.release-gate.outputs.exact-version }}\n", step,
+            )
+        self.assertIn('-e GOOGLE_OAUTH_CLIENT -e GOOGLE_OAUTH_CLIENT_REQUIRED "$UBUNTU_2204_IMAGE"', steps[1])
 
     def test_workflow_uses_native_matrix_and_exact_release_gate(self):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
         pins = (ROOT / "qt_delivery/tool-pins.env").read_text(encoding="utf-8")
         self.assertIn("ubuntu-22.04", workflow)
         self.assertIn("windows-2022", workflow)
-        self.assertIn("^v[0-9]+\\.[0-9]+\\.[0-9]+$", workflow)
         self.assertIn("retention-days: 14", workflow)
         self.assertIn("contents: read", workflow)
         self.assertIn("contents: write", workflow)

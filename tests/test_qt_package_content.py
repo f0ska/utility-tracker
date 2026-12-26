@@ -1,10 +1,14 @@
-"""What both packaged builds contain: program resources, notices and the file manifest."""
+"""What both packaged builds contain: program resources, Google client, notices and the file manifest."""
+import io
+import json
 import os
 import shutil
 import sys
 import tempfile
+import traceback
 import unittest
 import zipfile
+from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 from importlib.metadata import distributions
 from pathlib import Path
@@ -26,6 +30,9 @@ class PackageContentTests(unittest.TestCase):
         self.notices = self.root / "notices"
         self.interpreter = self.root / "LICENSE.txt"
         self.interpreter.write_text("interpreter terms")
+        self.enterContext(patch.dict(os.environ))
+        for name in ("GOOGLE_OAUTH_CLIENT", "GOOGLE_OAUTH_CLIENT_REQUIRED"):
+            os.environ.pop(name, None)
 
     def install(self, name: str, files: dict[str, str], declared: tuple[str, ...] = ()) -> None:
         metadata = f"{name}-1.dist-info/METADATA"
@@ -136,10 +143,9 @@ class PackageContentTests(unittest.TestCase):
             ):
                 package_common.copy_tracked_licenses("appimage-runtime", self.notices)
 
-    def build(self, module) -> tuple[Path, list[str]]:
+    def build(self, module, freeze=lambda _command: None) -> tuple[Path, list[str]]:
         """Run a builder in a copy of the tracked material, with PyInstaller and ELF tools replaced."""
-        root = self.root / module.__name__
-        root.mkdir()
+        root = Path(tempfile.mkdtemp(dir=self.root))
         for name in RESOURCES:
             source = ROOT / name
             shutil.copytree(source, root / name) if source.is_dir() else shutil.copy2(source, root / name)
@@ -149,6 +155,7 @@ class PackageContentTests(unittest.TestCase):
         def run(command, **_options):
             commands.append(command)
             if command[2] == "PyInstaller":
+                freeze(command)
                 program = root / "dist/UtilityTracker"
                 for path in (
                     "UtilityTracker", f"{qt}/lib/libQt6Gui.so.6", f"{qt}/plugins/platforms/libqxcb.so",
@@ -216,6 +223,58 @@ class PackageContentTests(unittest.TestCase):
         ):
             self.assertIn(option, contents[0])
         self.assertEqual({"appimage-runtime"}, notice_sets[1] - notice_sets[0])
+
+    def test_google_client_of_the_build_is_validated_bundled_and_never_shown(self):
+        self.install("sample", {"sample/LICENSE": "terms"})
+        temporary = self.root / "temporary"
+        temporary.mkdir()
+        self.enterContext(patch("tempfile.tempdir", str(temporary)))
+        client = json.dumps({"installed": {"client_id": "SENTINEL-id", "client_secret": "SENTINEL-secret"}})
+        invalid = "not the client file"
+        cases = (
+            (None, False, None), (None, True, "GOOGLE_OAUTH_CLIENT, which is missing"),
+            ("", False, None), ("", True, "GOOGLE_OAUTH_CLIENT, which is missing"),
+            (client, False, None), (client, True, None), (client, True, "PyInstaller failed"),
+            *((content, required, invalid) for required in (False, True) for content in (
+                "SENTINEL", '{"web": {"client_id": "SENTINEL"}}', '{"installed": {"client_secret": "SENTINEL"}}',
+                "SENTINEL\udcff", " ",
+            )),
+        )
+        for module in (build_windows, build_linux_layout):
+            for content, required, error in cases:
+                bundled = []
+
+                def freeze(command, error=error, bundled=bundled):
+                    for option in command:
+                        source, _, target = option.rpartition(os.pathsep)
+                        if source.endswith("google-client.json"):
+                            self.assertTrue(Path(source).is_relative_to(temporary))
+                            bundled.append((Path(source).read_text(encoding="utf-8"), target))
+                    if error is not None:
+                        raise RuntimeError("PyInstaller failed")
+
+                with self.subTest(module=module.__name__, content=content, required=required, error=error):
+                    environment = {"GOOGLE_OAUTH_CLIENT_REQUIRED": str(required).lower()}
+                    if content is not None:
+                        environment["GOOGLE_OAUTH_CLIENT"] = content
+                    shown = io.StringIO()
+                    with patch.dict(os.environ, environment), redirect_stdout(shown), redirect_stderr(shown):
+                        try:
+                            _root, command = self.build(module, freeze)
+                            shown.write(" ".join(command))
+                            failure = None
+                        except RuntimeError as raised:
+                            failure = str(raised)
+                            shown.write("".join(traceback.format_exception(raised)))
+                    if error is None:
+                        self.assertIsNone(failure)
+                    else:
+                        self.assertIn(error, failure or "")
+                    # A refused build ends before PyInstaller starts.
+                    self.assertEqual([(client, ".")] if content == client else [], bundled)
+                    self.assertEqual(not content and not required, "does not include Google Drive" in shown.getvalue())
+                    self.assertNotIn("SENTINEL", shown.getvalue())
+                    self.assertEqual([], list(temporary.iterdir()))
 
 
 if __name__ == "__main__":

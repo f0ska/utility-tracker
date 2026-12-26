@@ -205,6 +205,25 @@ class QtLaunchTests(unittest.TestCase):
                     start.assert_not_called()
                 self.assertEqual(frozen, "PYINSTALLER_RESET_ENVIRONMENT" in os.environ)
 
+    def test_packaged_linux_process_gives_other_programs_the_library_path_of_the_user(self):
+        started = []
+        for platform, frozen, original, expected in (
+            ("linux", True, None, None), ("linux", True, "/user/lib", "/user/lib"), ("linux", True, "", ""),
+            ("linux", False, "/user/lib", "/bundle"), ("win32", True, "/user/lib", "/bundle"),
+        ):
+            with (
+                self.subTest(platform=platform, frozen=frozen, original=original),
+                patch.dict(os.environ, {"LD_LIBRARY_PATH": "/bundle"}),
+                patch("app_qt.sys.platform", platform), patch("app_qt.sys.frozen", frozen, create=True),
+                patch("app_qt.kyiv_clock", side_effect=lambda: started.append(os.environ.get("LD_LIBRARY_PATH"))),
+            ):
+                started.clear()
+                os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+                if original is not None:
+                    os.environ["LD_LIBRARY_PATH_ORIG"] = original
+                self.assertEqual(0, app_qt.main(["--timezone-probe"]))
+                self.assertEqual([expected], started)
+
     def test_closing_waits_for_a_running_backup_before_the_lock_is_released(self):
         self.create_database()
         events = []

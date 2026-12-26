@@ -224,6 +224,10 @@ Drive is offered only on ordinary launches, not with `--database` or in the demo
 workspace. The Google authorization is kept in the system password storage, so
 connecting needs `keyring` and, on Linux, an unlocked Secret Service.
 
+The Windows and Linux packages include the Google client of the app and need no file for
+Drive. They ignore a `google-client.json` in your configuration folder. A package built
+without the client works without Drive.
+
 When run from source, the app needs the OAuth client file of a Google Cloud
 desktop app with the Drive API enabled. Save it as `google-client.json` in
 `utilitytracker` under `$XDG_CONFIG_HOME` (default `~/.config`). Do not commit
@@ -315,7 +319,8 @@ uv pip compile --universal --python-version 3.12 --generate-hashes \
 ```
 
 uv keeps the locked versions that still fit; add `--upgrade` to take newer ones. Notices of new
-packages are collected by the build. See the [distribution checklist](docs/qt-distribution.md).
+packages are collected by the build. A local build includes Google Drive only when the environment
+variable `GOOGLE_OAUTH_CLIENT` holds the content of the client file. See the [distribution checklist](docs/qt-distribution.md).
 
 ## Install Desktop Shortcut
 

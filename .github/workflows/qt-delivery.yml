@@ -54,8 +54,25 @@ jobs:
             QUALITY_PUSH_BEFORE_SHA="$PUSH_BEFORE_SHA" QUALITY_DEFAULT_BRANCH="$DEFAULT_BRANCH" \
             bash qt_delivery/verify_quality_diff.sh
 
+  release-gate:
+    runs-on: ubuntu-22.04
+    outputs:
+      exact-version: ${{ steps.tag.outputs.exact-version }}
+    steps:
+      - id: tag
+        env:
+          REF: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = push ] && [ "$REF_TYPE" = tag ] && printf '%s' "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo 'exact-version=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'exact-version=false' >> "$GITHUB_OUTPUT"
+          fi
+
   build:
-    needs: quality
+    needs: [quality, release-gate]
     name: ${{ matrix.platform }} Qt artifact
     strategy:
       fail-fast: false
@@ -84,6 +101,9 @@ jobs:
         run: python -m pip install --require-hashes -r qt_delivery/build-requirements.txt
       - name: Build Windows portable ZIP
         if: matrix.platform == 'windows'
+        env:
+          GOOGLE_OAUTH_CLIENT: ${{ github.event_name == 'push' && secrets.GOOGLE_OAUTH_CLIENT || '' }}
+          GOOGLE_OAUTH_CLIENT_REQUIRED: ${{ needs.release-gate.outputs.exact-version }}
         run: python -m qt_delivery.build_windows
       - name: Verify Windows packaged lock lifecycle from unrelated CWD
         if: matrix.platform == 'windows'
@@ -107,6 +127,9 @@ jobs:
             "$RUNNER_TEMP/portable/UtilityTracker/licenses"
       - name: Build AppImage on Ubuntu 22.04 glibc baseline
         if: matrix.platform == 'linux'
+        env:
+          GOOGLE_OAUTH_CLIENT: ${{ github.event_name == 'push' && secrets.GOOGLE_OAUTH_CLIENT || '' }}
+          GOOGLE_OAUTH_CLIENT_REQUIRED: ${{ needs.release-gate.outputs.exact-version }}
         run: |
           set -a
           source qt_delivery/tool-pins.env
@@ -114,7 +137,8 @@ jobs:
           test ! -e dist/UtilityTracker-x86_64.AppImage
           docker run --rm --volume "$PWD:/work:rw" --workdir /work \
             -e APPIMAGETOOL_URL -e APPIMAGETOOL_SHA256 -e APPIMAGE_RUNTIME_URL -e APPIMAGE_RUNTIME_SHA256 \
-            -e LINUX_PYTHON_URL -e LINUX_PYTHON_SHA256 "$UBUNTU_2204_IMAGE" bash -lc '
+            -e LINUX_PYTHON_URL -e LINUX_PYTHON_SHA256 \
+            -e GOOGLE_OAUTH_CLIENT -e GOOGLE_OAUTH_CLIENT_REQUIRED "$UBUNTU_2204_IMAGE" bash -lc '
               set -euo pipefail
               apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 appstream binutils ca-certificates curl file libdbus-1-3 libegl1 libfontconfig1 libgl1 \
@@ -177,26 +201,9 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  release-gate:
-    needs: build
-    runs-on: ubuntu-22.04
-    outputs:
-      exact-version: ${{ steps.tag.outputs.exact-version }}
-    steps:
-      - id: tag
-        env:
-          REF: ${{ github.ref_name }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" = push ] && printf '%s' "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo 'exact-version=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'exact-version=false' >> "$GITHUB_OUTPUT"
-          fi
-
   release:
     if: needs.release-gate.outputs.exact-version == 'true'
-    needs: release-gate
+    needs: [build, release-gate]
     runs-on: ubuntu-22.04
     permissions:
       contents: write

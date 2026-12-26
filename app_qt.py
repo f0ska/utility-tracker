@@ -41,6 +41,20 @@ def _application_icon(launcher_icon: str | None = None) -> QIcon:
     return icon
 
 
+def _restore_library_path() -> None:
+    """Undo the library path of the bundle, which programs started from here must not load.
+
+    The loader of this process has already read it.
+    """
+    if sys.platform != "linux" or not is_packaged():
+        return
+    original = os.environ.get("LD_LIBRARY_PATH_ORIG")
+    if original is None:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+    else:
+        os.environ["LD_LIBRARY_PATH"] = original
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Start the UtilityTracker Qt desktop", allow_abbrev=False,
@@ -154,6 +168,7 @@ def _probe_interface(seconds: float) -> int:
 
 
 def main(arguments: list[str] | None = None) -> int:
+    _restore_library_path()
     parser = build_parser()
     parsed = parser.parse_args(arguments)
     arguments = sys.argv[1:] if arguments is None else arguments

@@ -6,12 +6,17 @@ import re
 import subprocess
 import sys
 import sysconfig
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from importlib.metadata import Distribution, distributions
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copy2
+from tempfile import TemporaryDirectory
 
+from adapters.google_drive.client import read_client
+from application.drive_copies import DriveError
+from paths import GOOGLE_CLIENT_NAME
 from presentation.sidebar_icons import CONTROL_ICONS, SIDEBAR_ICONS
 from qt_packaging import distribution_files
 
@@ -36,6 +41,27 @@ def require_delivery_material(root: Path) -> None:
             raise RuntimeError(f"Required delivery material is missing: {path.name}")
 
 
+@contextmanager
+def _google_client() -> Iterator[tuple[tuple[Path, str], ...]]:
+    """Provide the Google client of the build environment as a file; no message contains its content."""
+    content = os.environ.get("GOOGLE_OAUTH_CLIENT", "")
+    if not content:
+        if os.environ.get("GOOGLE_OAUTH_CLIENT_REQUIRED") == "true":
+            raise RuntimeError("A release needs the secret GOOGLE_OAUTH_CLIENT, which is missing or empty")
+        print("GOOGLE_OAUTH_CLIENT is not set: this package does not include Google Drive", flush=True)
+        yield ()
+        return
+    with TemporaryDirectory() as directory:
+        client = Path(directory) / GOOGLE_CLIENT_NAME
+        # Undecodable input reaches the validation instead of an encoding error that quotes it.
+        client.write_bytes(content.encode("utf-8", "surrogatepass"))
+        try:
+            read_client(client)
+        except DriveError:
+            raise RuntimeError("GOOGLE_OAUTH_CLIENT is not the client file of a Google desktop app") from None
+        yield ((client, "."),)
+
+
 def build_program(root: Path, *platform_options: str) -> Path:
     """Freeze the Qt desktop with its resources and return the program directory."""
     require_delivery_material(root)
@@ -46,13 +72,17 @@ def build_program(root: Path, *platform_options: str) -> Path:
         *((logo, "assets") for logo in files.logos),
         (files.icon, "."), (files.license, "."), (files.third_party_notices, "."),
     )
-    subprocess.run([
-        sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", NAME,
-        *(option for source, target in resources for option in ("--add-data", f"{source}{os.pathsep}{target}")),
-        # The system may have no time-zone data of its own.
-        "--collect-data", "tzdata",
-        *platform_options, str(root / "app_qt.py"),
-    ], cwd=root, check=True)
+    with _google_client() as client:
+        subprocess.run([
+            sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", NAME,
+            *(
+                option for source, target in (*resources, *client)
+                for option in ("--add-data", f"{source}{os.pathsep}{target}")
+            ),
+            # The system may have no time-zone data of its own.
+            "--collect-data", "tzdata",
+            *platform_options, str(root / "app_qt.py"),
+        ], cwd=root, check=True)
     return root / "dist" / NAME
 
 

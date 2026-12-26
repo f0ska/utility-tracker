@@ -214,6 +214,23 @@ class DriveConnectionTests(DriveFixture):
         self.assertTrue(self.drive.disconnect())
         self.fails(DriveFailure.CLIENT_UNAVAILABLE, self.drive.connect, self.google.open_browser)
 
+    def test_package_uses_only_its_own_client_and_a_source_launch_the_file_of_the_user(self):
+        bundle, config = self.root / "bundle", self.root / "config/utilitytracker"
+        for directory in (bundle, config):
+            directory.mkdir(parents=True)
+        with patch.dict(os.environ, {
+            "XDG_CONFIG_HOME": str(self.root / "config"), "XDG_STATE_HOME": str(self.root / "state"),
+        }), patch("paths.sys.platform", "linux"), patch("paths.sys._MEIPASS", str(bundle), create=True):
+            for packaged, owner, other in ((False, config, bundle), (True, bundle, config)):
+                with self.subTest(packaged=packaged), patch("paths.sys.frozen", packaged, create=True):
+                    (other / "google-client.json").write_bytes(self.client_file.read_bytes())
+                    self.assertEqual(DriveFailure.CLIENT_UNAVAILABLE, build_drive_workflow().view().unavailable)
+                    (other / "google-client.json").rename(owner / "google-client.json")
+                    view = build_drive_workflow().view()
+                    self.assertIsNone(view.unavailable)
+                    self.assertTrue(view.can_connect)
+                    (owner / "google-client.json").unlink()
+
     def test_unreadable_state_is_reported_and_kept(self):
         self.state_file.parent.mkdir()
         for content in ("{", '{"workspace": null, "connection": "connected"}', "[]"):

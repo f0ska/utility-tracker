@@ -405,7 +405,7 @@ updates them in the same change.
 | `adapters/sqlite_households/workspace.py` | integrated | Stored workspace selection and household archive, restore and deletion | adapters/sqlite_households/workspace.py:1; tests/test_household_transition.py; tests/test_household_desktop.py |
 | `adapters/sqlite_metering.py` | integrated | Stream and episode storage serves household operations, source import and recovery | adapters/sqlite_metering.py; tests/test_metering_storage.py |
 | `app_gtk.py` | generic-non-target | GTK entrypoint configures logging, toolkit versions and the process runner | app_gtk.py:1 |
-| `app_qt.py` | integrated | Runs the working database through the shared launch, holds it for delivery checks and reports their result | app_qt.py:_run_application,_hold_lock,_run_probe; tests/test_qt_launch.py |
+| `app_qt.py` | integrated | Runs the working database through the shared launch, holds it for delivery checks and reports their result; a packaged process restores the user's library path first | app_qt.py:_run_application,_hold_lock,_run_probe,_restore_library_path; tests/test_qt_launch.py |
 | `application/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | application/__init__.py:1 |
 | `composition/__init__.py` | integrated | Desktop composition, contracts and policy use explicit household context | composition/__init__.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_stale_forms_and_all_retained_command_families_reject_without_facts |
 | `application/desktop/__init__.py` | generic-non-target | Desktop namespace declaration owns no workflow policy or selection state | application/desktop/__init__.py:1 |
@@ -547,8 +547,8 @@ updates them in the same change.
 | `core/service_catalogue.py` | integrated | Global provider identity, service memberships, cutoffs and tariff configuration | core/service_catalogue.py:1; tests/test_shared_service_catalog.py; tests/test_utility_configuration.py |
 | `database_safety.py` | generic-non-target | DB path/lock/backup infrastructure does not allocate household business facts | database_safety.py:17,127,182; app_gtk.py; app_qt.py; household_migration.py |
 | `db_utility_configuration.py` | integrated | owns additive metadata schema and connection-scoped projection/backfill | db_utility_configuration.py:1; db_households.py:134; tests/test_utility_configuration_migration.py |
-| `paths.py` | generic-non-target | filesystem/resource locations do not resolve household ownership | paths.py:12,49,64; app_gtk.py; app_qt.py |
-| `qt_packaging.py` | generic-non-target | resource/distribution locations retain delivery-only ownership | qt_packaging.py:8,16,28; tests/test_qt_packaging.py |
+| `paths.py` | generic-non-target | filesystem, bundle and Google client locations do not resolve household ownership | paths.py:project_path,bundle_root,google_client_path,user_data_dir; app_gtk.py; app_qt.py; tests/test_google_drive.py |
+| `qt_packaging.py` | generic-non-target | resource/distribution locations retain delivery-only ownership | qt_packaging.py:QtDistributionFiles,resource_path,distribution_files; tests/test_qt_packaging.py |
 | `adapters/household_target_rebuild.py` | integrated | Offline isolated-copy rebuild of derived household target | adapters/household_target_rebuild.py:1; tests/test_service_model_migration.py |
 | `adapters/legacy_recovery.py` | retained-legacy | Explicit legacy database recovery | adapters/legacy_recovery.py:1; tests/test_legacy_recovery.py |
 | `legacy_recovery.py` | retained-legacy | CLI entry for explicit legacy recovery | legacy_recovery.py:1; tests/test_legacy_recovery.py |
@@ -573,7 +573,7 @@ updates them in the same change.
 | `composition/demo_content.py` | integrated | Writes a fictional household through the desktop workflows after selecting it explicitly | composition/demo_content.py:write_demo_database; tests/test_demo_workspace.py |
 | `application/drive_copies.py` | generic-non-target | Defines Google Drive connection states and the retention policy for whole-database copies. | `DriveWorkflow` |
 | `presentation/drive_copies.py` | generic-non-target | Ukrainian text for Google Drive statuses and failures. | `drive_status_message` |
-| `adapters/google_drive/__init__.py` | generic-non-target | Assembles the Google Drive service for whole-database copies. | `build_drive_workflow` |
+| `adapters/google_drive/__init__.py` | generic-non-target | Assembles the Google Drive service for whole-database copies with the client file that `paths` locates. | `build_drive_workflow` |
 | `adapters/google_drive/authorization.py` | generic-non-target | Obtains, renews and revokes Google access. | `GoogleAuthorization` |
 | `adapters/google_drive/client.py` | generic-non-target | Reads the OAuth client file. | `read_client` |
 | `adapters/google_drive/files.py` | generic-non-target | Lists, stores and trashes whole-database copies on Google Drive. | `DriveFiles` |

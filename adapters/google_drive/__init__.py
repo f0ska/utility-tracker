@@ -14,7 +14,7 @@ from application.drive_copies import (
     DriveState,
     DriveWorkflow,
 )
-from paths import user_config_dir, user_state_dir
+from paths import google_client_path, user_state_dir
 
 from .authorization import GoogleAuthorization
 from .client import read_client
@@ -98,7 +98,7 @@ def build_drive_workflow(
 ) -> DriveWorkflow:
     """Build the Drive workflow without touching the network or the password store."""
     return DriveWorkflow(GoogleDrive(
-        client_file=client_file or user_config_dir() / "google-client.json",
+        client_file=client_file or google_client_path(),
         state_file=state_file or Path(user_state_dir()) / "google-drive.json",
         tokens=tokens or SystemPasswordTokens(),
         endpoints=endpoints,

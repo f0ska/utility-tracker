@@ -5,6 +5,7 @@ from pathlib import Path, PureWindowsPath
 
 APP_ID = "io.github.f0ska.utilitytracker"
 APP_DIR_NAME = "utilitytracker"
+GOOGLE_CLIENT_NAME = "google-client.json"
 
 
 def project_path(*parts):
@@ -14,6 +15,12 @@ def project_path(*parts):
 def is_packaged() -> bool:
     """Whether this process runs from a built package instead of the source tree."""
     return bool(getattr(sys, "frozen", False))
+
+
+def bundle_root() -> Path:
+    """Directory with the bundled files of a package, or the source tree."""
+    source = Path(project_path())
+    return Path(getattr(sys, "_MEIPASS", source)) if is_packaged() else source
 
 
 def _windows_app_data() -> str:
@@ -50,6 +57,11 @@ def user_config_dir() -> Path:
         if not Path(base).is_absolute():
             base = os.path.expanduser("~/.config")
     return Path(base) / APP_DIR_NAME
+
+
+def google_client_path() -> Path:
+    """Locate the OAuth client file: a package has its own and ignores a user's file."""
+    return (bundle_root() if is_packaged() else user_config_dir()) / GOOGLE_CLIENT_NAME
 
 
 def user_state_dir():

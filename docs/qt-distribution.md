@@ -52,16 +52,39 @@ of an installer or a successful release run.
 
 ## Delivery implementation and CI gates
 
-`qt_packaging.py` is the authoritative inventory for source and frozen resource
-locations. The Windows delivery is a PyInstaller `onedir` layout archived as a
+`qt_packaging.py` is the inventory of the tracked resources in both the source tree and a
+package. `paths.py` owns the bundle root of a package, and the file name and location of the
+Google client, which is not tracked. The Windows delivery is a PyInstaller `onedir` layout archived as a
 portable ZIP; the Linux delivery is built inside an Ubuntu 22.04 container as
 an AppImage. `qt_delivery/package_common.py` owns what both contain: the PyInstaller
-command, the notices and the file manifest. The two builders own only their platform layout.
+command, the Google client, the notices and the file manifest. The two builders own only their platform layout.
 Both layouts carry the icon, the sidebar and control icons with their licence and provenance
 files, the two logos, the project licence, the notice index `THIRD_PARTY_NOTICES.md` and
 time-zone data, so a system without its own resolves `Europe/Kyiv` too.
 
 The Windows program is built with `--windowed`: Windows opens no console for it.
+
+On Linux PyInstaller points `LD_LIBRARY_PATH` at the bundle. `app_qt.py` restores the user's value
+at process start, so the browser and other programs opened from the app load the system libraries.
+
+### Google client
+
+A package reads the Google client only from `google-client.json` at its bundle root, never from the
+user's configuration directory. Without that file it works without Google Drive.
+
+The builders take the content of the file from the environment variable `GOOGLE_OAUTH_CLIENT`:
+
+- absent or empty: the package is built without Drive and the build says so;
+- absent or empty with `GOOGLE_OAUTH_CLIENT_REQUIRED=true`: the build fails;
+- not a client file of a Google desktop app: the build fails.
+
+The content never appears in messages or command lines. The workflow passes the repository
+secret of the same name to the two build steps of a push, and requires it for a release tag. Pull
+requests build without it.
+
+Anyone who has a package can read its client. Google does not treat the client secret of an
+[installed application](https://developers.google.com/identity/protocols/oauth2) as a secret.
+`dist/` and `AppDir/` of a local build contain the client too, so Git ignores the build output.
 
 ### Notices and file manifest
 
@@ -129,8 +152,9 @@ application process mappings plus ELF dependency metadata for the bundled
 time-zone data.
 
 Pull requests build and test without publication. Branch pushes upload the
-tested artifacts for 14 days. Tags matching `v*` build, but only exact
-`vMAJOR.MINOR.PATCH` tags enter the release job; that job downloads the already
+tested artifacts for 14 days. Tags matching `v*` build, but only a pushed
+tag with an exact `vMAJOR.MINOR.PATCH` name is a release. The `release-gate` job decides this before
+the builds start; a branch of that name only builds. The release job downloads the already
 tested artifacts and uploads them with clobber, without rebuilding.
 
 The workflow definitions establish implemented checks, not evidence that the

@@ -1,7 +1,8 @@
 """Single source/frozen resource inventory for the Qt distribution."""
-import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from paths import bundle_root
 
 
 @dataclass(frozen=True)
@@ -23,8 +24,7 @@ def resource_path(name: str) -> Path:
     relative = Path(name)
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("Qt packaged resources must stay inside the bundle")
-    root = Path(getattr(sys, "_MEIPASS", source_root())) if getattr(sys, "frozen", False) else source_root()
-    return root / relative
+    return bundle_root() / relative
 
 
 def distribution_files(root: Path | None = None) -> QtDistributionFiles:

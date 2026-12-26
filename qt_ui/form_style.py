@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from html import escape
 from itertools import pairwise
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QAccessible, QAccessibleEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -138,6 +138,16 @@ def table_cell(text: str, *, header: bool = False, total: bool = False, numeric:
     return cell
 
 
+def widget_cell(content: QWidget) -> QFrame:
+    """A table cell with other content than text, centred in the height of its row."""
+    cell = QFrame()
+    cell.setProperty("role", "table-cell")
+    layout = QVBoxLayout(cell)
+    layout.setContentsMargins(10, 11, 10, 11)
+    layout.addWidget(content, 0, Qt.AlignmentFlag.AlignVCenter)
+    return cell
+
+
 def table(columns: int, cells: Iterable[QWidget], *, expanding: Sequence[int] = ()) -> QWidget:
     """Rows of cells in reading order; the expanding columns share the spare width."""
     widget = QWidget()
@@ -221,6 +231,8 @@ class FormFeedback(Notice):
             return
         content = area.widget()
         assert content is not None
+        # The scroll range must already include every part shown together with the message.
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         top = self.mapTo(content, QPoint(0, 0)).y()
         inset = min(self._inset, max(0, area.viewport().height() - self.height()))
         area.verticalScrollBar().setValue(top - inset)
@@ -258,12 +270,10 @@ class FormSection:
         self._layout.setSpacing(spacing)
         if title or description:
             header = QVBoxLayout()
-            header.setSpacing(5)
+            header.setSpacing(6)
             if description is None:
                 header.setContentsMargins(0, 6, 0, 7)
-            elif title:
-                header.setContentsMargins(0, 6, 0, 0)
-            else:
+            elif not title:
                 header.setContentsMargins(0, 2, 0, 9)
             if title:
                 header.addWidget(TextLabel(title, role="section-title"))
@@ -335,32 +345,61 @@ class _ModalContent(QWidget):
         ClampLayout(self, maximum=MODAL_CONTENT_WIDTH, threshold=MODAL_TIGHTENING_WIDTH).addWidget(body)
 
 
-class FormPage(ScrollArea):
-    """The body of a modal form: heading, sections and footer commands in one scroll area."""
+class _SpacedHolder(QWidget):
+    """A part of a form with the space above it, which goes away together with the part."""
 
-    def __init__(self, title: str, description: str | None = None):
+    def __init__(self, child: QWidget, spacing: int):
         super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, spacing, 0, 0)
+        layout.setSpacing(0)
+        hidden = child.isHidden() and child.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide)
+        layout.addWidget(child)
+        child.installEventFilter(self)
+        self.setVisible(not hidden)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
+            self.setVisible(event.type() == QEvent.Type.ShowToParent)
+        return super().eventFilter(watched, event)
+
+
+class FormPage(ScrollArea):
+    """Heading, sections and footer commands in one scroll area.
+
+    The sections of a modal form are open; those of a page of the main window are cards.
+    """
+
+    def __init__(self, title: str | None = None, description: str | None = None, *, modal: bool = True):
+        super().__init__()
+        self._modal = modal
         body = QWidget()
+        margin = MODAL_MARGIN if modal else PAGE_MARGIN
         self._body = QVBoxLayout(body)
-        self._body.setContentsMargins(MODAL_MARGIN, MODAL_MARGIN, MODAL_MARGIN, MODAL_MARGIN)
+        self._body.setContentsMargins(margin, margin, margin, margin)
         self._body.setSpacing(0)
-        self._body.addWidget(PageTitle(title))
+        if title is not None:
+            self._body.addWidget(PageTitle(title))
         if description:
             self._body.addSpacing(8)
             self._body.addWidget(TextLabel(description))
         self._body.addStretch(1)
-        self.setWidget(_ModalContent(body))
+        self.setWidget(_ModalContent(body) if modal else body)
 
     def add_section(
         self, title: str | None = None, description: str | None = None, *, before: QWidget | None = None,
     ) -> FormSection:
         """Add a section at the end, or before an area of commands."""
         section = FormSection(title, description)
-        self._add(section.widget, SECTION_SPACING, before)
+        content: QWidget = section.widget
+        if not self._modal:
+            content, layout = content_card()
+            layout.addWidget(section.widget)
+        self._add(content, SECTION_SPACING, before)
         return section
 
-    def add_widget(self, child: QWidget) -> None:
-        self._add(child, 0)
+    def add_widget(self, child: QWidget, spacing: int = 0, *, before: QWidget | None = None) -> None:
+        self._add(child, spacing, before)
 
     def add_actions(self, commands: Iterable[QWidget]) -> QWidget:
         """Add footer commands and return their area for add_area_command."""
@@ -369,11 +408,7 @@ class FormPage(ScrollArea):
         return area
 
     def _add(self, child: QWidget, spacing: int, before: QWidget | None = None) -> None:
-        holder = QWidget()
-        layout = QVBoxLayout(holder)
-        layout.setContentsMargins(0, spacing, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(child)
+        holder = _SpacedHolder(child, spacing)
         following = before.parentWidget() if before is not None else None
         self._body.insertWidget(
             self._body.count() - 1 if following is None else self._body.indexOf(following), holder,

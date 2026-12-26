@@ -4,6 +4,7 @@ from typing import Any
 
 from application.desktop.interfaces import DesktopWorkflows
 from core.households import HouseholdError
+from presentation.command_errors import command_error_message
 from presentation.views import SelectorItem, SelectorView
 
 MANAGEMENT_CHOICE = 'household-management'
@@ -55,6 +56,6 @@ class HouseholdSelector:
             self.workflows.select_household(key)
         except HouseholdError as error:
             self.view.select(self._selected)
-            self.view.show_error(str(error))
+            self.view.show_error(command_error_message(error))
             return
         self.on_success()

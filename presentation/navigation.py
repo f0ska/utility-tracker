@@ -35,7 +35,8 @@ from presentation.households.selection import (
 )
 from presentation.households.services import HouseholdServicesScreen
 from presentation.households.terminal import terminal_editor
-from presentation.views import Page, PageTabs, SelectorView
+from presentation.settings.screen import SettingsScreen, SettingsServices
+from presentation.views import Page, PageForm, PageTabs, SelectorView
 
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
 
@@ -111,6 +112,7 @@ class ShellNavigation:
     accounts: HouseholdAccountScreen
     catalogue: CatalogueScreen
     guide_page: Page
+    settings: SettingsScreen | None
 
     def _initialize_shell_navigation(self) -> None:
         self._managing_households = False
@@ -131,6 +133,7 @@ class ShellNavigation:
     def _create_screens(
         self, selector: SelectorView, *, management: Page, meters: Page, services: Page, account: Page,
         catalogue: PageTabs, guide: Page, catalogue_only: bool,
+        settings: tuple[PageForm, SettingsServices] | None = None,
     ) -> None:
         """Create the shared screens on the pages of the current window.
 
@@ -161,6 +164,9 @@ class ShellNavigation:
             shared_plans_allowed=lambda: not catalogue_only and self._workspace_actions_allowed(),
         )
         self.guide_page = guide
+        self.settings = None if settings is None else SettingsScreen(
+            settings[1], settings[0], is_shown=lambda: self.active_tab == SETTINGS,
+        )
 
     def _start_shell_navigation(self) -> None:
         self._show_route(DASHBOARD)
@@ -206,10 +212,15 @@ class ShellNavigation:
             self.services.forget()
             self.accounts.forget()
             self.details_period = None
+        previous = self.active_tab
         self._show_route(route)
         if route in (DASHBOARD, GETTING_STARTED):
             self.refresh_dashboard()
-        elif route != SETTINGS:
+        elif route == SETTINGS:
+            # The settings follow the backups while they are shown.
+            if self.settings is not None and previous != SETTINGS:
+                self.settings.open()
+        else:
             self.refresh_page(route, restart=not preserve_history)
         if self._managing_households or route == METERS:
             self._refresh_household_selector()

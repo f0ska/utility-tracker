@@ -17,6 +17,9 @@ UNAVAILABLE_AMOUNT_OPACITY = 0.45
 # Surface and text of the libadwaita popover, by dark theme.
 MENU_COLORS = {False: ("#FFFFFF", "#333338"), True: ("#36363A", "#FFFFFF")}
 
+# The colour libadwaita gives to a link, by dark theme.
+LINK_COLORS = {False: "#646464", True: "#CCCCCC"}
+
 
 def _channels(color: str) -> list[float]:
     return [int(color[index:index + 2], 16) / 255 for index in (1, 3, 5)]
@@ -49,11 +52,12 @@ def native_palette(dark: bool) -> QPalette:
         role.AlternateBase: "surface", role.Text: "ink", role.Button: "surface",
         role.ButtonText: "ink", role.ToolTipBase: "surface", role.ToolTipText: "ink",
         role.PlaceholderText: "muted", role.Highlight: "primary_soft",
-        role.HighlightedText: "primary_ink", role.Accent: "accent", role.Link: "accent",
+        role.HighlightedText: "primary_ink", role.Accent: "accent",
         role.Mid: "line", role.Light: "surface", role.Midlight: "line",
         role.Dark: "input_line", role.Shadow: "line",
     }.items():
         palette.setColor(target, QColor(colors[name]))
+    palette.setColor(role.Link, QColor(LINK_COLORS[dark]))
     for target in (role.WindowText, role.Text, role.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, target, QColor(colors["muted"]))
     return palette
@@ -65,6 +69,7 @@ _BASE_STYLE = """
 QWidget { font-family: "Cantarell", "Ubuntu", "sans-serif"; font-size: 14px; }
 QMainWindow { background: @canvas; }
 QDialog { background: @surface; }
+QDialog[role="confirmation"] { background: @canvas; }
 QScrollArea { border: none; background: transparent; }
 QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
@@ -112,10 +117,11 @@ QLabel[role="status-badge"][tone="paid"] { background: @success_soft; color: @su
 QLabel[role="status-badge"][tone="prepaid"],
 QLabel[role="status-badge"][tone="warning"] { background: @warning_soft; color: @warning_ink; }
 QLabel[role="status-badge"][tone="neutral"] { background: @secondary_soft; color: @secondary_ink; }
-QFrame[role="reminder"], QLabel[role="prompt"] {
+QFrame[role="reminder"], QLabel[role="prompt"], QLabel[role="form-status"] {
     border: 1px solid transparent; border-radius: 8px;
 }
-QLabel[role="prompt"] { padding: 16px; }
+QLabel[role="prompt"], QLabel[role="form-status"] { padding: 16px; }
+QLabel[role="form-status"] { background: @info_soft; color: @info_ink; }
 QFrame[role="reminder"][tone="warning"], QLabel[role="prompt"] { background: @warning_soft; }
 QFrame[role="reminder"][tone="warning"] QLabel, QLabel[role="prompt"] { color: @warning_ink; }
 QFrame[role="reminder"][tone="info"] { background: @info_soft; }
@@ -203,7 +209,17 @@ QLabel[role="table-header"], QLabel[role="table-cell"] {
 QLabel[role="table-header"] { background: @secondary_soft; font-weight: 600; }
 QLabel[role="table-cell"] { background: @surface; }
 QFrame[role="table-commands"] { background: @surface; }
+QFrame[role="table-cell"] { background: @surface; border: none; border-bottom: 1px solid @line; }
 QLabel[role="table-cell"][total="true"] { font-weight: 600; }
+
+QLabel:disabled { color: @text_disabled; }
+QLabel[role="section-title"]:disabled { color: @text_disabled; }
+QLabel[role="section-description"]:disabled { color: @description_disabled; }
+QLabel[role="table-header"]:disabled {
+    background: @header_disabled; color: @text_disabled; border-color: @cell_line_disabled;
+}
+QLabel[role="table-cell"]:disabled { border-color: @cell_line_disabled; }
+QLabel[role="status-badge"][tone="neutral"]:disabled { background: @badge_disabled; color: @badge_text_disabled; }
 
 QFrame#log-banner {
     background: @warning_soft; border: 1px solid transparent; border-radius: 8px;
@@ -303,6 +319,12 @@ def application_stylesheet(dark: bool) -> str:
         "field_disabled": blend(colors["muted"], colors["input"], DISABLED_OPACITY),
         "field_line_disabled": blend(colors["input_line"], colors["surface"], DISABLED_OPACITY),
         "choice_disabled": blend(colors["ink"], colors["surface"], DISABLED_OPACITY),
+        "text_disabled": blend(colors["ink"], colors["surface"], DISABLED_OPACITY),
+        "description_disabled": blend(colors["ink"], colors["surface"], 0.55 * DISABLED_OPACITY),
+        "cell_line_disabled": blend(colors["line"], colors["surface"], DISABLED_OPACITY),
+        "header_disabled": blend(colors["secondary_soft"], colors["surface"], DISABLED_OPACITY),
+        "badge_disabled": blend(colors["secondary_soft"], colors["surface"], DISABLED_OPACITY),
+        "badge_text_disabled": blend(colors["secondary_ink"], colors["surface"], DISABLED_OPACITY),
         "indicator_disabled": blend(colors["ink"], colors["surface"], 0.15 * DISABLED_OPACITY),
         "accent_disabled": blend(colors["accent"], colors["surface"], DISABLED_OPACITY),
         "section_description": blend(colors["ink"], colors["surface"], 0.55),

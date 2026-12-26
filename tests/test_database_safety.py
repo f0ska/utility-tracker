@@ -159,8 +159,27 @@ class DatabaseBackupTests(unittest.TestCase):
                     "INSERT INTO facts (value) VALUES ('збережено')"
                 )
 
-            result = create_verified_database_backup(source, destination)
+            connections = []
+            connect, link = sqlite3.connect, os.link
 
+            def open_connection(*arguments, **options):
+                connections.append(connect(*arguments, **options))
+                return connections[-1]
+
+            def publish(*paths):
+                # Windows neither links nor deletes a file that a connection still holds.
+                for connection in connections:
+                    with self.assertRaises(sqlite3.ProgrammingError):
+                        connection.execute("SELECT 1")
+                link(*paths)
+
+            with (
+                patch.object(database_safety.sqlite3, "connect", open_connection),
+                patch.object(database_safety.os, "link", publish),
+            ):
+                result = create_verified_database_backup(source, destination)
+
+            self.assertEqual(4, len(connections))
             self.assertEqual(destination, result)
             with sqlite3.connect(destination) as connection:
                 self.assertEqual(

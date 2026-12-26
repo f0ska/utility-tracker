@@ -61,5 +61,5 @@ toolkit renders it.
 - Widgets, clipboard, file choosers, timers and physical file writes remain in the
   UI adapters, as in ADR-0001.
 - The type checker compares both implementations with the shared contract.
-- Household selection, management and meters are shared. The other household screens
-  stay separate in GTK and Qt until each is moved.
+- Household, catalogue, guide, settings and startup recovery screens are shared. An import
+  contract keeps their rules out of `gtk_ui` and `qt_ui`.

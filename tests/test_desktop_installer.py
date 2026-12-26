@@ -231,8 +231,9 @@ if __name__ == "__main__":
 
     import app_qt
     import db
+    from composition import qt_application
 
-    create_application = app_qt.create_qt_application
+    create_application = qt_application.create_qt_application
 
     def observe_application(argv, theme):
         application = create_application(argv, theme)
@@ -263,6 +264,6 @@ if __name__ == "__main__":
         db.init_db(database, desktop=True)
         with (
             patch.object(app_qt, "working_database_path", return_value=Path(database)),
-            patch.object(app_qt, "create_qt_application", observe_application),
+            patch.object(qt_application, "create_qt_application", observe_application),
         ):
             raise SystemExit(app_qt.main(sys.argv[2:]))

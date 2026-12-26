@@ -366,15 +366,31 @@ class HouseholdCases(HouseholdFixture):
             self.fill(editor.entries[key], value)
         self.click(self.find_button(editor.window, 'Попередній перегляд'))
         preview_text = self.rendered(editor.window)
-        self.assertIn(self.a, preview_text)
-        self.assertIn(self.b, preview_text)
+        names = {household.household_id: household.name for household in self.workflow.list_households()}
+        lines = preview_text.splitlines()
+        first, second = (names[key] for key in (self.a, self.b))
+        self.assertNotEqual(first, second)
+        title = self.services[self.a].title
+        for household in (first, second):
+            self.assertIn(f'{household} · {title}', lines)
+            self.assertIn(f'{household} · {title} · 2026-01', lines)
+        for identity in (self.a, self.b, *(service.service_id for service in self.services.values())):
+            self.assertNotIn(identity, preview_text)
         self.click(self.find_button(editor.window, 'Лише зберегти ставки'))
         self.assertEqual(Decimal('123'), self.periods.read(self.a, '2026-01').charges[0].calculated)
+        self.store.create_service(
+            self.a, 'water', title, '2026-03', self.accounts[self.a].account_id, self.plan.plan_id,
+            bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
+        )
         editor = self.open(tariffs, (self.plan.plan_id, 'plan'))
         self.fill(editor.entries['effective_date'], '2026-01-01')
         for key, value in [('supply', '12'), ('drainage', '2'), ('subscription', '3')]:
             self.fill(editor.entries[key], value)
         self.click(self.find_button(editor.window, 'Попередній перегляд'))
+        lines = self.rendered(editor.window).splitlines()
+        same_named = [f'{first} · {title} №{number}' for number in (1, 2)]
+        self.assertEqual(same_named, [line for line in lines if line in same_named])
+        self.assertEqual(1, sum(f'{name} · 2026-01' in lines for name in same_named))
         self.click(self.find_button(editor.window, 'Скоригувати всі показані нарахування'))
         self.assertEqual(Decimal('143'), self.periods.read(self.a, '2026-01').charges[0].calculated)
         self.assertEqual(Decimal('101'), self.periods.read(self.b, '2026-01').charges[0].calculated)

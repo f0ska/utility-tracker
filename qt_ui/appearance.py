@@ -49,3 +49,14 @@ class QtAppearance(QObject):
         self._application.setProperty(_DARK_PROPERTY, dark)
         self._application.setPalette(native_palette(dark))
         self._application.setStyleSheet(application_stylesheet(dark))
+
+
+def apply_theme(mode: ThemeMode) -> None:
+    """Show another theme in every window of the running application."""
+    application = QApplication.instance()
+    assert isinstance(application, QApplication)
+    appearance = application.findChild(QtAppearance)
+    if appearance is None:
+        QtAppearance(application, mode)
+    else:
+        appearance.apply(mode)

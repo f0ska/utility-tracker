@@ -6,14 +6,12 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, GLib, Gtk, Pango
 
-from gtk_ui.appearance import GtkAppearanceSettings, load_scaled_texture
-from gtk_ui.backup_settings import GtkBackupSettings
+from gtk_ui.appearance import load_scaled_texture
 from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.details import GtkDetails
-from gtk_ui.form_style import FormPage
 from gtk_ui.history import GtkHistory
 from gtk_ui.sidebar_icons import sidebar_image
-from gtk_ui.views import GtkPage, GtkPageTabs, GtkSelectorView
+from gtk_ui.views import GtkPage, GtkPageForm, GtkPageTabs, GtkSelectorView
 from paths import project_path
 from presentation.navigation import (
     CATALOGUE,
@@ -25,11 +23,12 @@ from presentation.navigation import (
     READINGS_CAPTION,
     SERVICE_ACCOUNT,
     SERVICES,
+    SETTINGS,
     SIDEBAR_ROUTES,
 )
 
 
-def build_shell(shell, appearance, *, catalogue_only):
+def build_shell(shell, settings, *, catalogue_only):
     # Main layout: Sidebar + Content Stack
     main_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
     shell.win.set_child(main_box)
@@ -65,9 +64,11 @@ def build_shell(shell, appearance, *, catalogue_only):
             sidebar_box.append(shell.sidebar[entry.route])
 
     selector = GtkSelectorView()
+    settings_page = GtkPageForm()
     shell._create_screens(
         selector, management=GtkPage(), meters=GtkPage(), services=GtkPage(), account=GtkPage(),
         catalogue=GtkPageTabs(), guide=GtkPage(), catalogue_only=catalogue_only,
+        settings=(settings_page, settings),
     )
     sidebar_box.append(selector.widget)
 
@@ -122,10 +123,7 @@ def build_shell(shell, appearance, *, catalogue_only):
     _build_details_view(shell)
     shell.stack.add_named(shell.services.view.widget, SERVICES)
     shell.stack.add_named(shell.catalogue.view.widget, CATALOGUE)
-    settings = FormPage("Налаштування")
-    GtkAppearanceSettings(appearance, shell.win.get_display(), settings)
-    shell.backup_settings = GtkBackupSettings(shell, settings)
-    shell.stack.add_named(settings.widget, "settings")
+    shell.stack.add_named(settings_page.widget, SETTINGS)
     shell.stack.add_named(shell.household_management.view.widget, MANAGEMENT)
 
 

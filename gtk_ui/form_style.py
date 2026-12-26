@@ -28,15 +28,14 @@ class _ModalFormLayout(Gtk.LayoutManager):
 class FormPage:
     """Native form composition; adapters own values, callbacks and lifetime."""
 
-    def __init__(self, title, description=None, modal=False, *, heading_actions=None, parent_title=None):
+    def __init__(self, title=None, description=None, modal=False, *, heading_actions=None, parent_title=None):
         self.modal = modal
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         padded(self.body, 20 if modal else 24)
         self.body.set_spacing(0)
-        heading = Gtk.Label(label=title, xalign=0, wrap=True)
         self.header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         if title:
-            self.header.append(heading_row(heading, heading_actions, parent_title=parent_title))
+            self.add_heading(title, heading_actions, parent_title=parent_title)
         self.body.append(self.header)
         if description:
             self.header.append(Gtk.Label(label=description, xalign=0, wrap=True))
@@ -53,6 +52,10 @@ class FormPage:
         else:
             self.widget.set_child(self.body)
         self.widget.add_css_class('feature-form')
+
+    def add_heading(self, title, heading_actions=None, *, parent_title=None):
+        heading = Gtk.Label(label=title, xalign=0, wrap=True)
+        self.header.append(heading_row(heading, heading_actions, parent_title=parent_title))
 
     def add_section(self, title=None, description=None):
         group = section(title, description, card=not self.modal)
@@ -368,6 +371,9 @@ def details_table(headers, rows, *, numeric_columns=(), expanding_columns=()):
     grid.add_css_class('details-grid')
     for row_index, row in enumerate((headers, *rows)):
         for column, value in enumerate(row):
+            if isinstance(value, Gtk.Widget):
+                grid.attach(value, column, row_index, 1, 1)
+                continue
             cell = Gtk.Label(label=value, wrap=True)
             cell.set_xalign(1 if column in numeric_columns else 0)
             cell.set_hexpand(column in expanding_columns)
@@ -376,6 +382,15 @@ def details_table(headers, rows, *, numeric_columns=(), expanding_columns=()):
             cell.add_css_class('details-grid-header' if row_index == 0 else 'details-grid-cell')
             grid.attach(cell, column, row_index, 1, 1)
     return grid
+
+
+def table_cell(content):
+    """Center other content than text in a cell that fills the row height."""
+    cell = Gtk.Box()
+    cell.add_css_class('details-grid-cell')
+    content.set_valign(Gtk.Align.CENTER)
+    cell.append(content)
+    return cell
 
 
 def apply_card_style(widget):
@@ -473,14 +488,20 @@ class FormFeedback(Gtk.Box):
         return self._text.get_wrap()
 
 
-def feedback():
+def quiet_feedback():
+    """Feedback that shows a new message without moving the focus or the page."""
     error = FormFeedback()
     error.add_css_class('form-error')
     error.set_visible(False)
-    error.connect('notify::label', lambda widget, _param: present_feedback(widget))
     error.connect('notify::visible', lambda widget, _param: None if widget.get_visible() else _cancel_reveal(widget))
     error.connect('unmap', _cancel_reveal)
     error.connect('notify::root', lambda widget, _param: None if widget.get_root() else _cancel_reveal(widget))
+    return error
+
+
+def feedback():
+    error = quiet_feedback()
+    error.connect('notify::label', lambda widget, _param: present_feedback(widget))
     return error
 
 

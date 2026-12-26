@@ -66,14 +66,21 @@ definition never sees a toolkit type.
 | `PageTabs` | Pages behind tabs across the whole window, each with its own heading and scrolling. |
 | `Card` | Adds texts, tables, commands at its end and rarer commands behind «⋮», with separators between groups. A long menu has a fixed width and scrolls. |
 | `FilteredCards` | A card of filters that fold away, with their count and a reset, and the matching cards below it. |
-| `Table` | Rows of texts whose last column holds one command or a «⋮» of each row. |
+| `Table` | Rows of texts and `Badges` whose last column holds a «⋮» or commands of each row. |
 | `Listing` | A heading, filters that fold away, and a table or a text below them. |
 | `CardArea` | Content of one tab: texts and cards. |
+| `PageForm` | A page made of form sections, records under headings, commands and feedback, for screens that change in place. Asks for confirmation, for a file, and to open an address in the browser. |
+| `Form` | What a form window and a form page share: sections and fields under stable keys. |
 | `Editor` | A form window: fields under stable keys, footer commands, feedback and dismissal. `check` has its caption above, `option` beside the box. |
 | `FormArea` | Order of texts, headings, notices, commands, tables and nested sections with the rhythm of fields, groups or options; it can be hidden. `clear` makes room for changed fields; `Editor.take` keeps their raw text before that. |
-| `Text` | A text or notice that changes; without a text it takes no space. |
+| `Text` | A text, status or notice that changes; without a text it takes no space. |
+| `Feedback` | The last failure of a part of a page, revealed and focused when it appears. |
+| `CommandGroup` | Commands beside each other that come and go or are switched off together. |
 | `Command` | A command of a form that changes its caption, visibility or availability, or is removed. |
 | `SelectorView` | The household selector of the sidebar, or one command in its place. |
+
+`FormArea.set_enabled` switches a section off while its operation runs. A file chooser is the
+system dialog and offers only local files.
 
 A form without fields is a confirmation: its first command dismisses it and has the focus.
 A command of a page or card returns the form to open. A failure listed in
@@ -90,7 +97,11 @@ To add a shared screen:
 4. Add an element to `presentation.views` only when a screen needs one that is missing,
    and implement it in both `views` modules.
 5. Test the screen in `tests/parity`: household screens in `household_screen_cases.py`, the
-   catalogue and the guide in `catalogue_cases.py`. Both desktops run them.
+   catalogue and the guide in `catalogue_cases.py`, the settings in `settings_cases.py`. Both
+   desktops run them.
+
+`gtk_ui` and `qt_ui` do not import household, catalogue or backup modules of `application` and
+`core`, except for types the screen models carry; Import Linter rejects others.
 
 ## Native GTK implementation
 
@@ -158,6 +169,7 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Page heading with commands | `qt_ui.form_style.PageTitle`, `HeadingRow` |
 | Page margins and section spacing | `qt_ui.form_style.page_layout` |
 | Card and its heading | `qt_ui.form_style.content_card`, `card_header` |
+| Confirmation, message, file chooser | `qt_ui.dialogs.confirm_action`, `show_acknowledgement`, `choose_file` |
 | Form window and its content | `qt_ui.dialogs.ModalWindow`, `qt_ui.form_style.FormPage` |
 | Form section and rows | `FormPage.add_section`, `entry_row`, `choice_row`, `field_row`, `focus_entry` |
 | Footer commands | `FormPage.add_actions`, `qt_ui.form_style.action_area`, `action_button` |
@@ -173,6 +185,7 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Action | `role` `primary`, `primary-soft`, `success`, `warning` or `danger`; none is secondary |
 | Badge | `role` `status-badge` with the status `tone` |
 | Alert | `role` `alert` with `tone` `info`, `success` or `danger`; `role` `form-error` |
+| Status of an operation | `role` `form-status` |
 | Muted caption | `role` `value-label` |
 | Choice, check box | `qt_ui.controls.KeyDropDown`, `CheckBox`; a choice is as wide as its selected caption |
 | Heading or command that folds content away | `qt_ui.controls.FoldButton`, `DisclosureButton` |
@@ -187,4 +200,5 @@ closes the window.
 
 The layout margins of a card lie inside its 1 px border. Qt screens differ from GTK only
 in the window frame, system file and message dialogs, scroll bars, the open list of a
-drop-down, text rendering and the focus ring.
+drop-down, text rendering and the focus ring. Escape closes a Qt confirmation without an
+answer; the GTK one is closed with its command.

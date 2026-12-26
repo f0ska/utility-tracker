@@ -77,22 +77,9 @@ def _selected_database(workspace: Path) -> Path:
     return database
 
 
-def _open_gtk(database: Path) -> int:
-    os.execv(sys.executable, [
-        sys.executable, project_path("app_gtk.py"), "--database", str(database),
-    ])
-
-
-def _open_qt(database: Path) -> int:
-    from app_qt import open_local_database_application
-
-    def existing_database() -> Path:
-        # Qt would otherwise offer first-run setup for a missing file.
-        if not database.is_file():
-            raise DemoWorkspaceError(f"База демо відсутня: {database}")
-        return database
-
-    return open_local_database_application(existing_database)
+def _open_desktop(arguments: list[str], database: Path) -> int:
+    script, *options = arguments
+    os.execv(sys.executable, [sys.executable, project_path(script), *options, "--database", str(database)])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -109,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
         if options.recreate:
             _clear(directory)
         database = _selected_database(workspace)
-        return _open_qt(database) if options.qt else _open_gtk(database)
+        return _open_desktop(["app_qt.py", "--local-database"] if options.qt else ["app_gtk.py"], database)
     except (OSError, ValueError) as error:
         print(f"Не вдалося відкрити демо. {error}", file=sys.stderr)
         return 1

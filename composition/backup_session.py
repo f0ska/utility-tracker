@@ -9,6 +9,7 @@ from typing import Protocol
 from application.backups import BackupEntry, BackupError, BackupWorkflow
 from application.drive_copies import DriveWorkflow
 from composition.drive_session import DriveSession
+from presentation.command_errors import storage_error_message
 
 LOGGER = logging.getLogger("utilitytracker.backups")
 
@@ -49,7 +50,7 @@ class _DriveBackups:
 class BackupSession:
     """Run one backup operation at a time on a worker thread and report on the main loop.
 
-    Public members belong to the main loop's thread; post schedules a call there.
+    Public members belong to the main loop's thread.
     Database locks may be released only after close.
     """
 
@@ -76,6 +77,10 @@ class BackupSession:
     def drive(self) -> DriveSession | None:
         """The Drive session, or None where copies on Drive are not offered."""
         return self._drive if self.workflow is not None else None
+
+    def post(self, callback: Callable[[], None]) -> None:
+        """Run a call on the main loop after the current one."""
+        self._post(callback)
 
     def attach(self, view: BackupStateView) -> None:
         if view not in self._views:
@@ -147,7 +152,7 @@ class BackupSession:
         self._start_automatic_drive_copies()
 
     def _monthly_failed(self, error: Exception) -> None:
-        self.startup_error = str(error)
+        self.startup_error = storage_error_message(error)
         LOGGER.warning("Scheduled database backup failed: %s", error)
         self._start_automatic_drive_copies()
 

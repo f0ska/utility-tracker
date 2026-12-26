@@ -412,7 +412,7 @@ updates them in the same change.
 | `adapters/sqlite_households/workspace.py` | integrated | Stored workspace selection and household archive, restore and deletion | adapters/sqlite_households/workspace.py:1; tests/test_household_transition.py; tests/test_household_desktop.py |
 | `adapters/sqlite_metering.py` | integrated | Stream and episode storage serves household operations, source import and recovery | adapters/sqlite_metering.py; tests/test_metering_storage.py |
 | `app_gtk.py` | generic-non-target | GTK entrypoint configures logging, toolkit versions and the process runner | app_gtk.py:1 |
-| `app_qt.py` | integrated | Staged initial configuration creates explicit household/service identities without money | app_qt.py:1; tests/test_household_onboarding.py |
+| `app_qt.py` | integrated | Runs the working database through the shared launch; the packaged database gets its first household and services without money | app_qt.py:_run_working_database; tests/test_qt_launch.py; tests/test_household_onboarding.py |
 | `application/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | application/__init__.py:1 |
 | `composition/__init__.py` | integrated | Desktop composition, contracts and policy use explicit household context | composition/__init__.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_stale_forms_and_all_retained_command_families_reject_without_facts |
 | `application/desktop/__init__.py` | generic-non-target | Desktop namespace declaration owns no workflow policy or selection state | application/desktop/__init__.py:1 |
@@ -428,7 +428,7 @@ updates them in the same change.
 | `application/desktop/settings_workflow.py` | integrated | Desktop composition, contracts and policy use explicit household context | application/desktop/settings_workflow.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_stale_forms_and_all_retained_command_families_reject_without_facts |
 | `application/desktop/support.py` | generic-non-target | Pure calculation/value policy consumes explicit inputs; no workspace resolution | application/desktop/support.py:1 |
 | `application/desktop/workflow.py` | integrated | Facade validates household selection and context generation | application/desktop/workflow.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_validate_context_rejects_every_selection_roundtrip |
-| `composition/launch.py` | integrated | Selects and locks the database, publishes an empty catalogue before composition and promotes the writer lock before opening it | composition/launch.py:WorkspaceLaunch.open; tests/test_desktop_launch.py |
+| `composition/launch.py` | integrated | Selects and locks the database, publishes an empty catalogue before composition and promotes the writer lock before opening it | composition/launch.py:WorkspaceLaunch.open; tests/test_desktop_launch.py; tests/test_qt_launch.py |
 | `composition/backup_session.py` | generic-non-target | Runs whole-database backup operations on one worker and shares their status. | `BackupSession` |
 | `application/catalogue_storage.py` | integrated | Shared catalogue storage capability for providers, services and tariffs | application/catalogue_storage.py:CatalogueStorage; tests/test_utility_configuration_workflow.py:test_global_catalogue_and_shared_plan_routes_preserve_context_authority |
 | `application/household_storage.py` | integrated | Desktop composition, contracts and policy use explicit household context | application/household_storage.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_stale_forms_and_all_retained_command_families_reject_without_facts |
@@ -470,7 +470,7 @@ updates them in the same change.
 | `qt_ui/styles.py` | generic-non-target | Native styling, widget construction or formatting; no financial/data dispatch | qt_ui/styles.py:1 |
 | `gtk_ui/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | gtk_ui/__init__.py:1 |
 | `gtk_ui/actions.py` | integrated | Builds the GTK windows and views of the shared entry forms and delivers copies and exports | gtk_ui/actions.py:GtkEntryForms; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
-| `gtk_ui/appearance.py` | generic-non-target | GTK theme application and its settings section without household or financial ownership | gtk_ui/appearance.py:1 |
+| `gtk_ui/appearance.py` | generic-non-target | GTK theme application without household or financial ownership | gtk_ui/appearance.py:1 |
 | `composition/gtk_application.py` | integrated | GTK application lifecycle shows the workspace, first-run retry or recovery the shared launch asks for | composition/gtk_application.py:UtilityTrackerApp.show_workspace; tests/gtk_household_first_run_conformance.py |
 | `gtk_ui/billing_forms.py` | integrated | GTK destinations consume shared scoped DTOs/forms and household controls | gtk_ui/billing_forms.py:1; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |
 | `gtk_ui/dashboard.py` | integrated | GTK dashboard renders scoped charge presence, retained navigation and period controls and makes room for the guide | gtk_ui/dashboard.py:GtkDashboard; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
@@ -571,7 +571,12 @@ updates them in the same change.
 | `adapters/sqlite_backups.py` | generic-non-target | Manages whole-database backup, selection and retention. | `SQLiteBackups` |
 | `application/backups.py` | generic-non-target | Defines whole-database backup operations and inventories. | `BackupWorkflow` |
 | `db_backup_registry.py` | generic-non-target | Persists database file membership and backup history. | `backup_registry_path` |
-| `gtk_ui/backup_settings.py` | generic-non-target | Presents whole-database backup and recovery commands. | `GtkBackupSettings` |
+| `presentation/settings/__init__.py` | generic-non-target | Package marker for the shared settings screen | presentation/settings/__init__.py:1 |
+| `presentation/settings/screen.py` | generic-non-target | Theme choice and the order of the settings sections without household ownership | presentation/settings/screen.py:SettingsScreen; tests/parity/settings_cases.py |
+| `presentation/settings/backups.py` | generic-non-target | Whole-database copies, schedule, restore, return and deletion with their confirmations | presentation/settings/backups.py:BackupSettings; tests/parity/settings_cases.py |
+| `presentation/settings/drive.py` | generic-non-target | The Google Drive connection and its copying commands | presentation/settings/drive.py:DriveSettings; tests/parity/settings_cases.py |
+| `presentation/startup.py` | generic-non-target | What the window shows when the database cannot be created or opened | presentation/startup.py:show_recovery; tests/test_qt_launch.py; tests/gtk_household_first_run_conformance.py |
+| `composition/qt_application.py` | integrated | Qt application lifecycle shows the workspace, first-run retry or recovery the shared launch asks for | composition/qt_application.py:QtDesktop.show_workspace; tests/test_qt_launch.py |
 | `db_location.py` | generic-non-target | Selects the whole working database file and never reads household facts | db_location.py:working_database_path; tests/test_database_location.py |
 | `relocate_database.py` | generic-non-target | CLI entry that copies the whole working database to the user data directory | relocate_database.py:main; tests/test_database_location.py |
 | `demo_workspace.py` | generic-non-target | Launcher that isolates the app's data, state and settings directories for fictional data | demo_workspace.py:main; tests/test_demo_workspace.py |
@@ -588,7 +593,6 @@ updates them in the same change.
 | `adapters/google_drive/tokens.py` | generic-non-target | Keeps the Google token in the system password store. | `SystemPasswordTokens` |
 | `adapters/google_drive/transport.py` | generic-non-target | Sends Google requests with retries and closed failure reasons. | `Transport` |
 | `composition/drive_session.py` | generic-non-target | Runs Google Drive operations for whole-database copies and shares their status. | `DriveSession` |
-| `gtk_ui/drive_settings.py` | generic-non-target | Presents the Google Drive connection and copying commands. | `GtkDriveSettings` |
 <!-- RUNTIME ACCOUNTING END -->
 
 <!-- RESIDUAL ACCOUNTING START -->

@@ -2,10 +2,11 @@
 from collections.abc import Callable
 from datetime import date
 
-from application.desktop.household_contract import SharedRateEdit
+from application.desktop.household_contract import SharedPlanPreview, SharedRateEdit
 from application.desktop.interfaces import DesktopCatalogueScreenWorkflows
 from core.households import HouseholdContext
 from core.service_presets import BUILT_IN_PRESETS
+from presentation.household_display import distinct_labels
 from presentation.views import Editor
 
 from .feedback import catalogue_call, save_action
@@ -31,6 +32,12 @@ def new_plan_editor(
     return editor
 
 
+def _service_labels(preview: SharedPlanPreview) -> dict[tuple[str, str], str]:
+    """Name the services that use the plan; the affected charges belong to the same services."""
+    return distinct_labels([((household_id, service_id), f'{household} · {service}')
+                            for household_id, service_id, household, service in preview.attached])
+
+
 def plan_editor(
     workflows: DesktopCatalogueScreenWorkflows, new_editor: NewEditor, plan_id: str, *, today: date,
 ) -> Editor:
@@ -52,11 +59,12 @@ def plan_editor(
         result = catalogue_call(lambda: workflows.preview_plan(form, edits))
         body = editor.body
         body.add_text(f'Поточний місяць: {result.trusted_month}')
-        for attached in result.attached:
-            body.add_text(' · '.join(attached))
+        labels = _service_labels(result)
+        for household_id, service_id, _household, _service in result.attached:
+            body.add_text(labels[household_id, service_id])
         body.add_text('Нарахування для явної корекції:')
-        for eligible in result.eligible:
-            body.add_text(' · '.join(eligible))
+        for household_id, month, service_id in result.eligible:
+            body.add_text(f'{labels[household_id, service_id]} · {month}')
         save_action(editor, 'Лише зберегти ставки', lambda: workflows.confirm_plan(result, False))
         save_action(editor, 'Скоригувати всі показані нарахування', lambda: workflows.confirm_plan(result, True))
         save_action(editor, 'Скасувати попередній перегляд', lambda: workflows.cancel_plan(result), role='secondary')

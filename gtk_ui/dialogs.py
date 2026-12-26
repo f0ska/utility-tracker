@@ -1,6 +1,9 @@
-from gi.repository import Gdk, Gtk, Pango
+from pathlib import Path
+
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from gtk_ui.form_style import FormPage, action
+from gtk_ui.shell_effects import is_dismissed
 
 
 class ModalWindow(Gtk.Window):
@@ -111,3 +114,72 @@ def confirm_action(parent, title, details, label, callback, *, destructive=False
     window.set_child(page.widget)
     window.set_focus(cancel)
     window.present()
+
+
+class FileRequest:
+    """Ask for an existing file, or for the place of a new one. Keep it until it calls back."""
+
+    def __init__(self, parent, title, chosen, failed, *, save_as=None):
+        self._chosen = chosen
+        self._failed = failed
+        self._chooser = None
+        try:
+            if getattr(Gtk, "FileDialog", None) is None:
+                self._open_chooser(parent, title, save_as)
+                return
+            dialog = Gtk.FileDialog()
+            dialog.set_title(title)
+            if save_as is None:
+                dialog.open(parent, None, lambda dialog, result: self._finish(dialog.open_finish, result))
+            else:
+                dialog.set_initial_name(save_as)
+                dialog.save(parent, None, lambda dialog, result: self._finish(dialog.save_finish, result))
+        except (AttributeError, GLib.Error, RuntimeError) as error:
+            failed(f"Не вдалося відкрити діалог вибору файлу. {error}")
+
+    def _open_chooser(self, parent, title, save_as):
+        """GTK before 4.10 has only this chooser."""
+        mode, accept = (
+            (Gtk.FileChooserAction.OPEN, "Відкрити") if save_as is None
+            else (Gtk.FileChooserAction.SAVE, "Зберегти")
+        )
+        chooser = Gtk.FileChooserNative.new(title, parent, mode, accept, "Скасувати")
+        chooser.set_modal(True)
+        if save_as is not None:
+            chooser.set_current_name(save_as)
+        chooser.connect("response", self._respond)
+        self._chooser = chooser
+        chooser.show()
+
+    def _respond(self, chooser, response):
+        try:
+            file = chooser.get_file() if response == Gtk.ResponseType.ACCEPT else None
+        finally:
+            chooser.destroy()
+            self._chooser = None
+        if response == Gtk.ResponseType.ACCEPT:
+            self._use(file)
+
+    def _finish(self, finish, result):
+        try:
+            file = finish(result)
+        except GLib.Error as error:
+            if not is_dismissed(error):
+                self._failed(f"Не вдалося вибрати файл. {error.message}")
+            return
+        self._use(file)
+
+    def _use(self, file):
+        path = file.get_path() if file is not None else None
+        if path is None:
+            self._failed("Виберіть локальний файл.")
+        else:
+            self._chosen(Path(path))
+
+
+def open_in_browser(url):
+    """Open a page in the browser; return whether that was possible."""
+    try:
+        return Gio.AppInfo.launch_default_for_uri(url, None)
+    except GLib.Error:
+        return False

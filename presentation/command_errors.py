@@ -1,8 +1,11 @@
-"""User texts for the failures of screen commands.
+"""User texts for the failures of screen commands, database files and backups.
 
 Storage and domain messages stay in English for tests and callers. A message absent here names
 a state no choice, entry or outdated form of a screen can cause.
 """
+
+import errno
+from json import JSONDecodeError
 
 # Failures a command reports next to its form instead of raising them further.
 COMMAND_FAILURES = (ValueError, ArithmeticError, TypeError, StopIteration, IndexError)
@@ -102,3 +105,67 @@ def command_error_message(error: Exception) -> str:
         if message == prefix or message.startswith(prefix + ' '):
             return text
     return message or 'Оберіть необхідні дані перед продовженням'
+
+
+# Database files and backups. The first line names what failed, the second why.
+_FILE_DAMAGED = 'Файл бази даних пошкоджено.'
+_NOT_A_DATABASE = 'Файл не є базою даних SQLite.'
+_STORAGE_MESSAGES = {
+    'Database is already open by another UtilityTracker process':
+        'Цю базу даних уже відкрито в іншому вікні UtilityTracker. Закрийте його й повторіть спробу.',
+    'SQLite backup failed integrity verification': _FILE_DAMAGED,
+    'SQLite backup failed foreign key verification': _FILE_DAMAGED,
+    'Invalid settings file': 'Файл налаштувань settings.json пошкоджено.',
+    # Messages of SQLite
+    'file is not a database': _NOT_A_DATABASE,
+    'database disk image is malformed': _FILE_DAMAGED,
+    'unable to open database file': 'Не вдалося відкрити файл бази даних.',
+    'database is locked': 'Файл бази даних зайнято іншою програмою.',
+    'database or disk is full': 'На диску немає вільного місця.',
+    'disk I/O error': 'Не вдалося прочитати або записати файл бази даних.',
+    'attempt to write a readonly database': 'Файл бази даних доступний лише для читання.',
+}
+_SYSTEM_ERRORS = {
+    errno.EACCES: 'Немає доступу до файлу або папки',
+    errno.EPERM: 'Немає доступу до файлу або папки',
+    errno.EROFS: 'Диск доступний лише для читання',
+    errno.ENOENT: 'Файл або папку не знайдено',
+    errno.ENOTDIR: 'Файл або папку не знайдено',
+    errno.EISDIR: 'Замість файлу вказано папку',
+    errno.ENOSPC: 'На диску немає вільного місця',
+    errno.ENAMETOOLONG: 'Назва файлу задовга',
+}
+_UNUSABLE_FILE = 'Invalid --database path '
+
+
+def _storage_reason(error: Exception) -> str | None:
+    message = str(error)
+    if message in _STORAGE_MESSAGES:
+        return _STORAGE_MESSAGES[message]
+    if isinstance(error, JSONDecodeError):
+        return 'Список баз даних пошкоджено.'
+    if isinstance(error, OSError) and error.errno in _SYSTEM_ERRORS:
+        reason = _SYSTEM_ERRORS[error.errno]
+        return f'{reason}: {error.filename}' if error.filename else f'{reason}.'
+    if message.startswith(_UNUSABLE_FILE):
+        path, _, reason = message.removeprefix(_UNUSABLE_FILE).partition(': ')
+        text = _NOT_A_DATABASE if reason == 'not a SQLite database' else 'Файл бази даних відсутній або недоступний.'
+        return f'{text} {path}'
+    return message if is_user_text(message) else None
+
+
+def storage_error_message(error: Exception) -> str:
+    """Explain a failed operation with database files; an unknown reason stays as it is."""
+    cause = error.__cause__
+    if isinstance(cause, Exception) and (reason := str(cause)) and str(error).endswith(reason):
+        operation = str(error).removesuffix(reason)
+        if is_user_text(operation):
+            return operation + storage_error_message(cause)
+    return _storage_reason(error) or str(error)
+
+
+def opening_error_message(error: Exception) -> str:
+    """Explain why a database did not open. Its unknown reason is in the log."""
+    return _storage_reason(error) or (
+        'Файл бази даних пошкоджено, або його створила інша версія UtilityTracker. Подробиці записано в журналі.'
+    )

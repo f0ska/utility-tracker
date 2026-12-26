@@ -93,7 +93,9 @@ class FirstRunTests(unittest.TestCase):
 class PresentationTests(unittest.TestCase):
     def test_selection_is_recorded_once_and_only_after_the_workspace_is_shown(self):
         events = []
-        commits: Iterator[Any] = iter((DatabaseWriterLockError("busy"), "backups"))
+        commits: Iterator[Any] = iter((
+            DatabaseWriterLockError("Database is already open by another UtilityTracker process"), "backups",
+        ))
 
         def commit():
             events.append("commit")
@@ -108,7 +110,7 @@ class PresentationTests(unittest.TestCase):
         with self.assertLogs("utilitytracker.launch", "ERROR"):
             launch.present(view, backups)
         recovery, = view.show_recovery.call_args.args
-        self.assertEqual("busy", recovery.message)
+        self.assertIn("уже відкрито в іншому вікні", recovery.message)
         backups.start.assert_not_called()
         launch.present(view, backups)
         launch.present(view, backups)

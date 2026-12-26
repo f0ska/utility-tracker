@@ -2,10 +2,12 @@
 import re
 from collections.abc import Callable, Hashable, Iterable
 from math import ceil
+from typing import Any
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QFontMetricsF,
     QHideEvent,
     QIcon,
     QKeyEvent,
@@ -60,11 +62,22 @@ from qt_ui.styles import (
     blend,
 )
 
+_BREAK = "\u200b"  # Takes no width and lets a line end.
+_LONG_WORD = re.compile(r"[^\s<>&;]{30,}")
+
+
+def _with_breaks(word: str) -> str:
+    """Let a line end after each separator of a path and inside its longer parts."""
+    return _BREAK.join(
+        part if len(part) < 30 else _BREAK.join(part) for part in re.split(r"(?<=[/\\-])", word)
+    )
+
 
 class TextLabel(QLabel):
     """Wrapping text that asks for the width of its longest line, as a GTK label does.
 
     With natural_chars it asks for at most the width of that many average characters.
+    A very long word, such as a file path, breaks after its separators or anywhere.
     """
 
     def __init__(
@@ -80,13 +93,20 @@ class TextLabel(QLabel):
         if tone is not None:
             self.setProperty("tone", tone)
 
+    def setText(self, text: str) -> None:
+        super().setText(_LONG_WORD.sub(lambda word: _with_breaks(word.group()), text))
+
+    def text(self) -> str:
+        return super().text().replace(_BREAK, "")
+
     def _padding(self) -> tuple[int, int]:
         margins = self.contentsMargins()
         return margins.left() + margins.right(), margins.top() + margins.bottom()
 
     def _content_width(self, pieces: Iterable[str]) -> int:
-        metrics = self.fontMetrics()
-        return max((metrics.horizontalAdvance(piece) for piece in pieces), default=0)
+        # Whole pixels can be narrower than the text, which then wraps.
+        metrics = QFontMetricsF(self.font())
+        return ceil(max((metrics.horizontalAdvance(piece) for piece in pieces), default=0))
 
     def _natural_width(self) -> int:
         if self.textFormat() is Qt.TextFormat.RichText:
@@ -107,9 +127,14 @@ class TextLabel(QLabel):
 
     def minimumSizeHint(self) -> QSize:
         self.ensurePolished()
-        text = re.sub(r"<[^>]*>", " ", self.text()) if self.textFormat() is Qt.TextFormat.RichText else self.text()
-        width = self._content_width(text.split()) + 1 + self._padding()[0]
+        text = super().text()
+        if self.textFormat() is Qt.TextFormat.RichText:
+            text = re.sub(r"<[^>]*>", " ", text)
+        width = self._content_width(text.replace(_BREAK, " ").split()) + 1 + self._padding()[0]
         return QSize(width, self.fontMetrics().height() + self._padding()[1])
+
+
+_NARROW_CHOICE = 640  # A longer caption, such as a file path, can be cut.
 
 
 class DropDown(QComboBox):
@@ -128,7 +153,8 @@ class DropDown(QComboBox):
         return QSize(self.fontMetrics().horizontalAdvance(self.currentText()) + 48, super().sizeHint().height())
 
     def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
+        size = self.sizeHint()
+        return QSize(min(size.width(), _NARROW_CHOICE), size.height())
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
@@ -143,20 +169,35 @@ class DropDown(QComboBox):
 class KeyDropDown(DropDown):
     """Caption selection with stable, opaque application keys."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        # Item data would turn an enumeration member into its plain value.
+        self._keys: list[Hashable] = []
+
     def replace_choices(self, items: Iterable[tuple[Hashable, str]], selected: Hashable = None) -> None:
         self.blockSignals(True)
         self.clear()
+        self._keys = []
         for key, title in items:
-            self.addItem(title, key)
+            self.add_choice(key, title)
         self.setCurrentIndex(max(0, self.index_of(selected)))
         self.blockSignals(False)
 
-    def index_of(self, key: Hashable) -> int:
-        """Position of an equal key, or -1; `findData` finds only the identical tuple."""
-        return next((index for index in range(self.count()) if self.itemData(index) == key), -1)
+    def add_choice(self, key: Hashable, title: str) -> None:
+        self._keys.append(key)
+        self.addItem(title)
 
-    def get_selected_key(self):
-        return self.currentData()
+    def add_separator(self) -> None:
+        self._keys.append(None)
+        self.insertSeparator(self.count())
+
+    def index_of(self, key: Hashable) -> int:
+        """Position of an equal key, or -1."""
+        return self._keys.index(key) if key in self._keys else -1
+
+    def get_selected_key(self) -> Any:
+        index = self.currentIndex()
+        return self._keys[index] if index >= 0 else None
 
 
 class NumberField(QSpinBox):

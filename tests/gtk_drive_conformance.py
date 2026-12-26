@@ -1,8 +1,6 @@
 """Native GTK scenarios for copies on Google Drive."""
 # pyright: reportMissingImports=false
 # ruff: noqa: E402
-from hashlib import sha256
-from itertools import count
 from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,16 +16,13 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gdk, Gtk
 
-from adapters.google_drive.retained import digest_retained, read_retained
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from adapters.sqlite_backups import SQLiteBackups
 from application.backups import BackupError
 from application.desktop.household_workflow import kyiv_clock
 from application.drive_copies import (
     DriveConnection,
-    DriveCopy,
     DriveCopyFailure,
-    DriveError,
     DriveFailure,
     DriveState,
     DriveWorkflow,
@@ -38,6 +33,7 @@ from composition.launch import WorkspaceLaunch
 from tests.gtk_form_style_conformance import settle
 from tests.gtk_household_controls import GtkHouseholdControls, descendants
 from tests.gtk_layout_polish_conformance import capture
+from tests.memory_drive import MemoryDrive
 
 CONNECT = "Підключити Google Диск"
 COPY = "Скопіювати зараз"
@@ -45,97 +41,6 @@ DISCONNECT = "Відключити"
 CANCEL = "Скасувати"
 RESTORE = "Відновити з резервної копії"
 NOW = kyiv_clock().replace(year=2026, month=6, day=20, hour=9, minute=30)
-
-
-class MemoryDrive:
-    """A Drive service whose steps a test can hold, fail and count."""
-
-    def __init__(self, *, connected=True):
-        self.state = DriveState(
-            "here", DriveConnection.CONNECTED if connected else DriveConnection.NOT_CONNECTED,
-        )
-        self.client = True
-        self.copies = {}
-        self.failures = {}
-        self.calls = []
-        self.held = {}
-        self._numbers = count()
-
-    def hold(self, step):
-        """Block a step until the returned event is set."""
-        reached, release = Event(), Event()
-        self.held[step] = (reached, release)
-        return reached, release
-
-    def _step(self, step, cancelled=lambda: False):
-        self.calls.append(step)
-        if step in self.held:
-            reached, release = self.held[step]
-            reached.set()
-            while not release.wait(0.01):
-                if cancelled():
-                    raise DriveError(DriveFailure.CANCELLED)
-            del self.held[step]
-        if step in self.failures:
-            raise DriveError(self.failures.pop(step))
-
-    def add(self, workspace, date, content):
-        key = f"copy-{next(self._numbers)}"
-        self.copies[key] = (
-            DriveCopy(key, workspace, date, len(content), sha256(content).hexdigest(), date), content,
-        )
-
-    def client_available(self):
-        return self.client
-
-    def read_state(self):
-        return self.state
-
-    def write_state(self, state):
-        self.state = state
-
-    def new_workspace(self):
-        return "here"
-
-    def authorize(self, workspace, open_browser, cancelled):
-        self.calls.append("authorize")
-        if not open_browser("https://accounts.invalid/"):
-            raise DriveError(DriveFailure.BROWSER_UNAVAILABLE)
-        self._step("consent", cancelled)
-
-    def revoke(self, workspace, cancelled):
-        self._step("revoke", cancelled)
-        return True
-
-    def forget(self, workspace):
-        self._step("forget")
-
-    def list_copies(self, workspace, cancelled):
-        self._step("list", cancelled)
-        return [copy for copy, _content in self.copies.values()]
-
-    def create_copy(self, workspace, content, cancelled):
-        self._step("create", cancelled)
-        self.add(workspace, content.date, content.content)
-
-    def replace_copy(self, workspace, copy, content, cancelled):
-        self._step("replace", cancelled)
-        del self.copies[copy.id]
-        self.add(workspace, content.date, content.content)
-
-    def trash_copy(self, workspace, copy, cancelled):
-        self._step("trash", cancelled)
-        del self.copies[copy.id]
-
-    def read_retained(self, entry):
-        return read_retained(entry)
-
-    def digest_retained(self, entry):
-        return digest_retained(entry)
-
-    def download_copy(self, workspace, copy, cancelled):
-        self._step("download", cancelled)
-        return self.copies[copy.id][1]
 
 
 class GtkDriveTests(GtkHouseholdControls):
@@ -158,7 +63,7 @@ class GtkDriveTests(GtkHouseholdControls):
             self.opened.append((url, get_ident()))
             return True
 
-        self.enterContext(patch("gtk_ui.drive_settings._open_browser", open_browser))
+        self.enterContext(patch("gtk_ui.views.open_in_browser", open_browser))
         self.database = self.root / "working.sqlite3"
         SQLiteCatalogueInitialConfiguration(self.database).complete()
         self.registry = SQLiteBackups(clock=lambda: self.now)
@@ -204,12 +109,12 @@ class GtkDriveTests(GtkHouseholdControls):
 
     def idle(self, app):
         self.wait(lambda: not app.backup_session.busy and (
-            app.drive is None or app.drive.status.activity is None
+            app.backup_session.drive is None or app.backup_session.drive.status.activity is None
         ))
 
     def settings(self, app):
         self.click(app.sidebar['settings'])
-        return app.backup_settings
+        return app.settings.backups
 
     def shown(self, root, title):
         """Return a visible button, or None."""
@@ -225,7 +130,7 @@ class GtkDriveTests(GtkHouseholdControls):
                      if window.get_visible() and window.get_title() == title), None)
 
     def restores(self, settings):
-        return [widget for widget in descendants(settings.monthly)
+        return [widget for widget in descendants(settings.monthly.native)
                 if isinstance(widget, Gtk.Button) and widget.get_label() == "Відновити…"]
 
     def test_new_installation_connects_and_restores_a_copy_of_another(self):
@@ -239,30 +144,30 @@ class GtkDriveTests(GtkHouseholdControls):
         self.idle(app)
         self.assertEqual([], drive.calls)
         for settings in (first, second):
-            self.assertEqual({CONNECT}, self.enabled(settings.drive.section))
-            self.assertIn("не шифрує", self.rendered(settings.drive.section))
+            self.assertEqual({CONNECT}, self.enabled(settings.drive.section.native))
+            self.assertIn("не шифрує", self.rendered(settings.drive.section.native))
             self.assertTrue(settings.drive.privacy.get_visible())
 
         reached, _release = drive.hold("consent")
-        self.click(self.shown(first.drive.section, CONNECT))
+        self.click(self.shown(first.drive.section.native, CONNECT))
         self.wait(reached.is_set)
         self.drain()
         self.assertEqual([("https://accounts.invalid/", get_ident())], self.opened)
         for settings in (first, second):
-            self.assertEqual({CANCEL}, self.enabled(settings.drive.section))
-        self.click(self.shown(second.drive.section, CANCEL))
+            self.assertEqual({CANCEL}, self.enabled(settings.drive.section.native))
+        self.click(self.shown(second.drive.section.native, CANCEL))
         self.idle(app)
-        self.assertEqual("", first.drive.alert.get_text())
-        self.assertEqual({CONNECT}, self.enabled(first.drive.section))
+        self.assertEqual("", first.drive.alert.native.get_text())
+        self.assertEqual({CONNECT}, self.enabled(first.drive.section.native))
 
         drive.held.clear()
-        self.click(self.shown(first.drive.section, CONNECT))
+        self.click(self.shown(first.drive.section.native, CONNECT))
         self.idle(app)
         self.assertNotIn("create", drive.calls)
         for settings in (first, second):
-            self.assertEqual({COPY, DISCONNECT}, self.enabled(settings.drive.section))
+            self.assertEqual({COPY, DISCONNECT}, self.enabled(settings.drive.section.native))
             self.assertTrue(settings.drive.schedule_off.get_visible())
-            text = self.rendered(settings.monthly)
+            text = self.rendered(settings.monthly.native)
             self.assertIn("20.04.2026 09:30", text)
             self.assertIn("Квітень 2026", text)
             self.assertIn("Інша інсталяція", text)
@@ -275,7 +180,7 @@ class GtkDriveTests(GtkHouseholdControls):
         self.wait(reached.is_set)
         self.drain()
         self.assertIsNone(self.dialog(RESTORE))
-        self.assertEqual({CANCEL}, self.enabled(first.drive.section))
+        self.assertEqual({CANCEL}, self.enabled(first.drive.section.native))
         self.assertFalse(restore.is_sensitive())
         release.set()
         self.idle(app)
@@ -304,7 +209,7 @@ class GtkDriveTests(GtkHouseholdControls):
         second_window.destroy()
         self.idle(app)
         self.assertIsNone(self.dialog(RESTORE))
-        self.assertEqual("", first.drive.alert.get_text())
+        self.assertEqual("", first.drive.alert.native.get_text())
 
         drive.held.clear()
         reached, release = drive.hold("download")
@@ -316,10 +221,10 @@ class GtkDriveTests(GtkHouseholdControls):
             if thread.name == "google-drive":
                 thread.join(10)
                 self.assertFalse(thread.is_alive())
-        self.click(self.shown(first.drive.section, CANCEL))
+        self.click(self.shown(first.drive.section.native, CANCEL))
         self.idle(app)
         self.assertIsNone(self.dialog(RESTORE))
-        self.assertEqual("", first.drive.alert.get_text())
+        self.assertEqual("", first.drive.alert.native.get_text())
 
         drive.failures["download"] = DriveFailure.COPY_CHANGED
         restore, = self.restores(first)
@@ -327,7 +232,7 @@ class GtkDriveTests(GtkHouseholdControls):
         self.click(restore)
         self.idle(app)
         self.assertIsNone(self.dialog(RESTORE))
-        self.assertIn("змінено або видалено", first.drive.alert.get_text())
+        self.assertIn("змінено або видалено", first.drive.alert.native.get_text())
         self.assertEqual([], self.restores(first))
         self.assertIsNone(drive.state.last_failure)
 
@@ -353,8 +258,8 @@ class GtkDriveTests(GtkHouseholdControls):
                 self.assertEqual([()], order)
                 months = {copy.month for copy, _content in drive.copies.values()}
                 self.assertEqual({"2026-05"} if failed else {"2026-05", "2026-06"}, months)
-                self.assertEqual(len(months), self.rendered(settings.monthly).count("На Диску"))
-                self.assertIn("Останнє копіювання: 20.06.2026", self.rendered(settings.drive.section))
+                self.assertEqual(len(months), self.rendered(settings.monthly.native).count("На Диску"))
+                self.assertIn("Останнє копіювання: 20.06.2026", self.rendered(settings.drive.section.native))
                 self.close(app)
 
     def test_held_drive_operation_blocks_neither_backups_nor_closing(self):
@@ -376,7 +281,7 @@ class GtkDriveTests(GtkHouseholdControls):
             )
             self.wait(lambda: not app.backup_session.busy)
             self.assertTrue(target.is_file())
-            self.assertEqual(set(), self.enabled(settings.drive.section))
+            self.assertEqual(set(), self.enabled(settings.drive.section.native))
             local = self.restores(settings)[0]
             self.assertTrue(local.is_sensitive())
             self.click(local)
@@ -393,7 +298,7 @@ class GtkDriveTests(GtkHouseholdControls):
         drive = MemoryDrive()
         app = self.launch(drive)
         settings = self.settings(app)
-        section = settings.drive.section
+        section = settings.drive.section.native
         self.idle(app)
         started, release = Event(), Event()
         self.addCleanup(release.set)
@@ -410,15 +315,15 @@ class GtkDriveTests(GtkHouseholdControls):
 
         self.click(self.shown(section, COPY))
         self.idle(app)
-        self.assertIn("На Диску", self.rendered(settings.monthly))
+        self.assertIn("На Диску", self.rendered(settings.monthly.native))
         drive.failures["replace"] = DriveFailure.DRIVE_FULL
         self.click(self.shown(section, COPY))
         self.idle(app)
-        self.assertIn("немає вільного місця", settings.drive.alert.get_text())
+        self.assertIn("немає вільного місця", settings.drive.alert.native.get_text())
         with patch.object(self.backups, "copy_current", side_effect=BackupError("busy")):
             self.click(self.shown(section, COPY))
             self.idle(app)
-        self.assertIn("Копіювання на Google Диск не виконано", settings.drive.alert.get_text())
+        self.assertIn("Копіювання на Google Диск не виконано", settings.drive.alert.native.get_text())
 
         drive.client = False
         self.click(app.sidebar['getting-started'])
@@ -436,7 +341,7 @@ class GtkDriveTests(GtkHouseholdControls):
         self.assertEqual(set(), self.enabled(section))
         self.assertIn("немає файлу налаштувань", self.rendered(section))
         self.assertIn("https://myaccount.google.com/connections", self.rendered(section))
-        self.assertNotIn("На Диску", self.rendered(settings.monthly))
+        self.assertNotIn("На Диску", self.rendered(settings.monthly.native))
 
     def test_local_copies_restore_without_drive_and_after_a_failed_listing(self):
         self.monthly(NOW.replace(month=5), NOW)
@@ -450,11 +355,11 @@ class GtkDriveTests(GtkHouseholdControls):
                 app = self.launch(drive)
                 settings = self.settings(app)
                 self.idle(app)
-                self.assertEqual(drive is not None, settings.drive.section.get_visible())
+                self.assertEqual(drive is not None, settings.drive.section.native.get_visible())
                 if drive is not None and drive is lost:
-                    self.assertIn("Не вдалося отримати список", settings.drive.alert.get_text())
+                    self.assertIn("Не вдалося отримати список", settings.drive.alert.native.get_text())
                     self.assertIsNone(drive.state.last_failure)
-                self.assertNotIn("На Диску", self.rendered(settings.monthly))
+                self.assertNotIn("На Диску", self.rendered(settings.monthly.native))
                 self.assertEqual(2, len(self.restores(settings)))
                 self.click(self.restores(settings)[0])
                 dialog = self.dialog(RESTORE)
@@ -492,7 +397,7 @@ class GtkDriveTests(GtkHouseholdControls):
                 for width, height in ((1200, 800), (1024, 700)):
                     app.win.set_default_size(width, height)
                     settle()
-                    top = (target or settings.drive.section).compute_bounds(page.get_child().get_child())[1]
+                    top = (target or settings.drive.section.native).compute_bounds(page.get_child().get_child())[1]
                     page.get_vadjustment().set_value(max(0, top.get_y() - 24))
                     settle()
                     suffix = f"{name}-{theme}-{width}x{height}"
@@ -503,7 +408,7 @@ class GtkDriveTests(GtkHouseholdControls):
         def set_state(**changes):
             for name, value in changes.items():
                 setattr(drive, name, value)
-            session = app.drive
+            session = app.backup_session.drive
             assert session is not None
             session.refresh()
             self.idle(app)
@@ -516,7 +421,7 @@ class GtkDriveTests(GtkHouseholdControls):
             return release
 
         def rows(name):
-            render(name, settings.monthly.get_parent())
+            render(name, settings.monthly.native)
 
         self.idle(app)
         render("not-connected")
@@ -566,7 +471,7 @@ class GtkDriveTests(GtkHouseholdControls):
         render("list-failed")
         rows("list-after-failure")
         set_state()
-        remote = settings._drive_restores[0]
+        remote = settings._drive_restores[0].native
         release = held("download", "downloading", remote)
         rows("list-while-downloading")
         release.set()
@@ -576,7 +481,7 @@ class GtkDriveTests(GtkHouseholdControls):
         render("restore-confirmation", modal=dialog)
         dialog.destroy()
         drive.failures["download"] = DriveFailure.COPY_CHANGED
-        self.click(settings._drive_restores[0])
+        self.click(settings._drive_restores[0].native)
         self.idle(app)
         render("download-failed")
         self.click(self.shown(page, DISCONNECT))

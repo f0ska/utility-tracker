@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QPushButton
 from presentation.palette import palette_for
 from presentation.sidebar_icons import (
     GUIDE_ICON,
+    SETTINGS_ICON,
     SIDEBAR_ICON_SIZE,
     SIDEBAR_ICONS,
 )
@@ -15,7 +16,7 @@ from qt_ui.styles import DISABLED_SIDEBAR_OPACITY, blend
 
 HIGHLIGHT_FADE_MS = 200
 # GTK takes the other entries' icons from its icon theme.
-_ICONS = {**SIDEBAR_ICONS, "getting-started": GUIDE_ICON}
+_ICONS = {**SIDEBAR_ICONS, "getting-started": GUIDE_ICON, "settings": SETTINGS_ICON}
 _CAPTION_GAP = 6  # Added to the 4 px that QPushButton leaves after its icon.
 REPAINT_EVENTS = (
     QEvent.Type.PaletteChange, QEvent.Type.StyleChange, QEvent.Type.DevicePixelRatioChange,

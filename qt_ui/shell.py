@@ -33,9 +33,11 @@ from presentation.navigation import (
     READINGS_CAPTION,
     SERVICE_ACCOUNT,
     SERVICES,
+    SETTINGS,
     SIDEBAR_ROUTES,
     ShellNavigation,
 )
+from presentation.settings.screen import SettingsServices
 from presentation.sidebar_icons import ADD_ICON, WARNING_ICON
 from qt_ui.controls import ElidedLabel, GlyphLabel, IconButton, LogoLabel
 from qt_ui.dashboard import QtDashboard
@@ -47,7 +49,7 @@ from qt_ui.form_style import PAGE_MARGIN
 from qt_ui.history import QtHistory
 from qt_ui.scrolling import PageStack
 from qt_ui.sidebar_icons import SidebarButton
-from qt_ui.views import QtPage, QtPageTabs, QtSelectorView
+from qt_ui.views import QtPage, QtPageForm, QtPageTabs, QtSelectorView
 
 
 class QtShell(ShellNavigation, QMainWindow):
@@ -57,6 +59,7 @@ class QtShell(ShellNavigation, QMainWindow):
 
     def __init__(
         self, workflows: DesktopWorkflows, effects: ShellEffects | None = None, *, catalogue_only: bool = False,
+        settings: SettingsServices | None = None,
     ):
         super().__init__()
         self.workflows = workflows
@@ -69,7 +72,7 @@ class QtShell(ShellNavigation, QMainWindow):
 
         self._stack = PageStack()
         self._pages: dict[str, QWidget] = {}
-        self._build_pages(catalogue_only=catalogue_only)
+        self._build_pages(catalogue_only=catalogue_only, services=settings)
 
         content = QVBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
@@ -93,16 +96,18 @@ class QtShell(ShellNavigation, QMainWindow):
 
     # Assembly
 
-    def _build_pages(self, *, catalogue_only: bool) -> None:
+    def _build_pages(self, *, catalogue_only: bool, services: SettingsServices | None) -> None:
         self.dashboard = QtDashboard(self.workflows, self)
         self.history = QtHistory(self.workflows, self)
         self.details = QtDetails(self)
         self._selector_view = QtSelectorView()
-        management, meters, services, account, guide = QtPage(), QtPage(), QtPage(), QtPage(), QtPage()
+        management, meters, household_services, account, guide = QtPage(), QtPage(), QtPage(), QtPage(), QtPage()
         catalogue = QtPageTabs()
+        settings = None if services is None else QtPageForm()
         self._create_screens(
-            self._selector_view, management=management, meters=meters, services=services, account=account,
+            self._selector_view, management=management, meters=meters, services=household_services, account=account,
             catalogue=catalogue, guide=guide, catalogue_only=catalogue_only,
+            settings=None if settings is None or services is None else (settings, services),
         )
 
         dashboard_page = QWidget()
@@ -121,19 +126,22 @@ class QtShell(ShellNavigation, QMainWindow):
         dashboard_layout.addWidget(self._dashboard_prompt)
         dashboard_layout.addWidget(self.dashboard.widget, 1)
 
+        # Pages slide in the direction of this order.
         for route, page in (
             (DASHBOARD, dashboard_page),
-            (HISTORY, self.history.widget),
-            (DETAILS, self.details.widget),
-            (METERS, meters.widget),
-            (SERVICES, services.widget),
-            (CATALOGUE, catalogue.widget),
             (GETTING_STARTED, guide.widget),
+            (HISTORY, self.history.widget),
             (SERVICE_ACCOUNT, account.widget),
+            (METERS, meters.widget),
+            (DETAILS, self.details.widget),
+            (SERVICES, household_services.widget),
+            (CATALOGUE, catalogue.widget),
+            (SETTINGS, None if settings is None else settings.widget),
             (MANAGEMENT, management.widget),
         ):
-            self._pages[route] = page
-            self._stack.addWidget(page)
+            if page is not None:
+                self._pages[route] = page
+                self._stack.addWidget(page)
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()

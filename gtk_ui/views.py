@@ -1,16 +1,17 @@
 """The view contract of shared screens built from GTK controls."""
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from weakref import ref
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Pango
+from gi.repository import GLib, Gtk, Pango
 
 from gtk_ui.controls import KeyDropDown, OverflowMenu, button, label
-from gtk_ui.dialogs import ModalWindow
+from gtk_ui.dialogs import FileRequest, ModalWindow, confirm_action, open_in_browser
 from gtk_ui.form_style import (
     FormFeedback,
     FormPage,
@@ -26,8 +27,11 @@ from gtk_ui.form_style import (
     field_row,
     heading_row,
     padded,
+    present_feedback,
+    quiet_feedback,
     section,
     show_error,
+    table_cell,
 )
 from presentation.views import (
     CLOSE_CAPTION,
@@ -35,12 +39,16 @@ from presentation.views import (
     EXPAND_FILTERS_CAPTION,
     RESET_FILTERS_CAPTION,
     AreaRhythm,
+    Badges,
+    Cell,
     CommandRole,
     Editor,
     Filter,
+    Form,
     FormArea,
     NoticeTone,
     Page,
+    PageForm,
     PageTabs,
     SelectorItem,
     SelectorView,
@@ -54,16 +62,97 @@ def clear(box):
         box.remove(child)
 
 
+def _drop_focus(content: Any) -> None:
+    """Leave no control focused before a focused one inside the content goes away.
+
+    GTK would move the focus to another control and scroll the page to it.
+    """
+    root = content.get_root()
+    focus = root.get_focus() if root is not None else None
+    if root is not None and focus is not None and (focus is content or focus.is_ancestor(content)):
+        root.set_focus(None)
+
+
+class GtkStillCommand:
+    """A button that loses its focus when it is disabled, hidden or removed."""
+
+    def __init__(self, native: Any):
+        self.native = native
+
+    def set_enabled(self, enabled: bool) -> None:
+        if not enabled:
+            _drop_focus(self.native)
+        self.native.set_enabled(enabled)
+
+    def set_visible(self, visible: bool) -> None:
+        if not visible:
+            _drop_focus(self.native)
+        self.native.set_visible(visible)
+
+    def set_caption(self, caption: str) -> None:
+        self.native.set_caption(caption)
+
+    def remove(self) -> None:
+        _drop_focus(self.native)
+        self.native.remove()
+
+
+class GtkCommandGroup:
+    def __init__(self, native: Any):
+        self.native = native
+
+    def add(
+        self, caption: str, callback: Callable[[], None], *, role: CommandRole = "secondary",
+    ) -> GtkStillCommand:
+        return GtkStillCommand(button(self.native, caption, callback, f"btn-{role}"))
+
+    def set_enabled(self, enabled: bool) -> None:
+        if not enabled:
+            _drop_focus(self.native)
+        self.native.set_sensitive(enabled)
+
+
+class _LinkLabel(Gtk.Label):
+    """A text in which one address opens the browser."""
+
+    def __init__(self, link: str):
+        super().__init__(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+        self._link = link
+
+    def set_text(self, text: str) -> None:
+        self.set_markup(GLib.markup_escape_text(text).replace(
+            self._link, f'<a href="{self._link}">{self._link}</a>',
+        ))
+
+
+def _status_label() -> Gtk.Label:
+    status = label("")
+    status.add_css_class("reminder-banner-info")
+    status.set_visible(False)
+    return status
+
+
 class GtkFormArea:
     """Form content inside a native section."""
 
     def __init__(self, native: Any):
         self.native = native
 
-    def add_text(self, text: str) -> Gtk.Label:
-        caption = label(text)
+    def add_text(self, text: str, *, link: str | None = None) -> Gtk.Label:
+        caption = label("") if link is None else _LinkLabel(link)
+        caption.set_text(text)
         self.native.append(caption)
         return caption
+
+    def add_status(self) -> Gtk.Label:
+        status = _status_label()
+        self.native.append(status)
+        return status
+
+    def add_commands(self) -> GtkCommandGroup:
+        area = actions()
+        self.native.append(area)
+        return GtkCommandGroup(area)
 
     def add_heading(self, text: str) -> None:
         self.native.append(card_header(text))
@@ -98,22 +187,21 @@ class GtkFormArea:
     def set_visible(self, visible: bool) -> None:
         self.native.set_visible(visible)
 
+    def set_enabled(self, enabled: bool) -> None:
+        if not enabled:
+            _drop_focus(self.native)
+        self.native.set_sensitive(enabled)
+
     def clear(self) -> None:
         self.native.clear()
 
 
-class GtkEditor(Editor):
-    def __init__(
-        self, title: str, on_success: Callable[[], None], parent: Any = None, *, dismiss: str | None = CLOSE_CAPTION,
-    ):
-        super().__init__(on_success)
-        self.window = ModalWindow(title=title, transient_for=parent)
-        self.page = FormPage(title, modal=True)
-        self.window.set_child(self.page.widget)
-        self.error = feedback()
-        self.page.body.append(self.error)
-        self.box = self.page.add_section()
-        self._body = GtkFormArea(self.box)
+class _GtkForm(Form):
+    """Fields of a form, addressed by their keys, and its footer commands."""
+
+    actions: Any
+
+    def _start_fields(self) -> None:
         self.entries: dict[Hashable, Any] = {}
         self.choices: dict[Hashable, Any] = {}
         self.numbers: dict[Hashable, Any] = {}
@@ -121,34 +209,20 @@ class GtkEditor(Editor):
         self._by_user = True
         # The last added command.
         self.save: Any = None
-        self.actions = self.page.add_actions()
-        if dismiss is None:
-            self.actions.set_visible(False)
-        else:
-            button(self.actions, dismiss, self.close)
-
-    @property
-    def body(self) -> GtkFormArea:
-        return self._body
-
-    def add_section(self, title: str) -> GtkFormArea:
-        native = self.page.add_section(title)
-        self.page.body.reorder_child_after(self.actions, native)
-        return GtkFormArea(native)
 
     def _section(self, area: FormArea | None) -> Any:
-        if area is None:
-            return self.box
         assert isinstance(area, GtkFormArea)
         return area.native
 
     def entry(
         self, key: Hashable, caption: str, initial: object = "", *,
         area: FormArea | None = None, read_only: bool = False, field_key: str | None = None,
-        hint: str | None = None,
+        hint: str | None = None, digits: bool = False,
     ) -> Any:
         entry = entry_row(self._section(area), caption, initial, help_text=hint)
         entry.set_editable(not read_only)
+        if digits:
+            entry.set_input_purpose(Gtk.InputPurpose.DIGITS)
         self.entries[key] = entry
         if field_key is not None:
             self._field_keys[field_key] = key
@@ -209,11 +283,15 @@ class GtkEditor(Editor):
         self._section(area).append(control)
         self.checks[key] = control
 
+    def set_checked(self, key: Hashable, checked: bool) -> None:
+        with self._silently():
+            self.checks[key].set_active(checked)
+
     def number(self, key: Hashable, caption: str, *, lower: int, upper: int) -> None:
         control = component_count_spinner()
         control.set_range(lower, upper)
         control.set_value(lower)
-        field_row(self.box, caption, control)
+        field_row(self._section(None), caption, control)
         self.numbers[key] = control
 
     def raise_limit(self, key: Hashable, upper: int) -> None:
@@ -266,6 +344,38 @@ class GtkEditor(Editor):
         self.actions.set_visible(True)
         self.save = button(self.actions, caption, callback, f"btn-{role}")
         return self.save
+
+
+class GtkEditor(_GtkForm, Editor):
+    def __init__(
+        self, title: str, on_success: Callable[[], None], parent: Any = None, *, dismiss: str | None = CLOSE_CAPTION,
+    ):
+        Editor.__init__(self, on_success)
+        self.window = ModalWindow(title=title, transient_for=parent)
+        self.page = FormPage(title, modal=True)
+        self.window.set_child(self.page.widget)
+        self.error = feedback()
+        self.page.body.append(self.error)
+        self.box = self.page.add_section()
+        self._body = GtkFormArea(self.box)
+        self._start_fields()
+        self.actions = self.page.add_actions()
+        if dismiss is None:
+            self.actions.set_visible(False)
+        else:
+            button(self.actions, dismiss, self.close)
+
+    @property
+    def body(self) -> GtkFormArea:
+        return self._body
+
+    def add_section(self, title: str, description: str | None = None) -> GtkFormArea:
+        native = self.page.add_section(title, description)
+        self.page.body.reorder_child_after(self.actions, native)
+        return GtkFormArea(native)
+
+    def _section(self, area: FormArea | None) -> Any:
+        return self.box if area is None else super()._section(area)
 
     def show_error(self, message: str, *, focus: Hashable | None = None) -> None:
         show_error(self.error, message, focus=None if focus is None else self._control(focus))
@@ -379,14 +489,28 @@ class GtkCard:
         ))
 
 
-class GtkTable:
-    """A table whose last column holds a command or the menu of each row."""
+def _badge_cell(cell: Badges) -> Any:
+    marks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    for caption in cell.captions:
+        mark = Gtk.Label(label=caption, halign=Gtk.Align.START)
+        mark.add_css_class("status-badge-neutral")
+        marks.append(mark)
+    return table_cell(marks)
 
-    def __init__(self, page: "GtkPage", headers: Sequence[str], rows: Iterable[Sequence[str]], **columns: Any):
+
+class GtkTable:
+    """A table whose last column holds the commands or the menu of each row."""
+
+    def __init__(
+        self, page: "GtkPage | GtkPageForm", headers: Sequence[str], rows: Iterable[Sequence[Cell]], **columns: Any,
+    ):
         self._page = page
         self._column = len(headers) - 1
-        self.native = details_table(headers, rows, **columns)
+        self.native = details_table(headers, (
+            [_badge_cell(cell) if isinstance(cell, Badges) else cell for cell in row] for row in rows
+        ), **columns)
         self._menus: dict[int, OverflowMenu] = {}
+        self._row_commands: dict[int, GtkCommandGroup] = {}
         self.keys: list[Hashable] = []
 
     def _keep(self, key: Hashable, command: Any) -> None:
@@ -415,34 +539,29 @@ class GtkTable:
             caption, lambda: self._page.invoke(callback), destructive=destructive,
         ))
 
+    def add_row_command(
+        self, row: int, key: Hashable, caption: str, callback: Callable[[], None], *,
+        role: CommandRole = "secondary",
+    ) -> GtkStillCommand:
+        if row not in self._row_commands:
+            area = actions()
+            area.set_margin_top(0)
+            self.native.attach(table_cell(area), self._column, row + 1, 1, 1)
+            self._row_commands[row] = GtkCommandGroup(area)
+        command = self._row_commands[row].add(caption, callback, role=role)
+        self._keep(key, command.native)
+        return command
 
-class GtkListing:
-    def __init__(self, page: "GtkPage", title: str, *, expanded: bool, on_expanded: Callable[[bool], None]):
+
+class _GtkRecords:
+    """A text or a table that replaces the previous one below its heading."""
+
+    def __init__(self, page: "GtkPage | GtkPageForm", heading: Any, *, spacing: int):
         self._page = page
-        self.native = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-        self.native.append(card_header(title))
-        self._expander = Gtk.Expander()
-        self._expander.set_expanded(expanded)
-        self._expander.connect("notify::expanded", lambda expander, _property: on_expanded(expander.get_expanded()))
-        self._filters = section()
-        self._expander.set_child(self._filters)
-        self.native.append(self._expander)
+        self.native = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
+        self.native.append(heading)
         self._content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.native.append(self._content)
         self._table: GtkTable | None = None
-
-    def add_filter(
-        self, key: Hashable, caption: str, items: Iterable[tuple[Hashable, str]], selected: Hashable,
-        on_change: Callable[[Any], None],
-    ) -> None:
-        control = KeyDropDown()
-        control.replace_choices(items, selected)
-        choice_row(self._filters, caption, control)
-        control.connect("notify::selected", lambda *_args: on_change(control.get_selected_key()))
-        self._page.filters[key] = control
-
-    def set_filters_caption(self, caption: str) -> None:
-        self._expander.set_label(caption)
 
     def _replace(self, content: Any) -> None:
         clear(self._content)
@@ -455,7 +574,7 @@ class GtkListing:
         self._replace(label(text))
 
     def show_table(
-        self, headers: Sequence[str], rows: Iterable[Sequence[str]], *,
+        self, headers: Sequence[str], rows: Iterable[Sequence[Cell]], *,
         numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
     ) -> GtkTable:
         table = GtkTable(
@@ -464,6 +583,54 @@ class GtkListing:
         self._replace(table.native)
         self._table = table
         return table
+
+
+class GtkRecords(_GtkRecords):
+    """Records of a page form; their commands lose the focus when they go away."""
+
+    def __init__(self, page: "GtkPageForm", title: str):
+        heading = label(title)
+        heading.add_css_class("settings-section-title")
+        super().__init__(page, heading, spacing=8)
+        self.native.append(self._content)
+
+    def _replace(self, content: Any) -> None:
+        _drop_focus(self._content)
+        super()._replace(content)
+
+    def set_visible(self, visible: bool) -> None:
+        self.native.set_visible(visible)
+
+    def set_enabled(self, enabled: bool) -> None:
+        if not enabled:
+            _drop_focus(self._content)
+        self._content.set_sensitive(enabled)
+
+
+class GtkListing(_GtkRecords):
+    def __init__(self, page: "GtkPage", title: str, *, expanded: bool, on_expanded: Callable[[bool], None]):
+        super().__init__(page, card_header(title), spacing=16)
+        self._filter_controls = page.filters
+        self._expander = Gtk.Expander()
+        self._expander.set_expanded(expanded)
+        self._expander.connect("notify::expanded", lambda expander, _property: on_expanded(expander.get_expanded()))
+        self._filters = section()
+        self._expander.set_child(self._filters)
+        self.native.append(self._expander)
+        self.native.append(self._content)
+
+    def add_filter(
+        self, key: Hashable, caption: str, items: Iterable[tuple[Hashable, str]], selected: Hashable,
+        on_change: Callable[[Any], None],
+    ) -> None:
+        control = KeyDropDown()
+        control.replace_choices(items, selected)
+        choice_row(self._filters, caption, control)
+        control.connect("notify::selected", lambda *_args: on_change(control.get_selected_key()))
+        self._filter_controls[key] = control
+
+    def set_filters_caption(self, caption: str) -> None:
+        self._expander.set_label(caption)
 
 
 class _CardPanel:
@@ -708,6 +875,99 @@ class GtkPage(Page):
 
     def clear_error(self) -> None:
         self.error.set_text("")
+
+
+class GtkFeedback:
+    def __init__(self, form: _GtkForm):
+        self._form = form
+        self.native = quiet_feedback()
+
+    def set_text(self, text: str) -> None:
+        if text != self.native.get_text():
+            self.native.set_text(text)
+        self.native.set_visible(bool(text))
+
+    def show(self, text: str, *, focus: Hashable | None = None) -> None:
+        self.set_text(text)
+        present_feedback(self.native, None if focus is None else self._form._control(focus))
+
+
+class GtkPageForm(_GtkForm, PageForm):
+    """Fields in cards on a page that scrolls by itself."""
+
+    def __init__(self):
+        PageForm.__init__(self)
+        self.page = FormPage()
+        self.widget = self.page.widget
+        self.controls: dict[Hashable, Any] = {}
+        self._start_fields()
+        self.actions: Any = None
+        self._after_status = False
+        self._file_request: FileRequest | None = None
+
+    def start(self, title: str) -> None:
+        self.page.add_heading(title)
+
+    def _append(self, child: Any, margin: int) -> None:
+        child.set_margin_top(margin)
+        self.page.body.append(child)
+        self._keep_actions_last(child)
+
+    def _keep_actions_last(self, child: Any) -> None:
+        self._after_status = False
+        if self.actions is not None:
+            self.page.body.reorder_child_after(self.actions, child)
+
+    def add_section(self, title: str, description: str | None = None) -> GtkFormArea:
+        native = self.page.add_section(title, description)
+        self._keep_actions_last(native)
+        return GtkFormArea(native)
+
+    def add_text(self, text: str) -> None:
+        self._append(label(text), 0)
+
+    def add_status(self) -> Gtk.Label:
+        status = _status_label()
+        self._append(status, 16)
+        self._after_status = True
+        return status
+
+    def add_feedback(self, area: FormArea | None = None) -> GtkFeedback:
+        error = GtkFeedback(self)
+        if area is None:
+            self._append(error.native, 16 if self._after_status else 24)
+        else:
+            self._section(area).append(error.native)
+        return error
+
+    def add_records(self, title: str) -> GtkRecords:
+        records = GtkRecords(self, title)
+        self._append(records.native, 24)
+        return records
+
+    def add_command(self, caption: str, callback: Callable[[], None], role: CommandRole) -> Any:
+        if self.actions is None:
+            self.actions = self.page.add_actions()
+        return super().add_command(caption, callback, role)
+
+    def invoke(self, callback: Callable[[], Any]) -> None:
+        """Run a command of a table row; each one reports its own failure."""
+        callback()
+
+    def confirm(
+        self, title: str, details: Sequence[str], caption: str, run: Callable[[], None], *,
+        destructive: bool = False,
+    ) -> None:
+        confirm_action(self.widget.get_root(), title, details, caption, run, destructive=destructive)
+
+    def choose_file(
+        self, title: str, chosen: Callable[[Path], None], failed: Callable[[str], None], *,
+        save_as: str | None = None,
+    ) -> None:
+        self._file_request = FileRequest(self.widget.get_root(), title, chosen, failed, save_as=save_as)
+
+    def open_address(self, url: str) -> bool:
+        return open_in_browser(url)
 
 
 class _TabbedPage(GtkPage):

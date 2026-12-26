@@ -183,3 +183,34 @@ name = "Global service catalogue is independent of household policy"
 type = "forbidden"
 source_modules = ["core.service_catalogue"]
 forbidden_modules = ["core.households", "core.utility_configuration"]
+
+[[tool.importlinter.contracts]]
+id = "shared-screen-rules"
+name = "Household, catalogue and backup rules stay in the shared screens of both desktops"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = ["gtk_ui", "qt_ui"]
+forbidden_modules = [
+    "application.backups",
+    "application.catalogue_storage",
+    "application.household_storage",
+    "core.account_ledger",
+    "core.catalog",
+    "core.household_migration",
+    "core.households",
+    "core.metering",
+    "core.metering_records",
+    "core.service_catalogue",
+    "core.service_presets",
+    "core.tariff_dates",
+    "core.utility_configuration",
+]
+# Types carried by the typed screen models of application.desktop.contract.
+ignore_imports = [
+    "gtk_ui.dashboard -> application.catalogue_storage",
+    "gtk_ui.dashboard -> core.households",
+    "gtk_ui.history -> core.households",
+    "qt_ui.dashboard -> application.catalogue_storage",
+    "qt_ui.dashboard -> core.households",
+    "qt_ui.history -> core.households",
+]

@@ -20,7 +20,7 @@ RETIRED_MODULES = {
     'adapters.sqlite_accounts', 'adapters.sqlite_catalog', 'adapters.sqlite_defaults', 'adapters.tariff_settings',
     'application.metering_storage', 'core.accounts', 'core.defaults', 'core.period_editor',
     'core.tariff_settings', 'core.tariff_workflow', 'ui.accounts', 'ui.tariffs',
-    'gtk_ui.accounts', 'gtk_ui.tariffs',
+    'gtk_ui.accounts', 'gtk_ui.backup_settings', 'gtk_ui.drive_settings', 'gtk_ui.tariffs',
     'qt_ui.accounts', 'qt_ui.metering', 'qt_ui.tariffs',
 }
 RETIRED_SYMBOLS = {
@@ -84,6 +84,7 @@ ENTRY_EXCLUSIONS = {
     'composition': GTK_ONLY | QT_ONLY,
     LAUNCH: GTK_ONLY | QT_ONLY,
     'composition.backup_session': GTK_ONLY | QT_ONLY,
+    'composition.qt_application': GTK_ONLY,
 }
 DESKTOP_EXCLUSIONS = RETIRED_MODULES | {
     'legacy_recovery', 'household_migration', 'adapters.household_migration',

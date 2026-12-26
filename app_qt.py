@@ -1,11 +1,13 @@
 import argparse
+import logging
 import os
 import sqlite3
+import subprocess
 import sys
 import time
-from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
@@ -15,11 +17,12 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 import db
 from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
 from adapters.settings import SettingsStore
-from adapters.sqlite_backups import SQLiteBackups
-from app_logging import setup_logging
+from app_logging import APP_LOGGER_NAME, setup_logging
 from application.desktop.household_workflow import kyiv_clock
 from application.onboarding import HouseholdOnboardingWorkflow
 from composition import build_desktop_application
+from composition.launch import run_desktop
+from composition.qt_application import QtDesktop
 from database_safety import (
     DatabaseWriterLock,
     DatabaseWriterLockError,
@@ -33,6 +36,7 @@ from paths import (
     packaged_qt_database_path,
     resolve_linux_icon,
 )
+from presentation.command_errors import is_user_text, storage_error_message
 from qt_packaging import resource_path
 from qt_storage import (
     PackagedDatabaseContentionError,
@@ -46,6 +50,8 @@ from qt_storage import (
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.onboarding import QtInitialConfiguration
 from qt_ui.shell import QtShell
+
+LOGGER = logging.getLogger(APP_LOGGER_NAME)
 
 
 def _is_catalogue_only(database: Path) -> bool:
@@ -95,19 +101,22 @@ def preview_database_path(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Start the experimental UtilityTracker Qt adapter",
+        description="Start the UtilityTracker Qt desktop", allow_abbrev=False,
     )
     parser.add_argument(
         "--database",
         required=False,
         metavar="PATH",
-        help="existing isolated preview database (starts packaged Qt when omitted)",
+        help="existing isolated preview database; with --local-database a standalone one "
+             "with its own backups",
     )
     parser.add_argument(
         "--local-database",
         action="store_true",
-        help="open the same local database used by the GTK application",
+        help="open the working database, backups and settings of the GTK application",
     )
+    # A restart names the database it leaves and the one it opens.
+    parser.add_argument("--backup-handoff", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument(
         "--lock-probe",
         type=float,
@@ -194,8 +203,6 @@ def main(arguments: list[str] | None = None) -> int:
     launcher_icon: str | None = getattr(parsed, "icon", None)
     if parsed.local_database:
         conflicting_modes = []
-        if parsed.database is not None:
-            conflicting_modes.append("--database")
         if parsed.lock_probe is not None:
             conflicting_modes.append("--lock-probe")
         if parsed.gui_probe is not None:
@@ -209,6 +216,9 @@ def main(arguments: list[str] | None = None) -> int:
                 "--local-database cannot be used with "
                 + ", ".join(conflicting_modes)
             )
+        return _run_working_database(sys.argv[1:] if arguments is None else arguments, launcher_icon)
+    if parsed.backup_handoff is not None:
+        parser.error("--backup-handoff requires --local-database")
     if parsed.timezone_probe:
         kyiv_clock()
         return 0
@@ -266,9 +276,6 @@ def main(arguments: list[str] | None = None) -> int:
         except DatabaseWriterLockError as error:
             parser.error(str(error))
 
-    if parsed.local_database:
-        return open_local_database_application(working_database_path, launcher_icon)
-
     # A missing production entry is deliberately not passed to normal storage
     # initialization: it is the only route that may show first-run setup.
     production = packaged_qt_database_path()
@@ -311,70 +318,48 @@ def main(arguments: list[str] | None = None) -> int:
     return _open_existing_packaged_application(launcher_icon=launcher_icon)
 
 
-def _show_storage_error(message: str) -> int:
+def _show_startup_failure(error: Exception, *, restart: bool = False) -> int:
+    """Explain in a window why the application cannot run; a desktop icon has no terminal."""
+    message = storage_error_message(error)
+    if not is_user_text(message):
+        message = "Подробиці записано в журналі."
+        if not restart:
+            message = f"Не вдалося запустити програму. {message}"
+    if restart:
+        message = f"Не вдалося перезапустити програму. {message}\nЗапустіть її знову: відкриється попередня база даних."
     # Keep a reference while the dialog runs: Qt destroys an unowned application.
-    _application = _start_interface()
-    QMessageBox.critical(None, "UtilityTracker storage unavailable", message)
-    return 1
+    _application = create_qt_application([sys.argv[0]])
+    QMessageBox.critical(None, "UtilityTracker", message)
+    return 2
 
 
-def open_local_database_application(
-    select_database: Callable[[], Path], launcher_icon: str | None = None,
-) -> int:
-    """Run source Qt against GTK storage while holding the shared writer lock."""
+def _start_again(argv: list[str]) -> int:
+    """Start the application with other arguments once this one has released its database."""
+    if getattr(sys, "frozen", False):
+        command = [sys.executable, *argv[1:]]
+        # The new process is an application of its own, not a helper of this one.
+        os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    else:
+        command = [sys.executable, *argv]
+    if sys.platform == "win32":
+        subprocess.Popen(command)
+        return 0
+    os.execv(command[0], command)
+
+
+def _run_working_database(arguments: list[str], launcher_icon: str | None) -> int:
+    """Run the database, backups and settings that the GTK application uses."""
+    restarts: list[list[str]] = []
     try:
-        with ExitStack() as locks:
-            try:
-                with SQLiteBackups().launch_guard():
-                    database = select_database()
-                    writer_lock = locks.enter_context(DatabaseWriterLock(database))
-            except (OSError, ValueError) as error:
-                return _show_storage_error(str(error))
-            application = _start_interface()
-            application.setWindowIcon(_application_icon(launcher_icon))
-            if os.path.lexists(database):
-                desktop = build_desktop_application(
-                    connection_factory(database), clock=kyiv_clock,
-                )
-                shell = QtShell(desktop.workflows, catalogue_only=_is_catalogue_only(database))
-                shell.show()
-                return application.exec()
-
-            wizard = None
-
-            def complete():
-                nonlocal wizard
-                if wizard is not None:
-                    wizard.close()
-                try:
-                    writer_lock.promote()
-                    desktop = build_desktop_application(
-                        connection_factory(database), clock=kyiv_clock,
-                    )
-                    shell = QtShell(desktop.workflows)
-                    shell.show()
-                    setattr(application, "_local_database_shell", shell)
-                except (OSError, sqlite3.Error, RuntimeError) as error:
-                    QMessageBox.critical(
-                        None, "UtilityTracker storage unavailable", str(error),
-                    )
-
-            wizard = QtInitialConfiguration(
-                HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(database, now=kyiv_clock())),
-                complete,
-                application.quit,
-            )
-            wizard.show()
-            return application.exec()
-    except DatabaseWriterLockError:
-        application = _start_interface()
-        QMessageBox.critical(
-            None,
-            "UtilityTracker database already in use",
-            "This database is already used by another UtilityTracker window. "
-            "Close the running GTK or Qt window and retry.",
+        code = run_desktop(
+            [sys.argv[0], *arguments], working_database_path,
+            partial(QtDesktop, icon=lambda: _application_icon(launcher_icon)),
+            settings=SettingsStore(), restart=restarts.append,
         )
-        return 1
+        return _start_again(restarts[-1]) if restarts else code
+    except Exception as error:
+        LOGGER.exception("Could not run the application")
+        return _show_startup_failure(error, restart=bool(restarts))
 
 
 def _open_existing_packaged_application(application=None, launcher_icon: str | None = None) -> int:

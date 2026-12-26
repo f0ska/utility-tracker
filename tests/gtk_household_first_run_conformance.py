@@ -105,7 +105,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 def begin(_application):
                     if app.backup_session.busy:
                         return GLib.SOURCE_CONTINUE
-                    workflow = app.backup_workflow
+                    workflow = app.backup_session.workflow
                     assert workflow is not None
                     app.backup_session.submit(
                         lambda: workflow.create_manual(target),
@@ -183,22 +183,22 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                     self.click(app.sidebar['getting-started'])
                     self.assertEqual("getting-started", app.stack.get_visible_child_name())
                     self.click(app.sidebar['settings'])
-                    first_settings = app.backup_settings
-                    self.assertFalse(first_settings.commands.is_sensitive())
+                    first_settings = app.settings.backups
+                    self.assertFalse(first_settings.commands.native.is_sensitive())
                     app.activate()
                     self.addCleanup(app.win.destroy)
                     self.assertIsNot(first_window, app.win)
                     self.click(app.sidebar['settings'])
-                    second_settings = app.backup_settings
-                    self.assertFalse(second_settings.commands.is_sensitive())
+                    second_settings = app.settings.backups
+                    self.assertFalse(second_settings.commands.native.is_sensitive())
                 finally:
                     release.set()
                 settle()
                 entry, = workflow.view().monthly
                 self.assertTrue(entry.path.is_file())
                 for settings in (first_settings, second_settings):
-                    self.assertIn(f"{entry.date:%d.%m.%Y %H:%M}", self.rendered(settings.monthly))
-                    self.assertTrue(settings.commands.is_sensitive())
+                    self.assertIn(f"{entry.date:%d.%m.%Y %H:%M}", self.rendered(settings.monthly.native))
+                    self.assertTrue(settings.commands.native.is_sensitive())
                 run_monthly.assert_called_once()
 
     def test_recovery_shows_selection_and_prepares_return_off_the_main_thread(self):
@@ -359,7 +359,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.click(app.sidebar['settings'])
             settle()
             page = app.stack.get_visible_child()
-            settings = app.backup_settings
+            settings = app.settings.backups
+            enabled = app.settings.view.checks['schedule-enabled']
+            retention = app.settings.view.entries['schedule-retention']
 
             def inspect(name, *, modal=None, bottom=False):
                 if not environ.get("GTK_FORM_RENDER_DIR"):
@@ -407,17 +409,17 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 self.click(button(window, command))
 
             self.assertIn("Записів поки немає.", self.rendered(page))
-            self.assertEqual("3", settings.retention.get_text())
+            self.assertEqual("3", retention.get_text())
             inspect("empty")
             inspect("empty-inventories", bottom=True)
             create = "Створити копію…"
             restore = "Відновити з файлу…"
             chooser(create, error=dialog_error(Gtk.DialogError.CANCELLED, "closed"))
-            self.assertEqual("", settings.alert.get_text())
+            self.assertEqual("", settings.alert.native.get_text())
             self.assertEqual([], restart)
             native_chooser(create, save=True)
             native_chooser(restore, save=False)
-            self.assertEqual("", settings.alert.get_text())
+            self.assertEqual("", settings.alert.native.get_text())
 
             snapshot = root / "manual.sqlite3"
             started, release = Event(), Event()
@@ -444,15 +446,15 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.assertTrue(snapshot.is_file())
             chooser(create, snapshot)
             settle()
-            self.assertIn(str(snapshot), settings.alert.get_text())
+            self.assertIn(str(snapshot), settings.alert.native.get_text())
             inspect("error")
 
-            settings.enabled.set_active(True)
-            settings.retention.set_text("0")
+            enabled.set_active(True)
+            retention.set_text("0")
             self.click(button(page, "Зберегти розклад"))
             self.assertFalse(workflow.view().enabled)
-            self.assertEqual("0", settings.retention.get_text())
-            settings.retention.set_text("2")
+            self.assertEqual("0", retention.get_text())
+            retention.set_text("2")
             self.click(button(page, "Зберегти розклад"))
             settle()
             self.assertEqual((True, 2), (workflow.view().enabled, workflow.view().retention))
@@ -499,7 +501,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.click(button(page, "Видалити…"))
             modal = next(item for item in getattr(Gtk.Window, "list_toplevels")()
                          if item.get_visible() and item.get_title() == "Видалити попередню базу")
-            self.assertIn("Qt у локальному режимі", self.rendered(modal))
+            self.assertIn("Файл буде видалено.", self.rendered(modal).splitlines())
             confirm("Видалити попередню базу", "Скасувати")
             self.assertTrue(original.is_file())
             self.click(button(page, "Видалити…"))

@@ -14,6 +14,14 @@ from export_delivery import (
 )
 
 
+def is_dismissed(error: GLib.Error) -> bool:
+    """Whether a file dialog ended because the user closed it."""
+    return any(
+        error.matches(Gtk.dialog_error_quark(), code)
+        for code in (Gtk.DialogError.CANCELLED, Gtk.DialogError.DISMISSED)
+    )
+
+
 class GtkShellEffects:
     """Own GTK clipboard and export-delivery effects behind a small interface."""
 
@@ -72,7 +80,7 @@ class GtkShellEffects:
         try:
             selected = dialog.save_finish(result)
         except GLib.Error as error:
-            if self._is_cancelled(error):
+            if is_dismissed(error):
                 return
             self._on_error(
                 "Помилка експорту",
@@ -100,14 +108,4 @@ class GtkShellEffects:
         self._on_success(
             "Успішно",
             f"Звіт успішно експортовано в файл:\n{path}",
-        )
-
-    @staticmethod
-    def _is_cancelled(error: GLib.Error) -> bool:
-        return any(
-            error.matches(Gtk.dialog_error_quark(), code)
-            for code in (
-                Gtk.DialogError.CANCELLED,
-                Gtk.DialogError.DISMISSED,
-            )
         )

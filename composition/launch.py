@@ -25,18 +25,10 @@ from application.onboarding import OnboardingError
 from composition import DesktopApplication, build_desktop_application
 from composition.backup_session import BackupSession
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
+from presentation.command_errors import opening_error_message, storage_error_message
+from presentation.startup import Recovery
 
 LOGGER = logging.getLogger("utilitytracker.launch")
-
-
-@dataclass(frozen=True)
-class Recovery:
-    """What a user can do after the database could not be opened."""
-
-    message: str
-    workflow: BackupWorkflow | None
-    previous: tuple[BackupEntry, ...]
-    restart_current: Callable[[], object] | None
 
 
 class LaunchView(Protocol):
@@ -146,11 +138,11 @@ class WorkspaceLaunch:
             view.show_recovery(self._recovery(error))
 
     def _recovery(self, error: Exception) -> Recovery:
-        message, workflow, previous = str(error), None, ()
+        message, workflow, previous = opening_error_message(error), None, ()
         try:
             workflow, previous = self.recover(error)
         except BackupError as recovery_error:
-            message = f"{error}\n{recovery_error}"
+            message = f"{message}\n{storage_error_message(recovery_error)}"
         return Recovery(message, workflow, previous, self.restart_current)
 
 
@@ -205,7 +197,7 @@ def run_desktop(
             raise
         # A desktop icon has no terminal. A separate application instance shows
         # the message even while another window owns the ordinary one.
-        message = WorkspaceLaunch(standalone=True, settings=settings, issue=str(error))
+        message = WorkspaceLaunch(standalone=True, settings=settings, issue=storage_error_message(error))
         return create(message).run(toolkit_argv) or 2
     with ExitStack() as locks:
         candidate = None
@@ -222,7 +214,7 @@ def run_desktop(
                     if explicit is not None and explicit != prepared.path:
                         raise BackupError("Вибрана база не відповідає файлу відновлення")
                 except BackupError as error:
-                    issue = str(error)
+                    issue = storage_error_message(error)
                 else:
                     candidate_lock = locks.enter_context(DatabaseWriterLock(prepared.path))
                     candidate = prepared
@@ -236,7 +228,7 @@ def run_desktop(
             except ValueError as error:
                 if candidate is None and not selection.recorded:
                     raise
-                issue = str(error)
+                issue = storage_error_message(error)
 
         def restart_with(entry: BackupEntry) -> object:
             args = list(toolkit_argv)

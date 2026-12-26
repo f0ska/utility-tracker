@@ -1,16 +1,10 @@
-"""GTK theme application and its settings section."""
+"""GTK theme application."""
 
 from pathlib import Path
 
 import gi
 
-from gtk_ui.controls import KeyDropDown
-from gtk_ui.form_style import FormPage, choice_row, feedback, present_feedback
-from presentation.appearance import (
-    THEME_CHOICES,
-    AppearancePreference,
-    ThemeMode,
-)
+from presentation.appearance import ThemeMode
 
 gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
@@ -36,31 +30,3 @@ _SCHEMES = {
 
 def apply_theme(display: Gdk.Display, mode: ThemeMode) -> None:
     Adw.StyleManager.get_for_display(display).set_color_scheme(_SCHEMES[mode])
-
-
-class GtkAppearanceSettings:
-    def __init__(self, preference: AppearancePreference, display: Gdk.Display, page: FormPage):
-        self._preference = preference
-        self._display = display
-        section = page.add_section("Оформлення")
-        self._selector = KeyDropDown()
-        self._selector.replace_choices(THEME_CHOICES, preference.mode)
-        choice_row(section, "Тема", self._selector)
-        self._error = feedback()
-        self._error.set_margin_top(24)
-        page.body.append(self._error)
-        self._selector.connect("notify::selected", self._theme_changed)
-
-    def _theme_changed(self, selector, _property):
-        mode = selector.get_selected_key()
-        if mode is None or mode == self._preference.mode:
-            return
-        try:
-            self._preference.save(mode)
-        except OSError:
-            selector.set_selected_key(self._preference.mode)
-            self._error.set_text("Не вдалося зберегти тему. Спробуйте ще раз.")
-            present_feedback(self._error)
-            return
-        apply_theme(self._display, self._preference.mode)
-        self._error.set_text("")

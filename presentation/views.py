@@ -6,6 +6,7 @@ toolkit type. gtk_ui.views and qt_ui.views implement each element once.
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from application.desktop.contract import ValidationError
@@ -46,10 +47,40 @@ class Text(Protocol):
     def set_visible(self, visible: bool) -> None: ...
 
 
+class CommandGroup(Protocol):
+    """Commands beside each other that come and go while the page around them stays still."""
+
+    def add(self, caption: str, callback: Callable[[], None], *, role: CommandRole = 'secondary') -> Command:
+        """Add a command. Hiding or disabling it takes its focus away without moving it elsewhere."""
+        ...
+
+    def set_enabled(self, enabled: bool) -> None: ...
+
+
+class Feedback(Protocol):
+    """The outcome of the last failed operation; without a text it takes no space."""
+
+    def set_text(self, text: str) -> None:
+        """Replace the text and leave the focus and the scroll position alone."""
+        ...
+
+    def show(self, text: str, *, focus: Hashable | None = None) -> None:
+        """Show the text and scroll to it; focus it or the field to correct."""
+        ...
+
+
 class FormArea(Protocol):
     """Fields, texts and tables of a form in reading order."""
 
-    def add_text(self, text: str) -> Text: ...
+    def add_text(self, text: str, *, link: str | None = None) -> Text:
+        """Add a text. Where it contains the address given as link, the address opens the browser."""
+        ...
+
+    def add_status(self) -> Text:
+        """Add a line for what is running or was done; it never takes the focus."""
+        ...
+
+    def add_commands(self) -> CommandGroup: ...
 
     def add_heading(self, text: str) -> None: ...
 
@@ -76,26 +107,25 @@ class FormArea(Protocol):
 
     def set_visible(self, visible: bool) -> None: ...
 
+    def set_enabled(self, enabled: bool) -> None:
+        """Disabling takes the focus away from its fields without moving it elsewhere."""
+        ...
+
     def clear(self) -> None:
         """Remove the content. Take the values of its fields before."""
         ...
 
 
-class Editor(ABC):
-    """A form window. It keeps its commands when the selected household changes."""
+class Form(ABC):
+    """Fields in sections and the commands below them."""
 
-    def __init__(self, on_success: Callable[[], None]):
-        self.on_success = on_success
+    def __init__(self) -> None:
         # Keys of the fields the workflow names in its validation problems.
         self._field_keys: dict[str, Hashable] = {}
 
-    @property
     @abstractmethod
-    def body(self) -> FormArea: ...
-
-    @abstractmethod
-    def add_section(self, title: str) -> FormArea:
-        """Add a section after the body and before the footer commands."""
+    def add_section(self, title: str, description: str | None = None) -> FormArea:
+        """Add a section before the footer commands."""
 
     # Fields are addressed by the key the screen gives them
 
@@ -103,9 +133,9 @@ class Editor(ABC):
     def entry(
         self, key: Hashable, caption: str, initial: object = '', *,
         area: FormArea | None = None, read_only: bool = False, field_key: str | None = None,
-        hint: str | None = None,
+        hint: str | None = None, digits: bool = False,
     ) -> Any:
-        """Add a text field to an area of this form, or to its body.
+        """Add a text field to an area of this form, or to the body of a form window.
 
         A validation problem the workflow reports for field_key returns the focus to it.
         """
@@ -143,6 +173,10 @@ class Editor(ABC):
     @abstractmethod
     def option(self, key: Hashable, caption: str, checked: bool = False, *, area: FormArea | None = None) -> None:
         """Add a check box followed by its caption, for a list of options."""
+
+    @abstractmethod
+    def set_checked(self, key: Hashable, checked: bool) -> None:
+        """Switch a check box; watch stays silent."""
 
     @abstractmethod
     def number(self, key: Hashable, caption: str, *, lower: int, upper: int) -> None:
@@ -185,6 +219,18 @@ class Editor(ABC):
     @abstractmethod
     def add_command(self, caption: str, callback: Callable[[], None], role: CommandRole) -> Command:
         """Add a footer command after the previous ones."""
+
+
+class Editor(Form):
+    """A form window. It keeps its commands when the selected household changes."""
+
+    def __init__(self, on_success: Callable[[], None]):
+        super().__init__()
+        self.on_success = on_success
+
+    @property
+    @abstractmethod
+    def body(self) -> FormArea: ...
 
     def action(
         self, caption: str, callback: Callable[[], object], *, close: bool = True, role: CommandRole | None = None,
@@ -286,6 +332,16 @@ class FilteredCards(CardArea, Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Badges:
+    """A table cell of short marks below each other."""
+
+    captions: tuple[str, ...]
+
+
+Cell = str | Badges
+
+
 class Table(Protocol):
     """A table of records, its rows numbered from 0.
 
@@ -300,6 +356,13 @@ class Table(Protocol):
         self, row: int, key: Hashable, caption: str, callback: Callable[[], Editor | None], *,
         destructive: bool = False,
     ) -> None: ...
+
+    def add_row_command(
+        self, row: int, key: Hashable, caption: str, callback: Callable[[], None], *,
+        role: CommandRole = 'secondary',
+    ) -> Command:
+        """Add one of the commands beside each other in the last column; the screen can disable it."""
+        ...
 
 
 class Listing(Protocol):
@@ -414,6 +477,67 @@ class Page(ABC):
                 editor.present()
         except COMMAND_FAILURES as error:
             self.show_error(command_error_message(error))
+
+
+class Records(Protocol):
+    """Records under a heading of a page form. Each show call replaces the previous content."""
+
+    def show_text(self, text: str) -> None: ...
+
+    def show_table(
+        self, headers: Sequence[str], rows: Iterable[Sequence[Cell]], *,
+        numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
+    ) -> Table: ...
+
+    def set_visible(self, visible: bool) -> None: ...
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Disabling takes the focus away from its commands without moving it elsewhere."""
+        ...
+
+
+class PageForm(Form):
+    """Fields on a page of the main window. Its content stays and changes in place."""
+
+    @abstractmethod
+    def start(self, title: str) -> None:
+        """Set the heading; the content follows once."""
+
+    @abstractmethod
+    def add_text(self, text: str) -> None:
+        """State something about the whole page below its heading."""
+
+    @abstractmethod
+    def add_status(self) -> Text:
+        """Add a line between the sections for what is running or was done; it never takes the focus."""
+
+    @abstractmethod
+    def add_feedback(self, area: FormArea | None = None) -> Feedback:
+        """Add the place of failures at the end of an area, or between the sections."""
+
+    @abstractmethod
+    def add_records(self, title: str) -> Records: ...
+
+    @abstractmethod
+    def confirm(
+        self, title: str, details: Sequence[str], caption: str, run: Callable[[], None], *,
+        destructive: bool = False,
+    ) -> None:
+        """Ask in a window before running; its dismissal has the focus."""
+
+    @abstractmethod
+    def choose_file(
+        self, title: str, chosen: Callable[[Path], None], failed: Callable[[str], None], *,
+        save_as: str | None = None,
+    ) -> None:
+        """Ask for an existing file, or for the place of a new one with a suggested name.
+
+        Nothing is called when the user dismisses the request.
+        """
+
+    @abstractmethod
+    def open_address(self, url: str) -> bool:
+        """Open a page in the browser; return whether that was possible."""
 
 
 class PageTabs(ABC):

@@ -21,15 +21,17 @@ from adapters.google_drive.tokens import SystemPasswordTokens
 from adapters.google_drive.transport import Transport
 from application.backups import BackupContent, BackupEntry, BackupView
 from application.drive_copies import (
+    DriveActivity,
     DriveConnection,
     DriveError,
     DriveFailure,
+    DriveProblem,
     copy_rows,
 )
 from presentation.drive_copies import (
     copy_marks,
-    drive_failure_message,
     drive_last_success_message,
+    drive_problem_message,
 )
 from tests.google_drive_fake import FakeGoogle, MemoryTokens, drive_error
 
@@ -306,7 +308,7 @@ class DriveConnectionTests(DriveFixture):
 
     def test_every_failure_has_text(self):
         for reason in DriveFailure:
-            self.assertTrue(drive_failure_message(reason))
+            self.assertTrue(drive_problem_message(DriveProblem(DriveActivity.CONNECTING, reason)))
 
 
 class DriveCopyTests(DriveFixture):

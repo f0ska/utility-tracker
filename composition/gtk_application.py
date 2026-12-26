@@ -11,13 +11,11 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from app_logging import APP_LOGGER_NAME
-from application.backups import BackupError
 from gtk_ui.appearance import apply_theme, load_scaled_texture
-from gtk_ui.controls import KeyDropDown
-from gtk_ui.form_style import FormPage, action, choice_row, feedback, present_feedback
 from gtk_ui.navigation import GtkShellNavigation
 from gtk_ui.shell import build_shell
 from gtk_ui.styles import install_application_styles
+from gtk_ui.views import GtkPageForm
 from paths import (
     APP_ID,
     installed_linux_icon_path,
@@ -27,6 +25,8 @@ from paths import (
     resolve_linux_icon,
 )
 from presentation.appearance import AppearancePreference
+from presentation.settings.screen import SettingsServices
+from presentation.startup import show_first_run_failure, show_recovery
 
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
 
@@ -41,44 +41,6 @@ class _WorkspaceWindow(GtkShellNavigation):
     @property
     def workflows(self):
         return self._application.workflows
-
-    @property
-    def _backups(self):
-        return self._application.backup_session
-
-    @property
-    def backup_workflow(self):
-        return self._backups.workflow
-
-    @property
-    def backup_unavailable_reason(self):
-        return self._backups.unavailable_reason
-
-    @property
-    def backup_startup_error(self):
-        return self._backups.startup_error
-
-    @property
-    def drive(self):
-        """The Drive session, or None where copies on Drive are not offered."""
-        return self._backups.drive
-
-    def download_drive_copy(self, copy, completed):
-        self.drive.download(copy, completed, wanted=lambda: not self._closed)
-
-    def submit_backup(self, operation, completed, failed, *, inventory_changed=True):
-        self._backups.submit(
-            operation, completed, failed, inventory_changed=inventory_changed, origin=self,
-        )
-
-    def backup_state_changed(self, busy, *, inventory_changed):
-        self.backup_settings.backup_state_changed(busy, inventory_changed=inventory_changed)
-
-    def drive_state_changed(self):
-        self.backup_settings.drive_state_changed()
-
-    def restart_with_backup(self, candidate):
-        self._application.launch.restart_with(candidate)
 
     def refresh_log_banner(self):
         if self.win is None or self._closed:
@@ -222,11 +184,14 @@ class UtilityTrackerApp(Gtk.Application):
     def _present_launch(self):
         self.launch.present(self, self.backup_session)
 
-    def show_first_run_failure(self, error):
-        page = FormPage("Початкове налаштування")
-        page.body.append(Gtk.Label(label=str(error), wrap=True, xalign=0))
-        action(page.add_actions(), "Спробувати ще раз", self._present_launch, "btn-primary")
+    def _show_form(self):
+        """Replace the window content by an empty page."""
+        page = GtkPageForm()
         self.win.set_child(page.widget)
+        return page
+
+    def show_first_run_failure(self, error):
+        show_first_run_failure(self._show_form(), error, self._present_launch)
 
     def show_workspace(self, desktop):
         self.workflows = desktop.workflows
@@ -236,7 +201,7 @@ class UtilityTrackerApp(Gtk.Application):
         shell = self._workspace_windows.pop(_window, None)
         if shell is not None:
             shell._closed = True
-            self.backup_session.detach(shell)
+            shell.settings.close()
         if not self.get_windows() and not self.backup_session.shutting_down:
             self.hold()
             self.backup_session.begin_shutdown(self.release)
@@ -246,62 +211,19 @@ class UtilityTrackerApp(Gtk.Application):
         Gtk.Application.do_shutdown(self)
 
     def show_recovery(self, recovery):
-        page = FormPage("Не вдалося відкрити базу даних")
-        status = feedback()
-        status.set_margin_top(24)
-        page.body.append(status)
-        status.set_text(recovery.message)
-        previous = recovery.previous
-        if previous:
-            choices = KeyDropDown()
-            choices.replace_choices((entry, str(entry.path)) for entry in previous)
-            section = page.add_section(
-                "Повернення до попередньої бази",
-                "Застосунок перезапуститься з вибраною базою даних.",
-            )
-            choice_row(section, "База даних", choices)
-
-        footer = page.add_actions()
-        action(footer, "Скасувати", self.win.close)
-        if recovery.restart_current is not None:
-            def restart_current():
-                try:
-                    recovery.restart_current()
-                except (OSError, BackupError) as problem:
-                    status.set_text(str(problem))
-                    present_feedback(status)
-
-            action(footer, "Перезапустити з поточною базою", restart_current,
-                   "btn-secondary" if previous else "btn-primary")
-        if previous:
-            def failed(problem):
-                status.set_text(str(problem))
-                present_feedback(status)
-                restore.set_sensitive(True)
-
-            def restart(entry):
-                try:
-                    self.launch.restart_with(entry)
-                except (OSError, BackupError) as problem:
-                    failed(problem)
-
-            def restore_selected():
-                entry = choices.get_selected_key()
-                restore.set_sensitive(False)
-                self.backup_session.submit(
-                    lambda: recovery.workflow.prepare_switch(entry), restart, failed,
-                )
-
-            restore = action(footer, "Підтвердити й перезапустити", restore_selected, "btn-primary")
-        self.win.set_child(page.widget)
-        present_feedback(status)
+        show_recovery(
+            self._show_form(), recovery, backups=self.backup_session,
+            restart=self.launch.restart_with, close=self.win.close,
+        )
 
     def build_ui(self):
         if self.workflows is None:
             self.workflows = self.launch.open().workflows
-        build_shell(self._shell, self._appearance, catalogue_only=self.launch.catalogue_only)
+        display = self.win.get_display()
+        services = SettingsServices(
+            theme=self._appearance, apply_theme=lambda mode: apply_theme(display, mode),
+            backups=self.backup_session, restart=self.launch.restart_with,
+        )
+        build_shell(self._shell, services, catalogue_only=self.launch.catalogue_only)
         self._shell._start_shell_navigation()
-        if self.win in self.get_windows():
-            self._workspace_windows[self.win] = self._shell
-            self.backup_session.attach(self._shell)
-        self._shell.backup_settings.backup_state_changed(self.backup_session.busy)
+        self._workspace_windows[self.win] = self._shell

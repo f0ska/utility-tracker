@@ -10,7 +10,7 @@ A small native GTK 4 and Qt desktop app for tracking household utility readings,
 - Quick copyable report for sending meter readings
 - Excel export
 - Local SQLite storage
-- Optional copies of monthly backups on your own Google Drive (GTK)
+- Optional copies of monthly backups on your own Google Drive
 - Application log with a lightweight in-app warning banner
 
 ## Requirements
@@ -65,9 +65,10 @@ independently consume the shared presentation and application contracts.
 `presentation.navigation` owns the routes, their availability and the refresh order
 of both main windows, `presentation.entry_forms` the entry forms, quick report and
 export they open, and `presentation.palette` their colours. `presentation.households`,
-`presentation.catalogue` and `presentation.getting_started` hold the household, catalogue and
-guide screens both desktops show, built from the elements of
-`presentation.views`.
+`presentation.catalogue`, `presentation.getting_started` and `presentation.settings` hold the
+household, catalogue, guide and settings screens both desktops show, and
+`presentation.startup` what they show when the database does not open. All are built from the
+elements of `presentation.views`.
 Native adapters own widgets, clipboard and file chooser actions.
 Their export effects share the atomic file writer in `export_delivery.py`.
 GTK's keyed and string dropdowns live together in `gtk_ui.controls`.
@@ -80,7 +81,9 @@ with context validation for supplier creation from a household account form.
 
 Ruff checks Python correctness and import organization. Import Linter checks
 package layers, adapter independence and catalogue ownership, and retains the
-narrow metering, household and catalogue reader contracts. The architecture
+narrow metering, household and catalogue reader contracts. It also keeps household,
+catalogue and backup rules out of `gtk_ui` and `qt_ui`; they may import only the types that
+the screen models carry. The architecture
 tests also check standalone modules, package initializers, imports used only
 for type checking and explicit import cycles. Each launcher loads its own
 toolkit, and the shared builders and the launch and backup session stay toolkit-free.
@@ -103,13 +106,13 @@ python3 app_gtk.py
 
 The working database is `utilitytracker/utility_tracker.db` under
 `$XDG_DATA_HOME` (default `~/.local/share`) on Linux and under `%APPDATA%` on
-Windows. After a restore or a switch in GTK, ordinary GTK launches open the
-selected database instead. If the data directory cannot be created or written,
+Windows. After a restore or a switch, ordinary launches open the selected
+database instead. If the data directory cannot be created or written,
 the app shows an error and does not create a database anywhere else.
 
 Earlier versions also looked for the database in the project directory and in
 `utilitytracker` under the system temp directory. The app no longer opens a
-database there, unless it is the one recorded as selected in GTK. While such a
+database there, unless it is the one recorded as selected. While such a
 file exists and the working location is empty, the app asks you to relocate it.
 Close the app and run:
 
@@ -140,14 +143,17 @@ python3 demo_workspace.py --qt
 python3 demo_workspace.py --recreate
 ```
 
-GTK opens by default, also while the ordinary app is running. The demo keeps its
-database, settings, backups and log in `utilitytracker-demo` under the system
+The demo needs Linux. GTK opens by default, also while the ordinary app is running.
+The demo keeps its database, settings, backups and log in `utilitytracker-demo` under the system
 temp directory, so it never uses your working database. The next launch reopens
 the same demo, including a database restored in it. `--recreate` deletes the
 demo and creates a new one. It is refused while the demo is open. The system may
 clear the demo after a reboot.
 
-### GTK backups and recovery
+### Backups and recovery
+
+This section describes GTK and Qt with `--local-database`. Both use the same working
+database, settings, backups and Google Drive connection.
 
 Open «Налаштування» to create a backup or restore from a local file, even
 before selecting a household. A backup is a single SQLite file. Choose a new
@@ -155,27 +161,28 @@ destination for a manual copy. The app copies committed data in the background
 and keeps manual backups until you remove them yourself.
 
 Monthly backups are off by default. Enable them in Settings and save the
-number to retain (three by default). GTK creates a backup in the writable
+number to retain (three by default). The app creates a backup in the writable
 application data directory on the first enabled startup of each Kyiv calendar
 month. It uses the application state directory if the data directory is
 unavailable. It retries on a later launch if creation fails. The retention limit
 applies to scheduled copies, and lowering it removes excess scheduled copies.
 
 Restore from a local backup or from the monthly backup table. The table also
-lists [copies on Google Drive](#copies-on-google-drive). GTK creates a
+lists [copies on Google Drive](#copies-on-google-drive). The app creates a
 new database beside the current one and restarts with it after confirmation.
 Save open edits before confirming a restart. The previous databases table
 allows switching back or deleting an inactive database. When a selected
 database fails to open, the startup recovery screen offers retained databases
 that you can select for a return.
 
-Launch GTK with `python3 app_gtk.py --database /absolute/path/database.sqlite3`
+Launch `python3 app_gtk.py --database /absolute/path/database.sqlite3`, or
+`python3 app_qt.py --local-database --database /absolute/path/database.sqlite3`,
 to explicitly open a standalone database. It has its own history and monthly
 schedule, shared with its restored successors. For a later explicit launch,
 pass the path of the database you want to open. Ordinary launches remember
-the selected database for the default GTK workspace.
+the selected database of the default workspace.
 
-GTK stores the theme and per-workspace backup preferences in
+The app stores the theme and per-workspace backup preferences in
 `utilitytracker/settings.json` under `$XDG_CONFIG_HOME` (default `~/.config`)
 on Linux and under `%APPDATA%` on Windows. An existing legacy theme is used
 until the first successful settings write carries it into JSON. Backup
@@ -185,7 +192,7 @@ directory.
 ### Copies on Google Drive
 
 Click «Підключити Google Диск» in «Налаштування» and allow access in the
-browser. After that GTK copies the monthly backups to the folder «Комуналка» on
+browser. After that the app copies the monthly backups to the folder «Комуналка» on
 your Drive:
 
 - On each launch, after the monthly step, it uploads the retained monthly
@@ -278,8 +285,8 @@ creates backup files. Packaged Qt holds an adjacent, pathname-keyed writer lock
 for its complete event loop; hardlink aliases are unsupported. Storage errors
 are shown at startup and the process exits nonzero.
 
-For a new database, GTK opens the catalogue and lets you create a household. Qt
-first-run setup creates a selected household with its name, address, named
+For a new working database both desktops open the catalogue and let you create a
+household. First-run setup of the packaged Qt database creates a selected household with its name, address, named
 services, optional account numbers, tariff rates and meter openings. Neither
 creates a period, charge, payment or opening balance.
 
@@ -289,15 +296,14 @@ contain only the selected household. See the
 [household accounting rules](docs/household-integration-spec.md) and the
 [meter accounting rules](docs/meter-replacement-spec.md).
 
-Source Qt mode (`--local-database`) opens the [working database](#working-database)
-location and takes the same process-lifetime writer lock as GTK. Close a running
-GTK or local-mode Qt window before opening the same file. After a GTK restore or
-switch, Qt local mode continues to open that location, which can hold a
-different file. Deleting the inactive original can cause Qt to create a new
-local database there. Qt local mode is also refused after an interrupted
-relocation until the relocation is completed. Packaged Qt storage is outside GTK backup management.
-Qt `--database` opens an isolated preview and refuses packaged and local
-production paths, including GTK restore siblings.
+`--local-database` opens the same [working database](#working-database) as an ordinary
+GTK launch, with the same first run, backups, restart after a restore and recovery. Close
+a running GTK or Qt window before opening the same database in the other one: the second
+window only says that the database is already open. With `--local-database`, `--database`
+has the [GTK meaning](#backups-and-recovery). Packaged Qt storage is outside backup
+management.
+Without `--local-database`, Qt `--database` opens an isolated preview and refuses packaged and local
+production paths, including restored databases.
 
 Qt provides:
 
@@ -315,13 +321,9 @@ Qt provides:
   adjustments and their reversal;
 - «Керування оселями»: creating, archiving, restoring and deleting households;
 - «Початок роботи»: what the selected household still needs, with a way to each step;
-- selecting a household, the theme saved by GTK, and new log warnings above
-  the page.
-
-These functions are available only in GTK:
-
-- «Налаштування»: the theme, backups and Google Drive;
-- startup recovery.
+- with `--local-database`, «Налаштування»: the theme, backups and Google Drive, and the
+  startup recovery;
+- selecting a household and new log warnings above the page.
 
 Ideas without a decision are listed in [product ideas](docs/product-ideas.md).
 

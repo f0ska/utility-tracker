@@ -1,10 +1,13 @@
 """Application windows shown by the Qt shell."""
+from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt
 from PySide6.QtGui import QKeyEvent, QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLayout,
     QLineEdit,
@@ -13,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from qt_ui.controls import TextLabel
-from qt_ui.form_style import MODAL_MARGIN, action_area, action_button
+from qt_ui.form_style import MODAL_MARGIN, FormPage, action_area, action_button
 from qt_ui.scrolling import ScrollArea
 
 _OUTER_MARGIN = 48
@@ -28,9 +31,12 @@ def _outermost(widget: QWidget) -> QWidget:
 
 
 class ModalWindow(QDialog):
-    """A modal window that opens as large as its content and stays inside the main window."""
+    """A modal window that opens as large as its content and stays inside the main window.
 
-    def __init__(self, title: str, parent: QWidget):
+    A given size replaces both rules.
+    """
+
+    def __init__(self, title: str, parent: QWidget, *, size: QSize | None = None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(title)
@@ -41,6 +47,7 @@ class ModalWindow(QDialog):
         self._layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self._views: list[QWidget] = []
         self._minimum_width = 1
+        self._size = size
 
     @property
     def current_view(self) -> QWidget:
@@ -81,7 +88,10 @@ class ModalWindow(QDialog):
 
     def showEvent(self, event: QShowEvent) -> None:
         if not event.spontaneous():
-            self._fit()
+            if self._size is None:
+                self._fit()
+            else:
+                self.resize(self._size)
         super().showEvent(event)
 
     def _fit(self) -> None:
@@ -127,3 +137,35 @@ def show_acknowledgement(title: str, message: str, role: str, parent: QWidget) -
     dialog.add_view(body)
     dialog.present()
     return dialog
+
+
+def confirm_action(
+    parent: QWidget, title: str, details: Sequence[str], caption: str, run: Callable[[], None], *,
+    destructive: bool = False,
+) -> QDialog:
+    """Ask before running; the safe answer has the initial focus."""
+    dialog = ModalWindow(title, parent, size=QSize(560, 280))
+    dialog.setProperty("role", "confirmation")
+    page = FormPage(title)
+    for text in details:
+        page.add_widget(TextLabel(text), 16)
+    cancel = action_button("Скасувати", dialog.close_form)
+
+    def confirm() -> None:
+        dialog.close_form()
+        run()
+
+    page.add_actions((cancel, action_button(caption, confirm, "danger" if destructive else "primary")))
+    dialog.add_view(page)
+    cancel.setFocus()
+    dialog.present()
+    return dialog
+
+
+def choose_file(parent: QWidget, title: str, *, save_as: str | None = None) -> Path | None:
+    """Ask for an existing file, or for the place of a new one. The system dialog offers only local files."""
+    if save_as is None:
+        name, _filter = QFileDialog.getOpenFileName(parent, title)
+    else:
+        name, _filter = QFileDialog.getSaveFileName(parent, title, save_as)
+    return Path(name) if name else None

@@ -18,3 +18,4 @@ The licence is reproduced in LICENSE.
 | value-decrease-symbolic.svg | Adwaita/symbolic/actions/value-decrease-symbolic.svg | b895440526175b8b9bb91ecd00a3bba8c16f1499cbe0a8343a228842fae87e9f |
 | value-increase-symbolic.svg | Adwaita/symbolic/actions/value-increase-symbolic.svg | 1906f29a4554ec453d656ca6d14d4bb70051a48a77f460c1fb88c5ba63fffc2c |
 | dialog-question-symbolic.svg | Adwaita/symbolic/status/dialog-question-symbolic.svg | cd377c14a21592df2a75f21d5b289f342a2f3450259de9f00673899fc465ac26 |
+| preferences-system-symbolic.svg | Adwaita/symbolic/categories/preferences-system-symbolic.svg | 26b069ad21997d1210a5f8e6c34a71595a0c88184597fdf32ac182c39e5352a9 |

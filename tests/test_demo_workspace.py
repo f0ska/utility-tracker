@@ -13,7 +13,7 @@ from composition import build_desktop_application
 from composition.demo_content import write_demo_database
 
 ROOT = Path(__file__).resolve().parents[1]
-# Observe the launch in place of starting GTK, inside the environment GTK would inherit.
+# Observe the launch in place of starting a desktop, inside the environment it would inherit.
 LAUNCH = """
 import json, os, sys
 import demo_workspace
@@ -80,6 +80,10 @@ class DemoWorkspaceTests(unittest.TestCase):
         before = initial.read_bytes()
         self.assertEqual(initial, self.launch()[0])
         self.assertEqual(before, initial.read_bytes())
+        for option, script in ((), "app_gtk.py"), (("--qt",), "app_qt.py"):
+            command = json.loads(self.run_script(LAUNCH, *option).stdout)["arguments"]
+            self.assertEqual([script, str(initial)], [Path(command[1]).name, command[-1]])
+            self.assertEqual(option == ("--qt",), "--local-database" in command)
 
         restore = self.run_script(RESTORE, str(initial), environment=environment)
         self.assertEqual(0, restore.returncode, restore.stderr)

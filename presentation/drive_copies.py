@@ -62,10 +62,6 @@ _FAILED_ACTIVITIES = {
 }
 
 
-def drive_failure_message(reason: DriveFailure) -> str:
-    return _FAILURES[reason]
-
-
 def drive_status_message(view: DriveView) -> str:
     if view.unavailable is not None:
         return _FAILURES[view.unavailable]

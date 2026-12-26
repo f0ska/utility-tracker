@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import TracebackType
 from urllib.parse import quote
@@ -199,15 +200,16 @@ def create_verified_database_backup_canonical(
     if temporary.exists() or temporary.is_symlink() or restore.exists() or restore.is_symlink():
         raise ValueError("Preview backup temporary path already exists")
     try:
+        # Windows neither links nor deletes a file that a connection still holds.
         with (
-            sqlite3.connect(f"file:{quote(str(source_path))}?mode=ro", uri=True) as source_db,
-            sqlite3.connect(temporary) as backup_db,
+            closing(sqlite3.connect(f"file:{quote(str(source_path))}?mode=ro", uri=True)) as source_db,
+            closing(sqlite3.connect(temporary)) as backup_db,
         ):
             source_db.backup(backup_db)
             verify_database(backup_db)
         with (
-            sqlite3.connect(temporary) as backup_db,
-            sqlite3.connect(restore) as restored_db,
+            closing(sqlite3.connect(temporary)) as backup_db,
+            closing(sqlite3.connect(restore)) as restored_db,
         ):
             backup_db.backup(restored_db)
             verify_database(restored_db)

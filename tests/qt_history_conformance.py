@@ -63,14 +63,12 @@ class QtHistoryConformanceTests(unittest.TestCase):
         for color in colors:
             self.assertTrue(any(color in label.text().lower() for label in summaries), color)
 
-    def test_export_details_and_payment_commands(self):
+    def test_export_and_details_commands(self):
         self._button("Експорт").click()
         self._button("Детально").click()
-        self._button("Сплатити · Газ").click()
 
-        payment = maximal_history_screen().periods[1].payment_targets[0].command
         self.assertEqual(
-            [("export",), ("details", "2026-06"), ("action", payment)],
+            [("export",), ("details", "2026-06")],
             self.callbacks.calls,
         )
 

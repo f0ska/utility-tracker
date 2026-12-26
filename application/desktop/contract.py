@@ -323,7 +323,6 @@ class HistoryPeriod:
     actions: tuple[HistoryAction, ...]
     charges: tuple[HouseholdHistoryCharge, ...] = ()
     facts: tuple[HistoryFactRow, ...] = ()
-    payment_targets: tuple[HistoryAction, ...] = ()
 
 
 @dataclass(frozen=True)

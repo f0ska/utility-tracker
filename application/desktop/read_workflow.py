@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
@@ -32,7 +33,6 @@ from application.desktop.contract import (
     UtilityDetailsTab,
     ValidationError,
 )
-from application.desktop.support import distinct_labels
 from application.household_storage import HouseholdPeriodDetails
 from constants import UKR_MONTHS
 from core.households import HouseholdContext
@@ -149,26 +149,8 @@ class DesktopReadWorkflow:
                 selected_services = {c.service_id for c in month_charges}
                 details = replace(saved[month], utilities=tuple(u for u in saved[month].utilities if u.service_key in selected_services))
                 services = _history_period(details, {key: a.settlement for key, a in accounts.items()}, self.context).services
-            eligible = tuple(
-                charge for charge in month_charges
-                if _charge_can_pay(charge, next(
-                    item for item in accounts[charge.account_id].settlement.periods if item.period == month
-                ))
-            )
-            labels = distinct_labels([
-                (charge.service_id, ' · '.join(filter(None, (
-                    charge.title, accounts[charge.account_id].title, charge.payment_account_text,
-                )))) for charge in eligible
-            ])
-            payment_targets = [
-                HistoryAction(
-                    ActionKey.PAY, f"Сплатити · {label}", ActionTone.SUCCESS,
-                    command=DesktopActionCommand(self.context, ActionKey.PAY, month, service_id),
-                ) for service_id, label in labels.items()
-            ]
             periods.append(HistoryPeriod(month, _period_name(month), _money_text(paid), services,
-                                         base.actions if base else (), month_charges, month_facts,
-                                         tuple(payment_targets)))
+                                         base.actions if base else (), month_charges, month_facts))
         return HistoryScreen('Історія платежів та показників', tuple(periods), None if periods else 'Історія порожня.',
                              'Експорт', self.context)
 
@@ -316,10 +298,17 @@ class DesktopReadWorkflow:
         return ExportArtifact(
             workbook=workbook,
             suggested_filename=(
-                f"Комуналка_експорт_{self.context.household_id}_{command.start_period}_to_"
-                f"{command.end_period}.xlsx"
+                "_".join(filter(None, (
+                    "Комуналка", _file_name_part(periods[0].household_name),
+                    *dict.fromkeys((command.start_period, command.end_period)),
+                ))) + ".xlsx"
             ),
         )
+
+
+def _file_name_part(text: str) -> str:
+    """The text without white space and what Windows or Linux refuses in a file name."""
+    return re.sub(r'[\s<>:"/\\|?*\x00-\x1f]+', "_", text)[:80].strip("_.")
 
 
 def _period_name(period):

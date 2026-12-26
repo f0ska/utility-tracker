@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
 )
 
 from application.desktop.contract import (
-    DesktopActionCommand,
     HistoryAction,
     HistoryPeriod,
     HistoryScreen,
@@ -47,8 +46,6 @@ class HistoryReader(Protocol):
 
 class HistoryCallbacks(Protocol):
     def open_retained_history_details(self, period: str, context: HouseholdContext | None) -> None: ...
-
-    def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None: ...
 
     def open_retained_history_export(self, context: HouseholdContext | None) -> None: ...
 
@@ -157,13 +154,6 @@ class QtHistory:
                 self._details_button(action) for action in model.actions
             ))
         layout.addWidget(body)
-
-        if model.payment_targets:
-            # The action area adds its own space above footer commands.
-            layout.addSpacing(16)
-            layout.addWidget(action_area(
-                self._payment_button(target) for target in model.payment_targets
-            ))
         return card
 
     def _details_button(self, action: HistoryAction) -> QPushButton:
@@ -171,10 +161,4 @@ class QtHistory:
         return action_button(
             action.label, lambda: self._callbacks.open_retained_history_details(command.period, command.context),
             action.tone.value,
-        )
-
-    def _payment_button(self, target: HistoryAction) -> QPushButton:
-        return action_button(
-            target.label, lambda: self._callbacks.perform_retained_dashboard_action(target.command),
-            target.tone.value,
         )

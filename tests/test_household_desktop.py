@@ -1926,40 +1926,13 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.confirm_account_replacement(retained)
         self.assertEqual(original, workflow.resolve_service(service_id, '2026-02').assignment.account_id)
         self.assertNotEqual(original, workflow.resolve_service(service_id, '2026-03').assignment.account_id)
-        period, = workflow.history().periods
-        action, = period.payment_targets
-        self.assertEqual(DesktopActionCommand(context, ActionKey.PAY, '2026-02', service_id), action.command)
         payment = workflow.payment_form('2026-02', service_id).financial_state
         assert payment is not None
         self.assertEqual(original, payment.account_id)
         workflow.execute_action(DesktopActionCommand(context, ActionKey.SKIP, '2026-02', service_id))
-        self.assertEqual((), workflow.history().periods[0].payment_targets)
         workflow.execute_action(DesktopActionCommand(context, ActionKey.CANCEL_SKIP, '2026-02', service_id))
         workflow.submit_payment(workflow.payment_form('2026-02', service_id).submission(PaymentAmountChoice.BILLED))
         self.assertEqual(Decimal(0), workflow.account_settlement(original).balance)
-        self.assertEqual((), workflow.history().periods[0].payment_targets)
-
-    def test_payment_commands_of_equal_charges_leave_out_real_account_names(self):
-        from core.period_workflow import UtilityPeriodInput
-
-        household = self.store.create_household('Equal charges').household_id
-        plan = self.store.create_plan('garbage', 'Waste rate', rates={
-            'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
-        services = []
-        for title in ('Рахунок', 'Рахунок №1', 'Рахунок'):
-            account = self.store.create_account(household, title)
-            services.append(create_preset_service(
-                self.store, household, 'garbage', 'Відходи', '2026-02', account.account_id, plan.plan_id))
-        self.save_period(self.periods.editor(household, '2026-02'),
-                         tuple(UtilityPeriodInput(service.service_id) for service in services))
-        workflow = self.build()
-        workflow.select_household(household)
-        period, = workflow.history().periods
-        labels = [action.label for action in period.payment_targets]
-        self.assertEqual({f'Сплатити · Відходи · Рахунок №{number}' for number in (1, 2, 3)}, set(labels))
-        real, = (action for action in period.payment_targets if action.label.endswith('№1'))
-        assert real.command is not None
-        self.assertEqual(services[1].service_id, real.command.service_key)
 
     def test_garbage_calculation_and_billed_zero_settlement(self):
         from core.catalog import TariffRateDefinition
@@ -1997,7 +1970,6 @@ class HouseholdDesktopTests(HouseholdFixture):
         service = self.services[self.a].service_id
         workflow.submit_payment(workflow.payment_form('2026-01', service).submission(PaymentAmountChoice.CALCULATED))
         history = next(p for p in workflow.history().periods if p.period == '2026-01')
-        self.assertEqual((), history.payment_targets)
         self.assertEqual(StatusTone.PAID, history.services[0].tone)
         self.assertEqual(StatusTone.PAID, workflow.dashboard().cards[0].status_tone)
         self.assertNotIn(ActionKey.PAY, {a.key for a in workflow.dashboard().cards[0].actions})
@@ -2182,12 +2154,6 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(['2026-02', '2026-01', '2025-12'], [p.period for p in history.periods])
         self.assertEqual({self.services[self.a].service_id, service}, {c.service_id for c in history.periods[0].charges})
         self.assertEqual('20.00 грн', history.periods[0].paid_total_display)
-        self.assertEqual(
-            {DesktopActionCommand(workflow.context, ActionKey.PAY, '2026-02', identity)
-             for identity in (self.services[self.a].service_id, service)},
-            {action.command for action in history.periods[0].payment_targets},
-        )
-        self.assertEqual((), history.periods[-1].payment_targets)
         self.assertEqual(before, self.facts())
         reopened = self.build()
         reopened.select_household(self.a)

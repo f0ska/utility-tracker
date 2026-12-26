@@ -32,9 +32,6 @@ class RecordingHistoryCallbacks:
         self.retained = (period, context)
         self.open_history_details(period)
 
-    def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None:
-        self.calls.append(("action", command))
-
     def open_retained_history_export(self, context):
         self.retained = context
         self.open_history_export()
@@ -86,14 +83,6 @@ def maximal_history_screen() -> HistoryScreen:
                         "Перевірити",
                         ActionTone.WARNING,
                         DesktopActionCommand(HISTORY_CONTEXT, ActionKey.DETAILS, "2026-05", ""),
-                    ),
-                ),
-                payment_targets=(
-                    HistoryAction(
-                        ActionKey.PAY,
-                        "Сплатити · Газ",
-                        ActionTone.SUCCESS,
-                        DesktopActionCommand(HISTORY_CONTEXT, ActionKey.PAY, "2026-05", "gas"),
                     ),
                 ),
             ),

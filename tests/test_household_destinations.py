@@ -68,7 +68,12 @@ class HouseholdDestinationTests(HouseholdFixture):
         self.assertEqual(246, workbook['Розрахунки']['E5'].value)
         self.assertEqual(110, workbook['Показники']['F5'].value)
         self.assertEqual(self.a, workbook['Про експорт']['B4'].value)
-        self.assertEqual(f'Комуналка_експорт_{self.a}_2026-01_to_2026-01.xlsx', artifact.suggested_filename)
+        self.assertEqual('Комуналка_A_2026-01.xlsx', artifact.suggested_filename)
+        self.save(self.a, '2026-02', '120')
+        self.conn.execute('UPDATE metering_households SET name=? WHERE household_id=?', (' Дача: "Сад/2" ', self.a))
+        self.conn.commit()
+        artifact = reader.build_export(reader.export_form().submission('2026-01', '2026-02'))
+        self.assertEqual('Комуналка_Дача_Сад_2_2026-01_2026-02.xlsx', artifact.suggested_filename)
         self.assertEqual('87.00 грн', self.reader(self.b).details('2026-01').summary.rows[-1].values[3])
 
     def test_historical_labels_and_submission_account_do_not_follow_assignments(self):

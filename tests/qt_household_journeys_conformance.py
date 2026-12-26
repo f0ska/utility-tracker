@@ -727,10 +727,7 @@ class ProviderSwitchJourneyTests(QtJourney, HouseholdWorkspaceFixture):
     def assert_february_shown(self) -> None:
         self.open_route('Історія', 'Історія платежів та показників')
         month = self.card('Лютий 2026')
-        offered = [button.text() for button in self.visible(month, QPushButton)]
-        for title, account in ((cases.SWITCHED_SERVICE, 'old'), (cases.SWITCHED_SERVICE, 'new'),
-                               (cases.SHARING_SERVICE, 'old')):
-            self.assertIn(f'Сплатити · {title} · {account} · {account}', offered)
+        self.assertEqual(['Детально'], [button.text() for button in self.visible(month, QPushButton)])
         self.press('Детально', month)
         self.assertEqual('Історія > Деталі рахунків: Лютий 2026', self.title())
         tabs = self.tab_texts(cases.SWITCHED_SERVICE)

@@ -924,10 +924,6 @@ class GtkHouseholdConformanceTests(
         self.assertEqual((accounts[new], journey.SUCCESSOR_USE), (charges[successor].account_id, charges[successor].lines[0].quantity))
         self.assertEqual(journey.SHARED_USE, charges[shared].lines[0].quantity)
         self.assertEqual(journey.RETIRING_USE, charges[retiring].lines[0].quantity)
-        history = next(period for period in workflow.history().periods if period.period == '2026-02')
-        targets = {action.command.service_key: action.label for action in history.payment_targets if action.command}
-        self.assertIn('old', targets[retiring])
-        self.assertIn('new', targets[successor])
         app.show_details_view('2026-02')
         details = self.rendered(app.details.widget)
         self.assertIn('2026-02-01 — 2026-02-14', details)
@@ -1555,10 +1551,6 @@ class GtkHouseholdConformanceTests(
 
         from gtk_ui.billing_forms import GtkPaymentForm
 
-        history = next(p for p in self.workflow.history().periods if p.period == '2026-01')
-        target = next(t for t in history.payment_targets
-                      if t.command is not None and t.command.service_key == service_id)
-        self.click(app.sidebar['history'])
         forms = []
 
         def capture(*args):
@@ -1567,7 +1559,7 @@ class GtkHouseholdConformanceTests(
             return form
 
         with patch('gtk_ui.actions.GtkPaymentForm', side_effect=capture):
-            self.click(self.find_button(app.history.widget, target.label))
+            app.open_payment_form('2026-01', service_id)
         form, = forms
         self.assertEqual('2026-01', form._form.period)
         self.assertIsNotNone(form._form.financial_state)

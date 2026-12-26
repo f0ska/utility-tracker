@@ -384,18 +384,6 @@ class QtHouseholdConformanceTests(
             field.key: '120' for group in form.groups for field in group.fields
         }))
 
-    def test_history_payment_target_opens_its_charge(self):
-        shell, _, _ = self.shell()
-        self.click(shell.findChild(QPushButton, 'route-history'))
-        target = self.workflow.history().periods[0].payment_targets[0]
-        self.click(self.find_button(shell.history.widget, target.label))
-        form = open_windows()[-1].current_view
-        self.click(form.findChild(QPushButton, 'payment-submit'))
-        self.assertEqual((), self.workflow.history().periods[0].payment_targets)
-        self.assertNotIn(target.label, [
-            button.text() for button in shell.history.widget.findChildren(QPushButton)
-        ])
-
     def test_empty_month_shell_save_and_stale_dialog(self):
         self.now = datetime(2026, 3, 21)
         shell, dialogs, _ = self.shell()

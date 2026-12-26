@@ -308,7 +308,7 @@ class DestinationFalsifierTests(HouseholdFixture):
         self.assertEqual(246, workbook['Періоди']['B5'].value)
         self.assertEqual(246, workbook['Розрахунки']['E5'].value)
         self.assertEqual(110, workbook['Показники']['F5'].value)
-        self.assertIn(self.a, artifact.suggested_filename)
+        self.assertEqual('Комуналка_A_2026-01.xlsx', artifact.suggested_filename)
         workflow.select_household(self.b)
         self.assertEqual('87.00 грн', workflow.details('2026-01').summary.rows[-1].values[3])
         self.assertEqual(['107'], [item.text for card in workflow.quick_report('2026-01').cards for item in card.items])

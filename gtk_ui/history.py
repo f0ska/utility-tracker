@@ -10,12 +10,11 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, GLib, Graphene, Gsk, Gtk, Pango
 
 from application.desktop.contract import (
-    DesktopActionCommand,
     HistoryScreen,
     HistoryServiceSummary,
 )
-from gtk_ui.form_style import action, card_header, content_card, heading_row
 from gtk_ui.form_style import actions as action_area
+from gtk_ui.form_style import card_header, content_card, heading_row
 from presentation.history import (
     NEXT_PAGE_CAPTION,
     PREVIOUS_PAGE_CAPTION,
@@ -174,8 +173,6 @@ class HistoryReader(Protocol):
 class HistoryCallbacks(Protocol):
     def open_retained_history_details(self, period: str, context: HouseholdContext | None) -> None: ...
 
-    def perform_retained_dashboard_action(self, command: DesktopActionCommand) -> None: ...
-
     def open_retained_history_export(self, context: HouseholdContext | None) -> None: ...
 
 
@@ -333,16 +330,6 @@ class GtkHistory:
             self._paint_summary(label, summary, palette)
             self._summary_labels.append((label, summary))
             summaries.append(label)
-
-        if model.payment_targets:
-            payments = action_area()
-            for target in model.payment_targets:
-                action(
-                    payments, target.label,
-                    lambda retained=target.command: self._callbacks.perform_retained_dashboard_action(retained),
-                    f"btn-{target.tone.value}",
-                )
-            card.append(payments)
         self._box.append(card)
 
     @staticmethod

@@ -13,6 +13,7 @@ from application.desktop.contract import (
 )
 from application.desktop.interfaces import DesktopWorkflows
 from core.households import HouseholdContext
+from presentation.households.selection import HouseholdSelector
 from presentation.navigation import (
     SIDEBAR_ROUTES,
     ApplicationLog,
@@ -69,12 +70,13 @@ class RecordingShell(ShellNavigation):
         self.calls = []
         self._initialize_shell_navigation()
         for name in (
-            "show_page", "apply_sidebar_state", "show_household_selector", "refresh_page",
+            "show_page", "apply_sidebar_state", "refresh_page",
             "forget_household_pages", "show_dashboard_prompt", "show_dashboard", "show_dashboard_guide",
             "show_guide", "show_catalogue_category", "show_details", "_open_household_creation",
             "show_readings_entry_dialog", "show_log_banner", "show_acknowledgement", *ACTIONS.values(),
         ):
             setattr(self, name, self._recorder(name))
+        self.household_selector = cast(HouseholdSelector, SimpleNamespace(refresh=self._recorder("household_selector")))
         self._start_shell_navigation()
         self.calls.clear()
 

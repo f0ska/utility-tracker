@@ -27,7 +27,7 @@ from core.households import (
     MeasurementBinding,
     MeterCapability,
 )
-from core.metering import ChannelValue
+from core.metering import ChannelValue, MeasurementChannel
 from core.metering_records import MeteringStorageError
 from core.period_workflow import AmountUpdate, UtilityPeriodInput
 from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
@@ -504,25 +504,14 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
         self.conn.commit()
         self.assertEqual('stale', self.meters.commit_creation(retained).snapshot.stream.stream_id)
 
-    def test_named_meter_public_form_selection_and_literal_binding_save(self):
-        from core.metering import MeasurementChannel
+    def test_added_stream_literal_binding_save(self):
         self.install()
         self.save('2026-01', {'cold': '105', 'hot': '103'})
         saved_facts = {table: self.rows()[table] for table in ('household_charges', 'household_charge_provenance', 'household_payments')}
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 15))
         workflow.select_household(self.h)
-        form = workflow.meter_creation_form('water-type', 'Kitchen', (MeasurementChannel('main', 'Custom register', 'м³'),))
-        before = self.rows()
-        workflow.enter_household_management()
-        workflow.select_household(self.h)
-        with self.assertRaises(HouseholdError):
-            workflow.submit_meter_creation(form)
-        # Selection persistence is expected; the meter command itself has no effect.
-        self.assertEqual(before['metering_streams'], self.rows()['metering_streams'])
-        form = workflow.meter_creation_form('water-type', 'Kitchen', (MeasurementChannel('main', 'Custom register', 'м³'),))
-        meter = workflow.submit_meter_creation(form)
-        identity = meter.snapshot.stream.stream_id
-        self.assertEqual('Kitchen', self.conn.execute('SELECT name FROM utility_meter_metadata WHERE stream_id=?', (identity,)).fetchone()[0])
+        channel = MeasurementChannel('main', 'Custom register', 'м³')
+        identity = workflow.create_stream(workflow.context, (channel,)).stream.stream_id
         bindings = tuple(MeasurementBinding(self.service.service_id, key, key, '2026-02', (MeterCapability(identity, 'main', 'м³'),), 'single') for key in ('supply', 'drainage'))
         workflow.submit_utility(workflow.utility_form(UtilityAgreementChange(self.h, self.service.service_id, '2026-02', self.account.account_id, 'water-plan', 'offer', bindings)))
         installed = workflow.submit_meter(workflow.meter_form(identity, 'install'), self.values('10'))

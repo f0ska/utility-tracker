@@ -293,12 +293,6 @@ class HouseholdCases(HouseholdFixture):
         raise NotImplementedError
 
     def test_shell_creation_selection_and_stale_service_creation(self):
-        shell = self.make_page('shell')
-        new = self.open(shell, 'new')
-        self.submit(new, name='C', address='Synthetic')
-        created = next(h for h in self.workflow.list_households() if h.name == 'C')
-        assert self.workflow.context is not None
-        self.assertEqual(self.a, self.workflow.context.household_id)
         services = self.make_page('services')
         retained = self.open(services, 'new')
         self.choose(retained.choices['preset'], 'water')
@@ -307,14 +301,11 @@ class HouseholdCases(HouseholdFixture):
         self.fill(retained.entries['title'], 'Stale')
         self.fill(retained.entries['month'], '2026-02')
         self.click(retained.save)
-        self.choose(shell.selector, created.household_id)
-        assert self.workflow.context is not None
-        self.assertEqual(created.household_id, self.workflow.context.household_id)
+        self.workflow.select_household(self.b)
+        services_before = self.workflow.list_services()
         self.click(retained.save)
         self.assertTrue(self.rendered(retained.error))
-        self.assertEqual((), self.workflow.list_services())
-        self.choose(shell.selector, self.a)
-        self.assertEqual(self.a, self.workflow.context.household_id)
+        self.assertEqual(services_before, self.workflow.list_services())
 
     def test_duplicate_service_stream_binding_install_remove_and_history(self):
         services = self.make_page('services')
@@ -326,34 +317,25 @@ class HouseholdCases(HouseholdFixture):
         self.submit(editor)
         hot = next(s for s in self.workflow.list_services() if s.title == 'Hot water')
         self.assertNotEqual(self.services[self.a].service_id, hot.service_id)
-        meters = self.make_page('meters')
-        self.choose(meters.services, hot.service_id)
         before = {s.stream.stream_id for s in self.workflow.list_streams()}
-        self.click(meters.controls['create'])
+        self.click(services.controls[hot.service_id, 'stream'])
         stream_id = next(s.stream.stream_id for s in self.workflow.list_streams() if s.stream.stream_id not in before)
-        self.choose(meters.services, hot.service_id)
-        binding = self.open(meters, 'binding')
+        binding = self.open(services, (hot.service_id, 'binding'))
         # Both water components explicitly select the same new stream.
-        choices = [(s.stream.stream_id, c.channel_id) for s in meters.screen.streams for c in s.stream.channels if c.unit == 'м³' and c.role == 'main']
+        choices = [(s.stream.stream_id, c.channel_id) for s in self.workflow.list_streams() for c in s.stream.channels if c.unit == 'м³' and c.role == 'main']
         index = str(choices.index((stream_id, 'main')))
         for key in ('supply', 'drainage'):
             self.choose(binding.choices[key], index)
         self.submit(binding)
         resolved = self.workflow.resolve_service(hot.service_id, '2026-02')
         self.assertEqual({stream_id}, {b.stream_id for b in resolved.bindings})
-        self.choose(meters.streams, stream_id)
-        self.click(meters.controls['absent'])
-        self.assertIn('Лічильника немає', self.rendered(meters.state))
-        install = self.open(meters, 'install')
+        install = self.open(services, (stream_id, 'install'))
         self.assertIn('2026-02', self.rendered(install.box))
         self.submit(install, main='5')
-        self.choose(meters.streams, stream_id)
-        self.assertIn('5', self.rendered(meters.history))
-        remove = self.open(meters, 'remove')
-        self.submit(remove, main='8')
-        self.choose(meters.streams, stream_id)
-        self.assertIn('8', self.rendered(meters.history))
-        self.assertIn('Лічильника немає', self.rendered(meters.state))
+        self.assertNotIn((stream_id, 'install'), services.controls)
+        installed, = (item for item in self.workflow.meter_installations(self.workflow.context)
+                      if item.snapshot.stream.stream_id == stream_id)
+        self.assertEqual(Decimal('5'), installed.history[0].values[0].value)
         self.assertEqual(0, self.conn.execute('SELECT count(*) FROM metering_activations').fetchone()[0])
 
     def end_service(self, page, service_id, month, *, shared=False):
@@ -483,42 +465,22 @@ class HouseholdCases(HouseholdFixture):
         snapshot = self.meters.meters.install(stream_id, 'opaque-episode-first', '2026-01', values('5'), expected_revision=0)
         snapshot = self.meters.meters.remove(stream_id, 'opaque-episode-first', '2026-01', values('8'), expected_revision=snapshot.revision)
         self.meters.meters.install(stream_id, 'opaque-episode-second', '2026-02', values('10'), expected_revision=snapshot.revision)
-        page = self.make_page('meters')
-        self.choose(page.services, service.service_id)
-        self.choose(page.streams, stream_id)
-        binding = self.open(page, 'binding')
-        labels = self.choice_labels(page.services) + self.choice_labels(page.streams)
-        for control in binding.choices.values():
-            labels += self.choice_labels(control)
-        text = self.rendered(page.widget) + '\n' + self.rendered(binding.box) + '\n' + '\n'.join(labels)
-        for identity in (self.a, service.service_id, stream_id, 'opaque-channel-a', 'opaque-channel-b', 'opaque-episode-first', 'opaque-episode-second'):
+        page = self.make_page('services')
+        binding = self.open(page, (service.service_id, 'binding'))
+        labels = [label for control in binding.choices.values() for label in self.choice_labels(control)]
+        text = self.rendered(binding.box) + '\n' + '\n'.join(labels)
+        for identity in (self.a, service.service_id, stream_id, 'opaque-channel-a', 'opaque-channel-b'):
             with self.subTest(identity=identity):
                 self.assertNotIn(identity, text)
-        with self.subTest(surface='human meter labels'):
-            self.assertIn('Оселя: A', text)
-            self.assertIn('Second water', text)
-            self.assertIn('м³', text)
-            history = self.rendered(page.history)
-            for value in ('2026-01', '2026-02', '5', '8', '10', 'м³'):
-                self.assertIn(value, history)
-            stream_labels = self.choice_labels(page.streams)
-            self.assertEqual(2, len(set(stream_labels)))
-        options = [(s.stream.stream_id, c.channel_id) for s in page.screen.streams for c in s.stream.channels if c.unit == 'м³' and c.role == 'main']
+        self.assertIn('м³', text)
+        self.assertEqual(3, len(set(labels)))
+        options = [(s.stream.stream_id, c.channel_id) for s in self.workflow.list_streams() for c in s.stream.channels if c.unit == 'м³' and c.role == 'main']
         chosen = str(options.index((stream_id, 'opaque-channel-b')))
         for key in ('supply', 'drainage'):
             self.choose(binding.choices[key], chosen)
         self.submit(binding)
         resolved = self.workflow.resolve_service(service.service_id, '2026-02')
         self.assertEqual({(stream_id, 'opaque-channel-b')}, {(b.stream_id, b.channel_id) for b in resolved.bindings})
-        self.choose(page.streams, stream_id)
-        remove = self.open(page, 'remove')
-        self.submit(remove, **{'opaque-channel-a': '12', 'opaque-channel-b': '13'})
-        streams = {s.stream.stream_id: s for s in self.workflow.list_streams()}
-        self.assertEqual(2, len(streams[stream_id].episodes))
-        closing = streams[stream_id].episodes[-1].closing
-        assert closing is not None
-        self.assertEqual('2026-02', closing.month)
-        self.assertIsNone(streams['a'].episodes[-1].closing)
 
     def test_plan_copy_preview_save_only_and_correct_all(self):
         tariffs = self.make_page('tariffs')
@@ -556,17 +518,14 @@ class HouseholdCases(HouseholdFixture):
             if key != 'month':
                 self.fill(resume.entries[key], '120')
         defaults = self.open(services, (service_id, 'defaults'))
-        meters = self.make_page('meters')
-        binding = self.open(meters, 'binding')
-        meter = self.open(meters, 'remove')
-        self.fill(meter.entries['main'], '120')
+        binding = self.open(services, (service_id, 'binding'))
         tariffs = self.make_page('tariffs')
         plan = self.open(tariffs, self.plan.plan_id)
         self.fill(plan.entries['effective_date'], '2026-01-01')
         for key, value in [('supply', '11'), ('drainage', '2'), ('subscription', '3')]:
             self.fill(plan.entries[key], value)
         self.workflow.select_household(self.b)
-        for editor in (assignment, resume, defaults, binding, meter, plan):
+        for editor in (assignment, resume, defaults, binding, plan):
             self.click(editor.save)
             self.assertTrue(self.rendered(editor.error))
             self.assertTrue('changed' in self.rendered(editor.error) or 'змінився' in self.rendered(editor.error))

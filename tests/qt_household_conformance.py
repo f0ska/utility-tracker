@@ -3,6 +3,8 @@ from datetime import datetime
 from decimal import Decimal
 from unittest.mock import Mock
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
@@ -16,30 +18,22 @@ from core.payments import PaymentAmountChoice
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.controls import CopyAmountButton
 from qt_ui.households.accounts import QtHouseholdAccounts
-from qt_ui.households.meters import QtHouseholdMeters
 from qt_ui.households.services import QtHouseholdServices
 from qt_ui.households.tariffs import QtHouseholdTariffs
-from qt_ui.households.workspace import QtHouseholdShell
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.shell import QtShell
-from tests.parity import household_cases
+from qt_ui.views import QtPage, QtSelectorView
+from tests.parity import household_cases, household_screen_cases
 from tests.qt_dialog_helpers import open_windows, rendered_labels
 
 
-class QtHouseholdConformanceTests(household_cases.HouseholdCases):
+class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, household_cases.HouseholdCases):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def open(self, page, key):
-        if isinstance(page, QtHouseholdShell) and key == 'new':
-            assert page.selector is not None
-            page.selector.setCurrentIndex(page.creation_index)
-            return page.dialogs[-1]
-        return super().open(page, key)
-
     def make_page(self, kind):
-        constructors = {'shell': QtHouseholdShell, 'services': QtHouseholdServices, 'accounts': QtHouseholdAccounts, 'tariffs': QtHouseholdTariffs, 'meters': QtHouseholdMeters}
+        constructors = {'services': QtHouseholdServices, 'accounts': QtHouseholdAccounts, 'tariffs': QtHouseholdTariffs}
         page = constructors[kind](self.workflow, lambda: None)
         page.refresh()
         self.pages.append(page)
@@ -47,8 +41,6 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
 
     def close_pages(self):
         for page in self.pages:
-            for editor in page.dialogs:
-                editor.window.close()
             page.widget.close()
         for window in QApplication.topLevelWidgets():
             window.close()
@@ -90,6 +82,12 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.addCleanup(shell.close)
         return shell, dialogs, effects
 
+    @staticmethod
+    def selector(shell):
+        view = shell.household_selector.view
+        assert isinstance(view, QtSelectorView)
+        return view.selector
+
     def make_period_dialog(self, form):
         def submit(command):
             self.workflow.submit_period(command)
@@ -103,33 +101,62 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
     def control_enabled(self, control):
         return control.isEnabled()
 
+    # Shared screens
+
+    def open_shell(self, workflow):
+        self.workflow = workflow
+        shell, _, _ = self.shell()
+        shell.show()
+        self.app.processEvents()
+        return shell
+
+    def new_view(self):
+        view = QtPage()
+        view.widget.show()
+        return view
+
+    def command(self, editor, caption):
+        return self.find_button(editor.window, caption)
+
+    def dismiss(self, editor):
+        QTest.keyClick(editor.window, Qt.Key.Key_Escape)
+        self.app.processEvents()
+
+    def error_text(self, owner):
+        self.assertEqual(bool(owner.error.text()), not owner.error.isHidden())
+        return owner.error.text()
+
+    def set_number(self, editor, key, value):
+        editor.numbers[key].setValue(value)
+        self.app.processEvents()
+
+    def focused(self, control):
+        return control.window().focusWidget() is control
+
+    def is_open(self, editor):
+        return editor.window in open_windows()
+
+    def selected_tab(self, page):
+        return page.tabs.currentIndex()
+
     def test_canonical_records_preserve_qt_preset_controls_and_navigation(self):
         canonical = self.canonical_fixed_service()
         legacy = self.services[self.a].service_id
-        with self.subTest(surface='meters'):
-            meters = self.make_page('meters')
-            self.assertEqual(-1, meters.services.findData(canonical.service_id))
-            self.choose(meters.services, legacy)
-            self.assertTrue(meters.controls['create'].isEnabled())
-            self.open(meters, 'binding')
-            self.assertTrue(meters.controls['remove'].isEnabled())
-            self.open(meters, 'remove')
         with self.subTest(surface='services'):
             services = self.make_page('services')
             self.assertIn('Canonical service', self.rendered(services.widget))
-            for action in ('assignment', 'defaults'):
+            for action in ('assignment', 'stream', 'binding', 'defaults'):
                 self.assertNotIn((canonical.service_id, action), services.controls)
                 self.assertIn((legacy, action), services.controls)
         with self.subTest(surface='tariffs and shell'):
             self.workflow.select_household(self.b)
             shell, _, _ = self.shell()
-            shell.household_shell.refresh()
-            self.choose(shell.household_shell.selector, self.a)
+            self.choose(self.selector(shell), self.a)
             self.click(shell.findChild(QPushButton, 'route-tariffs'))
             self.assertIn(self.plan.plan_id, self.rendered(shell.tariffs.widget))
             self.click(shell.findChild(QPushButton, 'route-meters'))
             self.assertEqual('meters', shell.active_tab)
-            self.assertIn('Лічильник встановлено', self.rendered(shell.meters.widget))
+            self.assertIn('Показники за 2026-01', self.rendered(shell._pages['meters']))
 
     def test_native_financial_validation_recovery(self):
         shell, dialogs, _ = self.shell()
@@ -160,8 +187,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
     def test_native_saved_role_report_clipboard(self):
         household, service, account, plan = self.saved_role_fixture()
         shell, _, effects = self.shell()
-        shell.household_shell.refresh()
-        self.choose(shell.household_shell.selector, household)
+        self.choose(self.selector(shell), household)
         def observe():
             before = self.native_facts()
             shell.open_dashboard_details('2026-01')
@@ -200,7 +226,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
             if transition == 'reselect':
                 self.workflow.select_household(self.a)
             else:
-                self.choose(shell.household_shell.selector, self.b if transition == 'b' else self.a)
+                self.choose(self.selector(shell), self.b if transition == 'b' else self.a)
             before = self.native_facts()
             route, origin, count = shell.active_tab, shell.details_origin, len(open_windows())
             effects.copy.reset_mock()
@@ -334,10 +360,9 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
     def test_empty_month_shell_save_and_stale_dialog(self):
         self.now = datetime(2026, 3, 21)
         shell, dialogs, _ = self.shell()
-        new = self.open(shell.household_shell, 'new')
-        self.submit(new, name='Empty')
-        household = next(h.household_id for h in self.workflow.list_households() if h.name == 'Empty')
-        self.choose(shell.household_shell.selector, household)
+        household = self.workflow.create_household(self.workflow.context, 'Empty').household_id
+        shell._refresh_household_selector()
+        self.choose(self.selector(shell), household)
         shell.show_readings_entry_dialog('2026-02')
         dialog = open_windows()[-1].current_view
         assert isinstance(dialog, QtPeriodForm)
@@ -352,7 +377,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         shell.show_readings_entry_dialog('2026-03')
         retained = open_windows()[-1].current_view
         assert isinstance(retained, QtPeriodForm)
-        self.choose(shell.household_shell.selector, self.b)
+        self.choose(self.selector(shell), self.b)
         self.click(retained._save)
         dialogs.show_error.assert_called()
         self.assertFalse(retained._save.isEnabled())
@@ -365,27 +390,21 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.conn.commit()
         self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: self.now)
         shell, _, _ = self.shell()
-        selector = shell.household_shell.selector
+        selector = self.selector(shell)
         assert selector is not None
         self.assertIsNone(selector.get_selected_key())
-        self.assertEqual(['Оберіть оселю', 'A', 'B', '', 'Додати оселю'], [selector.itemText(i) for i in range(selector.count())])
+        self.assertEqual(['Оберіть оселю', 'A', 'B', '', 'Керування оселями'], [selector.itemText(i) for i in range(selector.count())])
         self.assertIn('Оберіть оселю, щоб продовжити.', self.rendered(shell._pages['dashboard']))
         self.assertFalse(shell.dashboard.widget.isVisibleTo(shell))
         readings = shell.findChild(QPushButton, 'open-period-form')
         assert readings is not None
         self.assertFalse(readings.isEnabled())
-        new = self.open(shell.household_shell, 'new')
-        self.submit(new, name='Created without selection')
-        selector = shell.household_shell.selector
-        assert selector is not None
-        self.assertIsNone(selector.get_selected_key())
-        self.assertIsNone(self.workflow.context.household_id)
-        self.choose(shell.household_shell.selector, self.b)
-        self.choose(shell.household_shell.selector, self.a)
+        self.choose(self.selector(shell), self.b)
+        self.choose(self.selector(shell), self.a)
         for route in ('accounts', 'tariffs', 'meters', 'services', 'history', 'dashboard'):
             self.click(shell.findChild(QPushButton, 'route-' + route))
             self.assertEqual(route, shell.active_tab)
-            self.assertTrue(getattr(shell, route).widget.isVisibleTo(shell))
+            self.assertTrue(shell._pages[route].isVisibleTo(shell))
 
     def test_real_shell_navigation_destinations_scoped_reports_and_locked_month(self):
         self.now = self.now.replace(month=3)
@@ -417,7 +436,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.assertEqual(110, artifact.workbook['Показники']['F5'].value)
         shell.open_history_export()
         export = open_windows()[-1].current_view
-        self.choose(shell.household_shell.selector, self.b)
+        self.choose(self.selector(shell), self.b)
         shell.open_dashboard_details('2026-01')
         self.assertIn('87.00', self.rendered(shell.details.widget))
         self.assertNotIn('123.00', self.rendered(shell.details.widget))
@@ -428,7 +447,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         self.click(export.findChild(QPushButton, 'export-submit'))
         effects.save_export.assert_not_called()
         dialogs.show_error.assert_called()
-        self.choose(shell.household_shell.selector, self.a)
+        self.choose(self.selector(shell), self.a)
         shell.switch_tab('accounts')
         shell.switch_tab('tariffs')
         self.assertIn(self.plan.plan_id, self.rendered(shell.tariffs.widget))
@@ -440,7 +459,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         # Keep the previous rendered widget alive to exercise its retained command.
         previous = shell.dashboard._root.takeWidget()
         self.addCleanup(previous.close)
-        self.choose(shell.household_shell.selector, self.b)
+        self.choose(self.selector(shell), self.b)
         self.click(retained)
         dialogs.show_error.assert_called()
 
@@ -448,10 +467,6 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         stream = self.workflow.create_stream(self.workflow.context, (MeasurementChannel('main', 'main', 'м³'),))
         identity = stream.stream.stream_id
         service = self.workflow.create_service(self.workflow.context, 'water', 'Absent meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', identity, 'main'), ('drainage', identity, 'main')))
-        meters = self.make_page('meters')
-        self.choose(meters.streams, identity)
-        self.click(meters.controls['absent'])
-        self.assertIn('Лічильника немає', meters.state.text())
         self.now = datetime(2026, 3, 21)
         form = self.workflow.period_form('2026-02')
         def submit_period(command):
@@ -481,7 +496,7 @@ class QtHouseholdConformanceTests(household_cases.HouseholdCases):
         shell, dialogs, _effects = self.shell()
         shell.open_billed_form('2026-02', service.service_id)
         stale = open_windows()[-1].current_view
-        self.choose(shell.household_shell.selector, self.b)
+        self.choose(self.selector(shell), self.b)
         self.click(stale.findChild(QPushButton, 'billed-submit'))
         dialogs.show_error.assert_called()
 

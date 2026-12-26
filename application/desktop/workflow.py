@@ -461,23 +461,11 @@ class DesktopWorkflow:
     def remove_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, month: str, finals: tuple[Decimal, ...], removed_on: date | None) -> MeterInstallation:
         return self.household.remove_meter_installation(context, expected, month, finals, removed_on)
 
-    def list_meters(self):
-        return self.household.list_meters()
-
-    def meter_creation_form(self, service_type_id, name, channels):
-        return self.household.meter_creation_form(service_type_id, name, channels)
-
-    def submit_meter_creation(self, form):
-        return self.household.submit_meter_creation(form)
-
     def list_streams(self):
         return self.household.list_streams()
 
     def create_stream(self, context, channels):
         return self.household.create_stream(context, channels)
-
-    def create_named_meter(self, context, name, catalog_service_id, zone_count):
-        return self.household.create_named_meter(context, name, catalog_service_id, zone_count)
 
     def assignment_form(self, service_id, month):
         return self.household.assignment_form(service_id, month)

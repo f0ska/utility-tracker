@@ -119,7 +119,7 @@ QLabel[role="alert"][tone="success"] { background: @success_soft; color: @succes
 QLabel[role="alert"][tone="danger"], QLabel[role="form-error"] {
     background: @danger_soft; color: @danger_ink;
 }
-QLabel[role="form-error"] { padding: 12px 14px; border-radius: 8px; }
+QLabel[role="form-error"] { padding: 13px 15px; border-radius: 8px; }
 
 QWidget#sidebar { background: @sidebar; border-right: 1px solid @line; }
 QFrame#sidebar-separator { background: @separator; border: none; }
@@ -131,12 +131,13 @@ QPushButton[role="sidebar"]:hover, QPushButton[role="sidebar"]:pressed { backgro
 QPushButton[role="sidebar"][active="true"] { color: @primary_ink; font-weight: 600; }
 QPushButton[role="sidebar"]:disabled { background: transparent; color: @sidebar_disabled; }
 
-QLineEdit, QComboBox {
+QLineEdit, QComboBox, QSpinBox {
     background: @input; color: @ink; border: 1px solid @input_line; border-radius: 6px;
     min-height: 18px; padding: 9px 12px;
     selection-background-color: @primary_soft; selection-color: @primary_ink;
 }
 QLineEdit { padding: 9px 10px; }
+QSpinBox { max-height: 18px; padding: 8px 78px 8px 10px; }
 QComboBox { font-weight: 600; }
 QComboBox[role="compact-choice"] { padding-left: 16px; }
 QComboBox[role="workspace-selector"] { padding-left: 14px; padding-right: 14px; }
@@ -146,6 +147,7 @@ QLineEdit:disabled, QComboBox:disabled {
 }
 QLineEdit:focus, QComboBox:focus { border: 2px solid @accent; padding: 8px 11px; }
 QLineEdit:focus { padding: 8px 9px; }
+QSpinBox:focus { border: 2px solid @accent; padding: 7px 77px 7px 9px; }
 QComboBox[role="compact-choice"]:focus { padding-left: 15px; }
 QComboBox[role="workspace-selector"]:focus { padding-left: 13px; padding-right: 13px; }
 QComboBox::drop-down { border: none; width: 28px; }
@@ -253,6 +255,16 @@ QPushButton[role="copy-amount"]:hover, QPushButton[role="copy-amount"]:focus {{
     background: transparent; color: {colors["ink"]}; border-radius: 6px;
 }}
 QPushButton[role="copy-amount"][copied="true"] {{ color: {colors["success_ink"]}; }}
+QPushButton[role="menu-item"][tone="danger"] {{
+    background: {colors["danger_soft"]}; color: {colors["danger_ink"]}; border-radius: 8px;
+    min-height: 20px; padding: 9px 14px;
+}}
+QPushButton[role="menu-item"][tone="danger"]:hover {{ background: {_shade(colors["danger_soft"], 0.95)}; }}
+QPushButton[role="menu-item"][tone="danger"]:pressed {{ background: {_shade(colors["danger_soft"], 0.88)}; }}
+QPushButton[role="step"], QPushButton[role="step"]:disabled {{
+    background: transparent; border: none; border-left: 1px solid {colors["line"]}; border-radius: 0; padding: 0;
+}}
+QPushButton[role="step"]:hover:enabled, QPushButton[role="step"]:pressed {{ background: {colors["primary_soft"]}; }}
 QPushButton[role="log"] {{
     min-height: 24px; padding: 2px 9px; border-radius: 7px; font-size: 12px;
 }}

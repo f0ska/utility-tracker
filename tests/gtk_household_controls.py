@@ -97,7 +97,7 @@ class GtkHouseholdControls(TestCase):
 
     @staticmethod
     def shell_selector(app):
-        selector = app.household_shell.selector
+        selector = app.household_selector.view.selector
         assert selector is not None
         return selector
 
@@ -136,6 +136,9 @@ class GtkHouseholdControls(TestCase):
         if isinstance(root, Gtk.Window):
             widget = root
         return next(w for w in descendants(widget) if isinstance(w, Gtk.Button) and w.get_label() == caption)
+
+    def command(self, editor, caption):
+        return self.find_button(editor.window, caption)
 
     def open(self, page, key):
         self.click(page.controls[key])

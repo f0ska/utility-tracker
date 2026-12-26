@@ -37,7 +37,7 @@ class GtkLegacyRecoveryConformance(MigrationFixture):
             app.win = Gtk.Window()
             self.addCleanup(app.win.destroy)
             app.build_ui()
-            selector = app.household_shell.selector
+            selector = app.household_selector.view.selector
             assert selector is not None
             self.assertIsNone(selector.get_selected_key())
             self.assertFalse(app.btn_readings.get_sensitive())

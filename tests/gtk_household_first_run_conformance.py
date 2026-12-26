@@ -644,9 +644,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.assertEqual('catalogue', app.stack.get_visible_child_name())
             self.assertFalse(app.btn_readings.get_sensitive())
             self.assert_single_catalogue_route(app)
-            self.assertEqual(Gtk.Align.FILL, app.household_shell.controls['new'].get_halign())
-            self.click(app.household_shell.controls['new'])
-            editor = app.household_management.dialogs[-1]
+            self.assertEqual(Gtk.Align.FILL, app.household_selector.view.command.get_halign())
+            self.click(app.household_selector.view.command)
+            editor = app.household_management.view.dialogs[-1]
             self.addCleanup(editor.window.destroy)
             editor.entries['address'].set_text('Збережена адреса')
             self.click(editor.save)
@@ -826,7 +826,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.click(app.sidebar['getting-started'])
         self.click(button(app.guide.widget, 'Лічильники'))
         self.assertEqual('meters', app.stack.get_visible_child_name())
-        meters = app.meters
+        meters = app.meters.view
         sources = {}
         meter_ids = {}
         for name, unit, channels in registers:
@@ -983,7 +983,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         retained = button(app.guide.widget, 'Відкрити форму періоду')
         self.click(button(app.guide.widget, 'Керування оселями'))
         self.assertEqual('household-management', app.stack.get_visible_child_name())
-        self.click(app.household_management.controls['new'])
+        self.click(app.household_management.view.controls['new'])
         second_editor = dialog('Нова оселя')
         self.fill(field(second_editor, 'Назва оселі'), 'Друга оселя')
         save_dialog(second_editor, 'Додати оселю')
@@ -997,7 +997,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertEqual('dashboard', app.stack.get_visible_child_name())
 
         self.click(app.sidebar['meters'])
-        meter_page = app.meters
+        meter_page = app.meters.view
         removal = self.open(meter_page, (meter_ids['Гаряча вода'], 'remove'))
         self.fill(removal.entries[sources['Гаряча вода'][1]], '999')
         self.submit(removal, month='2026-03')
@@ -1065,7 +1065,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             return editor
 
         self.click(app.sidebar['meters'])
-        meters = app.meters
+        meters = app.meters.view
         before = facts()
         cancelled = open_editor(meters, 'named')
         self.fill(cancelled.entries['name'], 'Скасований')
@@ -1149,7 +1149,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertEqual((identities[1], '1'), (bindings[0].sources[0].stream_id, bindings[0].sources[0].channel_id))
         self.assertEqual('services', app.stack.get_visible_child_name())
         self.assertIn('Вода', self.rendered(app.services.widget))
-        self.assertEqual(2, len(workflows.list_meters()))
+        self.assertEqual(2, len(workflows.list_streams()))
         self.assertTrue(all(item.installed for item in workflows.meter_installations(context)))
 
         monthly = open_editor(app.services, 'new')
@@ -1167,7 +1167,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertIn('Інтернет', self.rendered(app.services.widget))
 
         self.click(app.sidebar['meters'])
-        meters = app.meters
+        meters = app.meters.view
         self.assertIn('Зона 1: 10', self.rendered(meters.widget))
 
         retained_meter = open_editor(meters, 'named')

@@ -421,6 +421,10 @@ class FormSection(Adw.PreferencesGroup):
         self._content.remove(child)
         self._rhythm()
 
+    def clear(self):
+        while child := self._content.get_first_child():
+            self._content.remove(child)
+
 
 def section(title=None, description=None, *, card=False):
     group = FormSection()
@@ -535,8 +539,18 @@ def choice(control, empty_text):
     return box
 
 
+class CommandButton(Gtk.Button):
+    """A command as shared screens change it; visibility is the native property."""
+
+    def set_enabled(self, enabled):
+        self.set_sensitive(enabled)
+
+    def set_caption(self, caption):
+        self.set_label(caption)
+
+
 def action_button(text, style='btn-secondary'):
-    control = Gtk.Button(label=text)
+    control = CommandButton(label=text)
     control.add_css_class(style)
     control.add_css_class("form-native-action")
     if style == 'btn-primary':

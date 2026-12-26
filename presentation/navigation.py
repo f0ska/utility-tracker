@@ -1,6 +1,6 @@
 """Routes, availability and page transitions of the main window of both desktops."""
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, ClassVar, Protocol
@@ -17,8 +17,19 @@ from application.desktop.contract import (
 )
 from application.desktop.interfaces import DesktopWorkflows
 from constants import APP_LOGGER_NAME
-from core.households import HouseholdContext
+from core.households import HouseholdContext, PendingFinalReading
 from presentation.entry_forms import EntryFormFlows
+from presentation.households.management import (
+    HouseholdManagementScreen,
+    household_creation_editor,
+)
+from presentation.households.meters import HouseholdMetersScreen
+from presentation.households.selection import (
+    HouseholdSelector,
+    has_selected_household,
+)
+from presentation.households.terminal import terminal_editor
+from presentation.views import Page, SelectorView
 
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
 
@@ -81,11 +92,6 @@ class ApplicationLog(Protocol):
     def mark_logs_seen(self) -> None: ...
 
 
-def has_selected_household(workflows: object) -> bool:
-    context = getattr(workflows, "context", None)
-    return context is not None and context.household_id is not None
-
-
 def log_banner_text(status: Mapping[str, Any]) -> str | None:
     """Describe warnings the user has not dismissed, or None when there are none."""
     unseen = status["unseen_count"]
@@ -101,6 +107,9 @@ class ShellNavigation:
     workflows: DesktopWorkflows
     application_log: ClassVar[ApplicationLog]
     entry_forms: EntryFormFlows
+    household_selector: HouseholdSelector
+    household_management: HouseholdManagementScreen
+    meters: HouseholdMetersScreen
 
     def _initialize_shell_navigation(self) -> None:
         self._managing_households = False
@@ -117,6 +126,20 @@ class ShellNavigation:
             "validate_context": lambda context: self._validate_retained_context(context),
             "show_error": lambda *args, **kwargs: self.show_error_dialog(*args, **kwargs),
         }
+
+    def _create_household_screens(self, selector: SelectorView, *, management: Page, meters: Page) -> None:
+        self.household_selector = HouseholdSelector(
+            self.workflows, selector, self._workspace_changed,
+            open_management=lambda: self.switch_tab(MANAGEMENT),
+            open_create=lambda: self._open_household_creation(),
+        )
+        self.household_management = HouseholdManagementScreen(
+            self.workflows, management, self._refresh_household_selector,
+            open_final_period=self._open_archive_final_period,
+        )
+        self.meters = HouseholdMetersScreen(
+            self.workflows, meters, self._household_changed, open_final_period=self._open_meter_final_period,
+        )
 
     def _start_shell_navigation(self) -> None:
         self._show_route(DASHBOARD)
@@ -172,7 +195,7 @@ class ShellNavigation:
     def _refresh_household_selector(self) -> None:
         self._has_active_households = bool(self.workflows.list_households())
         self.apply_sidebar_state()
-        self.show_household_selector(
+        self.household_selector.refresh(
             managing=self._managing_households,
             on_management_page=self.active_tab == MANAGEMENT,
         )
@@ -281,6 +304,44 @@ class ShellNavigation:
             self.refresh_page(SERVICES)
             self.refresh_meters()
         self._household_changed()
+
+    # Household screens and forms
+
+    def _open_archive_final_period(self, pending: PendingFinalReading) -> None:
+        context = self.workflows.select_household(pending.household_id)
+        self._workspace_changed()
+        self._open_meter_final_period(
+            context, pending, lambda: self.workflows.validate_archive_final_reading(context, pending),
+        )
+
+    def _open_meter_final_period(
+        self, context: HouseholdContext, pending: PendingFinalReading, revalidate: Callable[[], object],
+    ) -> None:
+        # Only a pending reading that names its service offers this command.
+        assert pending.service_id is not None
+        terminal_editor(
+            self.workflows, lambda title: self.meters.view.new_editor(title, self._provider_cutoff_changed),
+            context, pending.service_id, pending=pending, revalidate=revalidate,
+        ).present()
+
+    def _open_household_creation(self) -> None:
+        if self._managing_households:
+            self.switch_tab(MANAGEMENT)
+        context = self.workflows.context
+        assert context is not None
+
+        def create(name: str, address: str | None) -> None:
+            household = self.workflows.create_household(context, name, address)
+            if not self._managing_households:
+                self.workflows.select_household(household.household_id)
+
+        def created() -> None:
+            if self._managing_households:
+                self.household_management.changed()
+            else:
+                self._workspace_changed()
+
+        household_creation_editor(self.household_management.view, create, created).present()
 
     # Getting-started guide
 
@@ -430,9 +491,6 @@ class ShellNavigation:
         """Mark active_sidebar_route and apply route_enabled and readings_enabled."""
         raise NotImplementedError
 
-    def show_household_selector(self, *, managing: bool, on_management_page: bool) -> None:
-        raise NotImplementedError
-
     def refresh_page(self, route: str, *, restart: bool = False) -> None:
         """Reload one page; restart returns it to its first view."""
         raise NotImplementedError
@@ -458,9 +516,6 @@ class ShellNavigation:
         raise NotImplementedError
 
     def show_details(self, screen: DetailsScreen, *, parent_title: str) -> None:
-        raise NotImplementedError
-
-    def _open_household_creation(self) -> None:
         raise NotImplementedError
 
     def copy_text(self, text: str) -> None:

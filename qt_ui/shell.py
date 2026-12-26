@@ -25,6 +25,7 @@ from presentation.navigation import (
     HIDE_LOG_BANNER_CAPTION,
     HISTORY,
     LOG_BANNER_REFRESH_SECONDS,
+    MANAGEMENT,
     METERS,
     OPEN_LOG_CAPTION,
     READINGS_CAPTION,
@@ -45,12 +46,11 @@ from qt_ui.entry_forms import QtEntryForms, ShellEffects
 from qt_ui.form_style import PAGE_MARGIN
 from qt_ui.history import QtHistory
 from qt_ui.households.accounts import QtHouseholdAccounts
-from qt_ui.households.meters import QtHouseholdMeters
 from qt_ui.households.services import QtHouseholdServices
 from qt_ui.households.tariffs import QtHouseholdTariffs
-from qt_ui.households.workspace import QtHouseholdShell
 from qt_ui.scrolling import PageStack
 from qt_ui.sidebar_icons import SidebarButton
+from qt_ui.views import QtPage, QtSelectorView
 
 # Pages that shared screens replace; they have no route of their own there.
 _TARIFFS = "tariffs"
@@ -107,7 +107,9 @@ class QtShell(ShellNavigation, QMainWindow):
         self.dashboard = QtDashboard(self.workflows, self)
         self.history = QtHistory(self.workflows, self)
         self.details = QtDetails(self)
-        self.meters = QtHouseholdMeters(self.workflows, self._household_changed)
+        self._selector_view = QtSelectorView()
+        management, meters = QtPage(), QtPage()
+        self._create_household_screens(self._selector_view, management=management, meters=meters)
         self.services = QtHouseholdServices(self.workflows, self._household_changed)
         self.tariffs = QtHouseholdTariffs(self.workflows, self._household_changed)
         self.accounts = QtHouseholdAccounts(self.workflows, self._household_changed)
@@ -132,10 +134,11 @@ class QtShell(ShellNavigation, QMainWindow):
             (DASHBOARD, dashboard_page),
             (HISTORY, self.history.widget),
             (DETAILS, self.details.widget),
-            (METERS, self.meters.widget),
+            (METERS, meters.widget),
             (SERVICES, self.services.widget),
             (_TARIFFS, self.tariffs.widget),
             (_ACCOUNTS, self.accounts.widget),
+            (MANAGEMENT, management.widget),
         ):
             self._pages[route] = page
             self._stack.addWidget(page)
@@ -162,10 +165,7 @@ class QtShell(ShellNavigation, QMainWindow):
             layout.addWidget(button)
             layout.addSpacing(11)
 
-        self.household_shell = QtHouseholdShell(
-            self.workflows, self._workspace_changed, open_create=self._open_household_creation,
-        )
-        layout.addWidget(self.household_shell.widget)
+        layout.addWidget(self._selector_view.widget)
         layout.addStretch(1)
 
         self.btn_readings = IconButton(ADD_ICON, READINGS_CAPTION, "#FFFFFF")
@@ -214,13 +214,9 @@ class QtShell(ShellNavigation, QMainWindow):
             button.set_active(route == self.active_sidebar_route)
         self.btn_readings.setEnabled(self.readings_enabled)
 
-    def show_household_selector(self, *, managing: bool, on_management_page: bool) -> None:
-        del managing, on_management_page  # Qt has no management page yet.
-        self.household_shell.refresh()
-
     def refresh_page(self, route: str, *, restart: bool = False) -> None:
         page = _INTERIM_PAGES.get(route, route)
-        if page != SERVICES and not self._workspace_actions_allowed():
+        if page not in (SERVICES, MANAGEMENT) and not self._workspace_actions_allowed():
             return
         try:
             if page == HISTORY:
@@ -228,12 +224,16 @@ class QtShell(ShellNavigation, QMainWindow):
                 return
             {
                 METERS: self.meters,
+                MANAGEMENT: self.household_management,
                 SERVICES: self.services,
                 _TARIFFS: self.tariffs,
                 _ACCOUNTS: self.accounts,
             }[page].refresh()
         except (DesktopWorkflowError, ValueError) as error:
             self.show_error_dialog("Помилка", str(error))
+
+    def forget_household_pages(self) -> None:
+        """The services and accounts pages of Qt always show their whole list."""
 
     def refresh_dashboard(self) -> None:
         try:
@@ -255,9 +255,6 @@ class QtShell(ShellNavigation, QMainWindow):
 
     def show_details(self, screen: DetailsScreen, *, parent_title: str) -> None:
         self.details.show(screen, parent_title=parent_title)
-
-    def _open_household_creation(self) -> None:
-        self.household_shell.open_creation()
 
     def show_log_banner(self, message: str | None) -> None:
         self.log_banner.setVisible(message is not None)

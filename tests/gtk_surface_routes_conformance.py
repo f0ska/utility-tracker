@@ -25,6 +25,7 @@ from composition.gtk_application import UtilityTrackerApp
 from composition.launch import WorkspaceLaunch, run_desktop
 from gtk_ui.styles import install_application_styles
 from paths import APP_ID
+from presentation.households.selection import MANAGEMENT_CHOICE
 from tests import gtk_household_conformance, test_desktop_installer
 from tests.gtk_form_style_conformance import assert_muted_breadcrumb
 from tests.gtk_layout_polish_conformance import (
@@ -400,21 +401,21 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
             reached.add(route)
             for width in (450, 760):
                 self.inspect(app, variant, route, width)
-            if route == 'meters' and app.meters.tabs is not None:
-                app.meters.tabs.set_current_page(1)
+            if route == 'meters' and app.meters.view.tabs is not None:
+                app.meters.view.tabs.set_current_page(1)
                 for width in (450, 760):
                     self.inspect(app, f'{variant}-removed', route, width)
-                app.meters.tabs.set_current_page(0)
+                app.meters.view.tabs.set_current_page(0)
         self.assertEqual(names - {'details', 'household-management', 'service-account'}, reached)
-        selector = app.household_shell.selector
+        selector = app.household_selector.view.selector
         if selector is not None:
             previous = selector.get_selected_key()
-            selector.set_selected_key(app.household_shell.MANAGEMENT)
+            selector.set_selected_key(MANAGEMENT_CHOICE)
             self.assertEqual('household-management', app.stack.get_visible_child_name())
             self.assertFalse(any(button.has_css_class('sidebar-button-active') for button in sidebar))
             for width in (450, 760):
                 self.inspect(app, variant, 'household-management', width)
-            selector = app.household_shell.selector
+            selector = app.household_selector.view.selector
             assert selector is not None
             selector.set_selected_key(previous)
         if details_period:

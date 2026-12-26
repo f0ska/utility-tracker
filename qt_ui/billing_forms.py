@@ -13,7 +13,6 @@ from presentation.entry_forms import (
     BILLED_TITLE,
     CANCEL_CAPTION,
     CONFIRM_PAYMENT_CAPTION,
-    CUSTOM_AMOUNT_CAPTION,
     PAYMENT_TITLE,
     SAVE_CAPTION,
     custom_amount_enabled,
@@ -79,7 +78,7 @@ class QtPaymentForm(FormPage):
             self._options[option.choice] = button
         self._custom_section = self.add_section()
         self._custom = entry_row(
-            self._custom_section, CUSTOM_AMOUNT_CAPTION, form.custom_amount.initial,
+            self._custom_section, field_caption(form.custom_amount), form.custom_amount.initial,
             lock_reason=form.custom_amount.lock_reason,
         )
         self._custom.setObjectName(form.custom_amount.key)

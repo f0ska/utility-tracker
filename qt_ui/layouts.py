@@ -250,9 +250,10 @@ class SideCommandsLayout(MeasuredLayout):
 class TableLayout(MeasuredLayout):
     """Adjacent cells whose columns share the width by their content, as in a GTK grid."""
 
-    def __init__(self, columns: int, parent: QWidget | None = None):
+    def __init__(self, columns: int, parent: QWidget | None = None, *, expanding: Sequence[int] = ()):
         super().__init__(parent)
         self._columns = columns
+        self._expanding = tuple(expanding) or tuple(range(columns))
 
     def _column_widths(self) -> tuple[list[int], list[int]]:
         minimum, natural = [0] * self._columns, [0] * self._columns
@@ -284,10 +285,10 @@ class TableLayout(MeasuredLayout):
                 break
             shares.update(short)
         extra = max(0, width - sum(shares.values()))
-        return [
-            shares[column] + extra * (column + 1) // self._columns - extra * column // self._columns
-            for column in range(self._columns)
-        ]
+        for index, column in enumerate(self._expanding):
+            count = len(self._expanding)
+            shares[column] += extra * (index + 1) // count - extra * index // count
+        return [shares[column] for column in range(self._columns)]
 
     def place(self, width: int) -> tuple[list[Placement], int]:
         shares = self._shares(width)

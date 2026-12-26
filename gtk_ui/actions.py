@@ -2,8 +2,6 @@
 from gtk_ui.billing_forms import GtkBilledForm, GtkPaymentForm
 from gtk_ui.dialogs import ModalWindow
 from gtk_ui.form_style import acknowledgement_body
-from gtk_ui.households.page import HouseholdEditor
-from gtk_ui.households.workspace import add_household_editor
 from gtk_ui.period_form import GtkPeriodForm
 from gtk_ui.reporting_forms import GtkExportForm, GtkQuickReport
 from presentation.entry_forms import EntryFormFlows
@@ -40,12 +38,6 @@ class GtkEntryForms(EntryFormFlows):
 
     def save_export(self, artifact):
         self._effects().save_export(self._parent(), artifact)
-
-
-def show_household_creation(parent, create, created, dialogs):
-    editor = add_household_editor(HouseholdEditor("Нова оселя", created, parent), create)
-    dialogs.append(editor)
-    editor.window.present()
 
 
 def show_acknowledgement(title, message, role, parent):

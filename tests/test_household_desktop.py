@@ -14,6 +14,7 @@ from application.desktop.contract import (
     ConflictError,
     DesktopActionCommand,
     StatusTone,
+    SubmitBalanceAdjustment,
     SubmitBalanceAdjustmentCancellation,
     SubmitExport,
     SubmitHouseholdFinancial,
@@ -113,6 +114,34 @@ class HouseholdDesktopTests(HouseholdFixture):
                 ServiceTariffPlan('catalogue-plan', provider, 'catalogue', 'Catalogue plan', (component,), roles),
             )
         return provider
+
+    def test_number_errors_name_the_visible_field(self):
+        self.install(self.a, 'a')
+        self.save(self.a, '2026-01', '110')
+        self.save(self.a, '2026-02', '115')
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 4, 21))
+        workflow.select_household(self.a)
+        service = self.services[self.a].service_id
+        reading = workflow.period_form('2026-03')
+        group, = reading.groups
+        field, = group.fields
+        billed = workflow.billed_form('2026-02', service)
+        payment = workflow.payment_form('2026-02', service)
+        adjustment = workflow.balance_adjustment_form(self.accounts[self.a].account_id)
+        for key, label, submit in (
+            (field.key, f'{group.title} · {field.label}',
+             lambda: workflow.submit_period(reading.submission({field.key: 'abc'}))),
+            ('billed.amount', billed.amount.label, lambda: workflow.submit_billed(billed.submission('-1'))),
+            ('payment.custom_amount', payment.custom_amount.label,
+             lambda: workflow.submit_payment(payment.submission(PaymentAmountChoice.CUSTOM, '1..2'))),
+            ('balance_adjustment.amount', 'Сума', lambda: workflow.submit_balance_adjustment(
+                SubmitBalanceAdjustment(adjustment.account_key, '2026-02', 'debt', 'NaN', 'x', adjustment.context,
+                                        adjustment.financial_state))),
+        ):
+            with self.subTest(field=key), self.assertRaises(ValidationError) as failure:
+                submit()
+            self.assertEqual(f'Некоректне числове значення: {label}', str(failure.exception))
+            self.assertEqual([key], [problem.field for problem in failure.exception.fields])
 
     def test_guide_counts_legacy_only_tariffs(self):
         workflow = build_desktop_workflow(self.store.connection_factory)
@@ -591,7 +620,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(before.episodes[0].episode_id, continued.episodes[0].episode_id)
         self.assertIsNone(continued.episodes[0].closing)
         self.assertEqual((MonthlyReading('2026-01', self.values('110')),), continued.episodes[0].readings)
-        self.assertIsNone(workflow.list_meters()[0].pending_final)
+        self.assertIsNone(workflow.metering_screen().meters[0].pending_final)
 
     def test_cutoff_adjacent_switch_reuses_stream_from_another_subscription(self):
         self.assert_adjacent_configuration_gain('switch')
@@ -696,7 +725,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.submit_period(january.submission({f.key: '110' for g in january.groups for f in g.fields}))
         shared_snapshot, = workflow.list_streams()
         self.assertIsNone(shared_snapshot.episodes[0].closing)
-        self.assertIsNone(workflow.list_meters()[0].pending_final)
+        self.assertIsNone(workflow.metering_screen().meters[0].pending_final)
         self.assertEqual(1, len(self.periods.editor(shared_home, '2026-02').services))
         shared_history = self.store.histories(shared_home, shared_service)
         shared_notice, = workflow.provider_availability_notices(shared_home)
@@ -763,7 +792,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         now[0] = datetime(2026, 4, 21)
         cutoff = ProviderCutoff(provider, None, '2026-02')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
-        pending = workflow.list_meters()[0].pending_final
+        pending = workflow.metering_screen().meters[0].pending_final
         assert pending is not None
         self.assertEqual(('2026-01', True), (pending.month, pending.actionable))
 
@@ -811,7 +840,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         now[0] = datetime(2026, 4, 21)
         cutoff = ProviderCutoff(provider, None, '2026-02')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
-        pending = workflow.list_meters()[0].pending_final
+        pending = workflow.metering_screen().meters[0].pending_final
         self.assertIsNotNone(pending)
         assert pending is not None
         self.assertEqual(('2026-01', True), (pending.month, pending.actionable))
@@ -1039,7 +1068,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         assert pending_final is not None
         workflow.validate_archive_final_reading(management, pending_final)
         workflow.select_household(home)
-        self.assertEqual(workflow.list_meters()[0].pending_final, pending_final)
+        self.assertEqual(workflow.metering_screen().meters[0].pending_final, pending_final)
         terminal = workflow.terminal_form(service, date(2026, 1, 31), resource_stop=False)
         (source, endpoint), = terminal.preparation.endpoints
         workflow.submit_terminal(terminal, (HouseholdStreamInput(source, endpoint.episode_id, self.values('110')),))
@@ -2607,10 +2636,10 @@ class HouseholdDesktopTests(HouseholdFixture):
 
         from application.desktop.interfaces import DesktopWorkflows
         from application.desktop.workflow import DesktopWorkflow
-        expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider rename_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream list_meters meter_creation_form submit_meter_creation assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
+        expected = set("""list_service_types list_provider_offerings list_utility_plans create_provider rename_provider utility_form submit_utility catalogue_form submit_catalogue validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment cancel_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services create_service service_histories resolve_service replace_service_bindings list_streams create_stream assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan defaults_form submit_defaults account_payments account_adjustments""".split())
         expected.update("""prepare_catalog_service commit_catalog_service list_catalog_services prepare_provider_service commit_provider_service list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
         expected.update(('terminal_form', 'submit_terminal'))
-        expected.update(('save_catalog_service_with_providers', 'create_named_meter', 'getting_started'))
+        expected.update(('save_catalog_service_with_providers', 'getting_started'))
         expected.update(('displaced_account_ids', 'account_correction_form', 'submit_account_correction',
                          'preview_account_replacement', 'confirm_account_replacement'))
         expected.update(('list_provider_cutoffs', 'prepare_provider_cutoff', 'commit_provider_cutoff',

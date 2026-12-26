@@ -14,16 +14,15 @@ from gtk_ui.details import GtkDetails
 from gtk_ui.form_style import FormPage
 from gtk_ui.history import GtkHistory
 from gtk_ui.households.accounts import GtkHouseholdAccounts
-from gtk_ui.households.management import GtkHouseholdManagement
-from gtk_ui.households.meters import GtkHouseholdMeters
 from gtk_ui.households.services import GtkHouseholdServices
-from gtk_ui.households.workspace import GtkHouseholdShell
 from gtk_ui.service_catalogue import GtkCatalogue
 from gtk_ui.sidebar_icons import sidebar_image
+from gtk_ui.views import GtkPage, GtkSelectorView
 from paths import project_path
 from presentation.navigation import (
     HIDE_LOG_BANNER_CAPTION,
     MANAGEMENT,
+    METERS,
     OPEN_LOG_CAPTION,
     READINGS_CAPTION,
     SIDEBAR_ROUTES,
@@ -65,12 +64,9 @@ def build_shell(shell, appearance, *, catalogue_only):
         if not entry.footer:
             sidebar_box.append(shell.sidebar[entry.route])
 
-    shell.household_shell = GtkHouseholdShell(
-        shell.workflows, shell._workspace_changed,
-        open_management=lambda: shell.switch_tab(MANAGEMENT),
-        open_create=shell._open_household_creation,
-    )
-    sidebar_box.append(shell.household_shell.widget)
+    selector = GtkSelectorView()
+    shell._create_household_screens(selector, management=GtkPage(), meters=GtkPage())
+    sidebar_box.append(selector.widget)
 
     spacer = Gtk.Box()
     spacer.set_vexpand(True)
@@ -119,9 +115,7 @@ def build_shell(shell, appearance, *, catalogue_only):
     _build_dashboard_view(shell)
     _build_history_view(shell)
     _build_accounts_view(shell)
-    shell.meters = GtkHouseholdMeters(shell.workflows, shell._household_changed,
-                              open_final_period=shell._open_meter_final_period)
-    shell.stack.add_named(shell.meters.widget, "meters")
+    shell.stack.add_named(shell.meters.view.widget, METERS)
     _build_details_view(shell)
     shell.services = GtkHouseholdServices(shell.workflows, shell._household_changed,
                                          open_account=shell.open_service_account)
@@ -137,10 +131,7 @@ def build_shell(shell, appearance, *, catalogue_only):
     GtkAppearanceSettings(appearance, shell.win.get_display(), settings)
     shell.backup_settings = GtkBackupSettings(shell, settings)
     shell.stack.add_named(settings.widget, "settings")
-    shell.household_management = GtkHouseholdManagement(
-        shell.workflows, shell._refresh_household_selector, open_final_period=shell._open_archive_final_period,
-    )
-    shell.stack.add_named(shell.household_management.widget, MANAGEMENT)
+    shell.stack.add_named(shell.household_management.view.widget, MANAGEMENT)
 
 
 def _sidebar_brand():

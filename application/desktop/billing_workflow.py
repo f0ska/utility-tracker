@@ -22,6 +22,9 @@ from core.payments import PaymentAmountChoice, PaymentOptions, choose_payment_am
 from core.period_workflow import PeriodCalculationError
 from core.settlement import SettlementStatus
 
+_BILLED_LABEL = "Сума, нарахована компанією"
+_CUSTOM_AMOUNT_LABEL = "Власна сума"
+
 
 def _payment_option(choice, label, amount, default):
     amount_text = f"{amount:.2f} грн" if amount is not None else "-- грн"
@@ -161,14 +164,14 @@ class HouseholdDesktopBilling:
         if details is None:
             raise NotFoundError(f"Нарахування не знайдено: {period}/{service_key}")
         return BilledForm(period, service_key, details.title, DecimalField(
-            "billed.amount", "Сума, нарахована компанією", "грн", details.billed,
+            "billed.amount", _BILLED_LABEL, "грн", details.billed,
             True, True,
         ), self.selection.context, self._state(period, service_key))
 
     def submit_billed(self, command):
         if not command.amount.strip():
             raise ValidationError('Введіть суму нарахування', (FieldProblem('billed.amount', 'Обов’язкове поле'),))
-        return self._submit(command, 'billed', amount=parse_decimal(command.amount, 'billed.amount'))
+        return self._submit(command, 'billed', amount=parse_decimal(command.amount, 'billed.amount', _BILLED_LABEL))
 
     def payment_form(self, period, service_key):
         details = self._period_reader.get_utility_details(period, service_key)
@@ -198,7 +201,7 @@ class HouseholdDesktopBilling:
         ))
         return PaymentForm(
             period, service_key, details.title, tuple(options),
-            DecimalField("payment.custom_amount", "Інша сума", "грн", None, True, True),
+            DecimalField("payment.custom_amount", _CUSTOM_AMOUNT_LABEL, "грн", None, True, True),
             self.selection.context, self._state(period, service_key),
         )
 
@@ -206,7 +209,7 @@ class HouseholdDesktopBilling:
         form = self.payment_form(command.period, command.service_key)
         if command.choice is PaymentAmountChoice.CUSTOM and not command.custom_amount.strip():
             raise ValidationError('Введіть суму оплати', (FieldProblem('payment.custom_amount', 'Обов’язкове поле'),))
-        custom = parse_decimal(command.custom_amount, 'payment.custom_amount') if command.choice is PaymentAmountChoice.CUSTOM else None
+        custom = parse_decimal(command.custom_amount, 'payment.custom_amount', _CUSTOM_AMOUNT_LABEL) if command.choice is PaymentAmountChoice.CUSTOM else None
         amount = choose_payment_amount(PaymentOptions(_option_amount(form, PaymentAmountChoice.CALCULATED), _option_amount(form, PaymentAmountChoice.BILLED), _option_amount(form, PaymentAmountChoice.OUTSTANDING)), command.choice, custom)
         return self._submit(command, 'payment', amount=amount, paid_date=self._clock().date().isoformat())
 
@@ -243,7 +246,7 @@ class HouseholdDesktopBilling:
         except ValueError as error:
             raise ValidationError('Оберіть вид коригування') from error
         reason = self._reason(command.reason, 'balance_adjustment.reason')
-        amount = parse_decimal(command.amount, 'balance_adjustment.amount')
+        amount = parse_decimal(command.amount, 'balance_adjustment.amount', 'Сума')
         if amount is None or amount <= 0:
             raise ValidationError('Введіть додатну суму', (FieldProblem('balance_adjustment.amount', 'Сума має бути більшою за нуль'),))
         command = replace(command, financial_state=replace(command.financial_state, month=command.effective_period))

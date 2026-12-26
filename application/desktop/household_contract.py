@@ -5,7 +5,6 @@ from decimal import Decimal
 from application.catalogue_storage import UtilityCataloguePreparation
 from application.household_storage import (
     AccountReplacementState,
-    HouseholdMeterCreationPreparation,
     HouseholdMeterPreparation,
     HouseholdPeriodEditor,
     HouseholdResumePreparation,
@@ -132,9 +131,3 @@ class HouseholdUtilityForm:
 @dataclass(frozen=True)
 class UtilityCatalogueForm:
     preparation: UtilityCataloguePreparation
-
-
-@dataclass(frozen=True)
-class HouseholdMeterCreationForm:
-    context: HouseholdContext
-    preparation: HouseholdMeterCreationPreparation

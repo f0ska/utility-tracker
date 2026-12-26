@@ -265,11 +265,16 @@ class DesktopHouseholdPeriodWorkflow:
     def _saved_field_key(month, reading):
         return f'stream.{reading.stream_id}.{month}.{reading.channel_id}.{reading.episode_id or ""}.{reading.observation_kind}'
 
+    @staticmethod
+    def _field_names(form):
+        return {field.key: f'{group.title} · {field.label}' for group in form.groups for field in group.fields}
+
     def _submit_amendment(self, retained, fresh, raw_values):
         from application.household_storage import HouseholdStreamInput
         from core.metering import ChannelValue
 
         fields = {field.key: field for group in fresh.groups for field in group.fields}
+        names = self._field_names(fresh)
         if not retained.amend or set(raw_values) - fields.keys():
             raise ValidationError('Невідомі або недоступні поля місяця')
         changes = {}
@@ -277,7 +282,7 @@ class DesktopHouseholdPeriodWorkflow:
             key = self._saved_field_key(fresh.period, reading)
             if key not in raw_values:
                 continue
-            value = parse_decimal(raw_values[key], key)
+            value = parse_decimal(raw_values[key], key, names[key])
             if value == reading.value:
                 continue
             if value is None or not fields[key].editable:
@@ -303,17 +308,18 @@ class DesktopHouseholdPeriodWorkflow:
         retained = command.expected_metering_context[0]
         if retained.context != command.context or retained.editor.month != command.period:
             raise HouseholdError('Foreign month editor')
-        fresh = self.period_form(command.period, amend=retained.amend)
+        fresh = self.period_form(command.period, installation_labels=True, amend=retained.amend)
         if fresh.mode != command.mode or fresh.expected_metering_context != command.expected_metering_context:
             raise ConflictError('Стан місяця змінився; відкрийте форму знову')
         if fresh.mode is PeriodFormMode.AMEND:
             return self._submit_amendment(retained, fresh, command.values)
         fields = {f.key: f for g in fresh.groups for f in g.fields}
+        names = self._field_names(fresh)
         if set(command.values) - fields.keys():
             raise ValidationError('Невідомі поля місяця')
         values = {}
         for key, field in fields.items():
-            value = parse_decimal(command.values.get(key, ''), key)
+            value = parse_decimal(command.values.get(key, ''), key, names[key])
             if field.required and value is None:
                 raise ValidationError('Заповніть усі обов’язкові поля', (FieldProblem(key, 'Обов’язкове поле'),))
             values[key] = value

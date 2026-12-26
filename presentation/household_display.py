@@ -27,8 +27,8 @@ def stream_label(stream: MeasurementStream, number: int) -> str:
     return f'Потік №{number} · ' + ', '.join(channel_labels(stream).values())
 
 
-def household_meter_captions(streams: tuple[StreamSnapshot, ...], names: dict[str, str], *, fallback=stream_label) -> dict[str, str]:
-    captions = [(snapshot.stream.stream_id, names.get(snapshot.stream.stream_id) or fallback(snapshot.stream, number))
+def household_meter_captions(streams: tuple[StreamSnapshot, ...], names: dict[str, str]) -> dict[str, str]:
+    captions = [(snapshot.stream.stream_id, names.get(snapshot.stream.stream_id) or f'Лічильник №{number}')
                 for number, snapshot in enumerate(streams, 1)]
     totals = Counter(caption for _, caption in captions)
     reserved = set(totals)
@@ -46,18 +46,6 @@ def household_meter_captions(streams: tuple[StreamSnapshot, ...], names: dict[st
                 result[stream_id] = unique
                 break
     return result
-
-
-def episode_history(snapshot: StreamSnapshot, *, labels: dict[str, str] | None = None) -> str:
-    if labels is None:
-        labels = channel_labels(snapshot.stream)
-    lines = []
-    for number, episode in enumerate(snapshot.episodes, 1):
-        opening = ', '.join(f'{labels[v.channel_id]}: {v.value}' for v in episode.opening_values)
-        closing = ', '.join(f'{labels[v.channel_id]}: {v.value}' for v in episode.closing_values or ())
-        end = f'{episode.closing.month} ({closing})' if episode.closing else 'відкритий'
-        lines.append(f'Епізод №{number}: {episode.opening.month} ({opening}) → {end}')
-    return '\n'.join(lines)
 
 
 def tariff_components_with_currency(plan: HouseholdPlan) -> Iterator[tuple[TariffComponentDefinition, str]]:

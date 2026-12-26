@@ -14,14 +14,19 @@ from PySide6.QtGui import (
     QPaintEvent,
     QResizeEvent,
     QTextDocument,
+    QValidator,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QLabel,
     QPushButton,
+    QSpinBox,
     QStyle,
     QStyleOptionButton,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -34,7 +39,13 @@ from presentation.dashboard import (
     copy_amount_label,
 )
 from presentation.palette import palette_for
-from presentation.sidebar_icons import ARROW_ICON, CHECK_ICON, COPY_ICON
+from presentation.sidebar_icons import (
+    ARROW_ICON,
+    CHECK_ICON,
+    COPY_ICON,
+    DECREASE_ICON,
+    INCREASE_ICON,
+)
 from qt_ui.appearance import is_dark
 from qt_ui.icons import logo_pixmap, tinted_pixmap
 from qt_ui.sidebar_icons import REPAINT_EVENTS
@@ -47,10 +58,16 @@ from qt_ui.styles import (
 
 
 class TextLabel(QLabel):
-    """Wrapping text that asks for the width of its longest line, as a GTK label does."""
+    """Wrapping text that asks for the width of its longest line, as a GTK label does.
 
-    def __init__(self, text: str = "", *, role: str | None = None, tone: str | None = None):
+    With natural_chars it asks for at most the width of that many average characters.
+    """
+
+    def __init__(
+        self, text: str = "", *, role: str | None = None, tone: str | None = None, natural_chars: int | None = None,
+    ):
         super().__init__()
+        self._natural_chars = natural_chars
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setText(text)
         self.setWordWrap(True)
@@ -74,7 +91,10 @@ class TextLabel(QLabel):
             document.setDocumentMargin(0)
             document.setHtml(self.text())
             return ceil(document.idealWidth())
-        return self._content_width(self.text().splitlines())
+        width = self._content_width(self.text().splitlines())
+        if self._natural_chars is None:
+            return width
+        return min(width, self._natural_chars * self.fontMetrics().averageCharWidth())
 
     def sizeHint(self) -> QSize:
         self.ensurePolished()
@@ -114,6 +134,77 @@ class KeyDropDown(DropDown):
 
     def get_selected_key(self):
         return self.currentData()
+
+
+class NumberField(QSpinBox):
+    """A whole number with the step commands GTK shows at its end."""
+
+    def __init__(self, lower: int, upper: int):
+        super().__init__()
+        self.setRange(lower, upper)
+        self.setKeyboardTracking(False)
+        self.setCorrectionMode(QAbstractSpinBox.CorrectionMode.CorrectToNearestValue)
+        self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self._steps = (
+            _StepButton(DECREASE_ICON, self, self.stepDown), _StepButton(INCREASE_ICON, self, self.stepUp),
+        )
+        self.valueChanged.connect(lambda _value: self._apply_limits())
+        self._apply_limits()
+
+    def set_upper(self, upper: int) -> None:
+        self.setMaximum(upper)
+        self._apply_limits()
+
+    def _apply_limits(self) -> None:
+        self._steps[0].setEnabled(self.value() > self.minimum())
+        self._steps[1].setEnabled(self.value() < self.maximum())
+
+    def validate(self, text: str, position: int) -> object:
+        # A value outside the limits can be typed and is corrected afterwards.
+        if text.isdecimal():
+            within = self.minimum() <= int(text) <= self.maximum()
+            return (QValidator.State.Acceptable if within else QValidator.State.Intermediate), text, position
+        return super().validate(text, position)
+
+    def fixup(self, text: str) -> str:
+        return str(max(self.minimum(), min(self.maximum(), int(text)))) if text.isdecimal() else super().fixup(text)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        for index, step in enumerate(self._steps):
+            step.setGeometry(self.width() - 1 - _StepButton.WIDTH * (2 - index), 1, _StepButton.WIDTH, self.height() - 2)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        # Scrolling the form must not change the number below the pointer.
+        event.accept()
+
+
+class _StepButton(QPushButton):
+    WIDTH = 33
+
+    def __init__(self, glyph: str, owner: QWidget, step: Callable[[], None]):
+        super().__init__(owner)
+        self._glyph = glyph
+        self.setProperty("role", "step")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAutoRepeat(True)
+        self.clicked.connect(lambda _checked=False: step())
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        colors = palette_for(is_dark())
+        color = colors["ink"] if self.isEnabled() else blend(colors["ink"], colors["input"], DISABLED_OPACITY)
+        glyph = tinted_pixmap(self._glyph, color, 16, self.devicePixelRatioF())
+        with QPainter(self) as painter:
+            painter.drawPixmap((self.width() - 15) // 2, (self.height() - 16) // 2, glyph)
+
+
+class Tabs(QTabWidget):
+    """Tabs as tall as their tallest page."""
+
+    def heightForWidth(self, width: int) -> int:
+        pages = [page for index in range(self.count()) if (page := self.widget(index)) is not None]
+        return self.tabBar().sizeHint().height() + max((page.heightForWidth(width) for page in pages), default=0)
 
 
 class CheckBox(QCheckBox):
@@ -350,9 +441,11 @@ class OverflowMenu(QPushButton):
         self.style().unpolish(self)
         self.style().polish(self)
 
-    def add_action(self, caption: str, callback: Callable[[], None]) -> QPushButton:
+    def add_action(self, caption: str, callback: Callable[[], None], *, destructive: bool = False) -> QPushButton:
         button = QPushButton(caption, self.popup)
         button.setProperty("role", "menu-item")
+        if destructive:
+            button.setProperty("tone", "danger")
         button.setAutoDefault(True)
 
         def activate() -> None:

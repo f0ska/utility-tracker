@@ -20,6 +20,7 @@ from adapters.household_metering import HouseholdMetering
 from adapters.sqlite_households import SQLiteHouseholds
 from application.catalogue_storage import CatalogServiceCommand
 from application.household_storage import (
+    MeterMetadata,
     ServiceChange,
     ServiceSetup,
 )
@@ -77,13 +78,14 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
                                            (TariffRateDefinition('2026-01-01', Decimal('2')),)),),
                 (TariffMeasurementRole('water:1', 'Обсяг', 'м³'),),
             ))
-        stream = workflow.create_named_meter(context, 'Лічильник води', 'water', 1).snapshot.stream.stream_id
+        stream = workflow.add_meter_installation(
+            context, '2026-01', 'water', 1, MeterMetadata('Лічильник води', '', (), None), (Decimal(100),),
+        ).snapshot.stream.stream_id
         source = MeterCapability(stream, '1', 'м³')
         service = workflow.commit_service(workflow.prepare_service(ServiceSetup(
             home.household_id, first, accounts['old'], 'metered', '2026-01', 'water', plan_id='old',
             bindings=(MeasurementBinding('new', 'volume', 'water:1', '2026-01', (source,)),),
         )))
-        workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
         cutoff = ProviderCutoff(first, 'water', cutoff_month)
         if not late:
             workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
@@ -152,7 +154,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         app.build_ui()
 
         def shortcuts():
-            return [widget for widget in descendants(app.meters.widget)
+            return [widget for widget in descendants(app.meters.view.widget)
                     if isinstance(widget, Gtk.Button) and widget.get_visible()
                     and widget.get_label() == 'Відкрити показники за 2026-02']
 
@@ -162,9 +164,9 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         app.refresh_meters()
         self.assertEqual(1, len(shortcuts()))
         self.click(shortcuts()[0])
-        form = app.meters.dialogs[-1]
+        form = app.meters.view.dialogs[-1]
         self.assertEqual('2026-02-28', form.text('closure_date'))
-        self.click(form.prepare)
+        self.click(self.command(form, 'Перевірити'))
         self.assertEqual("", form.error.get_text())
         self.assertEqual(['closure_date'], list(form.entries))
         self.click(form.save)
@@ -220,7 +222,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         app.refresh_meters()
 
         def shortcuts():
-            return [widget for widget in descendants(app.meters.widget)
+            return [widget for widget in descendants(app.meters.view.widget)
                     if isinstance(widget, Gtk.Button) and widget.get_visible()
                     and widget.get_label() == 'Відкрити показники за 2026-01']
 
@@ -233,9 +235,9 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         app.refresh_meters()
         self.assertEqual(1, len(shortcuts()))
         self.click(shortcuts()[0])
-        form = app.meters.dialogs[-1]
+        form = app.meters.view.dialogs[-1]
         self.assertEqual('2026-01-31', form.text('closure_date'))
-        self.click(form.prepare)
+        self.click(self.command(form, 'Перевірити'))
         self.assertEqual("", form.error.get_text())
         self.assertEqual(['closure_date'], list(form.entries))
         self.click(form.save)
@@ -263,7 +265,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         app.refresh_meters()
         self.assertTrue(any(isinstance(widget, Gtk.Button) and widget.get_visible()
                             and widget.get_label() == 'Відкрити показники за 2026-01'
-                            for widget in descendants(app.meters.widget)))
+                            for widget in descendants(app.meters.view.widget)))
         with closing(connect(database)) as reopened:
             self.assertEqual([], reopened.execute(
                 'SELECT * FROM household_charges WHERE household_id=? AND service_id=?', (home.household_id, service.service_id),
@@ -285,7 +287,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         caption = 'Відкрити показники за 2026-01'
 
         def shortcuts():
-            return [widget for widget in descendants(app.meters.widget)
+            return [widget for widget in descendants(app.meters.view.widget)
                     if isinstance(widget, Gtk.Button) and widget.get_visible() and widget.get_label() == caption]
 
         def persisted():
@@ -307,11 +309,13 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.assertEqual('2026-02', workflow.period_form().period)
         installed, = workflow.meter_installations(self.workspace(workflow))
         self.assertTrue(installed.installed)
-        self.assertNotIn((installed.installation_id, 'opening'), app.meters.controls)
+        self.assertNotIn((installed.installation_id, 'opening'), app.meters.view.controls)
         self.assertEqual(1, len(shortcuts()), 'Active replacement must preserve the exact January Meters action')
         self.assertEqual(1, february_shortcuts)
         context = self.workspace(workflow)
-        independent = workflow.create_named_meter(context, 'Окремий лічильник', 'water', 1).snapshot.stream.stream_id
+        independent = workflow.add_meter_installation(
+            context, '2026-03', 'water', 1, MeterMetadata('Окремий лічильник', '', (), None), (Decimal(200),),
+        ).snapshot.stream.stream_id
         account = workflow.resolve_service(service.service_id, '2026-03').assignment.account_id
         workflow.commit_service(workflow.prepare_service(ServiceSetup(
             home.household_id, second, account, 'metered', '2026-03', 'water',
@@ -319,7 +323,6 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
             bindings=(MeasurementBinding('new', 'volume', 'water:1', '2026-03',
                                          (MeterCapability(independent, '1', 'м³'),)),),
         )))
-        workflow.submit_meter(workflow.meter_form(independent, 'install'), self.values('200'))
         before = persisted()
         now[0] = datetime(2026, 4, 21)
         app.refresh_dashboard()
@@ -335,7 +338,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
             self.assertIn('«Лічильники»', error.call_args.args[1])
         self.assertEqual(before, persisted())
         app.refresh_meters()
-        page = app.meters
+        page = app.meters.view
         removal = self.open(page, (installed.installation_id, 'remove'))
         self.fill(removal.entries['month'], '2026-03')
         self.fill(removal.entries['1'], '120')
@@ -360,7 +363,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.click(current)
         form = page.dialogs[-1]
         self.assertEqual('2026-01-31', form.text('closure_date'))
-        self.click(form.prepare)
+        self.click(self.command(form, 'Перевірити'))
         self.assertEqual("", form.error.get_text())
         self.assertEqual(before, persisted())
         endpoint, = (entry for key, entry in form.entries.items() if key != 'closure_date')
@@ -380,7 +383,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.assertEqual('2026-01', episode.closing.month if episode.closing else None)
         self.assertEqual(self.values('110'), episode.closing_values)
         self.assertEqual([], shortcuts())
-        page = app.meters
+        page = app.meters.view
         self.pages.append(page)
         installed, = (item for item in workflow.meter_installations(self.workspace(workflow))
                       if item.snapshot.stream.stream_id == stream)
@@ -403,7 +406,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.pages.append(app.services)
         stop = self.open(app.services, (service.service_id, 'cease'))
         self.fill(stop.entries['closure_date'], '2026-04-21')
-        self.click(stop.prepare)
+        self.click(self.command(stop, 'Перевірити'))
         self.assertEqual('', stop.error.get_text())
         self.assertIn('Вода', self.rendered(stop.box))
         endpoint, = (entry for key, entry in stop.entries.items() if key != 'closure_date')

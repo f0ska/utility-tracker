@@ -64,7 +64,9 @@ injects the shared quick-report formatter from `presentation`. GTK and Qt
 independently consume the shared presentation and application contracts.
 `presentation.navigation` owns the routes, their availability and the refresh order
 of both main windows, `presentation.entry_forms` the entry forms, quick report and
-export they open, and `presentation.palette` their colours.
+export they open, and `presentation.palette` their colours. `presentation.households`
+holds the household screens both desktops show, built from the elements of
+`presentation.views`.
 Native adapters own widgets, clipboard and file chooser actions.
 Their export effects share the atomic file writer in `export_delivery.py`.
 GTK's keyed and string dropdowns live together in `gtk_ui.controls`.
@@ -303,12 +305,13 @@ Qt provides:
 - entry of readings for a new month, correction of saved readings, provider amounts,
   payments, skips and their cancellation;
 - «Послуги оселі»: services based on the built-in presets except gas distribution, their
-  account and tariff by month, disabling and resuming;
-- «Лічильники»: sources, their connection to services, meter installation and removal;
+  account and tariff by month, their connection to meters, disabling and resuming;
+- «Лічильники»: meters, their readings, adding, editing, removal and pending final readings;
 - «Тарифи»: preset tariffs, rate changes with a preview, and optional correction of
   the previous month's charges;
 - «Рахунки»: accounts, account payments, balance adjustments and their reversal;
-- creating and selecting a household, the theme saved by GTK, and new log warnings above
+- «Керування оселями»: creating, archiving, restoring and deleting households;
+- selecting a household, the theme saved by GTK, and new log warnings above
   the page.
 
 These functions are available only in GTK:
@@ -316,8 +319,7 @@ These functions are available only in GTK:
 - «Послуги й тарифи»: the catalogue of providers, services and tariffs, and provider
   cutoffs with their dashboard notices;
 - connecting a household to a catalogue service and switching its provider;
-- editing meters and accounts, and separate final readings;
-- archiving, restoring and deleting households;
+- editing accounts, and stopping a service with its final readings;
 - «Налаштування»: the theme, backups and Google Drive;
 - «Початок роботи» and startup recovery.
 

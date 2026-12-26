@@ -3,10 +3,12 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
+from core.households import HouseholdComponentBinding
 from core.metering import ChannelValue, MeasurementChannel
 from core.period_workflow import NamedValue
 from core.service_presets import BUILT_IN_PRESETS
-from presentation.navigation import has_selected_household
+from presentation.household_display import channel_labels, stream_label
+from presentation.households.selection import has_selected_household
 
 from .page import HouseholdPage, label
 
@@ -18,6 +20,10 @@ class QtHouseholdServices(HouseholdPage):
             self.box.addWidget(label('Оберіть оселю'))
             return
         self.add('new', 'Додати послугу', self.new)
+        for number, snapshot in enumerate(self.workflows.list_streams(), 1):
+            if not snapshot.episodes:
+                self.add((snapshot.stream.stream_id, 'install'), f'Встановити лічильник: {stream_label(snapshot.stream, number)}',
+                         lambda s=snapshot.stream: self.install(s))
         presets = {(preset.key, preset.version) for preset in BUILT_IN_PRESETS.all()}
         for service in self.workflows.list_services():
             self.box.addWidget(label(f'{service.title} · {service.service_id}'))
@@ -27,10 +33,12 @@ class QtHouseholdServices(HouseholdPage):
                 ('assignment', 'Рахунок і план з місяця', self.assignment),
                 ('disable', 'Останній активний місяць', self.disable),
                 ('resume', 'Відновити з місяця', self.resume),
+                ('stream', 'Створити окремий потік', self.create_stream),
+                ('binding', 'Прив’язати складові до потоку', self.binding),
                 ('defaults', 'Типові обсяги', self.defaults),
                 ('history', 'Історія призначень', self.history),
             ):
-                if action in ('assignment', 'defaults') and not preset_service:
+                if action in ('assignment', 'stream', 'binding', 'defaults') and not preset_service:
                     continue
                 self.add((service.service_id, action), caption, lambda s=service, c=callback: c(s.service_id))
 
@@ -67,6 +75,65 @@ class QtHouseholdServices(HouseholdPage):
             sources()
         editor.action('Створити новий порожній потік для цього типу', stream, close=False)
         editor.action('Обрати наявні джерела / підготувати створення', sources, close=False)
+        return editor
+
+    def _preset_service(self, service_id):
+        service = next(s for s in self.workflows.list_services() if s.service_id == service_id)
+        return service, BUILT_IN_PRESETS.get(service.preset_key)
+
+    def create_stream(self, service_id):
+        context = self.workflows.context
+        assert context is not None
+        _service, preset = self._preset_service(service_id)
+        self.workflows.create_stream(
+            context, tuple(MeasurementChannel(c.key, c.key, c.unit) for c in preset.channels),
+        )
+        self.changed()
+
+    def binding(self, service_id):
+        service, preset = self._preset_service(service_id)
+        context = self.workflows.context
+        assert context is not None and context.household_id is not None
+        household_id = context.household_id
+        streams = {number: s.stream for number, s in enumerate(self.workflows.list_streams(), 1)}
+        editor = self.editor('Джерела складових послуги')
+        choices = {}
+        for component in preset.components:
+            if component.channel_key is None:
+                continue
+            channel = next(c for c in preset.channels if c.key == component.channel_key)
+            sources = choices[component.key] = [
+                (number, stream, c.channel_id) for number, stream in streams.items()
+                for c in stream.channels if c.unit == channel.unit and c.role == channel.key
+            ]
+            editor.choice(component.key, component.title, [
+                (str(index), f'{stream_label(stream, number)} · {channel_labels(stream)[channel_id]}')
+                for index, (number, stream, channel_id) in enumerate(sources)
+            ])
+
+        def save():
+            bindings = tuple(
+                HouseholdComponentBinding(household_id, service_id, component, stream.stream_id, channel_id)
+                for component, sources in choices.items()
+                for _number, stream, channel_id in (sources[int(editor.key(component))],)
+            )
+            self.workflows.replace_service_bindings(
+                context, service_id, bindings, expected_revision=service.revision,
+            )
+
+        editor.action('Зберегти зв’язки (спільний потік лише явно)', save)
+        return editor
+
+    def install(self, stream):
+        form = self.workflows.meter_form(stream.stream_id, 'install')
+        editor = self.editor('Встановлення')
+        editor.box.addWidget(label(f'Місяць операції: {form.preparation.operation_month}'))
+        labels = channel_labels(stream)
+        for channel in stream.channels:
+            editor.entry(channel.channel_id, labels[channel.channel_id])
+        editor.action('Зберегти', lambda: self.workflows.submit_meter(form, tuple(
+            ChannelValue(c.channel_id, Decimal(editor.text(c.channel_id))) for c in stream.channels
+        )))
         return editor
 
     def assignment(self, service_id):

@@ -1,12 +1,15 @@
 """Shared Qt page and form composition; callers retain commands and navigation."""
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from html import escape
+from itertools import pairwise
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtGui import QAccessible, QAccessibleEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPushButton,
     QSizePolicy,
@@ -17,7 +20,7 @@ from PySide6.QtWidgets import (
 from presentation.palette import palette_for
 from qt_ui.appearance import is_dark
 from qt_ui.controls import DropDown, TextLabel
-from qt_ui.layouts import ActionLayout, CardHeaderLayout
+from qt_ui.layouts import ActionLayout, CardHeaderLayout, TableLayout
 from qt_ui.scrolling import ScrollArea
 from qt_ui.styles import blend
 
@@ -56,11 +59,15 @@ def heading_row(title: QLabel, commands: Iterable[QPushButton] = ()) -> QHBoxLay
     row = QHBoxLayout()
     row.setSpacing(6)
     row.addWidget(title, 1, Qt.AlignmentFlag.AlignVCenter)
-    for index, command in enumerate(commands):
-        if index == 0:
-            row.addSpacing(10)
-        row.addWidget(command, 0, Qt.AlignmentFlag.AlignVCenter)
+    for command in commands:
+        add_heading_command(row, command)
     return row
+
+
+def add_heading_command(row: QHBoxLayout, command: QPushButton) -> None:
+    if row.count() == 1:
+        row.addSpacing(10)
+    row.addWidget(command, 0, Qt.AlignmentFlag.AlignVCenter)
 
 
 def page_layout(content: QWidget) -> QVBoxLayout:
@@ -79,7 +86,7 @@ def content_card(*, spacing: int = 16) -> tuple[QFrame, QVBoxLayout]:
     return card, layout
 
 
-def card_header(title: str, badge: QLabel | None = None) -> QWidget:
+def card_header(title: str, badge: QWidget | None = None) -> QWidget:
     header = QWidget()
     layout = CardHeaderLayout(header)
     layout.addWidget(TextLabel(title, role="card-title"))
@@ -101,12 +108,49 @@ def action_button(caption: str, run: Callable[[], None], role: str | None = None
 def action_area(commands: Iterable[QWidget] = ()) -> QWidget:
     """Commands aligned to the end, stacked where their row does not fit."""
     area = QWidget()
-    layout = ActionLayout(area)
+    ActionLayout(area)
     for command in commands:
-        # Commands of one row share the height of the tallest.
-        command.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        layout.addWidget(command)
+        add_area_command(area, command)
     return area
+
+
+def add_area_command(area: QWidget, command: QWidget) -> None:
+    # Commands of one row share the height of the tallest.
+    command.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+    layout = area.layout()
+    assert layout is not None
+    layout.addWidget(command)
+
+
+def table_cell(text: str, *, header: bool = False, total: bool = False, numeric: bool = False) -> TextLabel:
+    cell = TextLabel(text, role="table-header" if header else "table-cell")
+    cell.setProperty("total", total)
+    cell.setAlignment(
+        (Qt.AlignmentFlag.AlignRight if numeric else Qt.AlignmentFlag.AlignLeft)
+        | Qt.AlignmentFlag.AlignVCenter
+    )
+    return cell
+
+
+def table(columns: int, cells: Iterable[QWidget], *, expanding: Sequence[int] = ()) -> QWidget:
+    """Rows of cells in reading order; the expanding columns share the spare width."""
+    widget = QWidget()
+    layout = TableLayout(columns, widget, expanding=expanding)
+    for cell in cells:
+        layout.addWidget(cell)
+    return widget
+
+
+def clear_layout(layout: QLayout) -> None:
+    """Remove the widgets of a layout; a command of theirs may still be running."""
+    while (item := layout.takeAt(0)) is not None:
+        nested, widget = item.layout(), item.widget()
+        if nested is not None:
+            clear_layout(nested)
+        elif widget is not None:
+            widget.hide()
+            widget.setParent(None)
+            QTimer.singleShot(0, widget.deleteLater)
 
 
 def _section_description(text: str) -> QLabel:
@@ -115,6 +159,69 @@ def _section_description(text: str) -> QLabel:
     label.setTextFormat(Qt.TextFormat.RichText)
     label.setAccessibleName(text)
     return label
+
+
+class FormFeedback(TextLabel):
+    """The message of the last failure: focusable, but its text offers no selection or caret."""
+
+    def __init__(self, inset: int = 11) -> None:
+        super().__init__(role="form-error")
+        self._inset = inset
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.hide()
+        self._reveal_timer = QTimer(self)
+        self._reveal_timer.setSingleShot(True)
+        self._reveal_timer.setInterval(0)
+        self._reveal_timer.timeout.connect(self._reveal)
+
+    def show_message(self, message: str) -> None:
+        """Show the message and bring it into view, also when it repeats the previous one."""
+        self.setText(message)
+        self.setAccessibleName(message)
+        self.show()
+        QAccessible.updateAccessibility(QAccessibleEvent(self, QAccessible.Event.Alert))
+        # The position is known only after the layout made room for the message.
+        self._reveal_timer.start()
+
+    def clear_message(self) -> None:
+        self._reveal_timer.stop()
+        self.setText("")
+        self.hide()
+
+    def _reveal(self) -> None:
+        self.setFocus()
+        area = self.parentWidget()
+        while area is not None and not isinstance(area, ScrollArea):
+            area = area.parentWidget()
+        if area is None:
+            return
+        content = area.widget()
+        assert content is not None
+        top = self.mapTo(content, QPoint(0, 0)).y()
+        inset = min(self._inset, max(0, area.viewport().height() - self.height()))
+        area.verticalScrollBar().setValue(top - inset)
+
+
+def _tab_stops(layout: QLayout) -> Iterator[QWidget]:
+    for index in range(layout.count()):
+        item = layout.itemAt(index)
+        assert item is not None
+        widget = item.widget()
+        inner = item.layout() if widget is None else widget.layout()
+        if widget is not None and widget.focusPolicy() & Qt.FocusPolicy.TabFocus:
+            yield widget
+        elif inner is not None:
+            yield from _tab_stops(inner)
+
+
+def order_tab_stops(content: QWidget) -> list[QWidget]:
+    """Make Tab follow the reading order, whatever order the controls were created in."""
+    layout = content.layout()
+    assert layout is not None
+    stops = list(_tab_stops(layout))
+    for before, after in pairwise(stops):
+        QWidget.setTabOrder(before, after)
+    return stops
 
 
 class FormSection:
@@ -143,6 +250,9 @@ class FormSection:
     def add(self, child: QWidget) -> None:
         self._layout.addWidget(child)
 
+    def clear(self) -> None:
+        clear_layout(self._layout)
+
     def set_visible(self, visible: bool) -> None:
         """Hide or show the section together with the space above it."""
         holder = self.widget.parentWidget()
@@ -156,7 +266,7 @@ def field_row(section: FormSection, caption: str, control: QWidget, *, hint: str
     layout = QVBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(8)
-    label = TextLabel(caption)
+    label = TextLabel(caption, natural_chars=30)
     label.setBuddy(control)
     control.setAccessibleName(caption)
     layout.addWidget(label)
@@ -226,8 +336,11 @@ class FormPage(ScrollArea):
     def add_widget(self, child: QWidget) -> None:
         self._add(child, 0)
 
-    def add_actions(self, commands: Iterable[QWidget]) -> None:
-        self._add(action_area(commands), 16)
+    def add_actions(self, commands: Iterable[QWidget]) -> QWidget:
+        """Add footer commands and return their area for add_area_command."""
+        area = action_area(commands)
+        self._add(area, 16)
+        return area
 
     def _add(self, child: QWidget, spacing: int) -> None:
         holder = QWidget()

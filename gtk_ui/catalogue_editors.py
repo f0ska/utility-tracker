@@ -75,7 +75,7 @@ class CatalogueEditors:
                 editor.box.append(label(' · '.join(eligible)))
             editor.action('Лише зберегти ставки', lambda: self.workflows.confirm_plan(result, False))
             editor.action('Скоригувати всі показані нарахування', lambda: self.workflows.confirm_plan(result, True))
-            editor.action('Скасувати попередній перегляд', lambda: self.workflows.cancel_plan(result), style='btn-secondary')
+            editor.action('Скасувати попередній перегляд', lambda: self.workflows.cancel_plan(result), role='secondary')
         editor.action('Попередній перегляд', preview, close=False)
         return editor
 

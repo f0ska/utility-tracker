@@ -4,18 +4,10 @@ from decimal import Decimal
 
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.households import HouseholdPlan, preset_structure_signature
-from core.metering import (
-    ChannelValue,
-    MeasurementChannel,
-    MeasurementStream,
-    MeterBoundary,
-    MeterEpisode,
-)
-from core.metering_records import StreamSnapshot
+from core.metering import MeasurementChannel, MeasurementStream
 from core.service_presets import BUILT_IN_PRESETS
 from presentation.household_display import (
     channel_labels,
-    episode_history,
     stream_label,
     tariff_schedule,
 )
@@ -30,18 +22,6 @@ class HouseholdDisplayTests(unittest.TestCase):
         ))
         self.assertEqual({'first': 'Основний (м³) №1', 'second': 'Основний (м³) №2', 'third': 'Канал (л)'}, channel_labels(stream))
         self.assertEqual('Потік №3 · Основний (м³) №1, Основний (м³) №2, Канал (л)', stream_label(stream, 3))
-
-    def test_history_keeps_exact_months_values_and_units(self):
-        stream = MeasurementStream('private-stream', 'private-home', (MeasurementChannel('private-channel', 'day', 'кВт·год'),))
-        first = MeterEpisode('private-first', stream.stream_id, MeterBoundary('2026-01', 0),
-            (ChannelValue('private-channel', Decimal('1.2300')),), MeterBoundary('2026-02', 0),
-            (ChannelValue('private-channel', Decimal('2.3400')),))
-        second = MeterEpisode('private-second', stream.stream_id, MeterBoundary('2026-03', 0),
-            (ChannelValue('private-channel', Decimal('0')),))
-        snapshot = StreamSnapshot(stream, (first, second), 2)
-        self.assertEqual('Епізод №1: 2026-01 (День (кВт·год): 1.2300) → 2026-02 (День (кВт·год): 2.3400)\n'
-            'Епізод №2: 2026-03 (День (кВт·год): 0) → відкритий', episode_history(snapshot))
-        self.assertEqual('', episode_history(StreamSnapshot(stream, (), 0)))
 
     def test_tariff_schedule_preserves_zero_unset_precision_and_every_date(self):
         plan = HouseholdPlan('private-plan', 'Water', preset_structure_signature(BUILT_IN_PRESETS.get('water')), (

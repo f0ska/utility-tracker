@@ -189,7 +189,6 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
         workflows.save_catalog_service_with_providers(
             CatalogServiceCommand(CatalogService('water', 'Вода')), (), ('Водоканал',),
         )
-        workflows.create_named_meter(context, 'Kitchen', 'water', 1)
         app = UtilityTrackerApp(WorkspaceLaunch(desktop=desktop))
         app.win = Gtk.Window(title='Synthetic focus roles', default_width=1200, default_height=900)
         self.addCleanup(app.win.destroy)
@@ -219,7 +218,7 @@ class GtkLayoutPolishConformanceTests(unittest.TestCase):
                 self.assert_button_focus_pixels(app.win, button, role, scheme)
             app.switch_tab('meters')
             settle()
-            add_meter = next(n for n in descendants(app.meters.widget)
+            add_meter = next(n for n in descendants(app.meters.view.widget)
                              if isinstance(n, Gtk.Button) and n.get_label() == 'Додати лічильник')
             add_meter.emit('clicked')
             settle()

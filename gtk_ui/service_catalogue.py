@@ -361,7 +361,7 @@ class GtkCatalogue:
                 raise ValueError(catalogue_error_message(error)) from error
 
         editor.action('Перевірити', preview, close=False)
-        confirm = editor.action('Підтвердити припинення', commit, style='btn-danger')
+        confirm = editor.action('Підтвердити припинення', commit, role='danger')
         confirm.set_sensitive(False)
         month.connect('changed', invalidate)
         editor.window.present()

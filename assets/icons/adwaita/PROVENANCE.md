@@ -15,3 +15,5 @@ The licence is reproduced in LICENSE.
 | pan-down-symbolic.svg | Adwaita/symbolic/ui/pan-down-symbolic.svg | dcf100785498b470013ec4201e5a5b3ed75fce48d38fbe0cb398d01d4699ae12 |
 | object-select-symbolic.svg | Adwaita/symbolic/actions/object-select-symbolic.svg | 2f316af0449a986b2193b63083d2b4e083a2dc05f2c50da8b46f2baebb277535 |
 | edit-copy-symbolic.svg | Adwaita/symbolic/actions/edit-copy-symbolic.svg | 7aa32044a367ce62d42332ac5b3b2517ddc87fbe9798a091f191df6c86481579 |
+| value-decrease-symbolic.svg | Adwaita/symbolic/actions/value-decrease-symbolic.svg | b895440526175b8b9bb91ecd00a3bba8c16f1499cbe0a8343a228842fae87e9f |
+| value-increase-symbolic.svg | Adwaita/symbolic/actions/value-increase-symbolic.svg | 1906f29a4554ec453d656ca6d14d4bb70051a48a77f460c1fb88c5ba63fffc2c |

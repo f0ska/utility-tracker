@@ -12,7 +12,6 @@ from application.desktop.household_contract import (
     AccountReplacementPreview,
     HouseholdActivityForm,
     HouseholdAssignmentForm,
-    HouseholdMeterCreationForm,
     HouseholdMeterForm,
     HouseholdMonthForm,
     HouseholdResumeForm,
@@ -22,8 +21,6 @@ from application.desktop.household_contract import (
 from application.desktop.support import previous_period
 from application.household_storage import (
     AccountCorrectionState,
-    HouseholdMeterConfiguration,
-    HouseholdMeterCreation,
     HouseholdMeterStorage,
     HouseholdPeriodSnapshot,
     HouseholdPeriodStorage,
@@ -32,7 +29,6 @@ from application.household_storage import (
     MeterBindingForm,
     MeterInstallation,
     MeterMetadata,
-    NamedHouseholdMeterCreation,
     NewPaymentAccount,
     ServiceChange,
     ServiceConfigurationPreparation,
@@ -365,40 +361,10 @@ class DesktopHouseholdWorkflow:
             raise HouseholdError('Household meter storage is unavailable')
         return self.meters.list_meters(self.require_context(self.context))
 
-    def meter_creation_form(self, service_type_id, name, channels):
-        from uuid import uuid4
-
-        household = self.require_context(self.context)
-        if self.meters is None:
-            raise HouseholdError('Household meter storage is unavailable')
-        command = HouseholdMeterCreation(MeasurementStream(uuid4().hex, household, channels), service_type_id, name)
-        return HouseholdMeterCreationForm(self.context, self.meters.prepare_creation(command))
-
-    def submit_meter_creation(self, form):
-        household = self.require_context(form.context)
-        if self.meters is None or form.preparation.command.stream.household_id != household:
-            raise HouseholdError('Meter household changed')
-        return self.meters.commit_creation(form.preparation)
-
     def list_streams(self):
         if self.meters is None:
             raise HouseholdError('Household meter storage is unavailable')
         return self.meters.list_streams(self.require_context(self.context))
-
-    def create_named_meter(self, context: HouseholdContext, name: str,
-                           catalog_service_id: str, zone_count: int) -> HouseholdMeterConfiguration:
-        from uuid import uuid4
-
-        household = self.require_context(context)
-        if self.meters is None:
-            raise HouseholdError('Household meter storage is unavailable')
-        from core.households import catalogue_registers
-
-        channels = catalogue_registers(zone_count)
-        command = NamedHouseholdMeterCreation(
-            MeasurementStream(uuid4().hex, household, channels), name.strip(), catalog_service_id,
-        )
-        return self.meters.commit_named_creation(self.meters.prepare_named_creation(command))
 
     def create_stream(self, context, channels):
         from uuid import uuid4

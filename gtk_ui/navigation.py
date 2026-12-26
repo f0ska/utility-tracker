@@ -5,13 +5,8 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib
 
 import app_logging
-from gtk_ui.actions import (
-    GtkEntryForms,
-    show_acknowledgement,
-    show_household_creation,
-)
+from gtk_ui.actions import GtkEntryForms, show_acknowledgement
 from gtk_ui.dashboard import getting_started_guide
-from gtk_ui.households.terminal import terminal_editor
 from gtk_ui.shell_effects import GtkShellEffects
 from presentation.navigation import (
     CATALOGUE,
@@ -59,9 +54,6 @@ class GtkShellNavigation(ShellNavigation):
             else:
                 button.remove_css_class("sidebar-button-active")
         self.btn_readings.set_sensitive(self.readings_enabled)
-
-    def show_household_selector(self, *, managing, on_management_page):
-        self.household_shell.refresh(managing=managing, on_management_page=on_management_page)
 
     def refresh_page(self, route, *, restart=False):
         if route == HISTORY:
@@ -119,38 +111,6 @@ class GtkShellNavigation(ShellNavigation):
         if self._workspace_actions_allowed() and self.accounts.context == self.workflows.context:
             self._show_route(SERVICES)
             self.refresh_page(SERVICES)
-
-    # Household screens and forms
-
-    def _open_archive_final_period(self, pending):
-        context = self.workflows.select_household(pending.household_id)
-        self._workspace_changed()
-        self._open_meter_final_period(
-            context, pending, lambda: self.workflows.validate_archive_final_reading(context, pending),
-        )
-
-    def _open_meter_final_period(self, context, pending, revalidate):
-        editor = terminal_editor(self.meters, context, pending.service_id, pending=pending, revalidate=revalidate)
-        editor.on_success = self._provider_cutoff_changed
-        editor.window.present()
-
-    def _open_household_creation(self):
-        if self._managing_households:
-            self.switch_tab(MANAGEMENT)
-        context = self.workflows.context
-
-        def create(name, address):
-            household = self.workflows.create_household(context, name, address.strip() or None)
-            if not self._managing_households:
-                self.workflows.select_household(household.household_id)
-
-        def created():
-            if self._managing_households:
-                self.household_management.changed()
-            else:
-                self._workspace_changed()
-
-        show_household_creation(self.win, create, created, self.household_management.dialogs)
 
     def open_provider_followup(self, context, notice, *, switch):
         if not self._validate_retained_context(context):

@@ -23,9 +23,10 @@ from gtk_ui.form_style import (
     details_table,
     section,
 )
+from gtk_ui.views import clear
 from presentation.household_display import distinct_labels
 
-from .page import HouseholdPage, clear
+from .page import HouseholdPage
 
 
 def supplier_account_labels(workflows):
@@ -34,18 +35,6 @@ def supplier_account_labels(workflows):
         (link.supplier_account_id, f'{providers[link.supplier_id]} · № {link.account_number}')
         for link in workflows.list_supplier_accounts()
     ])
-
-
-def account_labels(workflows, accounts):
-    providers = distinct_labels([(p.supplier_id, p.name) for p in workflows.list_suppliers()])
-    links = {link.supplier_account_id: link for link in workflows.list_supplier_accounts()}
-    captions = []
-    for account in accounts:
-        link = links.get(account.supplier_account_id)
-        identity = (f'{account.title} · {providers[link.supplier_id]} · № {link.account_number}'
-                    if link else f'{account.title} · Без постачальника')
-        captions.append((account.account_id, identity))
-    return distinct_labels(captions)
 
 
 def balance_label(settlement):
@@ -63,8 +52,6 @@ def required_reason(text, field_key):
 
 
 class GtkHouseholdAccounts(HouseholdPage):
-    footer_close = False
-
     def __init__(self, workflows, on_success, back):
         super().__init__(workflows, on_success)
         self.back = back
@@ -99,7 +86,7 @@ class GtkHouseholdAccounts(HouseholdPage):
         self.start(correction.account.title, parent_title=self.parent_title)
         self.add('back', '← Назад', self.back)
         menu = OverflowMenu()
-        self._header_commands.append(menu)
+        self._commands.append(menu)
         self.add('correct', 'Редагувати реквізити',
                  lambda: self.correct(context, account_id), menu=menu)
         summary = content_card()
@@ -205,7 +192,7 @@ class GtkHouseholdAccounts(HouseholdPage):
                      lambda r=row: self.operation_details(r), menu=menu)
             if row.reversible:
                 self.add((fact.kind, fact.fact_id, 'reverse'), 'Скасувати операцію',
-                         lambda r=row: self.reverse(context, r), style='btn-danger', menu=menu)
+                         lambda r=row: self.reverse(context, r), role='danger', menu=menu)
         return grid
 
     def operation_details(self, row):
@@ -233,7 +220,7 @@ class GtkHouseholdAccounts(HouseholdPage):
         editor.action('Скасувати операцію',
                       lambda: self.workflows.submit_financial(form.submission(
                           required_reason(editor.text('reason'), reason_key))),
-                      style='btn-danger')
+                      role='danger')
         return editor
 
     def payment(self, context, account_id):
@@ -249,7 +236,7 @@ class GtkHouseholdAccounts(HouseholdPage):
         editor.entry('month', 'Розрахунковий період РРРР-ММ', form.month, field_key=month_key)
 
         def submit():
-            amount = parse_decimal(editor.text('amount'), amount_key)
+            amount = parse_decimal(editor.text('amount'), amount_key, 'Сума')
             if amount is None or amount <= 0:
                 message = 'Введіть додатну суму платежу'
                 raise ValidationError(message, (FieldProblem(amount_key, message),))

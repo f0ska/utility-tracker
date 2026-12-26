@@ -18,7 +18,6 @@ from presentation.entry_forms import (
     BILLED_TITLE,
     CANCEL_CAPTION,
     CONFIRM_PAYMENT_CAPTION,
-    CUSTOM_AMOUNT_CAPTION,
     PAYMENT_TITLE,
     SAVE_CAPTION,
     custom_amount_enabled,
@@ -116,7 +115,7 @@ class GtkPaymentForm:
             self._option_buttons[option.choice] = button
 
         self._custom_group = self._page.add_section()
-        self._custom_entry = entry_row(self._custom_group, CUSTOM_AMOUNT_CAPTION,
+        self._custom_entry = entry_row(self._custom_group, field_caption(form.custom_amount),
                                        form.custom_amount.initial,
                                        lock_reason=form.custom_amount.lock_reason)
         self._sync_custom_entry()

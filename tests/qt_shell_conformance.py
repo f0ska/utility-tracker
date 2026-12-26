@@ -31,7 +31,7 @@ from application.desktop.contract import (
 )
 from application.desktop.interfaces import DesktopWorkflows
 from core.households import HouseholdContext
-from core.metering_records import Household
+from core.metering_records import Household, HouseholdManagementRow
 from presentation.appearance import ThemeMode
 from presentation.palette import DARK, LIGHT
 from qt_ui.appearance import QtAppearance
@@ -66,6 +66,12 @@ class StubReadWorkflow(StubDashboardWorkflow):
 
     def list_households(self):
         return (Household('fixture', 'Synthetic household'),)
+
+    def list_household_management(self):
+        return (HouseholdManagementRow('fixture', 'Synthetic household'),)
+
+    def meter_installations(self, context):
+        return ()
 
     def list_accounts(self):
         return ()

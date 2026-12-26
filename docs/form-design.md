@@ -54,6 +54,37 @@ GTK app and the catalogue differ, Qt follows the GTK app.
   values, construct commands, save data or navigate. Workflows own validation and
   stale-state checks; the screen definition owns confirmations and error placement.
 
+## Shared screens
+
+`presentation.views` holds the elements a shared screen is built from. `gtk_ui.views` and
+`qt_ui.views` implement each one once, and the type checker compares both with it. A
+definition never sees a toolkit type.
+
+| Element | What a screen does with it |
+| --- | --- |
+| `Page` | Starts with a heading and its commands, then adds texts, cards or tabs. Creates form windows. |
+| `Card` | Adds texts, commands at its end and rarer commands behind «⋮». |
+| `CardArea` | Content of one tab: texts and cards. |
+| `Editor` | A form window: fields under stable keys, footer commands, feedback and dismissal. |
+| `FormArea` | Order of texts, tables and nested sections. `clear` makes room for changed fields; `Editor.take` keeps their raw text before that. |
+| `Command` | A footer command that changes its caption, visibility or availability. |
+| `SelectorView` | The household selector of the sidebar, or one command in its place. |
+
+A form without fields is a confirmation: its first command dismisses it and has the focus.
+A command of a page or card returns the form to open. A failure listed in
+`presentation.command_errors` shows its text in the form, or on the page when no form is
+open.
+
+To add a shared screen:
+
+1. Write the definition in `presentation`. Give it the workflows, its `Page` and the
+   callbacks that leave it, and build the content in `refresh`.
+2. Create it in `ShellNavigation` with a page of the current window.
+3. In both shells add the page to the stack and to the pages `refresh_page` renders.
+4. Add an element to `presentation.views` only when a screen needs one that is missing,
+   and implement it in both `views` modules.
+5. Test the screen in `tests/parity/household_screen_cases.py`. Both desktops run it.
+
 ## Native GTK implementation
 
 `gtk_ui.form_style.FormPage` uses `Adw.PreferencesGroup` and ordinary `Gtk.Entry`
@@ -126,8 +157,12 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Commands behind «⋯» | `qt_ui.controls.OverflowMenu` |
 | Scrolling page or form | `qt_ui.scrolling.ScrollArea` |
 | Label that wraps | `qt_ui.controls.TextLabel` |
-| Table | `qt_ui.layouts.TableLayout` with labels of `role` `table-header` and `table-cell`; `total` marks a total |
+| Table and its cells | `qt_ui.form_style.table`, `table_cell`; `total` marks a total |
+| Tabs | `qt_ui.controls.Tabs` |
+| Feedback of a form or page | `qt_ui.form_style.FormFeedback` |
+| Whole number with buttons | `qt_ui.controls.NumberField` |
 | Layout whose height follows its width | `qt_ui.layouts.MeasuredLayout` |
+| Tab order of fields added later | `qt_ui.form_style.order_tab_stops` |
 | Action | `role` `primary`, `primary-soft`, `success`, `warning` or `danger`; none is secondary |
 | Badge | `role` `status-badge` with the status `tone` |
 | Alert | `role` `alert` with `tone` `info`, `success` or `danger`; `role` `form-error` |

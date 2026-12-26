@@ -61,4 +61,5 @@ toolkit renders it.
 - Widgets, clipboard, file choosers, timers and physical file writes remain in the
   UI adapters, as in ADR-0001.
 - The type checker compares both implementations with the shared contract.
-- Household screens stay separate in GTK and Qt until each is moved.
+- Household selection, management and meters are shared. The other household screens
+  stay separate in GTK and Qt until each is moved.

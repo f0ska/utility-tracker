@@ -21,7 +21,8 @@ def payment_due_date(period):
     return date(due_year, due_month, 20)
 
 
-def parse_decimal(raw, field_key):
+def parse_decimal(raw, field_key, label):
+    """Read an optional non-negative number; the message names the field as its form does."""
     text = raw.strip().replace(",", ".")
     if not text:
         return None
@@ -29,12 +30,12 @@ def parse_decimal(raw, field_key):
         value = Decimal(text)
     except InvalidOperation as error:
         raise ValidationError(
-            f"Некоректне числове значення: {field_key}",
+            f"Некоректне числове значення: {label}",
             (FieldProblem(field_key, "Введіть невід'ємне число"),),
         ) from error
     if not value.is_finite() or value < 0:
         raise ValidationError(
-            f"Некоректне числове значення: {field_key}",
+            f"Некоректне числове значення: {label}",
             (FieldProblem(field_key, "Введіть невід'ємне число"),),
         )
     return value

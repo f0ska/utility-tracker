@@ -1,10 +1,8 @@
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from typing import Protocol
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -21,18 +19,16 @@ from presentation.details import (
     SUMMARY_TITLE,
     is_numeric,
 )
-from qt_ui.controls import TextLabel
-from qt_ui.form_style import PageTitle, action_button, heading_row, page_layout
-from qt_ui.layouts import TableLayout
+from qt_ui.controls import Tabs, TextLabel
+from qt_ui.form_style import (
+    PageTitle,
+    action_button,
+    heading_row,
+    page_layout,
+    table,
+    table_cell,
+)
 from qt_ui.scrolling import ScrollArea
-
-
-class _Tabs(QTabWidget):
-    """Tabs as tall as their tallest page."""
-
-    def heightForWidth(self, width: int) -> int:
-        pages = [page for index in range(self.count()) if (page := self.widget(index)) is not None]
-        return self.tabBar().sizeHint().height() + max((page.heightForWidth(width) for page in pages), default=0)
 
 
 class DetailsCallbacks(Protocol):
@@ -66,7 +62,7 @@ class QtDetails:
         surface.setProperty("role", "tabs")
         surface_layout = QVBoxLayout(surface)
         surface_layout.setContentsMargins(0, 0, 0, 0)
-        tabs = _Tabs()
+        tabs = Tabs()
         tabs.addTab(self._summary_tab(screen), SUMMARY_TAB)
         for utility in screen.utilities:
             tabs.addTab(self._utility_tab(utility), utility.title)
@@ -105,36 +101,18 @@ class QtDetails:
         elif utility.calculation_message:
             parts.append(TextLabel(utility.calculation_message, role="value-label"))
         if utility.totals:
-            parts.append(self._cells(2, [
+            parts.append(table(2, [
                 cell
                 for label, value in utility.totals
-                for cell in (self._cell(label, total=True), self._cell(value, numeric=is_numeric(value)))
+                for cell in (table_cell(label, total=True), table_cell(value, numeric=is_numeric(value)))
             ]))
         return self._tab(parts)
 
     def _table(self, model: DataTable) -> QWidget:
-        return self._cells(len(model.headers), [
-            *(self._cell(heading, header=True) for heading in model.headers),
+        return table(len(model.headers), [
+            *(table_cell(heading, header=True) for heading in model.headers),
             *(
-                self._cell(value, total=row.role is RowRole.TOTAL, numeric=is_numeric(value))
+                table_cell(value, total=row.role is RowRole.TOTAL, numeric=is_numeric(value))
                 for row in model.rows for value in row.values
             ),
         ])
-
-    @staticmethod
-    def _cells(columns: int, cells: Sequence[QWidget]) -> QWidget:
-        table = QWidget()
-        layout = TableLayout(columns, table)
-        for cell in cells:
-            layout.addWidget(cell)
-        return table
-
-    @staticmethod
-    def _cell(text: str, *, header: bool = False, total: bool = False, numeric: bool = False) -> TextLabel:
-        cell = TextLabel(text, role="table-header" if header else "table-cell")
-        cell.setProperty("total", total)
-        cell.setAlignment(
-            (Qt.AlignmentFlag.AlignRight if numeric else Qt.AlignmentFlag.AlignLeft)
-            | Qt.AlignmentFlag.AlignVCenter
-        )
-        return cell

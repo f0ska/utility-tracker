@@ -15,4 +15,8 @@ WARNING_ICON = "assets/icons/adwaita/dialog-warning-symbolic.svg"
 ARROW_ICON = "assets/icons/adwaita/pan-down-symbolic.svg"
 CHECK_ICON = "assets/icons/adwaita/object-select-symbolic.svg"
 COPY_ICON = "assets/icons/adwaita/edit-copy-symbolic.svg"
-CONTROL_ICONS = (ADD_ICON, WARNING_ICON, ARROW_ICON, CHECK_ICON, COPY_ICON)
+DECREASE_ICON = "assets/icons/adwaita/value-decrease-symbolic.svg"
+INCREASE_ICON = "assets/icons/adwaita/value-increase-symbolic.svg"
+CONTROL_ICONS = (
+    ADD_ICON, WARNING_ICON, ARROW_ICON, CHECK_ICON, COPY_ICON, DECREASE_ICON, INCREASE_ICON,
+)

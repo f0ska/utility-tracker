@@ -3,13 +3,13 @@ import os
 import sqlite3
 import tempfile
 import warnings
-from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
 import db
 import db_households
 import db_metering
+from database_safety import publish_new_file
 
 
 class OnboardingPersistenceError(RuntimeError):
@@ -25,11 +25,9 @@ class SQLiteCatalogueInitialConfiguration:
 
     def __init__(
         self, target: str | os.PathLike[str], *, now: datetime | None = None,
-        link: Callable[[Path, Path], None] = os.link,
     ):
         self.target = Path(target)
         self._now = now
-        self._link = link
 
     def complete(self) -> Path:
         if os.path.lexists(self.target):
@@ -45,9 +43,8 @@ class SQLiteCatalogueInitialConfiguration:
             os.close(fd)
             os.chmod(staging, 0o600)
             self._initialize(staging)
-            # link is no-clobber and the publication linearization point.
             try:
-                self._link(staging, self.target)
+                publish_new_file(staging, self.target)
             except FileExistsError as error:
                 raise OnboardingPersistenceError("База даних вже існує") from error
             except OSError as error:
@@ -55,6 +52,8 @@ class SQLiteCatalogueInitialConfiguration:
             published = True
             try:
                 os.unlink(staging)
+            except FileNotFoundError:
+                pass
             except OSError:
                 warnings.warn(
                     "Initial configuration was published; temporary staging cleanup failed",

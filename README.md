@@ -46,6 +46,7 @@ Run the test suite and static type checker:
 ```bash
 python -m unittest discover -s tests
 dbus-run-session -- xvfb-run -a env GTK_A11Y=test G_DEBUG=fatal-warnings PYTHONWARNINGS=error python -m unittest discover -s tests -p 'gtk_*_conformance.py' -q
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -p 'qt_*_conformance.py' -q
 basedpyright
 ruff check .
 lint-imports --no-cache
@@ -93,6 +94,8 @@ a virtual display and must not be silently skipped. The suite uses GTK's test
 accessibility backend. Native GTK and GLib warnings and critical messages fail
 the run. Python starts with warnings treated as errors in both the test runner
 and its child processes.
+The Qt conformance suite is a separate required gate too. It needs PySide6 from
+`requirements-qt.txt` and no display.
 
 Both desktops follow the [form design and shared look](docs/form-design.md).
 

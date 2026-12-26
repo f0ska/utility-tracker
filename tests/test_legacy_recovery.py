@@ -1,5 +1,8 @@
 """Recovery preserves the archived legacy workspace as a usable database."""
+import errno
 import sqlite3
+import sys
+import unittest
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -175,12 +178,26 @@ class LegacyRecoveryTests(MigrationFixture):
         apply(self.conn, manifest, preview(self.conn, manifest))
         destination = Path(self.path).with_name('recovered.sqlite3')
         with patch('database_safety.user_state_dir', return_value=destination.parent / 'state'):
-            with patch('adapters.legacy_recovery.os.link', side_effect=OSError('injected')):
+            with patch('database_safety.os.link', side_effect=OSError('injected')):
                 with self.assertRaisesRegex(OSError, 'injected'):
                     recover_legacy_database(Path(self.path), destination)
             self.assertFalse(destination.exists())
             with DatabaseWriterLock(self.path), DatabaseWriterLock(destination):
                 pass
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux no-replace rename')
+    def test_recovered_database_is_published_on_a_drive_without_hard_links(self):
+        from adapters.legacy_recovery import recover_legacy_database
+
+        manifest = self.manifest()
+        apply(self.conn, manifest, preview(self.conn, manifest))
+        destination = Path(self.path).with_name('recovered.sqlite3')
+        with (
+            patch('database_safety.user_state_dir', return_value=destination.parent / 'state'),
+            patch('os.link', side_effect=OSError(errno.EPERM, 'no hardlinks')),
+        ):
+            recover_legacy_database(Path(self.path), destination)
+        self.assertTrue(destination.is_file())
 
     def test_historical_utility_services_layout_is_restored(self):
         from dataclasses import replace

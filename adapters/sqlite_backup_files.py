@@ -1,10 +1,7 @@
 """Verified, single-file SQLite snapshot publication."""
 
-import ctypes
-import errno
 import os
 import sqlite3
-import sys
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
@@ -12,7 +9,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from application.backups import BackupError
-from database_safety import verify_database
+from database_safety import publish_new_file, verify_database
 from db_migrations import NORMALIZED_SCHEMA_VERSION
 
 _LEGACY_COLUMNS = {
@@ -79,34 +76,6 @@ def read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
 
 
-def _publish_new(staging: Path, destination: Path) -> None:
-    if sys.platform == "win32":
-        # Never replaces a file there, and also works on drives without hard links.
-        os.rename(staging, destination)
-        return
-    try:
-        os.link(staging, destination)
-    except OSError as error:
-        if sys.platform != "linux" or error.errno not in (
-            errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS, errno.EMLINK,
-        ):
-            raise
-        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
-        if rename is None:
-            raise
-        _require_free_destination(destination)
-        rename.argtypes = (
-            ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint,
-        )
-        rename.restype = ctypes.c_int
-        at_fdcwd = -100
-        rename_noreplace = 1
-        if rename(at_fdcwd, os.fsencode(staging), at_fdcwd, os.fsencode(destination),
-                  rename_noreplace) != 0:
-            error_number = ctypes.get_errno()
-            raise OSError(error_number, os.strerror(error_number), destination) from error
-
-
 def verify_existing_database(
     path: Path, *, cancelled: Callable[[], bool] | None = None,
 ) -> None:
@@ -153,7 +122,7 @@ def publish_snapshot(
         _check_cancelled(cancelled)
         if before_link is not None:
             before_link(staging)
-        _publish_new(staging, destination)
+        publish_new_file(staging, destination)
 
 
 def delete_database_file(path: Path) -> None:

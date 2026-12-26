@@ -181,7 +181,7 @@ class DatabaseRelocationTests(DatabaseLocationFixture):
     def test_interruption_before_publication_is_completed_by_a_rerun(self):
         self.create(self.project)
         with (
-            patch("adapters.sqlite_backup_files.os.link", side_effect=KeyboardInterrupt),
+            patch("database_safety.os.link", side_effect=KeyboardInterrupt),
             self.assertRaises(KeyboardInterrupt),
         ):
             relocate_database.main([])

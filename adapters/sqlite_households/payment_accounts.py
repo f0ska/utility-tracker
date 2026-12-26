@@ -116,8 +116,10 @@ def _replacement_state(conn, household, service, month, target):
             JOIN utility_service_types t USING(service_type_id)
             WHERE o.offering_id=? AND o.service_type_id=? AND o.active=1 AND t.archived=0
         """, (offering, service.preset_key)).fetchone()
-        if offering_row is None or offering_row['provider_id'] != provider or plan.offering_id != offering:
-            raise HouseholdError('Type, offering, tariff and payment account disagree')
+        if offering_row is None or plan.offering_id != offering:
+            raise HouseholdError('Type, offering and tariff disagree')
+        if offering_row['provider_id'] != provider:
+            raise HouseholdError('Provider and household account disagree')
         if isinstance(target, HouseholdAccount):
             account_metadata = conn.execute(
                 'SELECT household_id,supplier_account_id,provider_id FROM utility_account_metadata WHERE account_id=?',

@@ -39,7 +39,7 @@ from core.household_migration.families import (
 from core.household_migration.manifest import mapping_digest, parse_manifest
 from core.household_migration.records import MigrationError
 from core.household_migration.schema import schema_equal
-from database_safety import DatabaseWriterLock
+from database_safety import DatabaseWriterLock, publish_new_file
 
 
 def _decode(value):
@@ -217,7 +217,7 @@ def _recover(source, destination, target_lock):
                 for name in ('household_write_scope', 'metering_write_scope'):
                     if recovered.execute('SELECT 1 FROM ' + name).fetchone():
                         raise MigrationError('Persisted write scope')
-            os.link(staged, destination)
+            publish_new_file(staged, destination)
             try:
                 target_lock.promote()
             except Exception as error:

@@ -1,4 +1,3 @@
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
@@ -33,6 +32,7 @@ from application.desktop.contract import (
     UtilityDetailsTab,
     ValidationError,
 )
+from application.desktop.support import distinct_labels
 from application.household_storage import HouseholdPeriodDetails
 from constants import UKR_MONTHS
 from core.households import HouseholdContext
@@ -152,20 +152,17 @@ class DesktopReadWorkflow:
                     item for item in accounts[charge.account_id].settlement.periods if item.period == month
                 ))
             )
-            labels = tuple(
-                ' · '.join(filter(None, (charge.title, accounts[charge.account_id].title, charge.payment_account_text)))
-                for charge in eligible
-            )
-            label_counts = Counter(labels)
-            seen: Counter[str] = Counter()
-            payment_targets = []
-            for charge, label in zip(eligible, labels, strict=True):
-                seen[label] += 1
-                suffix = f' №{seen[label]}' if label_counts[label] > 1 else ''
-                payment_targets.append(HistoryAction(
-                    ActionKey.PAY, f"Сплатити · {label}{suffix}", ActionTone.SUCCESS,
-                    command=DesktopActionCommand(self.context, ActionKey.PAY, month, charge.service_id),
-                ))
+            labels = distinct_labels([
+                (charge.service_id, ' · '.join(filter(None, (
+                    charge.title, accounts[charge.account_id].title, charge.payment_account_text,
+                )))) for charge in eligible
+            ])
+            payment_targets = [
+                HistoryAction(
+                    ActionKey.PAY, f"Сплатити · {label}", ActionTone.SUCCESS,
+                    command=DesktopActionCommand(self.context, ActionKey.PAY, month, service_id),
+                ) for service_id, label in labels.items()
+            ]
             periods.append(HistoryPeriod(month, _period_name(month), _money_text(paid), services,
                                          base.actions if base else (), month_charges, month_facts,
                                          tuple(payment_targets)))

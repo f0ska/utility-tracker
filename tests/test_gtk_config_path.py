@@ -4,7 +4,12 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from paths import legacy_database_candidates, user_config_dir, user_data_dir
+from paths import (
+    legacy_database_candidates,
+    user_config_dir,
+    user_data_dir,
+    user_state_dir,
+)
 
 
 class GtkConfigPathTests(TestCase):
@@ -45,3 +50,19 @@ class GtkConfigPathTests(TestCase):
                                     directory()
                         else:
                             self.assertEqual(os.path.join(value or home, 'utilitytracker'), user_data_dir())
+
+    def test_state_folder_does_not_depend_on_the_working_directory(self):
+        local, roaming = 'C:\\Users\\home\\AppData\\Local', 'C:\\Users\\home\\AppData\\Roaming'
+        with TemporaryDirectory() as home:
+            for platform, folders, expected in (
+                ('win32', {'LOCALAPPDATA': local, 'APPDATA': roaming}, local),
+                ('win32', {'LOCALAPPDATA': 'Local', 'APPDATA': roaming}, roaming),
+                ('win32', {'LOCALAPPDATA': 'C:Local', 'APPDATA': 'Roaming'}, home),
+                ('linux', {'XDG_STATE_HOME': home + '/state'}, home + '/state'),
+                ('linux', {'XDG_STATE_HOME': 'state'}, home + '/.local/state'),
+            ):
+                with (
+                    self.subTest(platform=platform, folders=folders), patch('paths.sys.platform', platform),
+                    patch.dict(os.environ, {'HOME': home, **folders}),
+                ):
+                    self.assertEqual(os.path.join(expected, 'utilitytracker'), user_state_dir())

@@ -24,7 +24,12 @@ def _windows_app_data() -> str:
 
 
 def _local_app_data() -> str:
-    return os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
+    for name in ("LOCALAPPDATA", "APPDATA"):
+        base = os.environ.get(name, "")
+        # A relative folder would give each working directory its own locks.
+        if PureWindowsPath(base).is_absolute():
+            return base
+    return os.path.expanduser("~")
 
 
 def user_data_dir() -> str:
@@ -51,9 +56,9 @@ def user_state_dir():
     if sys.platform == "win32":
         base = _local_app_data()
     else:
-        base = os.environ.get("XDG_STATE_HOME") or os.path.join(
-            os.path.expanduser("~"), ".local", "state"
-        )
+        base = os.environ.get("XDG_STATE_HOME", "")
+        if not Path(base).is_absolute():
+            base = os.path.join(os.path.expanduser("~"), ".local", "state")
     return os.path.join(base, APP_DIR_NAME)
 
 

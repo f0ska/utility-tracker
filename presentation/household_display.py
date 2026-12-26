@@ -1,8 +1,8 @@
 """Pure human-readable household tariff and physical-meter labels."""
 import json
-from collections import Counter
-from collections.abc import Hashable, Iterator
+from collections.abc import Iterator
 
+from application.desktop.support import distinct_labels
 from core.catalog import ChargeKind, TariffComponentDefinition
 from core.households import HouseholdPlan
 from core.metering import MeasurementStream
@@ -13,35 +13,14 @@ def channel_labels(stream: MeasurementStream, *, named: bool = False) -> dict[st
     """Keep identities as keys; disambiguate equal visible channel descriptions."""
     roles = {'main': 'Основний', 'night': 'Ніч', 'day': 'День'}
     descriptions = [f'{roles.get(c.role, c.role if named else "Канал")} ({c.unit})' for c in stream.channels]
-    totals = Counter(descriptions)
-    seen: Counter[str] = Counter()
-    result = {}
-    for channel, description in zip(stream.channels, descriptions, strict=True):
-        seen[description] += 1
-        suffix = f' №{seen[description]}' if totals[description] > 1 else ''
-        result[channel.channel_id] = description + suffix
-    return result
+    return distinct_labels(list(zip((channel.channel_id for channel in stream.channels), descriptions, strict=True)))
 
 
 def household_meter_captions(streams: tuple[StreamSnapshot, ...], names: dict[str, str]) -> dict[str, str]:
-    captions = [(snapshot.stream.stream_id, names.get(snapshot.stream.stream_id) or f'Лічильник №{number}')
-                for number, snapshot in enumerate(streams, 1)]
-    totals = Counter(caption for _, caption in captions)
-    reserved = set(totals)
-    next_number: Counter[str] = Counter()
-    result = {}
-    for stream_id, caption in captions:
-        if totals[caption] == 1:
-            result[stream_id] = caption
-            continue
-        while True:
-            next_number[caption] += 1
-            unique = f'{caption} №{next_number[caption]}'
-            if unique not in reserved:
-                reserved.add(unique)
-                result[stream_id] = unique
-                break
-    return result
+    return distinct_labels([
+        (snapshot.stream.stream_id, names.get(snapshot.stream.stream_id) or f'Лічильник №{number}')
+        for number, snapshot in enumerate(streams, 1)
+    ])
 
 
 def tariff_components_with_currency(plan: HouseholdPlan) -> Iterator[tuple[TariffComponentDefinition, str]]:
@@ -50,14 +29,3 @@ def tariff_components_with_currency(plan: HouseholdPlan) -> Iterator[tuple[Tarif
         unit = component.unit or units.get(component.channel_key, '')
         currency = 'грн/місяць' if component.kind is ChargeKind.FIXED else f'грн/{unit}' if unit else 'грн'
         yield component, currency
-
-
-def distinct_labels[KeyT: Hashable](items: list[tuple[KeyT, str]]) -> dict[KeyT, str]:
-    """Keep equal visible names distinguishable without displaying identifiers."""
-    totals = Counter(value for _, value in items)
-    seen: Counter[str] = Counter()
-    result = {}
-    for key, value in items:
-        seen[value] += 1
-        result[key] = value + (f' №{seen[value]}' if totals[value] > 1 else '')
-    return result

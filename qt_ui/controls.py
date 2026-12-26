@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStyle,
     QStyleOptionButton,
+    QTabBar,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -183,6 +184,10 @@ class DropDown(QComboBox):
         size = self.sizeHint()
         return QSize(min(size.width(), _NARROW_CHOICE), size.height())
 
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        # The page below the pointer scrolls; the choice stays.
+        event.ignore()
+
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
         colors = palette_for(is_dark())
@@ -266,7 +271,7 @@ class NumberField(QSpinBox):
             step.setGeometry(self.width() - 1 - _StepButton.WIDTH * (2 - index), 1, _StepButton.WIDTH, self.height() - 2)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        # Scrolling the form must not change the number below the pointer.
+        # Neither the number nor the page moves, as in GTK.
         event.accept()
 
 
@@ -290,11 +295,19 @@ class _StepButton(QPushButton):
             painter.drawPixmap((self.width() - 15) // 2, (self.height() - 16) // 2, glyph)
 
 
+class _TabBar(QTabBar):
+    """Captions that leave the wheel to the page around them."""
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        event.ignore()
+
+
 class PageTabWidget(QTabWidget):
     """Tabs across a whole page, each with its own scrolling content."""
 
     def __init__(self) -> None:
         super().__init__()
+        self.setTabBar(_TabBar())
         self.setProperty("role", "page-tabs")
         self.setDocumentMode(False)
         self.tabBar().setExpanding(False)
@@ -302,6 +315,10 @@ class PageTabWidget(QTabWidget):
 
 class Tabs(QTabWidget):
     """Tabs as tall as their tallest page."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setTabBar(_TabBar())
 
     def heightForWidth(self, width: int) -> int:
         pages = [page for index in range(self.count()) if (page := self.widget(index)) is not None]

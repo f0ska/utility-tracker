@@ -2,7 +2,7 @@
 
 Official Lucide 0.400.0, commit `c8b00be37e2fc68eb823c4ddc0d14597ac6db433`.
 
-Original SVG bytes are unchanged; only filenames add `-symbolic`. All six use 24×24 geometry, stroke width 2, and currentColor.
+Original SVG bytes are unchanged; only filenames add `-symbolic`. All five use 24×24 geometry, stroke width 2, and currentColor.
 
 Lucide ISC license and the upstream Feather MIT attribution are reproduced completely in LICENSE.
 

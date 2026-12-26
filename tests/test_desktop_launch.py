@@ -38,12 +38,9 @@ class FirstRunTests(unittest.TestCase):
             destination.write_bytes(b"competing data")
             raise FileExistsError
 
-        def provisioning(path, *, now):
-            return SQLiteCatalogueInitialConfiguration(path, now=now, link=collide)
-
         launch = self.launch(self.target)
         with self.building(build), patch(
-            "composition.launch.SQLiteCatalogueInitialConfiguration", side_effect=provisioning,
+            "database_safety.os.link", side_effect=collide,
         ), self.assertRaisesRegex(OnboardingError, "База даних вже існує"):
             launch.open()
         self.assertEqual(b"competing data", self.target.read_bytes())

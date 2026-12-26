@@ -1,8 +1,10 @@
+import ctypes
 import errno
 import hashlib
 import json
 import os
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 from types import TracebackType
@@ -172,6 +174,37 @@ class DatabaseWriterLock:
         self.release()
 
 
+def publish_new_file(staging: Path, destination: Path) -> None:
+    """Give a complete file its final name in the same directory tree, never replacing a file there.
+
+    The staging name can remain.
+    """
+    if sys.platform == "win32":
+        # Never replaces a file there, and also works on drives without hard links.
+        os.rename(staging, destination)
+        return
+    try:
+        os.link(staging, destination)
+    except OSError as error:
+        if sys.platform != "linux" or error.errno not in (
+            errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS, errno.EMLINK,
+        ):
+            raise
+        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+        if rename is None:
+            raise
+        rename.argtypes = (
+            ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint,
+        )
+        rename.restype = ctypes.c_int
+        at_fdcwd = -100
+        rename_noreplace = 1
+        if rename(at_fdcwd, os.fsencode(staging), at_fdcwd, os.fsencode(destination),
+                  rename_noreplace) != 0:
+            error_number = ctypes.get_errno()
+            raise OSError(error_number, os.strerror(error_number), destination) from error
+
+
 def create_verified_database_backup_canonical(
     source_path: Path,
     destination_path: Path,
@@ -204,12 +237,11 @@ def create_verified_database_backup_canonical(
             if tuple(backup_db.iterdump()) != tuple(restored_db.iterdump()):
                 raise ValueError("SQLite backup restore content differs")
         try:
-            os.link(temporary, destination_path)
+            publish_new_file(temporary, destination_path)
         except FileExistsError as error:
             raise ValueError(
                 "Preview database destination already exists"
             ) from error
-        temporary.unlink()
     finally:
         temporary.unlink(missing_ok=True)
         restore.unlink(missing_ok=True)

@@ -37,9 +37,11 @@ GTK app and the catalogue differ, Qt follows the GTK app.
   keep their horizontal-fit or vertical arrangement.
 - Preserve raw input on failed submission. Show wrapped, focusable feedback and
   reveal it on every failure, including repeated identical errors. Return focus to
-  the relevant editable field when the workflow supplies a field key. Alerts expose
-  their complete message to accessibility and accept keyboard focus on a non-editable
-  container; their text is nonselectable and has no caret.
+  the relevant editable field when the workflow supplies a field key. This feedback
+  exposes its complete message to accessibility and accepts keyboard focus on a
+  non-editable container; its text is nonselectable and has no caret. An
+  acknowledgement window has one command, «OK», which takes the initial focus; its
+  message takes none.
 - Put actions after their fields, aligned to the end, with 16 px top spacing and
   6 px gaps. Arrange actions horizontally when their natural widths fit; stack them at constrained widths. Put cancellation before submission in
   reading and keyboard order. Give the primary action native suggested styling;

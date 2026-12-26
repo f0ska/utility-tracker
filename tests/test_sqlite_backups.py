@@ -209,14 +209,14 @@ class SQLiteBackupTests(unittest.TestCase):
         self.assertFalse(target.exists())
         sidecar.unlink()
         with (
-            patch("adapters.sqlite_backup_files.os.link", side_effect=OSError("publication failure")),
+            patch("database_safety.os.link", side_effect=OSError("publication failure")),
             self.assertRaises(BackupError),
             DatabaseWriterLock(self.original),
         ):
             workflow.create_manual(target)
         self.assertFalse(target.exists())
         with (
-            patch("adapters.sqlite_backup_files.os.link", side_effect=OSError("publication failure")),
+            patch("database_safety.os.link", side_effect=OSError("publication failure")),
             self.assertRaises(BackupError),
         ):
             workflow.copy_current()
@@ -237,7 +237,7 @@ class SQLiteBackupTests(unittest.TestCase):
         with (
             patch.object(sys, "platform", "win32"),
             patch("adapters.sqlite_backup_files.os.fsync", side_effect=flush),
-            patch("adapters.sqlite_backup_files.os.link", side_effect=OSError(errno.EINVAL, "no hardlinks")),
+            patch("database_safety.os.link", side_effect=OSError(errno.EINVAL, "no hardlinks")),
         ):
             publish_snapshot(self.original, target)
         self.assertEqual(1, len(flushed))
@@ -252,7 +252,7 @@ class SQLiteBackupTests(unittest.TestCase):
             raise OSError(errno.EOPNOTSUPP, "hardlinks unavailable")
 
         with DatabaseWriterLock(self.original):
-            with patch("adapters.sqlite_backup_files.os.link", side_effect=unsupported):
+            with patch("database_safety.os.link", side_effect=unsupported):
                 self.assertEqual(target, workflow.create_manual(target).path)
             with closing(sqlite3.connect(target)) as snapshot:
                 self.assertEqual(("ok",), snapshot.execute("PRAGMA integrity_check").fetchone())
@@ -268,8 +268,8 @@ class SQLiteBackupTests(unittest.TestCase):
             library.renameat2.side_effect = competing
 
             with (
-                patch("adapters.sqlite_backup_files.os.link", side_effect=unsupported),
-                patch("adapters.sqlite_backup_files.ctypes.CDLL", return_value=library),
+                patch("database_safety.os.link", side_effect=unsupported),
+                patch("database_safety.ctypes.CDLL", return_value=library),
                 self.assertRaises(BackupError),
             ):
                 workflow.create_manual(target)
@@ -316,7 +316,7 @@ class SQLiteBackupTests(unittest.TestCase):
         workflow = self.registry.bind(self._open())
         self.assertIsNone(workflow.run_monthly())
         workflow.configure(True, 3)
-        with patch("adapters.sqlite_backup_files.os.link", side_effect=OSError("publication failure")):
+        with patch("database_safety.os.link", side_effect=OSError("publication failure")):
             with self.assertRaises(BackupError):
                 workflow.run_monthly()
         self.assertEqual((), workflow.view().monthly)

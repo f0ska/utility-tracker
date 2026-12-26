@@ -1939,6 +1939,28 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(Decimal(0), workflow.account_settlement(original).balance)
         self.assertEqual((), workflow.history().periods[0].payment_targets)
 
+    def test_payment_commands_of_equal_charges_leave_out_real_account_names(self):
+        from core.period_workflow import UtilityPeriodInput
+
+        household = self.store.create_household('Equal charges').household_id
+        plan = self.store.create_plan('garbage', 'Waste rate', rates={
+            'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
+        services = []
+        for title in ('Рахунок', 'Рахунок №1', 'Рахунок'):
+            account = self.store.create_account(household, title)
+            services.append(create_preset_service(
+                self.store, household, 'garbage', 'Відходи', '2026-02', account.account_id, plan.plan_id))
+        self.save_period(self.periods.editor(household, '2026-02'),
+                         tuple(UtilityPeriodInput(service.service_id) for service in services))
+        workflow = self.build()
+        workflow.select_household(household)
+        period, = workflow.history().periods
+        labels = [action.label for action in period.payment_targets]
+        self.assertEqual({f'Сплатити · Відходи · Рахунок №{number}' for number in (1, 2, 3)}, set(labels))
+        real, = (action for action in period.payment_targets if action.label.endswith('№1'))
+        assert real.command is not None
+        self.assertEqual(services[1].service_id, real.command.service_key)
+
     def test_garbage_calculation_and_billed_zero_settlement(self):
         from core.catalog import TariffRateDefinition
         from core.period_workflow import UtilityPeriodInput

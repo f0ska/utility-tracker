@@ -2,8 +2,10 @@ import errno
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -194,6 +196,16 @@ class DatabaseBackupTests(unittest.TestCase):
                 {"source.sqlite3", "preview.sqlite3"},
                 {path.name for path in root.iterdir()},
             )
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-replace rename")
+    def test_backup_is_published_on_a_drive_without_hard_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, destination = (Path(directory) / name for name in ("source.sqlite3", "copy.sqlite3"))
+            with closing(sqlite3.connect(source)) as connection:
+                connection.execute("CREATE TABLE facts (value TEXT)")
+            with patch("os.link", side_effect=OSError(errno.EPERM, "no hardlinks")):
+                create_verified_database_backup_canonical(source, destination)
+            self.assertEqual({source, destination}, set(Path(directory).iterdir()))
 
     def test_existing_destination_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:

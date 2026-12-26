@@ -119,7 +119,7 @@ The current month is also used when collection starts in it. The form is prepare
 and compared when it is saved. Any difference, including a change of the calendar month,
 is a conflict without writes.
 
-## Physical meters in GTK
+## Physical meters
 
 - «Лічильники» creates the source, the physical meter and its opening readings together.
   The month is chosen explicitly and cannot be in the future. The dates of

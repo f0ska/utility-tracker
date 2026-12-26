@@ -23,14 +23,24 @@ from core.households import HouseholdError
 from core.service_catalogue import (
     CatalogService,
     ProviderCutoff,
+    ProviderOffering,
     ServiceTariffPlan,
+    ServiceType,
     TariffMeasurementRole,
+    TariffPlan,
 )
 from presentation.households.management import HouseholdManagementScreen
 from presentation.households.meters import HouseholdMetersScreen
 from presentation.households.selection import MANAGEMENT_CHOICE
 from presentation.households.services import HouseholdServicesScreen
 from tests.household_records import add_stream, payments, streams
+from tests.legacy_services import (
+    OfferedService,
+    create_offered_plan,
+    create_offered_service,
+    create_provider_offering,
+    create_service_type,
+)
 from tests.metering_store import MeterStore
 
 ADD_HOUSEHOLD = 'Додати оселю'
@@ -407,21 +417,32 @@ class HouseholdScreenCases:
 
     def test_payment_account_replacement_is_previewed_first(self: Any):
         workflow, service = self.workflow, self.services[self.a]
+        other = workflow.create_provider('Інший постачальник').supplier_id
         self.now = datetime(2026, 3, 21)
         _, page = self.open_services()
         self.click(page.controls[service.service_id, 'open'])
         replacement = self.open(page, 'replace-account')
         preview = self.command(replacement, 'Переглянути зміну')
         self.assertFalse(self.control_enabled(replacement.save))
-        self.fill(replacement.entries['month'], '2026-04')
-        self.fill(replacement.entries['title'], 'Новий рахунок')
-        self.fill(replacement.entries['number'], '224')
+        provider = self.plan.supplier_id
+        saved = 'Ця зміна зачіпає збережені нарахування. Оберіть інший місяць.'
+        incomplete = 'Вкажіть і постачальника, і номер особового рахунку або залиште обидва поля порожніми.'
+        for month, title, supplier, number, text in (
+            ('2026-04', '', '', '', 'Заповніть усі обов’язкові поля.'),
+            ('2026-04', 'Новий рахунок', '', '224', incomplete),
+            ('2026-04', 'Новий рахунок', provider, '', incomplete),
+            ('2026-04', 'Новий рахунок', other, '224', 'Тариф і платіжний рахунок належать різним постачальникам.'),
+            ('2026-13', 'Новий рахунок', provider, '224', 'Вкажіть дійсний календарний місяць у форматі РРРР-ММ.'),
+            ('2025-12', 'Новий рахунок', provider, '224',
+             'На вказаний місяць послугу ще не налаштовано. Оберіть інший місяць.'),
+            ('2026-01', 'Новий рахунок', provider, '224', saved),
+        ):
+            with self.subTest(month=month, title=title, supplier=supplier, number=number):
+                self.refuse_account(replacement, text, month=month, title=title, provider=supplier, number=number)
+        self.choose(replacement.choices['target'], self.accounts[self.a].account_id)
         self.click(preview)
-        self.assertTrue(self.error_text(replacement))
-        self.choose(replacement.choices['provider'], self.plan.supplier_id)
-        self.fill(replacement.entries['month'], '2026-01')
-        self.click(preview)
-        self.assertTrue(self.error_text(replacement))
+        self.assertEqual('Послуга вже використовує цей рахунок. Оберіть інший.', self.error_text(replacement))
+        self.choose(replacement.choices['target'], '')
         self.fill(replacement.entries['month'], '2026-04')
         self.click(preview)
         self.assertEqual('', self.error_text(replacement))
@@ -436,6 +457,42 @@ class HouseholdScreenCases:
             accounts[workflow.resolve_service(service.service_id, month).assignment.account_id]
             for month in ('2026-04', '2026-03')
         ])
+
+    def refuse_account(self: Any, replacement, text, *, provider, **values):
+        for key, value in values.items():
+            self.fill(replacement.entries[key], value)
+        self.choose(replacement.choices['provider'], provider)
+        self.click(self.command(replacement, 'Переглянути зміну'))
+        self.assertEqual(text, self.error_text(replacement))
+        self.assertFalse(self.control_enabled(replacement.save))
+
+    def test_account_of_an_agreement_or_catalogue_service_keeps_its_provider(self: Any):
+        workflow, store = self.workflow, self.store
+        context = workflow.context
+        provider, other = (workflow.create_provider(name).supplier_id for name in ('Перший', 'Інший'))
+        create_service_type(store, ServiceType('waste-type', 'Відходи', 'none'))
+        create_provider_offering(store, ProviderOffering('waste-offer', provider, 'waste-type'))
+        fee = TariffComponentDefinition('fee', 'Fee', ChargeKind.FIXED, '', None,
+                                        (TariffRateDefinition('2026-01-01', Decimal('2')),))
+        create_offered_plan(store, TariffPlan('waste-plan', 'waste-offer', 'Відходи', (fee,)))
+        number = workflow.create_supplier_account(context, provider, '11')
+        account = workflow.create_account(context, 'Рахунок', number.supplier_account_id)
+        agreement = create_offered_service(store, OfferedService(
+            self.a, 'waste-type', 'waste-offer', 'waste-plan', account.account_id, '2026-02', 'Відходи'))
+        foreign = workflow.create_account(
+            context, 'Чужий', workflow.create_supplier_account(context, other, '12').supplier_account_id)
+        catalogued = self.canonical_fixed_service()
+        self.now = datetime(2026, 3, 21)
+        text = 'Особовий рахунок належить іншому постачальнику. Оберіть інший рахунок.'
+        for service in (agreement, catalogued):
+            with self.subTest(service=service.title):
+                _, page = self.open_services()
+                self.click(page.controls[service.service_id, 'open'])
+                replacement = self.open(page, 'replace-account')
+                self.refuse_account(replacement, text, provider=other, month='2026-04', title='Новий', number='13')
+                self.choose(replacement.choices['target'], foreign.account_id)
+                self.click(self.command(replacement, 'Переглянути зміну'))
+                self.assertEqual(text, self.error_text(replacement))
 
     def test_preset_service_is_reassigned_and_bound_to_another_meter(self: Any):
         from core.metering import MeasurementChannel

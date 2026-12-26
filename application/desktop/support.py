@@ -1,8 +1,26 @@
+from collections import Counter
+from collections.abc import Hashable
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 from application.desktop.contract import FieldProblem, ValidationError
+
+
+def distinct_labels[KeyT: Hashable](items: list[tuple[KeyT, str]]) -> dict[KeyT, str]:
+    """Number equal visible names, leaving out numbers a real name already shows."""
+    totals = Counter(name for _, name in items)
+    taken = set(totals)
+    last: Counter[str] = Counter()
+    result = {}
+    for key, name in items:
+        label = name
+        while totals[name] > 1 and label in taken:
+            last[name] += 1
+            label = f'{name} №{last[name]}'
+        taken.add(label)
+        result[key] = label
+    return result
 
 
 def previous_period(now):

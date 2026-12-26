@@ -1,10 +1,12 @@
+import errno
 import os
+import sys
 import tempfile
 import threading
 import unittest
 import warnings
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import db
 from adapters.onboarding_sqlite import (
@@ -68,10 +70,22 @@ class InitialConfigurationTests(unittest.TestCase):
             def fail_link(source, destination):
                 raise OSError("injected publication failure")
 
-            with self.assertRaises(OnboardingPersistenceError):
-                SQLiteCatalogueInitialConfiguration(target, link=fail_link).complete()
+            with patch("database_safety.os.link", fail_link), self.assertRaises(OnboardingPersistenceError):
+                self.provision(target)
             self.assertFalse(os.path.lexists(target))
             self.assertEqual([], list(Path(directory).iterdir()))
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux no-replace rename")
+    def test_first_database_appears_on_a_drive_without_hard_links(self):
+        with (
+            tempfile.TemporaryDirectory() as directory, warnings.catch_warnings(),
+            patch("os.link", side_effect=OSError(errno.EPERM, "no hardlinks")),
+        ):
+            warnings.simplefilter("error")
+            target = Path(directory) / "utility.sqlite"
+            self.assertEqual(target, self.provision(target))
+            self.assertEqual(db.CATALOGUE_DATABASE_ORIGIN, db.database_origin(target))
+            self.assertEqual([target], list(Path(directory).iterdir()))
 
     def test_chmod_and_cleanup_failures_are_typed_and_preserve_target(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -83,8 +97,9 @@ class InitialConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "utility.sqlite"
             with patch("adapters.onboarding_sqlite.os.unlink", side_effect=OSError("unlink")), \
+                    patch("database_safety.os.link", side_effect=OSError("link")), \
                     self.assertRaisesRegex(OnboardingPersistenceError, "прибрати"):
-                SQLiteCatalogueInitialConfiguration(target, link=Mock(side_effect=OSError("link"))).complete()
+                self.provision(target)
             self.assertFalse(os.path.lexists(target))
 
     def test_competing_publication_has_one_winner_without_replacement(self):
@@ -92,24 +107,26 @@ class InitialConfigurationTests(unittest.TestCase):
             target = Path(directory) / "utility.sqlite"
             barrier = threading.Barrier(2)
             results = []
+            link = os.link
 
             def racing_link(source, destination):
                 barrier.wait(timeout=5)
-                os.link(source, destination)
+                link(source, destination)
 
             def provision():
                 try:
-                    result = SQLiteCatalogueInitialConfiguration(target, link=racing_link).complete()
+                    result = self.provision(target)
                     results.append(("success", result))
                 except OnboardingPersistenceError:
                     results.append(("existing", None))
 
             first = threading.Thread(target=provision)
             second = threading.Thread(target=provision)
-            first.start()
-            second.start()
-            first.join()
-            second.join()
+            with patch("database_safety.os.link", racing_link):
+                first.start()
+                second.start()
+                first.join()
+                second.join()
             self.assertEqual(["existing", "success"], sorted(item[0] for item in results))
             self.assertEqual(db.CATALOGUE_DATABASE_ORIGIN, db.database_origin(target))
             self.assertEqual([target], list(Path(directory).iterdir()))

@@ -4,12 +4,19 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QMainWindow
+from PySide6.QtWidgets import QLabel, QMainWindow, QVBoxLayout, QWidget
 
 from qt_ui.bootstrap import create_qt_application
-from qt_ui.controls import NumberField, OverflowMenu
+from qt_ui.controls import (
+    KeyDropDown,
+    NumberField,
+    OverflowMenu,
+    PageTabWidget,
+    Tabs,
+)
+from qt_ui.scrolling import ScrollArea
 from qt_ui.views import QtEditor, QtPage
 
 
@@ -96,6 +103,45 @@ class QtViewsConformanceTests(unittest.TestCase):
         self.assertEqual(5, field.maximum())
         QTest.keyClick(field, Qt.Key.Key_Up)
         self.assertEqual(4, editor.value("zones"))
+
+    def test_wheel_scrolls_the_page_and_changes_no_control(self):
+        choice = KeyDropDown()
+        choice.replace_choices([(key, f"Варіант {key}") for key in range(5)], 2)
+        number = NumberField(1, 5)
+        number.setValue(3)
+        tabs, page_tabs = Tabs(), PageTabWidget()
+        for tabbed in (tabs, page_tabs):
+            for index in range(4):
+                tabbed.addTab(QLabel(f"Сторінка {index}"), f"Вкладка {index}")
+            tabbed.setCurrentIndex(1)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        controls = (
+            # GTK keeps the page in place over a number.
+            (choice, choice.currentIndex, True), (number, number.value, False),
+            (tabs.tabBar(), tabs.currentIndex, True), (page_tabs.tabBar(), page_tabs.currentIndex, True),
+        )
+        for widget in (choice, number, tabs, page_tabs):
+            layout.addWidget(widget)
+        layout.addSpacing(2000)
+        area = ScrollArea(content)
+        self.window.setCentralWidget(area)
+        self.app.processEvents()
+        bar = area.verticalScrollBar()
+        for control, value, scrolls in controls:
+            for focused in (False, True):
+                for step in (-120, 120):
+                    with self.subTest(control=type(control).__name__, focused=focused, step=step):
+                        if focused:
+                            control.setFocus()
+                        bar.setValue(20)
+                        before = value()
+                        middle = control.mapTo(self.window, control.rect().center())
+                        QTest.wheelEvent(self.window.windowHandle(), QPointF(middle), QPoint(0, step))
+                        self.app.processEvents()
+                        self.assertEqual(before, value())
+                        moved = bar.value() - 20
+                        self.assertTrue(moved * step < 0 if scrolls else moved == 0, moved)
 
     def test_tab_follows_the_reading_order_of_fields_added_later(self):
         editor = self.editor()

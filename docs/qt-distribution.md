@@ -101,6 +101,29 @@ Anyone who has a package can read its client. Google does not treat the client s
 [installed application](https://developers.google.com/identity/protocols/oauth2) as a secret.
 `dist/` and `AppDir/` of a local build contain the client too, so Git ignores the build output.
 
+### Version and updates
+
+A package reads its version from the file `VERSION` at its bundle root. The builders write it from
+the environment variable `RELEASE_TAG`:
+
+- absent or empty: the package is built without a version and the build says so;
+- an exact `vMAJOR.MINOR.PATCH` without leading zeros: the package has this version;
+- any other form: the build fails.
+
+The workflow sets the variable only for a release tag, so the packages of branches and pull
+requests have no version.
+
+A package with a version asks the GitHub API for the release marked as "Latest" of
+`f0ska/utility-tracker`, which is never a draft or a prerelease: at most once in 24 hours while a window is
+open, and whenever the user clicks «Перевірити». A tag that is not an exact version offers
+nothing. The address is a constant of `adapters/updates/releases.py`; no argument, setting or
+environment variable changes it. The offer opens the release page in the browser; the program
+downloads and installs nothing itself. A package without a version and a source launch send no
+request.
+
+The time and the result of the last check are in `updates.json` in the application state
+directory. An unreadable file counts as absent.
+
 ### Notices and file manifest
 
 The notices are in `UtilityTracker/licenses` of the ZIP and in
@@ -192,6 +215,8 @@ Before publishing the draft:
 4. Complete the final legal review.
 5. Immediately before publishing, check that the tag still points to the commit of the recorded
    CI run.
+6. When publishing, leave "Latest" on the release with the highest version: the packages offer
+   only that one.
 
 When the `release` job fails:
 

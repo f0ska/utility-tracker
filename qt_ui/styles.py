@@ -24,7 +24,7 @@ FOCUS_VISIBLE = "focus-visible"
 TAB_GAP = 8
 
 _BUTTON_CORNER = 8
-_ROLE_CORNERS = {"copy-amount": 6, "menu-item": 9, "fold": 6, "log": 7}
+_ROLE_CORNERS = {"copy-amount": 6, "menu-item": 9, "fold": 6, "log": 7, "update": 7}
 
 # The colour libadwaita gives to a link, by dark theme.
 LINK_COLORS = {False: "#646464", True: "#CCCCCC"}
@@ -241,6 +241,10 @@ QFrame#log-banner {
     background: @warning_soft; border: 1px solid transparent; border-radius: 8px;
 }
 QFrame#log-banner QLabel { color: @warning_ink; font-size: 12px; }
+QFrame#update-strip {
+    background: @info_soft; border: 1px solid transparent; border-radius: 8px;
+}
+QFrame#update-strip QLabel { color: @info_ink; font-size: 12px; }
 
 QPushButton {
     border: none; border-radius: @button_cornerpx; min-height: 20px; padding: 9px 14px; font-weight: 600;
@@ -252,11 +256,11 @@ QPushButton, QCheckBox, QRadioButton, QTabBar { outline: none; }
 def _button_rules(dark: bool) -> str:
     colors = palette_for(dark)
     rules = ""
-    for role in (*_BUTTON_ROLES, "log"):
-        tone = {"primary-soft": "primary", "log": "warning"}.get(role, role)
+    for role in (*_BUTTON_ROLES, "log", "update"):
+        tone = {"primary-soft": "primary", "log": "warning", "update": "info"}.get(role, role)
         background = colors["primary"] if role == "primary" else colors[f"{tone}_soft"]
         foreground = "#FFFFFF" if role == "primary" else colors[f"{tone}_ink"]
-        if role == "log":
+        if role in ("log", "update"):
             background = blend(background, colors["surface"], 0.5)
         # A button without a role is secondary.
         selector = "QPushButton" if role == "secondary" else f'QPushButton[role="{role}"]'
@@ -318,7 +322,7 @@ QPushButton[role="step"]:disabled {{
     background: transparent; border-left-color: {blend(colors["line"], colors["input"], DISABLED_STEP_OPACITY)};
 }}
 QPushButton[role="step"]:hover:enabled, QPushButton[role="step"]:pressed {{ background: {colors["primary_soft"]}; }}
-QPushButton[role="log"] {{
+QPushButton[role="log"], QPushButton[role="update"] {{
     min-height: 24px; padding: 2px 9px; border-radius: {button_corner("log")}px; font-size: 12px;
 }}
 """

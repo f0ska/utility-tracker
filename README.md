@@ -12,6 +12,7 @@ A small native GTK 4 and Qt desktop app for tracking household utility readings,
 - Local SQLite storage
 - Optional copies of monthly backups on your own Google Drive
 - Application log with a lightweight in-app warning banner
+- Daily check for a newer version in the Windows and Linux packages
 
 ## Requirements
 
@@ -307,6 +308,12 @@ Ideas without a decision are listed in [product ideas](docs/product-ideas.md).
 
 ### Packaged builds
 
+A package of a release looks once a day for a newer one on GitHub and offers it in a strip above
+the page. «Оновлення» in «Налаштування» shows the installed version and checks at once. The offer
+opens the [release page](https://github.com/f0ska/utility-tracker/releases/latest), where you
+download the new package yourself; the [working database](#working-database) stays in its place. A
+launch from source and a package without a version number never look for updates.
+
 The Windows and Linux packages are built with the Python packages of
 `qt_delivery/build-requirements.txt`, one lock file with versions and hashes for both
 platforms. After changing `requirements.txt`, `requirements-qt.txt` or
@@ -320,7 +327,8 @@ uv pip compile --universal --python-version 3.12 --generate-hashes \
 
 uv keeps the locked versions that still fit; add `--upgrade` to take newer ones. Notices of new
 packages are collected by the build. A local build includes Google Drive only when the environment
-variable `GOOGLE_OAUTH_CLIENT` holds the content of the client file. See the
+variable `GOOGLE_OAUTH_CLIENT` holds the content of the client file, and has a version only when
+`RELEASE_TAG` holds its release tag, such as `v1.2.3`. See the
 [distribution checklist](docs/qt-distribution.md).
 
 ## Install Desktop Shortcut

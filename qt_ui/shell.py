@@ -1,4 +1,6 @@
 """Assemble the Qt main window and render the shared window state in it."""
+from collections.abc import Callable, Iterable
+
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -24,7 +26,7 @@ from presentation.navigation import (
     DASHBOARD,
     DETAILS,
     GETTING_STARTED,
-    HIDE_LOG_BANNER_CAPTION,
+    HIDE_BANNER_CAPTION,
     HISTORY,
     LOG_BANNER_REFRESH_SECONDS,
     MANAGEMENT,
@@ -39,7 +41,8 @@ from presentation.navigation import (
 )
 from presentation.settings.screen import SettingsServices
 from presentation.sidebar_icons import ADD_ICON, WARNING_ICON
-from qt_ui.controls import ElidedLabel, GlyphLabel, IconButton, LogoLabel
+from presentation.updates import DOWNLOAD_CAPTION
+from qt_ui.controls import ElidedLabel, GlyphLabel, IconButton, LogoLabel, TextLabel
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
 from qt_ui.dialogs import show_acknowledgement
@@ -50,6 +53,33 @@ from qt_ui.history import QtHistory
 from qt_ui.scrolling import PageStack
 from qt_ui.sidebar_icons import SidebarButton
 from qt_ui.views import QtPage, QtPageForm, QtPageTabs, QtSelectorView
+
+
+def _banner(
+    name: str, leading: Iterable[QWidget], label: QLabel, role: str,
+    commands: Iterable[tuple[str, str, Callable[[], None]]],
+) -> QWidget:
+    """Build a hidden full-width message above the page heading; its commands end the row."""
+    banner = QWidget()
+    outer = QVBoxLayout(banner)
+    outer.setContentsMargins(16, 8, 16, 0)
+    frame = QFrame()
+    frame.setObjectName(name)
+    outer.addWidget(frame)
+    layout = QHBoxLayout(frame)
+    layout.setContentsMargins(8, 4, 8, 4)
+    layout.setSpacing(10)
+    for widget in leading:
+        layout.addWidget(widget)
+    layout.addWidget(label, 1)
+    for command_name, caption, command in commands:
+        button = QPushButton(caption)
+        button.setObjectName(command_name)
+        button.setProperty("role", role)
+        button.clicked.connect(lambda _checked=False, run=command: run())
+        layout.addWidget(button)
+    banner.hide()
+    return banner
 
 
 class QtShell(ShellNavigation, QMainWindow):
@@ -78,6 +108,7 @@ class QtShell(ShellNavigation, QMainWindow):
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
         content.addWidget(self._build_log_banner())
+        content.addWidget(self._build_update_strip())
         content.addWidget(self._stack, 1)
         root = QWidget()
         layout = QHBoxLayout(root)
@@ -184,29 +215,27 @@ class QtShell(ShellNavigation, QMainWindow):
         return sidebar
 
     def _build_log_banner(self) -> QWidget:
-        self.log_banner = QWidget()
-        outer = QVBoxLayout(self.log_banner)
-        outer.setContentsMargins(16, 8, 16, 0)
-        frame = QFrame()
-        frame.setObjectName("log-banner")
-        outer.addWidget(frame)
-        layout = QHBoxLayout(frame)
-        layout.setContentsMargins(8, 4, 8, 4)
-        layout.setSpacing(10)
-        layout.addWidget(GlyphLabel(WARNING_ICON, "warning_ink", 16))
         self.log_banner_label = ElidedLabel()
-        layout.addWidget(self.log_banner_label, 1)
-        for name, caption, command in (
-            ("open-log", OPEN_LOG_CAPTION, self.open_log),
-            ("hide-log-banner", HIDE_LOG_BANNER_CAPTION, self.hide_log_banner),
-        ):
-            button = QPushButton(caption)
-            button.setObjectName(name)
-            button.setProperty("role", "log")
-            button.clicked.connect(lambda _checked=False, run=command: run())
-            layout.addWidget(button)
-        self.log_banner.hide()
+        self.log_banner = _banner(
+            "log-banner", (GlyphLabel(WARNING_ICON, "warning_ink", 16),), self.log_banner_label, "log", (
+                ("open-log", OPEN_LOG_CAPTION, self.open_log),
+                ("hide-log-banner", HIDE_BANNER_CAPTION, self.hide_log_banner),
+            ),
+        )
         return self.log_banner
+
+    def _build_update_strip(self) -> QWidget:
+        self.update_strip_label = TextLabel()
+        self.update_strip = _banner(
+            "update-strip", (), self.update_strip_label, "update", (
+                ("download-update", DOWNLOAD_CAPTION, self.open_release_page),
+                ("hide-update-strip", HIDE_BANNER_CAPTION, self.hide_update_strip),
+            ),
+        )
+        for button in self.update_strip.findChildren(QPushButton):
+            # A click leaves the focus where the user works; Tab still reaches the commands.
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        return self.update_strip
 
     # Shared window state
 
@@ -252,6 +281,11 @@ class QtShell(ShellNavigation, QMainWindow):
         self.log_banner.setVisible(message is not None)
         if message is not None:
             self.log_banner_label.set_message(message)
+
+    def show_update_strip(self, message: str | None) -> None:
+        if message is not None:
+            self.update_strip_label.setText(message)
+        self.update_strip.setVisible(message is not None)
 
     # Effects
 

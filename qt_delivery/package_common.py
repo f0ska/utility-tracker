@@ -16,7 +16,8 @@ from tempfile import TemporaryDirectory
 
 from adapters.google_drive.client import read_client
 from application.drive_copies import DriveError
-from paths import GOOGLE_CLIENT_NAME
+from application.updates import parse_release_tag
+from paths import GOOGLE_CLIENT_NAME, VERSION_NAME
 from presentation.sidebar_icons import CONTROL_ICONS, SIDEBAR_ICONS
 from qt_packaging import QT_TRANSLATION, distribution_files
 
@@ -62,6 +63,23 @@ def _google_client() -> Iterator[tuple[tuple[Path, str], ...]]:
         yield ((client, "."),)
 
 
+@contextmanager
+def _version() -> Iterator[tuple[tuple[Path, str], ...]]:
+    """Provide the version of the release tag in the build environment as a file."""
+    tag = os.environ.get("RELEASE_TAG", "")
+    if not tag:
+        print("RELEASE_TAG is not set: this package has no version and does not look for updates", flush=True)
+        yield ()
+        return
+    version = parse_release_tag(tag)
+    if version is None:
+        raise RuntimeError(f"RELEASE_TAG is not an exact vMAJOR.MINOR.PATCH: {tag!r}")
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / VERSION_NAME
+        path.write_text(f"{version}\n", encoding="utf-8", newline="\n")
+        yield ((path, "."),)
+
+
 def build_program(root: Path, *platform_options: str) -> Path:
     """Freeze the Qt desktop with its resources and return the program directory."""
     require_delivery_material(root)
@@ -72,11 +90,11 @@ def build_program(root: Path, *platform_options: str) -> Path:
         *((logo, "assets") for logo in files.logos),
         (files.icon, "assets"), (files.license, "."), (files.third_party_notices, "."),
     )
-    with _google_client() as client:
+    with _version() as version, _google_client() as client:
         subprocess.run([
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", NAME,
             *(
-                option for source, target in (*resources, *client)
+                option for source, target in (*resources, *version, *client)
                 for option in ("--add-data", f"{source}{os.pathsep}{target}")
             ),
             # The system may have no time-zone data of its own.

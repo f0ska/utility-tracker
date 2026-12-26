@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from PySide6.QtCore import QCoreApplication, QLibraryInfo, QTranslator
 from PySide6.QtWidgets import QApplication
 
-from paths import APP_ID, is_packaged
+from paths import APP_ID, is_packaged, package_version
 from presentation.appearance import ThemeMode
 from qt_packaging import QT_TRANSLATION
 from qt_ui.appearance import QtAppearance
@@ -42,7 +42,7 @@ def create_qt_application(arguments: Sequence[str], theme: str = ThemeMode.AUTO)
 
     QCoreApplication.setOrganizationName("f0ska")
     QCoreApplication.setApplicationName("UtilityTracker")
-    QCoreApplication.setApplicationVersion("0.1.0")
+    QCoreApplication.setApplicationVersion(package_version() or "")
     application = QApplication(list(arguments))
     _release_bundle_paths()
     application.setDesktopFileName(APP_ID)

@@ -196,7 +196,14 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Heading or command that folds content away | `qt_ui.controls.FoldButton`, `DisclosureButton` |
 | Count of active filters, progress text | `role` `filter-count`, `progress` |
 | Notice inside a form | `role` `prompt` |
+| Message above the page heading | the log banner and the update strip of `qt_ui.shell` |
 | Form content that narrows in a wide window | `qt_ui.layouts.ClampLayout` |
+
+The update strip offers a newer version above the page heading, in information colours and below
+the log banner when both are visible. It wraps its text instead of cutting it and never takes the
+focus: a click on its commands leaves the focus where it was, Tab reaches them. «Сховати» keeps
+it away until the next start, while «Оновлення» in the settings keeps the offer. Only Qt has the
+strip, because no GTK build is packaged; `presentation.navigation` holds its state.
 
 `qt_ui.scrolling.PageStack` slides a new page in for 250 ms and the sidebar highlight
 fades for 200 ms, as in GTK. `ScrollArea` draws its bar over the content and never

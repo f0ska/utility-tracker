@@ -71,6 +71,7 @@ class UtilityTrackerApp(Gtk.Application):
             )
         self.launch = launch
         self.backup_session = launch.backup_session(_post_to_main_loop)
+        self.update_session = launch.update_session(_post_to_main_loop)
         self._appearance = AppearancePreference(launch.settings.theme(), launch.settings.save_theme)
         self.connect_after("window-removed", self._window_removed)
         self.workflows = None if launch.desktop is None else launch.desktop.workflows
@@ -201,12 +202,13 @@ class UtilityTrackerApp(Gtk.Application):
         shell = self._workspace_windows.pop(_window, None)
         if shell is not None:
             shell._closed = True
-            shell.settings.close()
+            shell.stop_following_sessions()
         if not self.get_windows() and not self.backup_session.shutting_down:
             self.hold()
             self.backup_session.begin_shutdown(self.release)
 
     def do_shutdown(self):
+        self.update_session.close()
         self.backup_session.close()
         Gtk.Application.do_shutdown(self)
 
@@ -223,6 +225,7 @@ class UtilityTrackerApp(Gtk.Application):
         services = SettingsServices(
             theme=self._appearance, apply_theme=lambda mode: apply_theme(display, mode),
             backups=self.backup_session, restart=self.launch.restart_with,
+            updates=self.update_session,
         )
         build_shell(self._shell, services, catalogue_only=self.launch.catalogue_only)
         self._shell._start_shell_navigation()

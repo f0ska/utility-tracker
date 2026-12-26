@@ -39,7 +39,7 @@ toolkit renders it.
 - `presentation.navigation.ShellNavigation` owns the route list with captions and
   order, route availability, household management mode, guide targets,
   retained-context checks, the refresh order after a change, the details origin
-  and the log banner state.
+  and the states of the log banner and the update strip.
 - Each main window inherits it and supplies hooks that render the given state.
   A hook does not decide a transition.
 - The page shown and the current route are one state from the first window on.

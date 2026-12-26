@@ -1,8 +1,9 @@
 """Scenarios of settings, backups, Google Drive and recovery, run through the controls of each desktop.
 
 A harness supplies show(launch), which returns the desktop with its settings and backup_session,
-chosen_file(path), confirmation(title), window_text(desktop), theme_is_dark(), wait(condition) and
-the controls named in household_screen_cases.
+chosen_file(path), browser(opens), which yields the opened addresses, confirmation(title),
+window_text(desktop), commands(widget), which names the visible ones, theme_is_dark(),
+wait(condition) and the controls named in household_screen_cases.
 """
 from dataclasses import replace
 from datetime import datetime
@@ -22,9 +23,11 @@ from application.drive_copies import (
     DriveFailure,
     DriveWorkflow,
 )
+from application.updates import UpdateFailure, Version
 from composition import build_desktop_application
 from composition.launch import WorkspaceLaunch
 from tests.memory_drive import MemoryDrive
+from tests.update_fake import MemoryUpdates
 
 NOW: datetime = kyiv_clock().replace(year=2026, month=6, day=20, hour=9, minute=30)
 RESTART = 'Підтвердити й перезапустити'
@@ -54,11 +57,12 @@ class SettingsCases:
         self.backups = self.registry.bind(self.selection)
         return candidate
 
-    def open_settings(self: Any, drive=None):
+    def open_settings(self: Any, drive=None, updates=None):
         desktop = self.show(WorkspaceLaunch(
             desktop=build_desktop_application(database=self.selection.path), settings=self.stored,
             commit=lambda: self.backups, restart_with=self.restarts.append,
             drive_workflow=None if drive is None else DriveWorkflow(drive, lambda: NOW),
+            **({} if updates is None else {'updates': updates}),
         ))
         self.switch_to_settings(desktop)
         self.idle(desktop)
@@ -196,6 +200,54 @@ class SettingsCases:
         self.idle(desktop)
         self.assertEqual(1, len(self.restarts))
         self.assertNotEqual(self.database, self.restarts[0].path)
+
+    def test_updates_are_checked_on_command_and_offered(self: Any):
+        updates = MemoryUpdates()
+        # Today's check is done, so opening the window sends no request.
+        updates.record = replace(updates.record, last_check=updates.now)
+        desktop, _, view = self.open_settings(updates=updates.services())
+        check = self.find_button(view.widget, 'Перевірити')
+        self.assertIn('Встановлена версія: 1.2.3.', self.rendered(view.widget))
+        self.assertNotIn('Завантажити', self.commands(view.widget))
+        for failure, latest, expected, alert in (
+            (UpdateFailure.NETWORK, None, None,
+             "Не вдалося перевірити наявність нової версії. Немає зв'язку з GitHub. "
+             'Перевірте підключення до інтернету.'),
+            (None, None, 'У вас найновіша версія.', ''),
+            (None, Version(1, 3, 0), 'Доступна версія 1.3.0.', ''),
+        ):
+            updates.failure, updates.latest_release = failure, latest
+            updates.answer.clear()
+            self.click(check)
+            self.assertIn('Перевіряється наявність нової версії…', self.rendered(view.widget))
+            self.assertFalse(self.control_enabled(check))
+            updates.answer.set()
+            self.wait(lambda: self.control_enabled(check))
+            if expected is not None:
+                self.assertIn(expected, self.rendered(view.widget))
+            self.assertNotIn('Перевіряється наявність', self.rendered(view.widget))
+            self.assertEqual(alert, self.text(desktop.settings.updates.alert))
+        with self.browser(opens=False) as opened:
+            self.click(self.find_button(view.widget, 'Завантажити'))
+        self.assertEqual(['https://github.com/f0ska/utility-tracker/releases/latest'], opened)
+        self.assertIn(opened[0], self.text(desktop.settings.updates.alert))
+        with self.browser(opens=True):
+            self.click(self.find_button(view.widget, 'Завантажити'))
+        self.assertEqual('', self.text(desktop.settings.updates.alert))
+
+    def test_builds_that_are_not_updated_say_so_and_offer_no_check(self: Any):
+        updates = MemoryUpdates(Version(9, 0, 0))
+        for services, expected in (
+            (None, 'Програму запущено з вихідного коду.'),
+            (updates.services(None), 'Це тестова збірка без номера версії.'),
+        ):
+            with self.subTest(expected=expected):
+                _, _, view = self.open_settings(updates=services)
+                self.assertIn(expected, self.rendered(view.widget))
+                shown = self.commands(view.widget)
+                self.assertIn('Створити копію…', shown)
+                self.assertTrue({'Перевірити', 'Завантажити'}.isdisjoint(shown))
+        self.assertEqual([], updates.requests)
 
     def test_recovery_offers_previous_databases_and_the_current_one(self: Any):
         candidate = self.switch_to_a_restored_database()

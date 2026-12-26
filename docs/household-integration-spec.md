@@ -454,7 +454,7 @@ updates them in the same change.
 | `presentation/quick_report.py` | integrated | Workbook and quick-report project explicit saved household/service records | presentation/quick_report.py:4; tests/test_household_completeness.py:DestinationFalsifierTests.test_restart_all_read_destinations_and_saved_workbook_literal_cells |
 | `qt_ui/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | qt_ui/__init__.py:1 |
 | `qt_ui/billing_forms.py` | integrated | Qt destinations consume shared scoped DTOs/forms and household controls | qt_ui/billing_forms.py:1; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |
-| `qt_ui/bootstrap.py` | generic-non-target | Creates the Qt application with the Ukrainian texts of Qt; a packaged Linux process then keeps the bundle's Qt paths from the programs it starts | qt_ui/bootstrap.py:create_qt_application,_use_ukrainian_qt_texts,_release_bundle_paths; tests/qt_bootstrap_conformance.py |
+| `qt_ui/bootstrap.py` | generic-non-target | Creates the Qt application with the version of its package and the Ukrainian texts of Qt; a packaged Linux process then keeps the bundle's Qt paths from the programs it starts | qt_ui/bootstrap.py:create_qt_application,_use_ukrainian_qt_texts,_release_bundle_paths; tests/qt_bootstrap_conformance.py |
 | `qt_ui/dashboard.py` | integrated | Qt retained navigation, clipboard and period controls validate captured authority | qt_ui/dashboard.py:1; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
 | `qt_ui/details.py` | integrated | Qt destinations consume shared scoped DTOs/forms and household controls | qt_ui/details.py:1; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |
 | `qt_ui/effects.py` | generic-non-target | Delivers an already built artifact; ownership was checked before delivery | qt_ui/effects.py:1 |
@@ -504,7 +504,7 @@ updates them in the same change.
 | `presentation/households/readings.py` | integrated | Reading fields of prepared endpoints and their conversion | presentation/households/readings.py:endpoint_fields; tests/parity/household_screen_cases.py:HouseholdScreenCases.test_archive_leads_to_the_missing_final_readings |
 | `presentation/households/selection.py` | integrated | Explicit household selection and entry to household management | presentation/households/selection.py:HouseholdSelector; tests/parity/household_screen_cases.py:HouseholdScreenCases.test_selector_lists_households_and_opens_management |
 | `presentation/households/terminal.py` | integrated | Retain the exact dated resource stop or agreement settlement and submit only its missing endpoints | presentation/households/terminal.py:terminal_editor; tests/parity/household_screen_cases.py:HouseholdScreenCases.test_archive_leads_to_the_missing_final_readings |
-| `presentation/navigation.py` | integrated | Shared routes, availability, guide targets, refresh order and retained-context checks of both main windows | presentation/navigation.py:ShellNavigation; tests/test_ui_contract.py |
+| `presentation/navigation.py` | integrated | Shared routes, availability, guide targets, refresh order, retained-context checks and the banner and update strip of both main windows | presentation/navigation.py:ShellNavigation; tests/test_ui_contract.py |
 | `presentation/entry_forms.py` | integrated | Opens the entry forms, quick report and export of both desktops and submits their retained commands | presentation/entry_forms.py:EntryFormFlows; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_partial_period_switches_between_saved_and_new_readings |
 | `presentation/dashboard.py` | generic-non-target | Card commands, menu entries, amount selection and copy texts of a supplied dashboard | presentation/dashboard.py:AmountSelection |
 | `presentation/history.py` | integrated | Keeps the shown history page while the selected workspace stays the same | presentation/history.py:HistoryPager; tests/qt_history_conformance.py:QtHistoryConformanceTests.test_pages_keep_their_place_until_the_workspace_changes |
@@ -551,7 +551,7 @@ updates them in the same change.
 | `core/service_catalogue.py` | integrated | Global provider identity, service memberships, cutoffs and tariff configuration | core/service_catalogue.py:1; tests/test_shared_service_catalog.py; tests/test_utility_configuration.py |
 | `database_safety.py` | generic-non-target | DB path/lock/backup infrastructure does not allocate household business facts | database_safety.py:17,127,182; app_gtk.py; app_qt.py; household_migration.py |
 | `db_utility_configuration.py` | integrated | owns additive metadata schema and connection-scoped projection/backfill | db_utility_configuration.py:1; db_households.py:134; tests/test_utility_configuration_migration.py |
-| `paths.py` | generic-non-target | filesystem, bundle and Google client locations do not resolve household ownership | paths.py:project_path,bundle_root,google_client_path,user_data_dir; app_gtk.py; app_qt.py; tests/test_google_drive.py |
+| `paths.py` | generic-non-target | filesystem, bundle, package version and Google client locations do not resolve household ownership | paths.py:project_path,bundle_root,package_version,google_client_path,user_data_dir; app_gtk.py; app_qt.py; tests/test_google_drive.py |
 | `qt_packaging.py` | generic-non-target | resource/distribution locations retain delivery-only ownership | qt_packaging.py:QtDistributionFiles,resource_path,distribution_files; tests/test_qt_packaging.py |
 | `adapters/household_target_rebuild.py` | integrated | Offline isolated-copy rebuild of derived household target | adapters/household_target_rebuild.py:1; tests/test_service_model_migration.py |
 | `adapters/legacy_recovery.py` | retained-legacy | Explicit legacy database recovery | adapters/legacy_recovery.py:1; tests/test_legacy_recovery.py |
@@ -570,7 +570,7 @@ updates them in the same change.
 | `presentation/settings/backups.py` | generic-non-target | Whole-database copies, schedule, restore, return and deletion with their confirmations | presentation/settings/backups.py:BackupSettings; tests/parity/settings_cases.py |
 | `presentation/settings/drive.py` | generic-non-target | The Google Drive connection and its copying commands | presentation/settings/drive.py:DriveSettings; tests/parity/settings_cases.py |
 | `presentation/startup.py` | generic-non-target | What the window shows when the database cannot be created or opened | presentation/startup.py:show_recovery; tests/test_qt_launch.py; tests/gtk_household_first_run_conformance.py |
-| `composition/qt_application.py` | integrated | Qt application lifecycle shows the workspace, first-run retry or recovery the shared launch asks for | composition/qt_application.py:QtDesktop.show_workspace; tests/test_qt_launch.py; tests/qt_household_journeys_conformance.py |
+| `composition/qt_application.py` | integrated | Qt application lifecycle shows the workspace, first-run retry or recovery the shared launch asks for and lets the daily check for a newer version run | composition/qt_application.py:QtDesktop.show_workspace; tests/test_qt_launch.py; tests/qt_household_journeys_conformance.py |
 | `db_location.py` | generic-non-target | Selects the whole working database file and never reads household facts | db_location.py:working_database_path; tests/test_database_location.py |
 | `relocate_database.py` | generic-non-target | CLI entry that copies the whole working database to the user data directory | relocate_database.py:main; tests/test_database_location.py |
 | `demo_workspace.py` | generic-non-target | Launcher that isolates the app's data, state and settings directories for fictional data | demo_workspace.py:main; tests/test_demo_workspace.py |
@@ -587,6 +587,13 @@ updates them in the same change.
 | `adapters/google_drive/tokens.py` | generic-non-target | Keeps the Google token in the system password store. | `SystemPasswordTokens` |
 | `adapters/google_drive/transport.py` | generic-non-target | Sends Google requests with retries and closed failure reasons. | `Transport` |
 | `composition/drive_session.py` | generic-non-target | Runs Google Drive operations for whole-database copies and shares their status. | `DriveSession` |
+| `application/updates.py` | generic-non-target | Compares program versions and decides when a check is due and what it offers. | `UpdateStatus` |
+| `presentation/updates.py` | generic-non-target | Ukrainian text for the program version and its updates. | `build_message` |
+| `presentation/settings/updates.py` | generic-non-target | The program version and the check for a newer one on the settings page | presentation/settings/updates.py:UpdateSettings; tests/parity/settings_cases.py |
+| `adapters/updates/__init__.py` | generic-non-target | Describes the running build and assembles what its checks need. | `build_update_services` |
+| `adapters/updates/records.py` | generic-non-target | Persists the time and the result of the last check for a newer version. | `UpdateRecordFile` |
+| `adapters/updates/releases.py` | generic-non-target | Reads the latest published release from GitHub with closed failure reasons. | `GitHubReleases` |
+| `composition/update_session.py` | generic-non-target | Runs checks for a newer version and shares their status. | composition/update_session.py:UpdateSession; tests/test_updates.py |
 <!-- RUNTIME ACCOUNTING END -->
 
 <!-- RESIDUAL ACCOUNTING START -->

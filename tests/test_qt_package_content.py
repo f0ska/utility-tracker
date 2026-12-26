@@ -31,7 +31,7 @@ class PackageContentTests(unittest.TestCase):
         self.interpreter = self.root / "LICENSE.txt"
         self.interpreter.write_text("interpreter terms")
         self.enterContext(patch.dict(os.environ))
-        for name in ("GOOGLE_OAUTH_CLIENT", "GOOGLE_OAUTH_CLIENT_REQUIRED"):
+        for name in ("GOOGLE_OAUTH_CLIENT", "GOOGLE_OAUTH_CLIENT_REQUIRED", "RELEASE_TAG"):
             os.environ.pop(name, None)
 
     def install(self, name: str, files: dict[str, str], declared: tuple[str, ...] = ()) -> None:
@@ -255,6 +255,31 @@ class PackageContentTests(unittest.TestCase):
         for module in (build_windows, build_linux_layout):
             with self.subTest(module=module.__name__), self.assertRaisesRegex(RuntimeError, "qtbase_uk.qm"):
                 self.build(module, translation="qtbase_de.qm")
+
+    def test_package_has_the_version_of_an_exact_release_tag_or_none(self):
+        self.install("sample", {"sample/LICENSE": "terms"})
+        invalid = "not an exact"
+        for module in (build_windows, build_linux_layout):
+            for tag, expected, error in (
+                (None, [], None), ("", [], None), ("v1.20.3", [("1.20.3\n", ".")], None),
+                *((tag, [], invalid) for tag in ("1.20.3", "v1.20", "v1.20.3-rc1", "v01.20.3", "v1.20.3\n", "main")),
+            ):
+                bundled = []
+
+                def freeze(command, bundled=bundled):
+                    for option in command:
+                        source, _, target = option.rpartition(os.pathsep)
+                        if Path(source).name == "VERSION":
+                            bundled.append((Path(source).read_text(encoding="utf-8"), target))
+
+                with self.subTest(module=module.__name__, tag=tag), redirect_stdout(io.StringIO()), \
+                        patch.dict(os.environ, {} if tag is None else {"RELEASE_TAG": tag}):
+                    if error is None:
+                        self.build(module, freeze)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            self.build(module, freeze)
+                    self.assertEqual(expected, bundled)
 
     def test_google_client_of_the_build_is_validated_bundled_and_never_shown(self):
         self.install("sample", {"sample/LICENSE": "terms"})

@@ -4,7 +4,7 @@ from dataclasses import replace
 from functools import partial
 from typing import cast
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMainWindow
 
@@ -18,6 +18,8 @@ from qt_ui.appearance import apply_theme
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.shell import QtShell
 from qt_ui.views import QtPageForm
+
+_UPDATE_CHECK_SECONDS = 60 * 60
 
 
 class _MainLoop(QObject):
@@ -60,6 +62,7 @@ class QtDesktop:
         self._icon = icon
         self._loop = _MainLoop()
         self.backup_session = launch.backup_session(self._loop.post)
+        self.update_session = launch.update_session(self._loop.post)
         self._theme = AppearancePreference(launch.settings.theme(), launch.settings.save_theme)
         self.window: QMainWindow | None = None
 
@@ -74,7 +77,8 @@ class QtDesktop:
             return application.exec()
         finally:
             application.lastWindowClosed.disconnect(self._end)
-            self._stop_following_backups()
+            self._stop_following_sessions()
+            self.update_session.close()
             self.backup_session.close()
             if self.window is not None:
                 self.window.hide()
@@ -106,21 +110,27 @@ class QtDesktop:
             previous.close()
             previous.deleteLater()
 
-    def _stop_following_backups(self) -> None:
-        if isinstance(self.window, QtShell) and self.window.settings is not None:
-            self.window.settings.close()
+    def _stop_following_sessions(self) -> None:
+        if isinstance(self.window, QtShell):
+            self.window.stop_following_sessions()
 
     def show_workspace(self, desktop: DesktopApplication) -> None:
-        self._show(QtShell(
+        shell = QtShell(
             desktop.workflows, catalogue_only=self.launch.catalogue_only,
             settings=SettingsServices(
                 theme=self._theme, apply_theme=apply_theme, backups=self.backup_session,
-                restart=self._restart_with,
+                restart=self._restart_with, updates=self.update_session,
             ),
-        ))
+        )
+        self._show(shell)
+        # The clock decides whether a check is due: a window may stay open for days.
+        timer = QTimer(shell)
+        timer.timeout.connect(self.update_session.check_when_due)
+        timer.start(_UPDATE_CHECK_SECONDS * 1000)
+        self.update_session.check_when_due()
 
     def _show_form(self) -> QtPageForm:
-        self._stop_following_backups()
+        self._stop_following_sessions()
         window = _StartupWindow()
         self._show(window)
         return window.form

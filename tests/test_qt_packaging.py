@@ -264,7 +264,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
                 })
                 self.assertEqual(f"exact-version={expected}\n", output.read_text(encoding="utf-8"))
 
-    def test_only_the_build_steps_of_a_push_get_the_google_client(self):
+    def test_only_the_build_steps_get_the_google_client_of_a_push_and_the_release_tag(self):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
         steps = [step for step in workflow.split("\n      - ") if "GOOGLE_OAUTH_CLIENT" in step]
         self.assertEqual(
@@ -278,7 +278,10 @@ class QtPackagingWorkflowTests(unittest.TestCase):
             self.assertIn(
                 "GOOGLE_OAUTH_CLIENT_REQUIRED: ${{ needs.release-gate.outputs.exact-version }}\n", step,
             )
-        self.assertIn('-e GOOGLE_OAUTH_CLIENT -e GOOGLE_OAUTH_CLIENT_REQUIRED "$UBUNTU_2204_IMAGE"', steps[1])
+            self.assertIn(
+                "RELEASE_TAG: ${{ needs.release-gate.outputs.exact-version == 'true' && github.ref_name || '' }}\n", step,
+            )
+        self.assertIn('-e GOOGLE_OAUTH_CLIENT -e GOOGLE_OAUTH_CLIENT_REQUIRED -e RELEASE_TAG "$UBUNTU_2204_IMAGE"', steps[1])
 
     def test_workflow_uses_native_matrix_and_exact_release_gate(self):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")

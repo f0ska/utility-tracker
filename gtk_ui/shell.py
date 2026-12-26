@@ -16,7 +16,7 @@ from paths import project_path
 from presentation.navigation import (
     CATALOGUE,
     GETTING_STARTED,
-    HIDE_LOG_BANNER_CAPTION,
+    HIDE_BANNER_CAPTION,
     MANAGEMENT,
     METERS,
     OPEN_LOG_CAPTION,
@@ -225,7 +225,7 @@ def _build_log_banner(shell):
     btn_open.connect("clicked", lambda _button: shell.open_log())
     banner.append(btn_open)
 
-    btn_hide = Gtk.Button(label=HIDE_LOG_BANNER_CAPTION)
+    btn_hide = Gtk.Button(label=HIDE_BANNER_CAPTION)
     btn_hide.add_css_class("btn-secondary")
     btn_hide.set_valign(Gtk.Align.CENTER)
     btn_hide.connect("clicked", lambda _button: shell.hide_log_banner())

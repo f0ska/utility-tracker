@@ -74,7 +74,7 @@ class RecordingShell(ShellNavigation):
         for name in (
             "show_page", "apply_sidebar_state", "refresh_page",
             "show_dashboard_prompt", "show_dashboard", "show_dashboard_guide", "_render_guide", "show_details", "_open_household_creation",
-            "show_readings_entry_dialog", "show_log_banner", "show_acknowledgement", *ACTIONS.values(),
+            "show_readings_entry_dialog", "show_log_banner", "show_update_strip", "show_acknowledgement", *ACTIONS.values(),
         ):
             setattr(self, name, self._recorder(name))
         self.services = cast(HouseholdServicesScreen, SimpleNamespace(forget=self._recorder("forget_services")))

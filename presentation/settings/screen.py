@@ -7,6 +7,7 @@ from presentation.appearance import THEME_CHOICES, AppearancePreference, ThemeMo
 from presentation.views import PageForm
 
 from .backups import BackupService, BackupSettings
+from .updates import UpdateService, UpdateSettings
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,7 @@ class SettingsServices:
     backups: BackupService
     # Start the application again with another database; raises BackupError or OSError.
     restart: Callable[[BackupEntry], object]
+    updates: UpdateService
 
 
 class SettingsScreen:
@@ -23,6 +25,7 @@ class SettingsScreen:
         self.view = view
         view.start('Налаштування')
         _add_appearance(services, view)
+        self.updates = UpdateSettings(services.updates, view, is_shown=is_shown)
         self.backups = BackupSettings(services.backups, view, restart=services.restart, is_shown=is_shown)
 
     def open(self) -> None:

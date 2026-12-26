@@ -8,11 +8,12 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, Qt, QUrl, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
+from application.updates import UpdateFailure, Version
 from composition.qt_application import QtDesktop
 from presentation.appearance import ThemeMode
 from qt_ui.appearance import apply_theme, is_dark
@@ -21,6 +22,7 @@ from qt_ui.shell import QtShell
 from qt_ui.views import QtPageForm
 from tests.parity.settings_cases import SettingsCases
 from tests.qt_dialog_helpers import WindowWatch, open_windows
+from tests.update_fake import MemoryUpdates
 
 
 class ShownDesktop:
@@ -62,7 +64,8 @@ class QtSettingsTests(SettingsCases, TestCase):
         desktop._present()
 
         def close():
-            desktop._stop_following_backups()
+            desktop._stop_following_sessions()
+            desktop.update_session.close()
             desktop.backup_session.close()
             assert desktop.window is not None
             desktop.window.close()
@@ -88,6 +91,13 @@ class QtSettingsTests(SettingsCases, TestCase):
         with patch("qt_ui.views.choose_file", return_value=path):
             yield
 
+    @contextmanager
+    def browser(self, *, opens):
+        with patch.object(QtPageForm, "open_address", return_value=opens) as opened:
+            addresses: list[str] = []
+            opened.side_effect = lambda url: addresses.append(url) or opens
+            yield addresses
+
     def confirmation(self, title):
         return next((window for window in open_windows() if window.windowTitle() == title), None)
 
@@ -106,6 +116,9 @@ class QtSettingsTests(SettingsCases, TestCase):
     def rendered(self, widget: QWidget):
         labels = [widget] if isinstance(widget, QLabel) else widget.findChildren(QLabel)
         return "\n".join(label.text() for label in labels if not label.isHidden())
+
+    def commands(self, widget):
+        return {button.text() for button in widget.findChildren(QPushButton) if button.isVisible()}
 
     def find_button(self, widget, caption):
         return next(button for button in widget.findChildren(QPushButton)
@@ -131,6 +144,51 @@ class QtSettingsTests(SettingsCases, TestCase):
 
     def control_enabled(self, control):
         return control.isEnabled()
+
+    def test_strip_offers_a_new_version_until_it_is_hidden_and_again_at_the_next_start(self):
+        updates = MemoryUpdates()
+        updates.failure = UpdateFailure.NETWORK
+        desktop, _, view = self.open_settings(updates=updates.services())
+        shell = desktop.desktop.window
+        session = desktop.desktop.update_session
+        self.wait(lambda: not session._running)
+        quiet = self.rendered(view.widget)
+        self.assertFalse(shell.update_strip.isVisible())
+        self.assertFalse(shell.log_banner.isVisible())
+        self.assertNotIn("Не вдалося", quiet)
+
+        field = view.entries["schedule-retention"]
+        shell.activateWindow()
+        field.setFocus()
+        updates.failure, updates.latest_release = None, Version(1, 3, 0)
+        updates.pass_time(hours=24)
+        hourly, = (timer for timer in shell.findChildren(QTimer) if timer.interval() == 60 * 60 * 1000)
+        hourly.timeout.emit()
+        self.wait(shell.update_strip.isVisible)
+        self.assertEqual("Доступна версія 1.3.0.", shell.update_strip_label.text())
+        self.assertIs(field, shell.focusWidget())
+        for opens in (True, False):
+            with self.browser(opens=opens) as opened:
+                QTest.mouseClick(self.find_button(shell.update_strip, "Завантажити"), Qt.MouseButton.LeftButton)
+            self.assertEqual(["https://github.com/f0ska/utility-tracker/releases/latest"], opened)
+            self.assertIs(field, shell.focusWidget())
+            message = self.confirmation("Оновлення")
+            self.assertEqual(opens, message is None)
+            if message is not None:
+                self.assertIn(opened[0], self.rendered(message))
+                message.close()
+        QTest.mouseClick(self.find_button(shell.update_strip, "Сховати"), Qt.MouseButton.LeftButton)
+        self.assertIs(field, shell.focusWidget())
+        updates.latest_release = Version(1, 4, 0)
+        updates.pass_time(hours=24)
+        hourly.timeout.emit()
+        self.wait(lambda: "1.4.0" in self.rendered(view.widget))
+        self.assertFalse(shell.update_strip.isVisible())
+
+        requests = len(updates.requests)
+        restarted, _, _ = self.open_settings(updates=updates.services())
+        self.assertTrue(restarted.desktop.window.update_strip.isVisible())
+        self.assertEqual(requests, len(updates.requests))
 
     def test_restart_is_recorded_before_the_loop_ends(self):
         self.switch_to_a_restored_database()

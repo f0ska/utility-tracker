@@ -18,12 +18,15 @@ from adapters.onboarding_sqlite import (
 )
 from adapters.settings import SettingsStore
 from adapters.sqlite_backups import SQLiteBackups
+from adapters.updates import build_update_services
 from application.backups import BackupEntry, BackupError, BackupWorkflow
 from application.desktop.household_workflow import kyiv_clock
 from application.drive_copies import DriveWorkflow
 from application.onboarding import OnboardingError
+from application.updates import UpdateServices
 from composition import DesktopApplication, build_desktop_application
 from composition.backup_session import BackupSession
+from composition.update_session import UpdateSession
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import former_packaged_qt_database_path
 from presentation.command_errors import opening_error_message, storage_error_message
@@ -77,6 +80,7 @@ class WorkspaceLaunch:
     restart_current: Callable[[], object] | None = None
     cancellation: Event = field(default_factory=Event)
     drive_workflow: DriveWorkflow | None = None
+    updates: UpdateServices = field(default_factory=build_update_services)
 
     def __post_init__(self) -> None:
         self._absent = self.database is not None and not os.path.lexists(self.database)
@@ -95,6 +99,9 @@ class WorkspaceLaunch:
         return BackupSession(
             post=post, cancellation=self.cancellation, drive_workflow=self.drive_workflow,
         )
+
+    def update_session(self, post: Callable[[Callable[[], None]], None]) -> UpdateSession:
+        return UpdateSession(self.updates, post=post)
 
     def open(self) -> DesktopApplication:
         """Compose the workflows once, first creating the database if it was absent."""

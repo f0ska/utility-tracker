@@ -17,6 +17,7 @@ from application.desktop.contract import (
 )
 from application.desktop.household_workflow import kyiv_clock
 from application.desktop.interfaces import DesktopWorkflows
+from application.updates import RELEASE_PAGE
 from constants import APP_LOGGER_NAME
 from core.households import HouseholdContext, PendingFinalReading
 from presentation.catalogue.screen import CatalogueScreen
@@ -36,6 +37,8 @@ from presentation.households.selection import (
 from presentation.households.services import HouseholdServicesScreen
 from presentation.households.terminal import terminal_editor
 from presentation.settings.screen import SettingsScreen, SettingsServices
+from presentation.settings.updates import UpdateService
+from presentation.updates import BROWSER_FAILURE_MESSAGE, offer_message
 from presentation.views import Page, PageForm, PageTabs, SelectorView
 
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
@@ -53,7 +56,7 @@ DETAILS = "details"
 
 READINGS_CAPTION = "Показники"
 OPEN_LOG_CAPTION = "Відкрити лог"
-HIDE_LOG_BANNER_CAPTION = "Сховати"
+HIDE_BANNER_CAPTION = "Сховати"
 LOG_BANNER_REFRESH_SECONDS = 3
 SELECT_HOUSEHOLD = "Оберіть оселю, щоб продовжити"
 
@@ -120,6 +123,8 @@ class ShellNavigation:
         self.active_tab = DASHBOARD
         self.details_period: str | None = None
         self.details_origin = DASHBOARD
+        self._updates: UpdateService | None = None
+        self._update_strip_hidden = False
 
     def _entry_form_effects(self) -> dict[str, Any]:
         """What the entry forms of a desktop need from its window."""
@@ -167,12 +172,23 @@ class ShellNavigation:
         self.settings = None if settings is None else SettingsScreen(
             settings[1], settings[0], is_shown=lambda: self.active_tab == SETTINGS,
         )
+        self._updates = None if settings is None else settings[1].updates
 
     def _start_shell_navigation(self) -> None:
         self._show_route(DASHBOARD)
         self._refresh_household_selector()
         self.refresh_dashboard()
         self.refresh_log_banner()
+        self.refresh_update_strip()
+        if self._updates is not None:
+            self._updates.attach(self)
+
+    def stop_following_sessions(self) -> None:
+        """Take no more reports about backups and updates when the window goes away."""
+        if self.settings is not None:
+            self.settings.close()
+        if self._updates is not None:
+            self._updates.detach(self)
 
     # Availability
 
@@ -529,7 +545,7 @@ class ShellNavigation:
     def open_payment_form(self, period: str, service_key: str) -> None:
         self.entry_forms.open_payment(period, service_key)
 
-    # Log banner and acknowledgements
+    # Log banner
 
     def refresh_log_banner(self) -> bool:
         """Show current warnings; True keeps a periodic toolkit timer running."""
@@ -546,6 +562,30 @@ class ShellNavigation:
     def hide_log_banner(self) -> None:
         self.application_log.mark_logs_seen()
         self.refresh_log_banner()
+
+    # Update strip
+
+    def update_state_changed(self) -> None:
+        if self.settings is not None:
+            self.settings.updates.sync()
+        self.refresh_update_strip()
+
+    def refresh_update_strip(self) -> None:
+        offer = None if self._updates is None or self._update_strip_hidden else self._updates.status.offer
+        self.show_update_strip(None if offer is None else offer_message(offer))
+
+    def hide_update_strip(self) -> None:
+        """Keep the strip away until the next start; the settings still show the offer."""
+        self._update_strip_hidden = True
+        self.refresh_update_strip()
+
+    def open_release_page(self) -> None:
+        # Only a window with settings has an offer.
+        assert self.settings is not None
+        if not self.settings.view.open_address(RELEASE_PAGE):
+            self.show_info_dialog("Оновлення", BROWSER_FAILURE_MESSAGE)
+
+    # Acknowledgements
 
     def show_info_dialog(self, title: str, message: str) -> None:
         self.show_acknowledgement(title, message, "info")
@@ -589,6 +629,10 @@ class ShellNavigation:
         raise NotImplementedError
 
     def show_log_banner(self, message: str | None) -> None:
+        raise NotImplementedError
+
+    def show_update_strip(self, message: str | None) -> None:
+        """Show the message with its commands, or nothing for None; never take the focus."""
         raise NotImplementedError
 
     def open_file(self, path: str) -> None:

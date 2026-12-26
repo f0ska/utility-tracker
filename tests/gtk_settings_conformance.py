@@ -64,6 +64,17 @@ class GtkSettingsTests(SettingsCases, GtkHouseholdControls):
         with patch.object(GtkPageForm, "choose_file", choose):
             yield
 
+    @contextmanager
+    def browser(self, *, opens):
+        addresses = []
+
+        def opened(*arguments):
+            addresses.extend(argument for argument in arguments if isinstance(argument, str))
+            return opens
+
+        with patch("gtk_ui.views.open_in_browser", opened):
+            yield addresses
+
     def confirmation(self, title):
         return next((window for window in getattr(Gtk.Window, "list_toplevels")()
                      if window.get_visible() and window.get_title() == title), None)
@@ -85,6 +96,10 @@ class GtkSettingsTests(SettingsCases, GtkHouseholdControls):
             return widget.get_text()
         return "\n".join(label.get_text() for label in descendants(widget)
                          if isinstance(label, Gtk.Label) and label.get_child_visible())
+
+    def commands(self, widget):
+        return {button.get_label() for button in descendants(widget)
+                if isinstance(button, Gtk.Button) and button.get_visible()}
 
     def toggle(self, check):
         check.set_active(not check.get_active())

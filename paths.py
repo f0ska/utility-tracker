@@ -6,6 +6,7 @@ from pathlib import Path, PureWindowsPath
 APP_ID = "io.github.f0ska.utilitytracker"
 APP_DIR_NAME = "utilitytracker"
 GOOGLE_CLIENT_NAME = "google-client.json"
+VERSION_NAME = "VERSION"
 
 
 def project_path(*parts):
@@ -21,6 +22,16 @@ def bundle_root() -> Path:
     """Directory with the bundled files of a package, or the source tree."""
     source = Path(project_path())
     return Path(getattr(sys, "_MEIPASS", source)) if is_packaged() else source
+
+
+def package_version() -> str | None:
+    """Version the builder recorded in this package; None for a source launch and a build without one."""
+    if not is_packaged():
+        return None
+    try:
+        return (bundle_root() / VERSION_NAME).read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
 
 
 def _windows_app_data() -> str:

@@ -26,13 +26,14 @@ LAUNCH = '''
 import json, subprocess, sys
 from qt_ui.bootstrap import create_qt_application
 sys.platform, sys.frozen = sys.argv[1], sys.argv[2] == "packaged"
+sys._MEIPASS = sys.argv[3]
 application = create_qt_application(["launch"])
 sys.platform = "linux"
 started = subprocess.run(
     [sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))"],
     capture_output=True, check=True,
 )
-print(json.dumps([application.libraryPaths(), json.loads(started.stdout)]))
+print(json.dumps([application.libraryPaths(), json.loads(started.stdout), application.applicationVersion()]))
 '''
 
 
@@ -63,18 +64,20 @@ class QtBootstrapConformanceTests(unittest.TestCase):
         buttons = QDialogButtonBox(cancel)
         self.assertEqual("Скасувати", buttons.button(cancel).text())
 
-    def test_packaged_linux_process_keeps_its_qt_paths_from_other_programs(self):
+    def test_package_has_its_version_and_on_linux_keeps_its_qt_paths_from_other_programs(self):
         with tempfile.TemporaryDirectory() as directory:
             plugins = str(Path(directory).resolve())
+            (Path(directory) / "VERSION").write_text("1.2.3\n")
             paths = {"QT_PLUGIN_PATH": plugins, "QML2_IMPORT_PATH": plugins}
             for platform, origin, expected in (
                 ("linux", "packaged", {}), ("linux", "source", paths), ("win32", "packaged", paths),
             ):
                 with self.subTest(platform=platform, origin=origin):
                     launched = subprocess.run(
-                        [sys.executable, "-c", LAUNCH, platform, origin], cwd=ROOT, env=os.environ | paths,
+                        [sys.executable, "-c", LAUNCH, platform, origin, directory], cwd=ROOT, env=os.environ | paths,
                         capture_output=True, text=True, check=True, timeout=60,
                     )
-                    library_paths, environment = json.loads(launched.stdout)
+                    library_paths, environment, version = json.loads(launched.stdout)
                     self.assertIn(plugins, library_paths)
+                    self.assertEqual("1.2.3" if origin == "packaged" else "", version)
                     self.assertEqual(expected, {name: environment[name] for name in paths if name in environment})

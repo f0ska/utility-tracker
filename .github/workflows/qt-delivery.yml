@@ -183,6 +183,18 @@ jobs:
               qt_delivery/verify_appimage_xcb.sh /work/dist/UtilityTracker-x86_64.AppImage
               test ! -e /usr/share/zoneinfo
               /work/dist/UtilityTracker-x86_64.AppImage --appimage-extract-and-run --timezone-probe
+              probe_update() {
+                output=$("$1" --appimage-extract-and-run --update-probe)
+                echo "$output"
+                case "$output" in
+                  "UPDATE_READY version="*" update=$2 start=extracted") ;;
+                  *) echo "Expected update=$2 start=extracted" >&2; exit 1 ;;
+                esac
+              }
+              probe_update /work/dist/UtilityTracker-x86_64.AppImage download
+              mkdir /tmp/writable
+              cp /work/dist/UtilityTracker-x86_64.AppImage /tmp/writable/
+              probe_update /tmp/writable/UtilityTracker-x86_64.AppImage install
             '
       - name: Upload tested Windows portable ZIP
         if: matrix.platform == 'windows'

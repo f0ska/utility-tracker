@@ -14,13 +14,16 @@ from adapters.updates.records import UpdateRecordFile
 from adapters.updates.releases import GitHubReleases
 from application.updates import (
     Build,
+    InstallStage,
+    Release,
+    ReleaseAsset,
     UpdateError,
     UpdateFailure,
     UpdateRecord,
     Version,
 )
 from composition.update_session import UpdateSession
-from tests.update_fake import MemoryUpdates
+from tests.update_fake import MemoryInstaller, MemoryUpdates
 
 RUNNING, NEWER = Version(1, 2, 3), Version(1, 10, 0)
 
@@ -32,7 +35,7 @@ class UpdateSessionTests(unittest.TestCase):
 
     def start(self, version: Version | None = RUNNING, **options) -> UpdateSession:
         """Begin a process as the desktop does once its window is shown."""
-        session = UpdateSession(self.updates.services(version, **options), post=self.posted.put)
+        session = UpdateSession(self.updates.services(version, **options), post=self.posted.put, copies=Path())
         self.addCleanup(session.close)
         self.tick(session)
         return session
@@ -145,7 +148,7 @@ class UpdateSessionTests(unittest.TestCase):
 
     def test_command_joins_a_running_quiet_check(self):
         self.updates.answer.clear()
-        session = UpdateSession(self.updates.services(), post=self.posted.put)
+        session = UpdateSession(self.updates.services(), post=self.posted.put, copies=Path())
         session.check_when_due()
         session.check()
         self.assertTrue(session.status.checking)
@@ -154,9 +157,72 @@ class UpdateSessionTests(unittest.TestCase):
         self.assertTrue(session.status.up_to_date)
         self.assertEqual(1, len(self.updates.requests))
 
+    def prepare(self, session, installer):
+        """Let a running download report its progress and finish."""
+        self.posted.get(timeout=10)()
+        self.assertEqual((InstallStage.DOWNLOADING, 42), (session.status.stage, session.status.progress))
+        installer.answer.set()
+        self.posted.get(timeout=10)()
+
+    def test_shown_version_is_prepared_although_a_newer_one_appears(self):
+        installer = MemoryInstaller()
+        self.updates.latest_release = NEWER
+        session = self.start(installer=installer)
+        # A quiet check that finds a newer release is still running when the user gives the command.
+        self.updates.latest_release = Version(2, 0, 0)
+        self.updates.pass_time(hours=24)
+        self.updates.answer.clear()
+        session.check_when_due()
+        session.install()
+        session.install()
+        self.assertEqual((InstallStage.DOWNLOADING, []), (session.status.stage, installer.versions))
+        self.updates.answer.set()
+        self.posted.get(timeout=10)()
+        self.prepare(session, installer)
+        self.assertEqual((InstallStage.PREPARED, NEWER), (session.status.stage, session.status.installing))
+        self.assertEqual([NEWER], installer.versions)
+        # The program may stay open for days with a prepared version.
+        self.updates.pass_time(hours=24)
+        self.assertEqual(1, self.tick(session))
+        self.assertEqual((InstallStage.PREPARED, NEWER), (session.status.stage, session.status.installing))
+
+    def test_failed_preparation_can_be_repeated_and_belongs_to_its_offer(self):
+        installer = MemoryInstaller()
+        self.updates.latest_release = NEWER
+        session = self.start(installer=installer)
+        for failure in (UpdateFailure.WITHDRAWN, UpdateFailure.STORAGE):
+            installer.failure = failure
+            installer.answer.clear()
+            session.install()
+            self.assertIsNone(session.status.install_failure)
+            self.prepare(session, installer)
+            self.assertEqual((None, NEWER, failure), (
+                session.status.stage, session.status.offer, session.status.install_failure,
+            ))
+        self.updates.latest_release = Version(2, 0, 0)
+        self.updates.pass_time(hours=24)
+        self.tick(session)
+        self.assertEqual((Version(2, 0, 0), None), (session.status.offer, session.status.install_failure))
+
+    def test_closing_drops_a_running_download_and_a_prepared_version(self):
+        for prepared in (False, True):
+            with self.subTest(prepared=prepared):
+                installer = MemoryInstaller()
+                self.updates = MemoryUpdates(NEWER)
+                session = self.start(installer=installer)
+                session.install()
+                if prepared:
+                    self.prepare(session, installer)
+                else:
+                    self.posted.get(timeout=10)()
+                session.close()
+                self.assertEqual(1, installer.discarded)
+                self.assertTrue(self.posted.empty())
+                self.assertEqual(NEWER, self.start().status.offer)
+
     def test_result_after_closing_is_dropped(self):
         self.updates.latest_release = NEWER
-        session = UpdateSession(self.updates.services(), post=self.posted.put)
+        session = UpdateSession(self.updates.services(), post=self.posted.put, copies=Path())
         session.check_when_due()
         result = self.posted.get(timeout=10)
         session.close()
@@ -247,6 +313,31 @@ class GitHubReleasesTests(unittest.TestCase):
         with self.assertRaises(UpdateError) as raised:
             GitHubReleases(address, timeout=5).latest()
         self.assertEqual(UpdateFailure.NETWORK, raised.exception.reason)
+
+    def test_shown_version_is_read_with_the_files_that_can_be_verified(self):
+        digest = "ab" * 32
+        asset = {"name": "app", "size": 5, "digest": f"sha256:{digest}", "browser_download_url": "https://host/app"}
+        content = {"tag_name": "v1.10.0", "draft": False, "prerelease": False, "assets": [
+            asset, asset | {"name": "old", "digest": None}, asset | {"name": "short", "digest": "sha256:ab"},
+            asset | {"name": "empty", "size": 0},
+        ]}
+        with self.server(200, json.dumps(content).encode()) as (address, requests):
+            release = GitHubReleases(address, timeout=5).release(NEWER)
+        self.assertEqual("/releases/tags/v1.10.0", requests[0][0])
+        self.assertEqual(Release(NEWER, (ReleaseAsset("app", 5, digest, "https://host/app"),)), release)
+        with self.assertRaises(UpdateError):
+            release.asset("old")
+        for status, changes, reason in (
+            (404, {}, UpdateFailure.WITHDRAWN), (200, {"draft": True}, UpdateFailure.WITHDRAWN),
+            (200, {"prerelease": True}, UpdateFailure.WITHDRAWN), (200, {"tag_name": "v1.11.0"}, UpdateFailure.UNEXPECTED),
+            (200, {"assets": None}, UpdateFailure.UNEXPECTED), (200, {"assets": [{}]}, UpdateFailure.UNEXPECTED),
+            (503, {}, UpdateFailure.SERVICE_BUSY),
+        ):
+            with self.subTest(status=status, changes=changes), \
+                    self.server(status, json.dumps(content | changes).encode()) as (address, _requests), \
+                    self.assertRaises(UpdateError) as raised:
+                GitHubReleases(address, timeout=5).release(NEWER)
+            self.assertEqual(reason, raised.exception.reason)
 
 
 class BuildIdentityTests(unittest.TestCase):

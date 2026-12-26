@@ -309,10 +309,18 @@ Ideas without a decision are listed in [product ideas](docs/product-ideas.md).
 ### Packaged builds
 
 A package of a release looks once a day for a newer one on GitHub and offers it in a strip above
-the page. «Оновлення» in «Налаштування» shows the installed version and checks at once. The offer
-opens the [release page](https://github.com/f0ska/utility-tracker/releases/latest), where you
-download the new package yourself; the [working database](#working-database) stays in its place. A
-launch from source and a package without a version number never look for updates.
+the page. «Оновлення» in «Налаштування» shows the installed version and checks at once. A
+launch from source and a package without a version number never look for updates. The
+[working database](#working-database) stays in its place during an update.
+
+- **AppImage:** «Встановити» downloads and verifies the new version while you work. «Перезапустити»
+  then copies the open database to `update-backups` in the application data directory, replaces the
+  AppImage file and starts it again. Save open edits first and close other UtilityTracker windows.
+  The app never removes these copies; restore one with «Відновити з файлу…».
+- **Windows package, and an AppImage that the app cannot replace:** «Завантажити» opens the
+  [release page](https://github.com/f0ska/utility-tracker/releases/latest), where you download the
+  new package yourself. The app replaces an AppImage only when it is your own file in a directory
+  you can write to, and no other account can change it or the directories above it.
 
 The Windows and Linux packages are built with the Python packages of
 `qt_delivery/build-requirements.txt`, one lock file with versions and hashes for both

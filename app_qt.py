@@ -13,15 +13,19 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMessageBox
 
 from adapters.settings import SettingsStore
+from adapters.sqlite_backups import SQLiteBackups
+from adapters.updates import describe_updates
 from app_logging import APP_LOGGER_NAME, setup_logging
-from application.backups import BackupError
+from application.backups import BackupError, OtherProcessError
 from application.desktop.household_workflow import kyiv_clock
+from application.updates import UpdateError, UpdateFailure, UpdateInstaller
 from composition.launch import WorkspaceLaunch, run_desktop
 from composition.qt_application import QtDesktop
 from database_safety import publish_new_file
 from db_location import working_database_path
 from paths import is_packaged, light_icon_path, resolve_linux_icon
 from presentation.command_errors import is_user_text, storage_error_message
+from presentation.updates import update_not_applied_message
 from qt_packaging import resource_path
 from qt_ui.bootstrap import create_qt_application
 
@@ -81,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="resolve the Kyiv timezone from the packaged runtime and exit",
     )
     parser.add_argument(
+        "--update-probe",
+        action="store_true",
+        help="report the version and whether this copy of the program can install a newer one, and exit",
+    )
+    parser.add_argument(
         "--gui-probe",
         type=float,
         metavar="SECONDS",
@@ -90,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--probe-result",
         type=Path,
         metavar="PATH",
-        help="write the result of --lock-probe or --timezone-probe to this new file; "
+        help="write the result of --lock-probe, --timezone-probe or --update-probe to this new file; "
         "a windowed build has no standard streams",
     )
     if _uses_source_linux_icon():
@@ -148,6 +157,13 @@ def _probe_timezone(result: Path | None) -> int:
     return 0
 
 
+def _probe_updates(result: Path | None) -> int:
+    ready = f"UPDATE_READY {describe_updates()}"
+    print(ready, flush=True)
+    _report_probe(result, ready)
+    return 0
+
+
 def _run_probe(probe: Callable[[], int], result: Path | None, parser: argparse.ArgumentParser) -> int:
     """Report a failure here: a windowed build shows an unhandled one in a dialog and waits."""
     try:
@@ -180,6 +196,8 @@ def main(arguments: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if arguments is None else arguments
     if parsed.timezone_probe:
         return _run_probe(partial(_probe_timezone, parsed.probe_result), parsed.probe_result, parser)
+    if parsed.update_probe:
+        return _run_probe(partial(_probe_updates, parsed.probe_result), parsed.probe_result, parser)
     if parsed.gui_probe is not None:
         if parsed.gui_probe < 0:
             parser.error("--gui-probe must be non-negative")
@@ -208,12 +226,16 @@ def _show_startup_failure(error: Exception, *, restart: bool = False) -> int:
     return 2
 
 
+def _start_apart() -> None:
+    """Make the next process an application of its own, not a helper of this packaged one."""
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+
+
 def _start_again(argv: list[str]) -> int:
     """Start the application with other arguments once this one has released its database."""
     if is_packaged():
         command = [sys.executable, *argv[1:]]
-        # The new process is an application of its own, not a helper of this one.
-        os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        _start_apart()
     else:
         command = [sys.executable, *argv]
     if sys.platform == "win32":
@@ -222,19 +244,49 @@ def _start_again(argv: list[str]) -> int:
     os.execv(command[0], command)
 
 
+def _apply_update(installer: UpdateInstaller, argv: list[str]) -> int:
+    """Install a prepared update and start it once this process has released its database.
+
+    Another process may have opened a database since the copy was made. Then nothing is applied.
+    """
+    _start_apart()
+    try:
+        with SQLiteBackups().sole_process() as guard:
+            installer.apply(argv[1:], replaced=guard.release)
+        return 0
+    except OtherProcessError:
+        reason = UpdateFailure.OTHER_WINDOWS
+    except UpdateError as error:
+        reason = error.reason
+    except OSError:
+        LOGGER.exception("The databases open elsewhere could not be determined")
+        reason = UpdateFailure.NOT_REPLACED
+    LOGGER.error("The update was not applied: %s", reason.value)
+    # Keep a reference while the dialog runs: Qt destroys an unowned application.
+    _application = create_qt_application([sys.argv[0]])
+    QMessageBox.critical(None, "UtilityTracker", update_not_applied_message(reason))
+    return 2
+
+
 def _run_application(arguments: list[str], launcher_icon: str | None) -> int:
     """Run the database, backups and settings that the GTK application also uses."""
     restarts: list[list[str]] = []
+    updates: list[UpdateInstaller] = []
     try:
         code = run_desktop(
             [sys.argv[0], *arguments], working_database_path,
-            partial(QtDesktop, icon=lambda: _application_icon(launcher_icon)),
+            partial(QtDesktop, icon=lambda: _application_icon(launcher_icon), install=updates.append),
             settings=SettingsStore(), restart=restarts.append,
         )
+        if updates:
+            return _apply_update(updates[-1], restarts[-1])
         return _start_again(restarts[-1]) if restarts else code
     except Exception as error:
         LOGGER.exception("Could not run the application")
         return _show_startup_failure(error, restart=bool(restarts))
+    finally:
+        for installer in updates:
+            installer.discard()
 
 
 if __name__ == "__main__":

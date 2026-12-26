@@ -25,9 +25,14 @@ from application.backups import (
     BackupError,
     BackupView,
     BackupWorkflow,
+    OtherProcessError,
 )
 from application.desktop.household_workflow import kyiv_clock
-from database_safety import DatabaseWriterLock, DatabaseWriterLockError
+from database_safety import (
+    DatabaseWriterLock,
+    DatabaseWriterLockError,
+    other_process_has_database,
+)
 from db_backup_registry import (
     DEFAULT_CONTEXT,
     BackupContext,
@@ -39,6 +44,11 @@ from db_location import occupied_target_message
 from paths import user_data_dir
 
 _OUTDATED = "Список баз змінився. Оновіть його і повторіть дію."
+
+
+def update_copies_directory(data: Path | None = None) -> Path:
+    """Locate the copies made before updates of the program, which the program never removes."""
+    return (data if data is not None else Path(user_data_dir())) / "update-backups"
 
 
 @dataclass(frozen=True)
@@ -99,6 +109,22 @@ class SQLiteBackups:
     def launch_guard(self) -> DatabaseWriterLock:
         """Hold across selection and acquisition of the selected database writer lock."""
         return self._lock(self._registry)
+
+    @contextmanager
+    def sole_process(self) -> Iterator[DatabaseWriterLock]:
+        """Hold the launch guard while no other process has a database open.
+
+        Raise OtherProcessError when one has, or when another process holds the guard.
+        """
+        guard = self.launch_guard()
+        try:
+            guard.acquire()
+        except DatabaseWriterLockError as error:
+            raise OtherProcessError(str(error)) from error
+        with guard:
+            if other_process_has_database(self._lock_directory):
+                raise OtherProcessError("Another UtilityTracker process has a database open")
+            yield guard
 
     def _lock(self, path: Path) -> DatabaseWriterLock:
         return DatabaseWriterLock(path, self._lock_directory)
@@ -297,8 +323,9 @@ class _BoundBackups:
         self._cancelled = cancelled
 
     @contextmanager
-    def _transaction(self, *, recovery: bool = False):
-        with _operation_errors(), self._registry.launch_guard():
+    def _transaction(self, *, recovery: bool = False, sole_process: bool = False):
+        guard = self._registry.sole_process() if sole_process else self._registry.launch_guard()
+        with _operation_errors(), guard:
             state = self._registry._read()
             context = self._registry._context(state, self._selection, recovery=recovery)
             yield state, context
@@ -340,6 +367,14 @@ class _BoundBackups:
                 now = self._registry._clock()
                 publish_snapshot(source, target, cancelled=self._cancelled)
                 return BackupContent(target.read_bytes(), now)
+
+    def create_update_copy(self, version: str) -> Path:
+        with self._transaction(sole_process=True):
+            directory = update_copies_directory(self._registry._data)
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target = directory / f"{version}-{self._registry._clock():%Y-%m-%d-%H%M%S}.sqlite3"
+            publish_snapshot(self._selection.path, target, cancelled=self._cancelled)
+            return target
 
     def prepare_restore(self, source: Path | BackupEntry | BackupContent) -> BackupEntry:
         with self._transaction() as (state, context), ExitStack() as temporary:

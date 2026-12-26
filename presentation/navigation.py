@@ -17,7 +17,7 @@ from application.desktop.contract import (
 )
 from application.desktop.household_workflow import kyiv_clock
 from application.desktop.interfaces import DesktopWorkflows
-from application.updates import RELEASE_PAGE
+from application.updates import RELEASE_PAGE, InstallStage
 from constants import APP_LOGGER_NAME
 from core.households import HouseholdContext, PendingFinalReading
 from presentation.catalogue.screen import CatalogueScreen
@@ -38,7 +38,12 @@ from presentation.households.services import HouseholdServicesScreen
 from presentation.households.terminal import terminal_editor
 from presentation.settings.screen import SettingsScreen, SettingsServices
 from presentation.settings.updates import UpdateService
-from presentation.updates import BROWSER_FAILURE_MESSAGE, offer_message
+from presentation.updates import (
+    BROWSER_FAILURE_MESSAGE,
+    UpdateCommand,
+    update_commands,
+    update_strip_message,
+)
 from presentation.views import Page, PageForm, PageTabs, SelectorView
 
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
@@ -566,18 +571,30 @@ class ShellNavigation:
     # Update strip
 
     def update_state_changed(self) -> None:
+        # Input returns first: a failure in the settings may then take the focus.
+        self.block_input(self._updates is not None and self._updates.status.stage is InstallStage.COPYING)
         if self.settings is not None:
             self.settings.updates.sync()
         self.refresh_update_strip()
 
     def refresh_update_strip(self) -> None:
-        offer = None if self._updates is None or self._update_strip_hidden else self._updates.status.offer
-        self.show_update_strip(None if offer is None else offer_message(offer))
+        status = None if self._updates is None or self._update_strip_hidden else self._updates.status
+        message = "" if status is None else update_strip_message(status)
+        self.show_update_strip(message or None, () if status is None else update_commands(status))
 
     def hide_update_strip(self) -> None:
-        """Keep the strip away until the next start; the settings still show the offer."""
+        """Keep the strip away until the next start; the settings still show the state."""
         self._update_strip_hidden = True
         self.refresh_update_strip()
+
+    def perform_update_command(self, command: UpdateCommand) -> None:
+        assert self._updates is not None
+        if command is UpdateCommand.RELEASE_PAGE:
+            self.open_release_page()
+        elif command is UpdateCommand.RESTART:
+            self._updates.restart()
+        else:
+            self._updates.install()
 
     def open_release_page(self) -> None:
         # Only a window with settings has an offer.
@@ -631,8 +648,12 @@ class ShellNavigation:
     def show_log_banner(self, message: str | None) -> None:
         raise NotImplementedError
 
-    def show_update_strip(self, message: str | None) -> None:
-        """Show the message with its commands, or nothing for None; never take the focus."""
+    def show_update_strip(self, message: str | None, commands: Iterable[UpdateCommand]) -> None:
+        """Show the message with these commands, or nothing for None; never take the focus."""
+        raise NotImplementedError
+
+    def block_input(self, blocked: bool) -> None:
+        """Take no input in the window except closing it; afterwards the focus is where it was."""
         raise NotImplementedError
 
     def open_file(self, path: str) -> None:

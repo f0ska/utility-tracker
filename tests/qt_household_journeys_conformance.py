@@ -90,7 +90,7 @@ class QtJourney(unittest.TestCase):
                 failures.append(error)
                 self.application.quit()
 
-        desktop = QtDesktop(launch, icon=QIcon)
+        desktop = QtDesktop(launch, icon=QIcon, install=self.fail)
         # PySide reports an exception of a slot only to this hook.
         with patch.object(sys, 'excepthook', side_effect=lambda _type, error, _trace: failures.append(error)):
             QTimer.singleShot(0, perform)

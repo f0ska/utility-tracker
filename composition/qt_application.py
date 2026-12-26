@@ -9,6 +9,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMainWindow
 
 from application.backups import BackupEntry
+from application.updates import UpdateInstaller
 from composition import DesktopApplication
 from composition.launch import WorkspaceLaunch
 from presentation.appearance import AppearancePreference
@@ -54,15 +55,20 @@ class QtDesktop:
     """Show one launch in Qt windows; run returns after the backup worker has stopped.
 
     A restart is recorded by the launch and starts only after its locks are released, so this
-    class ends the main loop then.
+    class ends the main loop then. install receives an update to apply before that restart.
     """
 
-    def __init__(self, launch: WorkspaceLaunch, *, icon: Callable[[], QIcon]):
+    def __init__(
+        self, launch: WorkspaceLaunch, *, icon: Callable[[], QIcon], install: Callable[[UpdateInstaller], object],
+    ):
         self.launch = launch
         self._icon = icon
+        self._install = install
         self._loop = _MainLoop()
         self.backup_session = launch.backup_session(self._loop.post)
-        self.update_session = launch.update_session(self._loop.post)
+        self.update_session = launch.update_session(
+            self._loop.post, backups=self.backup_session, restart=self._restart_updated,
+        )
         self._theme = AppearancePreference(launch.settings.theme(), launch.settings.save_theme)
         self.window: QMainWindow | None = None
 
@@ -97,6 +103,10 @@ class QtDesktop:
 
     def _restart_with(self, entry: BackupEntry) -> None:
         self._restart(partial(self.launch.restart_with, entry))
+
+    def _restart_updated(self, installer: UpdateInstaller) -> None:
+        self._install(installer)
+        self._restart(self.launch.restart_same)
 
     # Windows
 

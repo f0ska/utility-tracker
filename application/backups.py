@@ -10,6 +10,10 @@ class BackupError(RuntimeError):
     """A backup operation cannot safely complete."""
 
 
+class OtherProcessError(BackupError):
+    """Another process of the program has a database open or is starting."""
+
+
 @dataclass(frozen=True)
 class BackupEntry:
     path: Path
@@ -39,6 +43,7 @@ class BackupStorage(Protocol):
     def configure(self, enabled: bool, retention: int) -> None: ...
     def create_manual(self, path: Path) -> BackupEntry: ...
     def copy_current(self) -> BackupContent: ...
+    def create_update_copy(self, version: str) -> Path: ...
     def prepare_restore(self, source: Path | BackupEntry | BackupContent) -> BackupEntry: ...
     def prepare_switch(self, entry: BackupEntry) -> BackupEntry: ...
     def delete(self, entry: BackupEntry) -> None: ...
@@ -63,6 +68,13 @@ class BackupWorkflow:
     def copy_current(self) -> BackupContent:
         """Return the current database state without adding a backup or leaving a file."""
         return self._storage.copy_current()
+
+    def create_update_copy(self, version: str) -> Path:
+        """Keep the current database before an update of this version of the program.
+
+        Raise OtherProcessError, and copy nothing, while another process has a database open.
+        """
+        return self._storage.create_update_copy(version)
 
     def prepare_restore(self, source: Path | BackupEntry | BackupContent) -> BackupEntry:
         return self._storage.prepare_restore(source)

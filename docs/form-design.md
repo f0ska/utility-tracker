@@ -199,11 +199,17 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Message above the page heading | the log banner and the update strip of `qt_ui.shell` |
 | Form content that narrows in a wide window | `qt_ui.layouts.ClampLayout` |
 
-The update strip offers a newer version above the page heading, in information colours and below
-the log banner when both are visible. It wraps its text instead of cutting it and never takes the
+The update strip shows a newer version above the page heading, in information colours and below
+the log banner when both are visible: its offer, download, restart or failure, each with its
+commands. It wraps its text instead of cutting it and never takes the
 focus: a click on its commands leaves the focus where it was, Tab reaches them. «Сховати» keeps
-it away until the next start, while «Оновлення» in the settings keeps the offer. Only Qt has the
-strip, because no GTK build is packaged; `presentation.navigation` holds its state.
+it away until the next start, while «Оновлення» in the settings keeps the state and the same commands.
+Only Qt has the strip, because no GTK build is packaged; `presentation.navigation` holds its state.
+
+From «Перезапустити» until a failure or the end of the program the whole content of the window is
+switched off, so nothing changes after the database is copied. The window can still be closed. After a
+failure the focus returns to its control; only a command given in the settings leads it to the
+failure shown there.
 
 `qt_ui.scrolling.PageStack` slides a new page in for 250 ms and the sidebar highlight
 fades for 200 ms, as in GTK. `ScrollArea` draws its bar over the content and never

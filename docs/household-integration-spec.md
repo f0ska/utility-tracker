@@ -408,7 +408,7 @@ updates them in the same change.
 | `adapters/sqlite_households/workspace.py` | integrated | Stored workspace selection and household archive, restore and deletion | adapters/sqlite_households/workspace.py:1; tests/test_household_transition.py; tests/test_household_desktop.py |
 | `adapters/sqlite_metering.py` | integrated | Stream and episode storage serves household operations, source import and recovery | adapters/sqlite_metering.py; tests/test_metering_storage.py |
 | `app_gtk.py` | generic-non-target | GTK entrypoint configures logging, toolkit versions and the process runner | app_gtk.py:1 |
-| `app_qt.py` | integrated | Runs the working database through the shared launch, holds it for delivery checks and reports their result in a new file, never over an existing one; a packaged process restores the user's library path first | app_qt.py:_run_application,_hold_lock,_run_probe,_report_probe,_restore_library_path; tests/test_qt_launch.py |
+| `app_qt.py` | integrated | Runs the working database through the shared launch, holds it for delivery checks and reports their result in a new file, never over an existing one, and applies a prepared update once the locks are released; a packaged process restores the user's library path first | app_qt.py:_run_application,_apply_update,_hold_lock,_run_probe,_report_probe,_restore_library_path; tests/test_qt_launch.py |
 | `application/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | application/__init__.py:1 |
 | `composition/__init__.py` | integrated | Desktop composition, contracts and policy use explicit household context | composition/__init__.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_stale_forms_and_all_retained_command_families_reject_without_facts |
 | `application/desktop/__init__.py` | generic-non-target | Desktop namespace declaration owns no workflow policy or selection state | application/desktop/__init__.py:1 |
@@ -549,7 +549,7 @@ updates them in the same change.
 | `app_logging.py` | generic-non-target | logging/status infrastructure does not select household business identity; given warning filters stay in force, and PyGObject's warnings about its own modules are logged without counting for the banner | app_logging.py:setup_logging,_concerns_application; app_gtk.py; app_qt.py; presentation/navigation.py:ShellNavigation.refresh_log_banner; tests/test_app_logging.py |
 | `constants.py` | generic-non-target | display month names and the logger name do not own selected state | constants.py:1; application/desktop/read_workflow.py import/use |
 | `core/service_catalogue.py` | integrated | Global provider identity, service memberships, cutoffs and tariff configuration | core/service_catalogue.py:1; tests/test_shared_service_catalog.py; tests/test_utility_configuration.py |
-| `database_safety.py` | generic-non-target | DB path/lock/backup infrastructure does not allocate household business facts | database_safety.py:17,127,182; app_gtk.py; app_qt.py; household_migration.py |
+| `database_safety.py` | generic-non-target | DB path/lock/backup infrastructure does not allocate household business facts | database_safety.py:DatabaseWriterLock,other_process_has_database,publish_new_file; app_gtk.py; app_qt.py; household_migration.py |
 | `db_utility_configuration.py` | integrated | owns additive metadata schema and connection-scoped projection/backfill | db_utility_configuration.py:1; db_households.py:134; tests/test_utility_configuration_migration.py |
 | `paths.py` | generic-non-target | filesystem, bundle, package version and Google client locations do not resolve household ownership | paths.py:project_path,bundle_root,package_version,google_client_path,user_data_dir; app_gtk.py; app_qt.py; tests/test_google_drive.py |
 | `qt_packaging.py` | generic-non-target | resource/distribution locations retain delivery-only ownership | qt_packaging.py:QtDistributionFiles,resource_path,distribution_files; tests/test_qt_packaging.py |
@@ -562,7 +562,7 @@ updates them in the same change.
 | `adapters/sqlite_households/plan_reads.py` | integrated | Read tariff components and rates for effective source resolution in the caller transaction | adapters/sqlite_households/plan_reads.py:read_plan; tests/test_household_metering.py:test_physical_replacement_adds_both_meter_deltas_and_expires_old_source |
 | `adapters/settings.py` | generic-non-target | Persists theme and schedule preferences independently of household identity and financial ownership. | `SettingsStore` |
 | `adapters/sqlite_backup_files.py` | generic-non-target | Copies and verifies complete database snapshots. | `publish_snapshot` |
-| `adapters/sqlite_backups.py` | generic-non-target | Manages whole-database backup, selection and retention. | `SQLiteBackups` |
+| `adapters/sqlite_backups.py` | generic-non-target | Manages whole-database backup, selection and retention, and the copy made before a program update. | `SQLiteBackups` |
 | `application/backups.py` | generic-non-target | Defines whole-database backup operations and inventories. | `BackupWorkflow` |
 | `db_backup_registry.py` | generic-non-target | Persists database file membership and backup history. | `backup_registry_path` |
 | `presentation/settings/__init__.py` | generic-non-target | Package marker for the shared settings screen | presentation/settings/__init__.py:1 |
@@ -570,7 +570,7 @@ updates them in the same change.
 | `presentation/settings/backups.py` | generic-non-target | Whole-database copies, schedule, restore, return and deletion with their confirmations | presentation/settings/backups.py:BackupSettings; tests/parity/settings_cases.py |
 | `presentation/settings/drive.py` | generic-non-target | The Google Drive connection and its copying commands | presentation/settings/drive.py:DriveSettings; tests/parity/settings_cases.py |
 | `presentation/startup.py` | generic-non-target | What the window shows when the database cannot be created or opened | presentation/startup.py:show_recovery; tests/test_qt_launch.py; tests/gtk_household_first_run_conformance.py |
-| `composition/qt_application.py` | integrated | Qt application lifecycle shows the workspace, first-run retry or recovery the shared launch asks for and lets the daily check for a newer version run | composition/qt_application.py:QtDesktop.show_workspace; tests/test_qt_launch.py; tests/qt_household_journeys_conformance.py |
+| `composition/qt_application.py` | integrated | Qt application lifecycle shows the workspace, first-run retry or recovery the shared launch asks for and lets the daily check for a newer version run and hands over an update to install | composition/qt_application.py:QtDesktop.show_workspace; tests/test_qt_launch.py; tests/qt_household_journeys_conformance.py |
 | `db_location.py` | generic-non-target | Selects the whole working database file and never reads household facts | db_location.py:working_database_path; tests/test_database_location.py |
 | `relocate_database.py` | generic-non-target | CLI entry that copies the whole working database to the user data directory | relocate_database.py:main; tests/test_database_location.py |
 | `demo_workspace.py` | generic-non-target | Launcher that isolates the app's data, state and settings directories for fictional data | demo_workspace.py:main; tests/test_demo_workspace.py |
@@ -587,13 +587,15 @@ updates them in the same change.
 | `adapters/google_drive/tokens.py` | generic-non-target | Keeps the Google token in the system password store. | `SystemPasswordTokens` |
 | `adapters/google_drive/transport.py` | generic-non-target | Sends Google requests with retries and closed failure reasons. | `Transport` |
 | `composition/drive_session.py` | generic-non-target | Runs Google Drive operations for whole-database copies and shares their status. | `DriveSession` |
-| `application/updates.py` | generic-non-target | Compares program versions and decides when a check is due and what it offers. | `UpdateStatus` |
-| `presentation/updates.py` | generic-non-target | Ukrainian text for the program version and its updates. | `build_message` |
-| `presentation/settings/updates.py` | generic-non-target | The program version and the check for a newer one on the settings page | presentation/settings/updates.py:UpdateSettings; tests/parity/settings_cases.py |
-| `adapters/updates/__init__.py` | generic-non-target | Describes the running build and assembles what its checks need. | `build_update_services` |
+| `application/updates.py` | generic-non-target | Compares program versions, decides when a check is due and what it offers, and names the stages and failures of an installation. | `UpdateStatus` |
+| `presentation/updates.py` | generic-non-target | Ukrainian text and the commands for the program version and its updates. | `update_commands` |
+| `presentation/settings/updates.py` | generic-non-target | The program version, the check for a newer one and its installation on the settings page | presentation/settings/updates.py:UpdateSettings; tests/parity/settings_cases.py |
+| `adapters/updates/__init__.py` | generic-non-target | Describes the running build and assembles what its checks and installation need. | `build_update_services` |
+| `adapters/updates/appimage.py` | generic-non-target | Decides whether the running AppImage may be replaced, and replaces it by a verified download. | adapters/updates/appimage.py:is_replaceable,AppImageInstaller; tests/test_appimage_update.py |
+| `adapters/updates/downloads.py` | generic-non-target | Downloads a file of a release and accepts it only with its size and SHA-256. | adapters/updates/downloads.py:download; tests/test_appimage_update.py |
 | `adapters/updates/records.py` | generic-non-target | Persists the time and the result of the last check for a newer version. | `UpdateRecordFile` |
-| `adapters/updates/releases.py` | generic-non-target | Reads the latest published release from GitHub with closed failure reasons. | `GitHubReleases` |
-| `composition/update_session.py` | generic-non-target | Runs checks for a newer version and shares their status. | composition/update_session.py:UpdateSession; tests/test_updates.py |
+| `adapters/updates/releases.py` | generic-non-target | Reads the latest or a given published release from GitHub with closed failure reasons. | `GitHubReleases` |
+| `composition/update_session.py` | generic-non-target | Runs checks for a newer version, its preparation and the copy before the restart, and shares their status. | composition/update_session.py:UpdateSession; tests/test_updates.py |
 <!-- RUNTIME ACCOUNTING END -->
 
 <!-- RESIDUAL ACCOUNTING START -->

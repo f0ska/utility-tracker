@@ -74,8 +74,11 @@ class GtkShellNavigation(ShellNavigation):
         if message is not None:
             self.log_banner_label.set_text(message)
 
-    def show_update_strip(self, message):
+    def show_update_strip(self, message, commands):
         """No GTK build is packaged, so none has an offer; the settings show the state."""
+
+    def block_input(self, blocked):
+        """Only a build that installs updates blocks its window."""
 
     def open_file(self, path):
         Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(path, None), None)

@@ -118,6 +118,24 @@ class DatabaseWriterLockTests(unittest.TestCase):
             after.acquire()
             after.release()
 
+    def test_only_a_lock_held_elsewhere_counts_as_another_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            locks = root / "locks"
+            self.assertFalse(database_safety.other_process_has_database(locks))
+            # The files of a process that has ended stay behind.
+            with DatabaseWriterLock(root / "ended.db", locks):
+                pass
+            with DatabaseWriterLock(root / "own.db", locks):
+                self.assertFalse(database_safety.other_process_has_database(locks))
+                unreadable = locks / "database-unreadable.lock"
+                unreadable.write_bytes(b"{")
+                with unreadable.open("r+b") as handle:
+                    self.assertTrue(database_safety._try_lock(handle.fileno()))
+                    self.assertTrue(database_safety.other_process_has_database(locks))
+                    database_safety._unlock(handle.fileno())
+                self.assertFalse(database_safety.other_process_has_database(locks))
+
 
 @unittest.skipUnless(os.name == "posix", "Windows runs the same scenarios natively")
 class WindowsDatabaseWriterLockTests(DatabaseWriterLockTests):

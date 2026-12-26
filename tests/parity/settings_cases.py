@@ -27,7 +27,7 @@ from application.updates import UpdateFailure, Version
 from composition import build_desktop_application
 from composition.launch import WorkspaceLaunch
 from tests.memory_drive import MemoryDrive
-from tests.update_fake import MemoryUpdates
+from tests.update_fake import MemoryInstaller, MemoryUpdates
 
 NOW: datetime = kyiv_clock().replace(year=2026, month=6, day=20, hour=9, minute=30)
 RESTART = 'Підтвердити й перезапустити'
@@ -234,6 +234,36 @@ class SettingsCases:
         with self.browser(opens=True):
             self.click(self.find_button(view.widget, 'Завантажити'))
         self.assertEqual('', self.text(desktop.settings.updates.alert))
+
+    def test_offered_version_is_prepared_on_command_and_a_failure_can_be_repeated(self: Any):
+        updates, installer = MemoryUpdates(Version(1, 3, 0)), MemoryInstaller()
+        updates.record = replace(updates.record, last_check=updates.now, found=Version(1, 3, 0))
+        desktop, _, view = self.open_settings(updates=updates.services(installer=installer))
+        check = self.find_button(view.widget, 'Перевірити')
+        self.assertIn(str(self.root / 'data/utilitytracker/update-backups'), self.rendered(view.widget))
+        installer.failure = UpdateFailure.DAMAGED
+        for command, offered in (('Встановити', {'Повторити', 'Завантажити'}), ('Повторити', {'Перезапустити'})):
+            self.assertIn('Доступна версія 1.3.0.', self.rendered(view.widget))
+            installer.answer.clear()
+            self.click(self.find_button(view.widget, command))
+            self.wait(lambda: 'Завантажується версія 1.3.0: 42 %' in self.rendered(view.widget))
+            commands = {'Встановити', 'Повторити', 'Перезапустити', 'Завантажити'}
+            self.assertEqual(set(), commands & self.commands(view.widget))
+            self.assertFalse(self.control_enabled(check))
+            installer.answer.set()
+            self.wait(lambda: offered <= self.commands(view.widget))
+            self.assertEqual(offered, commands & self.commands(view.widget))
+            alert = self.text(desktop.settings.updates.alert)
+            if installer.failure is None:
+                self.assertEqual('', alert)
+            else:
+                self.assertIn('Завантажений файл не збігається з опублікованим.', alert)
+                with self.browser(opens=True) as opened:
+                    self.click(self.find_button(view.widget, 'Завантажити'))
+                self.assertEqual(1, len(opened))
+                self.assertEqual(alert, self.text(desktop.settings.updates.alert))
+            installer.failure = None
+        self.assertIn('незбережені зміни буде втрачено', self.rendered(view.widget))
 
     def test_builds_that_are_not_updated_say_so_and_offer_no_check(self: Any):
         updates = MemoryUpdates(Version(9, 0, 0))

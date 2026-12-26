@@ -1,6 +1,7 @@
 """Settings, backups, Google Drive and recovery in real Qt windows."""
 import os
 from contextlib import contextmanager
+from threading import Event
 from time import monotonic, sleep
 from typing import Any
 from unittest import TestCase
@@ -13,7 +14,7 @@ from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
-from application.updates import UpdateFailure, Version
+from application.updates import InstallStage, UpdateFailure, Version
 from composition.qt_application import QtDesktop
 from presentation.appearance import ThemeMode
 from qt_ui.appearance import apply_theme, is_dark
@@ -22,7 +23,7 @@ from qt_ui.shell import QtShell
 from qt_ui.views import QtPageForm
 from tests.parity.settings_cases import SettingsCases
 from tests.qt_dialog_helpers import WindowWatch, open_windows
-from tests.update_fake import MemoryUpdates
+from tests.update_fake import MemoryInstaller, MemoryUpdates
 
 
 class ShownDesktop:
@@ -56,11 +57,12 @@ class QtSettingsTests(SettingsCases, TestCase):
     def setUp(self):
         super().setUp()
         self.windows = WindowWatch(self)
+        self.applied = []
         self.enterContext(patch.object(QtPageForm, "open_address", return_value=True))
         self.addCleanup(apply_theme, ThemeMode.AUTO)
 
     def show(self, launch):
-        desktop = QtDesktop(launch, icon=QIcon)
+        desktop = QtDesktop(launch, icon=QIcon, install=self.applied.append)
         desktop._present()
 
         def close():
@@ -189,6 +191,93 @@ class QtSettingsTests(SettingsCases, TestCase):
         restarted, _, _ = self.open_settings(updates=updates.services())
         self.assertTrue(restarted.desktop.window.update_strip.isVisible())
         self.assertEqual(requests, len(updates.requests))
+
+    def prepared(self):
+        """Open the settings of a program that has a prepared version."""
+        updates, installer = MemoryUpdates(Version(1, 3, 0)), MemoryInstaller()
+        installer.answer.set()
+        desktop, _, view = self.open_settings(updates=updates.services(installer=installer))
+        shell = desktop.desktop.window
+        self.wait(shell.update_strip.isVisible)
+        shell.activateWindow()
+        QTest.mouseClick(self.find_button(shell.update_strip, "Встановити"), Qt.MouseButton.LeftButton)
+        self.wait(lambda: "Перезапустити" in self.commands(shell.update_strip))
+        return desktop, view, shell
+
+    def press_everything(self, shell):
+        """Try the commands of the window with the mouse and the keyboard."""
+        for button in shell.findChildren(QPushButton):
+            if button.isVisible():
+                QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                QTest.keyClick(button, Qt.Key.Key_Space)
+        for key in (Qt.Key.Key_Tab, Qt.Key.Key_Space, Qt.Key.Key_Tab, Qt.Key.Key_Return):
+            QTest.keyClick(shell.windowHandle(), key)
+        self.app.processEvents()
+
+    def test_window_takes_no_input_while_the_database_is_copied(self):
+        for place in ("strip", "settings"):
+            with self.subTest(place=place):
+                desktop, view, shell = self.prepared()
+                started, finish = Event(), Event()
+                field = view.entries["schedule-retention"]
+                field.setText("7")
+                self.toggle(view.checks["schedule-enabled"])
+                schedule = self.stored.schedule(self.selection.context)
+                field.setFocus()
+                self.app.processEvents()
+
+                def copy(*_arguments, **_options):
+                    started.set()
+                    finish.wait(10)
+                    raise OSError("copy failed")
+
+                button = self.find_button(shell.update_strip if place == "strip" else view.widget, "Перезапустити")
+                if place == "settings":
+                    button.setFocus()
+                with patch("adapters.sqlite_backups.publish_snapshot", copy):
+                    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+                    self.assertTrue(started.wait(10))
+                    self.press_everything(shell)
+                    self.assertEqual("settings", shell.active_tab)
+                    self.assertTrue(shell.update_strip.isVisible())
+                    self.assertIn("Створюється копія бази даних", shell.update_strip_label.text())
+                    self.assertEqual([], open_windows())
+                    self.assertEqual(schedule, self.stored.schedule(self.selection.context))
+                    self.assertEqual("7", field.text())
+                    finish.set()
+                    self.wait(shell.centralWidget().isEnabled)
+                self.assertEqual([], self.applied)
+                self.assertIn("Не вдалося створити копію бази даних", shell.update_strip_label.text())
+                # Only a command given in the settings leads the focus to its failure there.
+                if place == "strip":
+                    self.assertIs(field, shell.focusWidget())
+                else:
+                    self.assertIn("Не вдалося створити копію", self.rendered(shell.focusWidget()))
+                self.click(self.find_button(view.widget, "Зберегти розклад"))
+                self.idle(desktop)
+                self.assertEqual((True, 7), self.stored.schedule(self.selection.context))
+                self.stored.save_schedule(self.selection.context, *schedule)
+                self.assertIn("Перезапустити", self.commands(shell.update_strip))
+
+    def test_busy_backups_postpone_the_restart(self):
+        desktop, _, shell = self.prepared()
+        finish = Event()
+        desktop.backup_session.submit(lambda: finish.wait(10), lambda _result: None, self.fail)
+        self.click(self.find_button(shell.update_strip, "Перезапустити"))
+        self.assertIn("Зачекайте на завершення операції", shell.update_strip_label.text())
+        self.assertTrue(shell.centralWidget().isEnabled())
+        self.assertIs(InstallStage.PREPARED, desktop.desktop.update_session.status.stage)
+        finish.set()
+        self.idle(desktop)
+
+    def test_hidden_strip_stays_away_while_the_installation_goes_on(self):
+        desktop, view, shell = self.prepared()
+        self.click(self.find_button(shell.update_strip, "Сховати"))
+        self.assertFalse(shell.update_strip.isVisible())
+        with patch("adapters.sqlite_backups.publish_snapshot", side_effect=OSError("copy failed")):
+            self.click(self.find_button(view.widget, "Перезапустити"))
+            self.wait(lambda: "Не вдалося створити копію" in self.text(desktop.settings.updates.alert))
+        self.assertFalse(shell.update_strip.isVisible())
 
     def test_restart_is_recorded_before_the_loop_ends(self):
         self.switch_to_a_restored_database()

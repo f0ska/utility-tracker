@@ -17,13 +17,13 @@ from adapters.onboarding_sqlite import (
     SQLiteCatalogueInitialConfiguration,
 )
 from adapters.settings import SettingsStore
-from adapters.sqlite_backups import SQLiteBackups
+from adapters.sqlite_backups import SQLiteBackups, update_copies_directory
 from adapters.updates import build_update_services
 from application.backups import BackupEntry, BackupError, BackupWorkflow
 from application.desktop.household_workflow import kyiv_clock
 from application.drive_copies import DriveWorkflow
 from application.onboarding import OnboardingError
-from application.updates import UpdateServices
+from application.updates import UpdateInstaller, UpdateServices
 from composition import DesktopApplication, build_desktop_application
 from composition.backup_session import BackupSession
 from composition.update_session import UpdateSession
@@ -51,7 +51,7 @@ def _no_backups() -> None:
     return None
 
 
-def _no_restart(_entry: BackupEntry) -> object:
+def _no_restart(*_entry: BackupEntry) -> object:
     raise BackupError("Перезапуск недоступний")
 
 
@@ -63,7 +63,7 @@ def _no_history(_reason: object) -> tuple[None, tuple[()]]:
 class WorkspaceLaunch:
     """The database selected for this process and the steps that open it.
 
-    commit, restart_with and restart_current raise BackupError or OSError on failure.
+    commit and the restarts raise BackupError or OSError on failure.
     """
 
     database: Path | None = None
@@ -78,6 +78,8 @@ class WorkspaceLaunch:
     recover: Callable[[object], tuple[BackupWorkflow | None, tuple[BackupEntry, ...]]] = _no_history
     restart_with: Callable[[BackupEntry], object] = _no_restart
     restart_current: Callable[[], object] | None = None
+    # Start again with the opened database.
+    restart_same: Callable[[], object] = _no_restart
     cancellation: Event = field(default_factory=Event)
     drive_workflow: DriveWorkflow | None = None
     updates: UpdateServices = field(default_factory=build_update_services)
@@ -100,8 +102,14 @@ class WorkspaceLaunch:
             post=post, cancellation=self.cancellation, drive_workflow=self.drive_workflow,
         )
 
-    def update_session(self, post: Callable[[Callable[[], None]], None]) -> UpdateSession:
-        return UpdateSession(self.updates, post=post)
+    def update_session(
+        self, post: Callable[[Callable[[], None]], None], *,
+        backups: BackupSession | None = None, restart: Callable[[UpdateInstaller], None] | None = None,
+    ) -> UpdateSession:
+        """Create the session of updates; a desktop that installs them supplies backups and restart."""
+        return UpdateSession(
+            self.updates, post=post, copies=update_copies_directory(), backups=backups, restart=restart,
+        )
 
     def open(self) -> DesktopApplication:
         """Compose the workflows once, first creating the database if it was absent."""
@@ -287,7 +295,7 @@ def run_desktop(
         return create(WorkspaceLaunch(
             database=database, writer_lock=candidate_lock, standalone=selection.standalone,
             settings=settings, issue=issue, commit=commit, recover=recover,
-            restart_with=restart_with, restart_current=restart_current,
+            restart_with=restart_with, restart_current=restart_current, restart_same=restart_selected,
             cancellation=cancellation,
             drive_workflow=None if selection.standalone else build_drive_workflow(),
         )).run(toolkit_argv)

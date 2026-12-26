@@ -1,9 +1,11 @@
-"""Stand-ins for the published releases and the record of the last check."""
+"""Stand-ins for the published releases, the record of the last check and the installation."""
 from datetime import UTC, datetime, timedelta
 from threading import Event
 
 from application.updates import (
     Build,
+    Release,
+    UpdateCancelled,
     UpdateError,
     UpdateFailure,
     UpdateRecord,
@@ -26,8 +28,10 @@ class MemoryUpdates:
         self.record = UpdateRecord()
         self.write_failure: OSError | None = None
 
-    def services(self, version: Version | None = Version(1, 2, 3), *, packaged=True) -> UpdateServices:
-        return UpdateServices(Build(packaged, version), self, self, lambda: self.now)
+    def services(
+        self, version: Version | None = Version(1, 2, 3), *, packaged=True, installer=None,
+    ) -> UpdateServices:
+        return UpdateServices(Build(packaged, version), self, self, lambda: self.now, installer)
 
     def pass_time(self, **span):
         self.now += timedelta(**span)
@@ -39,6 +43,9 @@ class MemoryUpdates:
             raise UpdateError(self.failure)
         return self.latest_release
 
+    def release(self, version: Version) -> Release:
+        return Release(version, ())
+
     def read(self):
         return self.record
 
@@ -46,3 +53,28 @@ class MemoryUpdates:
         if self.write_failure is not None:
             raise self.write_failure
         self.record = record
+
+
+class MemoryInstaller:
+    """An installer whose downloads the test finishes, and which only records what it is told."""
+
+    def __init__(self):
+        self.failure: UpdateFailure | None = None
+        self.versions: list[Version] = []
+        self.answer = Event()
+        self.discarded = 0
+
+    def prepare(self, version, *, progress, cancelled):
+        self.versions.append(version)
+        progress(42)
+        while not self.answer.wait(0.01):
+            if cancelled():
+                raise UpdateCancelled
+        if self.failure is not None:
+            raise UpdateError(self.failure)
+
+    def apply(self, arguments, *, replaced):
+        raise AssertionError("Only the process runner applies an update")
+
+    def discard(self):
+        self.discarded += 1

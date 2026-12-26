@@ -1,11 +1,16 @@
 """The Qt desktop on the working database: its locks, selection, restart and startup failures."""
 import io
 import os
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
+from functools import partial
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from zoneinfo import ZoneInfoNotFoundError
@@ -20,14 +25,21 @@ import db
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from adapters.settings import SettingsStore
 from adapters.sqlite_backups import SQLiteBackups
+from adapters.updates.releases import GitHubReleases
+from application.updates import InstallStage
 from composition.qt_application import QtDesktop
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from db_backup_registry import backup_registry_path
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.form_style import FormFeedback
+from qt_ui.shell import QtShell
+from tests.release_server import ReleaseServer
+
+ROOT = Path(__file__).resolve().parents[1]
+INTERPRETER = sys.executable
 
 
-class QtLaunchTests(unittest.TestCase):
+class LaunchTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = create_qt_application(["test-qt-launch"])
@@ -106,6 +118,8 @@ class QtLaunchTests(unittest.TestCase):
         desktop._restart_with(candidate)
         return candidate.path
 
+
+class QtLaunchTests(LaunchTestCase):
     def test_first_run_creates_and_selects_the_database_under_its_lock(self):
         def act(desktop):
             self.assertTrue(desktop.launch.catalogue_only)
@@ -384,6 +398,265 @@ class QtLaunchTests(unittest.TestCase):
             ))
         self.assertEqual([former], list(former.parent.iterdir()))
         self.assertEqual(b"former packaged database", former.read_bytes())
+
+
+@unittest.skipUnless(sys.platform == "linux", "An AppImage runs only on Linux")
+class AppImageUpdateTests(LaunchTestCase):
+    """The whole way from the offer to the start of the new AppImage, with a local release server."""
+
+    def setUp(self):
+        super().setUp()
+        self.create_database()
+        self.server = self.enterContext(ReleaseServer().running())
+        self.server.publish("1.3.0", b"new program" * 1000)
+        self.enterContext(patch(
+            "adapters.updates.GitHubReleases", partial(GitHubReleases, self.server.releases, timeout=5),
+        ))
+        self.program = self.root / "programs/UtilityTracker.AppImage"
+        self.program.parent.mkdir(mode=0o755)
+        self.program.write_bytes(b"old program")
+        self.program.chmod(0o755)
+        # The rule for the directories above has tests of its own; these belong to the test machine.
+        rights = self.enterContext(patch("adapters.updates.appimage._only_user_changes", return_value=True))
+        self.lose_rights = lambda: setattr(rights, "return_value", False)
+        bundle = self.root / "mount/usr/bin/UtilityTracker"
+        bundle.mkdir(parents=True)
+        (bundle / "VERSION").write_text("1.2.3\n")
+        (bundle / "assets").symlink_to(ROOT / "assets")
+        self.enterContext(patch.dict(os.environ, {
+            "APPIMAGE": str(self.program), "APPDIR": str(self.root / "mount"),
+        }))
+        self.enterContext(patch("sys.frozen", True, create=True))
+        self.enterContext(patch("sys._MEIPASS", str(bundle), create=True))
+        self.enterContext(patch("sys.executable", str(bundle / "UtilityTracker")))
+        self.started: list[list[str]] = []
+        self.enterContext(patch(
+            "adapters.updates.appimage.subprocess", SimpleNamespace(Popen=self.start_program),
+        ))
+
+    def start_program(self, command):
+        self.assert_unlocked(self.database, backup_registry_path())
+        self.assertEqual("1", os.environ["PYINSTALLER_RESET_ENVIRONMENT"])
+        self.started.append(command)
+
+    def wait(self, condition):
+        for _ in range(4000):
+            self.application.processEvents()
+            if condition():
+                return
+            Event().wait(0.002)
+        self.fail("Timed out")
+
+    def press(self, desktop, caption) -> QtShell:
+        shell = desktop.window
+        self.wait(shell.update_strip.isVisible)
+        button = next(button for button in shell.update_strip.findChildren(QPushButton) if button.text() == caption)
+        self.wait(button.isVisible)
+        button.click()
+        return shell
+
+    def install(self, desktop) -> QtShell:
+        shell = self.press(desktop, "Встановити")
+        self.wait(lambda: desktop.update_session.status.stage is InstallStage.PREPARED)
+        return shell
+
+    def copies(self) -> list[Path]:
+        return sorted((self.root / "data/utilitytracker/update-backups").glob("*"))
+
+    def assert_kept(self, *others: Path):
+        self.assertEqual(b"old program", self.program.read_bytes())
+        self.assertEqual([self.program, *others], list(self.program.parent.iterdir()))
+        self.assertEqual([], self.started)
+
+    @contextmanager
+    def other_window(self):
+        """Run a second real process with another database until the block ends."""
+        other = self.root / "other.sqlite3"
+        if not other.exists():
+            SQLiteCatalogueInitialConfiguration(other).complete()
+        with subprocess.Popen(
+            [INTERPRETER, "app_qt.py", "--database", str(other), "--lock-probe", "60"],
+            cwd=ROOT, stdout=subprocess.PIPE, text=True,
+        ) as process:
+            try:
+                assert process.stdout is not None
+                self.assertIn("LOCK_READY", process.stdout.readline())
+                yield
+                self.assertIsNone(process.poll())
+            finally:
+                process.kill()
+
+    def test_update_is_applied_with_the_arguments_of_a_restart_after_the_locks_are_released(self):
+        other = self.root / "other.sqlite3"
+        SQLiteCatalogueInitialConfiguration(other).complete()
+        for number, (database, arguments, mounted) in enumerate((
+            (self.database, [], True), (self.database, [], False),
+            (other, ["--database", str(other)], True), (other, ["--database", str(other)], False),
+        ), 1):
+            with self.subTest(arguments=arguments, mounted=mounted), \
+                    patch("adapters.updates.appimage.os.path.ismount", return_value=mounted):
+                self.program.write_bytes(b"old program")
+                self.server.publish("1.3.0", b"new program" * number)
+
+                def act(desktop, change=f"changed_{number}"):
+                    self.wait(desktop.window.update_strip.isVisible)
+                    self.server.publish("1.4.0", b"newer program")
+                    self.install(desktop)
+                    with closing(sqlite3.connect(desktop.launch.database)) as connection:
+                        connection.execute(f"CREATE TABLE {change} (value)")
+                        connection.commit()
+                    self.press(desktop, "Перезапустити")
+                    self.assertFalse(desktop.window.centralWidget().isEnabled())
+
+                self.assertEqual(0, self.run_application(act, arguments))
+                self.assertEqual(
+                    [[str(self.program), *([] if mounted else ["--appimage-extract-and-run"]), *arguments]], self.started,
+                )
+                self.started.clear()
+                self.assertEqual(b"new program" * number, self.program.read_bytes())
+                self.assertEqual([self.program], list(self.program.parent.iterdir()))
+                copy, = self.copies()
+                self.assertRegex(copy.name, r"^1\.2\.3-\d{4}-\d\d-\d\d-\d{6}\.sqlite3$")
+                self.assertEqual((0o700, 0o600), (copy.parent.stat().st_mode & 0o777, copy.stat().st_mode & 0o777))
+                with closing(sqlite3.connect(copy)) as connection:
+                    connection.execute(f"SELECT * FROM changed_{number}")
+                # The next copy may be made in the same second, and none replaces another.
+                copy.unlink()
+                self.server.files.pop("1.4.0")
+                # The next start of this day would otherwise know the newer version already.
+                (self.root / "state/utilitytracker/updates.json").unlink()
+        self.assertEqual([], self.messages)
+
+    def test_restart_into_an_update_after_a_restore_names_no_earlier_handoff(self):
+        commands = []
+
+        def restore(desktop):
+            # The next start offers the version found here: its own check is not due.
+            self.wait(desktop.window.update_strip.isVisible)
+            self.restore(desktop)
+
+        with patch("app_qt.os.execv", side_effect=lambda _executable, command: commands.append(command)):
+            self.run_application(restore)
+
+        def act(desktop):
+            self.install(desktop)
+            self.press(desktop, "Перезапустити")
+
+        self.assertEqual(0, self.run_application(act, commands[0][1:]))
+        (command,) = self.started
+        self.assertEqual([str(self.program)], [part for part in command if part != "--appimage-extract-and-run"])
+        self.assertEqual(Path(commands[0][-1]), self.selected())
+
+    def test_other_window_postpones_the_restart_and_stays_open(self):
+        def act(desktop):
+            shell = self.install(desktop)
+            with self.other_window():
+                self.press(desktop, "Перезапустити")
+                self.wait(shell.centralWidget().isEnabled)
+                self.assertIn("Закрийте інші вікна UtilityTracker", shell.update_strip_label.text())
+                self.assertEqual([], self.copies())
+            # The window that has ended leaves its lock file behind.
+            self.press(desktop, "Перезапустити")
+
+        self.assertEqual(0, self.run_application(act))
+        self.assertEqual((1, 1, []), (len(self.started), len(self.copies()), self.messages))
+
+    def test_window_opened_after_the_copy_prevents_the_update(self):
+        def act(desktop):
+            self.install(desktop)
+            self.press(desktop, "Перезапустити")
+
+        run = app_qt.run_desktop
+
+        def ended(*arguments, **options):
+            code = run(*arguments, **options)
+            self.enterContext(self.other_window())
+            return code
+
+        with patch("app_qt.run_desktop", ended):
+            self.assertEqual(2, self.run_application(act))
+        self.assert_kept()
+        message, = self.messages
+        self.assertIn("Закрийте інші вікна UtilityTracker", message)
+        self.assertIn("Попередня версія залишилася", message)
+
+    def test_program_that_can_no_longer_be_replaced_is_kept_and_explained(self):
+        def act(desktop):
+            self.install(desktop)
+            self.lose_rights()
+            self.press(desktop, "Перезапустити")
+
+        self.assertEqual(2, self.run_application(act))
+        self.assert_kept()
+        message, = self.messages
+        self.assertIn("Попередня версія залишилася", message)
+
+    def test_closed_window_drops_the_download_or_the_prepared_version(self):
+        def downloading(desktop):
+            self.server.answer.clear()
+            self.press(desktop, "Встановити")
+            self.wait(lambda: desktop.update_session.status.progress > 0)
+            self.assertEqual(2, len(list(self.program.parent.iterdir())))
+            desktop.window.close()
+
+        def prepared(desktop):
+            self.install(desktop)
+            desktop.window.close()
+
+        for act in (downloading, prepared):
+            with self.subTest(act=act.__name__):
+                self.assertEqual(0, self.run_application(act))
+                self.assert_kept()
+                self.server.answer.set()
+                self.assertEqual([], self.copies())
+
+        def offered(desktop):
+            self.assertEqual("Доступна версія 1.3.0.", desktop.window.update_strip_label.text())
+            desktop.window.close()
+
+        self.assertEqual(0, self.run_application(offered))
+
+    def test_window_closed_during_the_copy_applies_nothing(self):
+        def act(desktop):
+            self.install(desktop)
+            started = Event()
+
+            def copy(_source, _target, *, cancelled):
+                started.set()
+                while not cancelled():
+                    Event().wait(0.005)
+                raise OSError("cancelled")
+
+            self.enterContext(patch("adapters.sqlite_backups.publish_snapshot", copy))
+            self.press(desktop, "Перезапустити")
+            self.assertTrue(started.wait(10))
+            self.assertTrue(desktop.window.close())
+
+        self.assertEqual(0, self.run_application(act))
+        self.assert_kept()
+        self.assertEqual(([], []), (self.copies(), self.messages))
+
+    def test_update_probe_describes_each_build_without_a_request(self):
+        bundle = Path(getattr(sys, "_MEIPASS"))
+
+        def probe() -> str:
+            output = io.StringIO()
+            with redirect_stdout(output), patch("adapters.updates.releases.urlopen", side_effect=self.fail):
+                self.assertEqual(0, app_qt.main(["--update-probe"]))
+            return output.getvalue()
+
+        self.assertEqual("UPDATE_READY version=1.2.3 update=install start=extracted\n", probe())
+        with patch("adapters.updates.appimage.os.path.ismount", return_value=True):
+            self.assertEqual("UPDATE_READY version=1.2.3 update=install start=mounted\n", probe())
+        (bundle / "VERSION").unlink()
+        self.assertEqual("UPDATE_READY version=none update=install start=extracted\n", probe())
+        self.lose_rights()
+        self.assertEqual("UPDATE_READY version=none update=download start=extracted\n", probe())
+        # A program unpacked inside the environment of another AppImage does not replace that one.
+        with patch("sys.executable", str(self.root / "elsewhere/UtilityTracker")):
+            self.assertEqual("UPDATE_READY version=none update=download\n", probe())
+        with patch("sys.frozen", False):
+            self.assertEqual("UPDATE_READY version=none update=download\n", probe())
 
 
 if __name__ == "__main__":

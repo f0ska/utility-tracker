@@ -126,7 +126,7 @@ class QtCommand:
         self._row.remove(self.button)
 
 
-def _drop_focus(content: QWidget) -> None:
+def drop_focus(content: QWidget) -> None:
     """Leave no control focused before a focused one inside the content goes away.
 
     Qt would move the focus to another control and scroll the page to it.
@@ -141,16 +141,16 @@ class QtStillCommand(QtCommand):
 
     def set_enabled(self, enabled: bool) -> None:
         if not enabled:
-            _drop_focus(self.button)
+            drop_focus(self.button)
         super().set_enabled(enabled)
 
     def set_visible(self, visible: bool) -> None:
         if not visible:
-            _drop_focus(self.button)
+            drop_focus(self.button)
         super().set_visible(visible)
 
     def remove(self) -> None:
-        _drop_focus(self.button)
+        drop_focus(self.button)
         super().remove()
 
 
@@ -168,7 +168,7 @@ class QtCommandGroup:
 
     def set_enabled(self, enabled: bool) -> None:
         if not enabled:
-            _drop_focus(self.area)
+            drop_focus(self.area)
         self.area.setEnabled(enabled)
 
 
@@ -303,7 +303,7 @@ class QtFormArea:
 
     def set_enabled(self, enabled: bool) -> None:
         if not enabled:
-            _drop_focus(self.section.widget)
+            drop_focus(self.section.widget)
         self.section.widget.setEnabled(enabled)
 
     def clear(self) -> None:
@@ -716,7 +716,7 @@ class QtRecords(_QtRecords):
         self._layout.addWidget(self._content)
 
     def _replace(self, content: QWidget) -> None:
-        _drop_focus(self._content)
+        drop_focus(self._content)
         super()._replace(content)
         self._form._fields_changed()
 
@@ -725,7 +725,7 @@ class QtRecords(_QtRecords):
 
     def set_enabled(self, enabled: bool) -> None:
         if not enabled:
-            _drop_focus(self._content)
+            drop_focus(self._content)
         self._content.setEnabled(enabled)
 
 

@@ -42,7 +42,10 @@ source launches used them. A file at the path of the former separate Qt database
 
 `--lock-probe SECONDS` selects, creates when absent and locks the same database without a
 window, prints `LOCK_READY <path>` and keeps the lock for the given time. It does not record
-the selection. `--timezone-probe` resolves the Kyiv time zone. With `--probe-result PATH` both
+the selection. `--timezone-probe` resolves the Kyiv time zone. `--update-probe` prints
+`UPDATE_READY` with the version or `none`, with `update=install` when this copy of the program can
+install a newer one itself and `update=download` otherwise, and for an AppImage with `start=mounted`
+or `start=extracted`; it sends no request. With `--probe-result PATH` the three
 also write their result, or the error text, to that new file. An existing file there, or a
 leftover `PATH.part`, stays unchanged and the probe ends with an error status. The Windows program is windowed and
 may have no standard streams, so its checks read only this file, the exit status and the
@@ -117,9 +120,26 @@ A package with a version asks the GitHub API for the release marked as "Latest" 
 `f0ska/utility-tracker`, which is never a draft or a prerelease: at most once in 24 hours while a window is
 open, and whenever the user clicks «Перевірити». A tag that is not an exact version offers
 nothing. The address is a constant of `adapters/updates/releases.py`; no argument, setting or
-environment variable changes it. The offer opens the release page in the browser; the program
-downloads and installs nothing itself. A package without a version and a source launch send no
+environment variable changes it. A package without a version and a source launch send no
 request.
+
+An AppImage that may be replaced installs the offered version on the user's commands. Every other
+package opens the release page in the browser.
+
+- It may be replaced when it is a file of the user in a writable directory and no other account can
+  change the file, its directory or a directory above. Each of them belongs to the user or root and
+  is not writable by others. A sticky directory is allowed, and so is write access of the user's
+  private group without an access list.
+- «Встановити» reads the release of the shown version, also when a newer one exists by then, and
+  downloads `UtilityTracker-x86_64.AppImage` into a private file beside the running one. The file
+  counts only with the size and the SHA-256 digest that the release states, so a release asset
+  without a digest cannot be installed.
+- «Перезапустити» copies the open database to `update-backups` in the application data directory
+  while the window takes no input. After the program has released its locks it replaces the file in
+  one step and starts it as a new process, with `--appimage-extract-and-run` when it ran without a
+  mount itself.
+- While another process has a database open nothing is copied or replaced.
+- A failure at any step leaves the old AppImage in place and removes the private file.
 
 The time and the result of the last check are in `updates.json` in the application state
 directory. An unreadable file counts as absent.
@@ -189,7 +209,9 @@ Linux gate removes the host cursor library, starts the actual XCB plugin under
 Xvfb, and checks the
 application process mappings plus ELF dependency metadata for the bundled
 `libxcb-cursor.so.0`. It also resolves the Kyiv time zone in a container without system
-time-zone data.
+time-zone data. There `--update-probe` must say "download" for the AppImage on the read-only mount and
+"install" for a copy in a writable directory, both started without a mount. A mounted start needs a
+host with FUSE and is probed by hand.
 
 Pull requests build and test without publication. Branch pushes upload the
 tested artifacts for 14 days. Tags matching `v*` build, but only a pushed

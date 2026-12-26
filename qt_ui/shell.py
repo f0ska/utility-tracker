@@ -1,5 +1,6 @@
 """Assemble the Qt main window and render the shared window state in it."""
 from collections.abc import Callable, Iterable
+from functools import partial
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 import app_logging
 from application.desktop.contract import (
@@ -41,7 +43,7 @@ from presentation.navigation import (
 )
 from presentation.settings.screen import SettingsServices
 from presentation.sidebar_icons import ADD_ICON, WARNING_ICON
-from presentation.updates import DOWNLOAD_CAPTION
+from presentation.updates import UpdateCommand
 from qt_ui.controls import ElidedLabel, GlyphLabel, IconButton, LogoLabel, TextLabel
 from qt_ui.dashboard import QtDashboard
 from qt_ui.details import QtDetails
@@ -52,7 +54,13 @@ from qt_ui.form_style import PAGE_MARGIN
 from qt_ui.history import QtHistory
 from qt_ui.scrolling import PageStack
 from qt_ui.sidebar_icons import SidebarButton
-from qt_ui.views import QtPage, QtPageForm, QtPageTabs, QtSelectorView
+from qt_ui.views import (
+    QtPage,
+    QtPageForm,
+    QtPageTabs,
+    QtSelectorView,
+    drop_focus,
+)
 
 
 def _banner(
@@ -99,6 +107,7 @@ class QtShell(ShellNavigation, QMainWindow):
         self.setWindowTitle("UtilityTracker")
         self.setMinimumSize(1024, 700)
         self.resize(1200, 800)
+        self._focus_before_block: QWidget | None = None
 
         self._stack = PageStack()
         self._pages: dict[str, QWidget] = {}
@@ -228,13 +237,21 @@ class QtShell(ShellNavigation, QMainWindow):
         self.update_strip_label = TextLabel()
         self.update_strip = _banner(
             "update-strip", (), self.update_strip_label, "update", (
-                ("download-update", DOWNLOAD_CAPTION, self.open_release_page),
+                *(
+                    (f"{command.name.lower().replace('_', '-')}-update", command.value,
+                     partial(self.perform_update_command, command))
+                    for command in UpdateCommand
+                ),
                 ("hide-update-strip", HIDE_BANNER_CAPTION, self.hide_update_strip),
             ),
         )
         for button in self.update_strip.findChildren(QPushButton):
             # A click leaves the focus where the user works; Tab still reaches the commands.
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self._update_buttons = {
+            command: button for command in UpdateCommand
+            for button in self.update_strip.findChildren(QPushButton) if button.text() == command.value
+        }
         return self.update_strip
 
     # Shared window state
@@ -282,10 +299,29 @@ class QtShell(ShellNavigation, QMainWindow):
         if message is not None:
             self.log_banner_label.set_message(message)
 
-    def show_update_strip(self, message: str | None) -> None:
+    def show_update_strip(self, message: str | None, commands: Iterable[UpdateCommand]) -> None:
+        shown = frozenset(commands)
+        for command, button in self._update_buttons.items():
+            if command not in shown:
+                drop_focus(button)
+            button.setVisible(command in shown)
         if message is not None:
             self.update_strip_label.setText(message)
         self.update_strip.setVisible(message is not None)
+
+    def block_input(self, blocked: bool) -> None:
+        content = self.centralWidget()
+        if blocked is not content.isEnabled():
+            return
+        if blocked:
+            self._focus_before_block = self.focusWidget()
+            drop_focus(content)
+            content.setEnabled(False)
+            return
+        content.setEnabled(True)
+        focused, self._focus_before_block = self._focus_before_block, None
+        if focused is not None and isValid(focused):
+            focused.setFocus()
 
     # Effects
 

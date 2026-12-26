@@ -8,6 +8,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 from types import TracebackType
+from typing import BinaryIO
 from urllib.parse import quote
 
 from db_backup_registry import registered_production_paths
@@ -29,6 +30,10 @@ _WINDOWS_LOCK_OFFSET = 1 << 30
 
 class DatabaseWriterLockError(RuntimeError):
     pass
+
+
+def _default_lock_directory() -> Path:
+    return Path(user_state_dir()) / "locks"
 
 
 def _windows_lock(descriptor: int, mode: str) -> None:
@@ -77,7 +82,7 @@ class DatabaseWriterLock:
         self._lock_directory = Path(
             lock_directory
             if lock_directory is not None
-            else Path(user_state_dir()) / "locks"
+            else _default_lock_directory()
         )
         self._path_handle = None
         self._inode_handle = None
@@ -172,6 +177,30 @@ class DatabaseWriterLock:
     ) -> None:
         del exception_type, exception, traceback
         self.release()
+
+
+def other_process_has_database(lock_directory: Path | None = None) -> bool:
+    """Whether another process holds the lock of any database.
+
+    The caller holds the launch guard. Every start takes it before the lock of its database, so no
+    lock changes meanwhile and each held one names its process. A file that an ended process left
+    behind is not locked; one that is locked and unreadable counts.
+    """
+    directory = lock_directory if lock_directory is not None else _default_lock_directory()
+    for path in directory.glob("database-*.lock"):
+        with path.open("r+b") as handle:
+            if _try_lock(handle.fileno()):
+                _unlock(handle.fileno())
+            elif _lock_owner(handle) != os.getpid():
+                return True
+    return False
+
+
+def _lock_owner(handle: BinaryIO) -> int | None:
+    try:
+        return json.load(handle)["pid"]
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
 
 
 def publish_new_file(staging: Path, destination: Path) -> None:

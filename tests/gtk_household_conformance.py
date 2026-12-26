@@ -74,6 +74,7 @@ from tests.legacy_services import (
 )
 from tests.metering_store import MeterStore
 from tests.parity import catalogue_cases, household_cases, household_screen_cases
+from tests.parity import household_journey_cases as journey
 
 
 class GtkHouseholdConformanceTests(
@@ -833,39 +834,19 @@ class GtkHouseholdConformanceTests(
         workflow = self.workflow
         context = self.workspace(workflow)
         self.now = datetime(2026, 2, 15)
-        old = workflow.create_provider('Старий постачальник').supplier_id
-        new = workflow.create_provider('Новий постачальник').supplier_id
-        workflow.save_catalog_service_with_providers(
-            CatalogServiceCommand(CatalogService('dated-water', 'Облік води')), (old, new), (),
-        )
-        accounts = {}
-        for provider, key in ((old, 'old'), (new, 'new')):
-            workflow.create_service_tariff_plan(ServiceTariffPlan(
-                key, provider, 'dated-water', key,
-                (TariffComponentDefinition('volume', 'Обсяг', ChargeKind.METERED, 'м³', '1:1',
-                                           (TariffRateDefinition('2026-01-01', Decimal('2')),)),),
-                (TariffMeasurementRole('1:1', 'Обсяг', 'м³'),),
-            ))
-            personal = workflow.create_supplier_account(context, provider, key)
-            accounts[provider] = workflow.create_account(context, key, personal.supplier_account_id).account_id
+        switch = journey.create_provider_switch(workflow, context)
+        old, new, accounts = switch.old, switch.new, switch.accounts
         meters = self.make_page('meters')
         install = self.open(meters, 'named')
         self.choose(install.choices['service'], 'dated-water')
-        self.fill(install.entries['value', 0], '100')
-        self.submit(install, name='Водомір передачі', month='2026-02')
-        meter = next(item for item in workflow.meter_installations(context) if item.metadata.name == 'Водомір передачі')
-        stream = meter.snapshot.stream.stream_id
-
-        def connect(title: str) -> str:
-            command = ServiceSetup(
-                self.a, old, accounts[old], 'metered', '2026-02', 'dated-water', title, 'old',
-                bindings=(MeasurementBinding('new', 'volume', '1:1', '2026-02',
-                                             (MeterCapability(stream, '1', 'м³'),)),),
-            )
-            return workflow.commit_service(workflow.prepare_service(command)).service_id
-
-        retiring = connect('Питна вода')
-        shared = connect('Спільний споживач')
+        self.fill(install.entries['value', 0], journey.OPENING)
+        self.submit(install, name=journey.SWITCHED_METER, month='2026-02')
+        meter = next(item for item in workflow.meter_installations(context)
+                     if item.metadata.name == journey.SWITCHED_METER)
+        retiring, shared = (
+            journey.connect_to_old_provider(workflow, context, switch, title)
+            for title in (journey.SWITCHED_SERVICE, journey.SHARING_SERVICE)
+        )
         app = self.open_services_from_shell()
         page = app.services.view
         self.click(page.controls[retiring, 'open'])
@@ -897,7 +878,7 @@ class GtkHouseholdConformanceTests(
         self.assertEqual(('2026-01',), self.periods.list_periods(self.a))
         if environ.get('GTK_FORM_RENDER_DIR'):
             capture_modal_widths(self, confirmation.window, 'dated-provider-invalid-reading')
-        self.fill(endpoint, '150')
+        self.fill(endpoint, journey.TRANSFER_READING)
         workflow.select_household(self.b)
         workflow.select_household(self.a)
         self.click(confirmation.save)
@@ -911,11 +892,11 @@ class GtkHouseholdConformanceTests(
         if environ.get('GTK_FORM_RENDER_DIR'):
             capture_modal_widths(self, confirmation.window, 'dated-provider-handoff')
         endpoint, = confirmation.entries.values()
-        self.fill(endpoint, '150')
+        self.fill(endpoint, journey.TRANSFER_READING)
         self.click(confirmation.save)
         self.assertFalse(confirmation.window.get_visible(), confirmation.error.get_text())
         charge, = self.periods.read(self.a, '2026-02').charges
-        self.assertEqual((retiring, accounts[old], Decimal('50')), (charge.service_id, charge.account_id, charge.lines[0].quantity))
+        self.assertEqual((retiring, accounts[old], journey.RETIRING_USE), (charge.service_id, charge.account_id, charge.lines[0].quantity))
         successor = app.services.service_id
         app.services.show_list()
         self.assertIn((successor, 'open'), page.controls)
@@ -937,12 +918,12 @@ class GtkHouseholdConformanceTests(
         self.assertNotIn('Дата зміни', self.rendered(form.widget))
         entries = [entry for entry in descendants(form.widget) if isinstance(entry, Gtk.Entry) and entry.get_sensitive()]
         for entry in entries:
-            self.fill(entry, '180')
+            self.fill(entry, journey.FEBRUARY_READING)
         self.click(self.find_button(form.widget, 'Зберегти'))
         charges = {charge.service_id: charge for charge in self.periods.read(self.a, '2026-02').charges}
-        self.assertEqual((accounts[new], Decimal('30')), (charges[successor].account_id, charges[successor].lines[0].quantity))
-        self.assertEqual(Decimal('80'), charges[shared].lines[0].quantity)
-        self.assertEqual(Decimal('50'), charges[retiring].lines[0].quantity)
+        self.assertEqual((accounts[new], journey.SUCCESSOR_USE), (charges[successor].account_id, charges[successor].lines[0].quantity))
+        self.assertEqual(journey.SHARED_USE, charges[shared].lines[0].quantity)
+        self.assertEqual(journey.RETIRING_USE, charges[retiring].lines[0].quantity)
         history = next(period for period in workflow.history().periods if period.period == '2026-02')
         targets = {action.command.service_key: action.label for action in history.payment_targets if action.command}
         self.assertIn('old', targets[retiring])
@@ -970,12 +951,12 @@ class GtkHouseholdConformanceTests(
             terminal = self.open(page, key)
             self.click(self.command(terminal, 'Перевірити'))
             endpoint, = [entry for field, entry in terminal.entries.items() if field != 'closure_date']
-            self.fill(endpoint, '210')
+            self.fill(endpoint, journey.FINAL_READING)
             self.click(terminal.save)
             self.assertFalse(terminal.window.get_visible(), terminal.error.get_text())
             self.assertNotIn(key, page.controls)
         april, = self.periods.read(self.a, '2026-04').charges
-        self.assertEqual((successor, accounts[new], Decimal('30')), (april.service_id, april.account_id, april.lines[0].quantity))
+        self.assertEqual((successor, accounts[new], journey.FINAL_USE), (april.service_id, april.account_id, april.lines[0].quantity))
 
     def test_native_ordinal_provider_switch_retains_only_original_sum(self):
         self._native_provider_switch_retains_sum('1:1', '2:1')

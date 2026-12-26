@@ -40,6 +40,7 @@ from tests.gtk_household_controls import (
     descendants,
 )
 from tests.household_records import streams
+from tests.parity import household_journey_cases as cases
 
 
 class GtkHouseholdFirstRunTests(GtkHouseholdControls):
@@ -689,7 +690,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
 
         database = Path(self.enterContext(TemporaryDirectory())) / 'first-billing.sqlite'
         now = datetime(2026, 2, 21)
-        month = '2026-02'
+        month = cases.BILLED_MONTH
         self.assertFalse(database.exists())
 
         def build(*, database, clock):
@@ -741,18 +742,6 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertEqual('Перша оселя', home.name)
         self.assertEqual(home.household_id, self.shell_selector(app).get_selected_key())
 
-        catalogue_cases = (
-            ('Вода', 'Водоканал', 'Вода за водомірами', 'metered', (
-                ('Холодна вода', 'м³', '12.50'), ('Гаряча вода', 'м³', '35.00'),
-            )),
-            ('Електрика', 'Енергопостачальник', 'Три зони', 'metered', (
-                ('Пік', 'МВт·год', '6.48'), ('День', 'МВт·год', '4.32'), ('Ніч', 'МВт·год', '2.16'),
-            )),
-            ('Інтернет', 'Інтернет-провайдер', 'Домашній інтернет', 'fixed', (
-                ('Абонплата', '', '250.00'),
-            )),
-            ('Опалення', 'Теплопостачальник', None, 'monthly_amount', ()),
-        )
         def progress_text(root):
             bar, = (item for item in descendants(root) if isinstance(item, Gtk.ProgressBar))
             return bar.get_text()
@@ -762,7 +751,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertEqual('catalogue', app.stack.get_visible_child_name())
         self.assertEqual(0, app.catalogue.view.widget.get_current_page())
         catalogue_page = app.catalogue.view.pages['services'].widget
-        for title, provider, tariff, method, components in catalogue_cases:
+        for title, provider, tariff, method, components in cases.CATALOGUE:
             self.click(button(catalogue_page, 'Додати послугу'))
             service_dialog = dialog('Нова послуга')
             self.fill(field(service_dialog, 'Назва послуги'), title)
@@ -785,8 +774,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                         self.fill(field(row, 'Одиниця вимірювання'), unit)
                         self.fill(field(row, 'Назва регістра'), component)
                         self.fill(field(row, 'Група лічильника'), str(index) if unit == 'м³' else '1')
-                        purposes = {'День': '1', 'Ніч': '2', 'Пік': '3'}
-                        self.fill(field(row, 'Номер зони'), '1' if unit == 'м³' else purposes[component])
+                        self.fill(field(row, 'Номер зони'), '1' if unit == 'м³' else cases.ELECTRICITY_ZONES[component])
                     self.fill(field(row, 'Ціна, грн за одиницю' if unit else 'Ціна, грн/місяць'), price)
                 inspect(tariff_dialog, f'tariff-{method}')
                 save_dialog(tariff_dialog, 'Створити тариф')
@@ -797,7 +785,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         provider_ids = {provider.name: provider.supplier_id for provider in workflow.list_suppliers()}
         tariff_ids = {plan.name: plan.plan_id for plan in workflow.list_service_tariff_plans()}
         self.assertEqual({'Вода', 'Електрика', 'Інтернет', 'Опалення'}, set(catalogue_ids))
-        self.assertEqual({case[1] for case in catalogue_cases}, set(provider_ids))
+        self.assertEqual({case[1] for case in cases.CATALOGUE}, set(provider_ids))
         self.assertEqual({'Вода за водомірами', 'Три зони', 'Домашній інтернет'}, set(tariff_ids))
 
         self.click(app.sidebar['getting-started'])
@@ -812,7 +800,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.assertEqual('services', app.stack.get_visible_child_name())
         accounts = app.services.view
         self.click(accounts.controls['accounts'])
-        for index, (title, provider, _, _, _) in enumerate(catalogue_cases, 1):
+        for index, (title, provider, _, _, _) in enumerate(cases.CATALOGUE, 1):
             personal = self.open(accounts, 'supplier_account')
             self.choose(personal.choices['supplier'], provider_ids[provider])
             self.submit(personal, number=f'TEST-{index}')
@@ -820,21 +808,15 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                                if account.account_number == f'TEST-{index}')
             account = self.open(accounts, 'account')
             self.choose(account.choices['supplier_account'], personal_id)
-            self.submit(account, title=f'Рахунок · {title}')
+            self.submit(account, title=cases.account_title(title))
         account_ids = {account.title: account.account_id for account in workflow.list_accounts()}
 
-        registers = (
-            ('Холодний водомір', 'м³', (('Холодна вода', '100', '103'),)),
-            ('Гарячий водомір', 'м³', (('Гаряча вода', '200', '202'),)),
-            ('Тризонний лічильник', 'МВт·год', (('День', '300', '310'), ('Ніч', '400', '404'), ('Пік', '500', '503'))),
-        )
         self.click(app.sidebar['getting-started'])
         self.click(button(app.guide_page.widget, 'Лічильники'))
         self.assertEqual('meters', app.stack.get_visible_child_name())
         meters = app.meters.view
-        sources = {}
         meter_ids = {}
-        for name, unit, channels in registers:
+        for name, unit, channels in cases.METERS:
             meter = self.open(meters, 'named')
             self.choose(meter.choices['service'], catalogue_ids['Вода' if unit == 'м³' else 'Електрика'])
             spin, = (widget for widget in descendants(meter.window) if isinstance(widget, Gtk.SpinButton))
@@ -845,9 +827,8 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             self.submit(meter, name=name, month=month)
             added = next(item for item in workflow.meter_installations(self.workspace(workflow))
                          if item.metadata.name == name)
-            for (zone, _, _), channel in zip(channels, added.snapshot.stream.channels, strict=True):
-                sources[zone] = (added.snapshot.stream.stream_id, channel.channel_id)
-                meter_ids[zone] = added.installation_id
+            meter_ids.update((zone, added.installation_id) for zone, _, _ in channels)
+        sources = cases.reading_sources(workflow.meter_installations(self.workspace(workflow)))
 
         duplicate_id = 'alternate-water'
         workflow.save_catalog_service_with_providers(
@@ -879,13 +860,13 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.submit(edit)
 
         self.click(app.sidebar['services'])
-        for title, provider, tariff, method, components in reversed(catalogue_cases):
+        for title, provider, tariff, method, components in reversed(cases.CATALOGUE):
             connection = self.open(app.services.view, 'new')
             self.fill(connection.entries['month'], month)
             self.choose(connection.choices['service'], catalogue_ids[title])
             self.choose(connection.choices['provider'], provider_ids[provider])
             self.choose(connection.choices['method'], method)
-            self.choose(connection.choices['account'], account_ids[f'Рахунок · {title}'])
+            self.choose(connection.choices['account'], account_ids[cases.account_title(title)])
             if tariff is not None:
                 self.choose(connection.choices['plan'], tariff_ids[tariff])
             if method == 'metered':
@@ -914,7 +895,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         readings = dialog('Зареєструвати показники')
         self.assertEqual(month, field(readings, 'Період (РРРР-ММ):').get_text())
         form = workflow.period_form(month, installation_labels=True)
-        for name, unit, channels in registers:
+        for name, unit, channels in cases.METERS:
             for zone, _, reading in channels:
                 stream_id, channel_id = sources[zone]
                 key = f'stream.{stream_id}.{month}.{channel_id}'
@@ -924,63 +905,21 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
                 else:
                     self.assertEqual(zone, expected.label)
                 self.fill(field(readings, f'{expected.label} ({unit}):'), reading)
-        self.fill(field(readings, 'Сума від постачальника (грн):'), '410.75')
+        self.fill(field(readings, 'Сума від постачальника (грн):'), cases.HEATING_AMOUNT)
         inspect(readings, 'catalogue-monthly-readings')
         save_dialog(readings, 'Зберегти')
 
-        expected_totals = {
-            'Вода': ('metered', Decimal('107.50'), None),
-            'Електрика': ('metered', Decimal('71.28'), None),
-            'Інтернет': ('fixed', Decimal('250.00'), None),
-            'Опалення': ('monthly_amount', None, Decimal('410.75')),
-        }
-        with closing(connect(database)) as reopened:
-            self.assertEqual({sources[role]: Decimal(reading) for _, _, channels in registers
-                              for role, _, reading in channels},
-                             {(stream, channel): Decimal(value) for stream, channel, value in reopened.execute(
-                                 "SELECT stream_id,channel_id,value FROM metering_episode_values WHERE month=? AND kind='monthly'",
-                                 (month,),
-                             )})
-            self.assertEqual(expected_totals, {
-                title: (method, Decimal(calculated) if calculated is not None else None,
-                        Decimal(billed) if billed is not None else None)
-                for title, method, calculated, billed in reopened.execute(
-                    'SELECT title,billing_method,calculated,billed FROM household_charges WHERE household_id=? AND month=?',
-                    (home.household_id, month),
-                )
-            })
-            self.assertEqual({
-                'Холодна вода': (Decimal('3'), Decimal('37.50')),
-                'Гаряча вода': (Decimal('2'), Decimal('70.00')),
-                'День': (Decimal('10'), Decimal('43.20')),
-                'Ніч': (Decimal('4'), Decimal('8.64')),
-                'Пік': (Decimal('3'), Decimal('19.44')),
-                'Абонплата': (None, Decimal('250.00')),
-            }, {title: (Decimal(quantity) if quantity is not None else None, Decimal(amount))
-                for title, quantity, amount in reopened.execute(
-                    'SELECT title,quantity,amount FROM household_charge_lines WHERE household_id=? AND month=?',
-                    (home.household_id, month),
-                )})
-
+        cases.assert_first_charges(self, database, home.household_id, sources)
         self.assertEqual('Виконано 7 з 7', progress_text(app.guide_page.widget))
         self.click(app.sidebar['dashboard'])
         self.assertNotIn('Початок роботи', self.rendered(app.dashboard.widget))
-        for title in expected_totals:
+        for title in cases.AMOUNTS_DUE:
             card = next(widget for widget in descendants(app.dashboard.widget)
                         if widget.has_css_class('dashboard-card') and title in self.rendered(widget).splitlines())
             self.click(button(card, 'Сплатити'))
             save_dialog(dialog(f'Сплатити — {title}'), 'Підтвердити оплату')
 
-        with closing(connect(database)) as reopened:
-            payments = reopened.execute('''SELECT h.title,p.account_id,p.amount,p.source_month,p.paid_date
-                FROM household_payments p JOIN household_charges h
-                  ON h.household_id=p.household_id AND h.month=p.source_month AND h.service_id=p.source_service_id
-                WHERE p.household_id=?''', (home.household_id,)).fetchall()
-        self.assertCountEqual([
-            (title, account_ids[f'Рахунок · {title}'], amount, month, '2026-03-21')
-            for title, amount in (('Вода', Decimal('107.50')), ('Електрика', Decimal('71.28')),
-                                  ('Інтернет', Decimal('250.00')), ('Опалення', Decimal('410.75')))
-        ], [(title, account, Decimal(amount), source, paid) for title, account, amount, source, paid in payments])
+        cases.assert_first_payments(self, database, home.household_id, account_ids, '2026-03-21')
         for account in account_ids.values():
             self.assertEqual(Decimal('0'), workflow.account_settlement(account).balance)
 

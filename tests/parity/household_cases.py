@@ -26,7 +26,9 @@ from tests.legacy_services import create_preset_service
 from tests.test_household_periods import HouseholdFixture
 
 
-class HouseholdCases(HouseholdFixture):
+class HouseholdWorkspaceFixture(HouseholdFixture):
+    """Two households with saved January readings, the workflow on the first one and its clock, now."""
+
     def setUp(self):
         super().setUp()
         @contextmanager
@@ -42,6 +44,11 @@ class HouseholdCases(HouseholdFixture):
         self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: self.now)
         self.workflow.select_household(self.a)
         assert self.workflow.context is not None
+
+
+class HouseholdCases(HouseholdWorkspaceFixture):
+    def setUp(self):
+        super().setUp()
         self.pages = []
         self.addCleanup(self.close_pages)
 

@@ -54,10 +54,11 @@ of an installer or a successful release run.
 
 `qt_packaging.py` is the inventory of the tracked resources in both the source tree and a
 package. `paths.py` owns the bundle root of a package, and the file name and location of the
-Google client, which is not tracked. The Windows delivery is a PyInstaller `onedir` layout archived as a
-portable ZIP; the Linux delivery is built inside an Ubuntu 22.04 container as
+Google client, which is not tracked. The Windows delivery is a PyInstaller `onedir` layout
+archived as a portable ZIP; the Linux delivery is built inside an Ubuntu 22.04 container as
 an AppImage. `qt_delivery/package_common.py` owns what both contain: the PyInstaller
-command, the Google client, the notices and the file manifest. The two builders own only their platform layout.
+command, the Google client, the notices and the file manifest. The two builders own only their
+platform layout.
 Both layouts carry the icon, the sidebar and control icons with their licence and provenance
 files, the two logos, the project licence, the notice index `THIRD_PARTY_NOTICES.md` and
 time-zone data, so a system without its own resolves `Europe/Kyiv` too.
@@ -154,13 +155,39 @@ time-zone data.
 Pull requests build and test without publication. Branch pushes upload the
 tested artifacts for 14 days. Tags matching `v*` build, but only a pushed
 tag with an exact `vMAJOR.MINOR.PATCH` name is a release. The `release-gate` job decides this before
-the builds start; a branch of that name only builds. The release job downloads the already
-tested artifacts and uploads them with clobber, without rebuilding.
+the builds start; a branch of that name only builds.
 
 The workflow definitions establish implemented checks, not evidence that the
-latest run passed. Before publication, record the relevant CI run and artifact
-results, clean-machine manual acceptance (including export, clipboard, dialogs
-and desktop integration), and the final legal review.
+latest run passed.
+
+### Release
+
+A release tag prepares a draft release; the owner publishes it. The `release` job downloads the
+already tested artifacts of its run and creates the draft with exactly the ZIP and the AppImage,
+without rebuilding. It only creates: it never changes, deletes or publishes an existing release.
+
+Before publishing the draft:
+
+1. Check that its `release` job succeeded. Never publish the draft of a failed job: its files may
+   be incomplete.
+2. Record the CI run of the tag and its artifact results.
+3. Accept both packages of the draft on clean machines, including export, clipboard, dialogs,
+   desktop integration and a real Google Drive connection.
+4. Complete the final legal review.
+5. Immediately before publishing, check that the tag still points to the commit of the recorded
+   CI run.
+
+When the `release` job fails:
+
+- A draft already has the tag, or the upload failed and left an incomplete draft: delete the draft
+  and re-run the job.
+- A published release already has the tag: the job leaves it unchanged. Use a new version tag.
+- The tag points to another commit than the packages: the job creates nothing. The run of the
+  moved tag prepares the draft. If that run failed because an older draft exists, delete that
+  draft and re-run its `release` job.
+
+The `release` job alone can be repeated only while the artifacts are kept, for 14 days. After that
+re-run all jobs. A repeated build job replaces its artifact of the earlier attempt.
 
 Official references:
 

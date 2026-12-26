@@ -320,7 +320,8 @@ uv pip compile --universal --python-version 3.12 --generate-hashes \
 
 uv keeps the locked versions that still fit; add `--upgrade` to take newer ones. Notices of new
 packages are collected by the build. A local build includes Google Drive only when the environment
-variable `GOOGLE_OAUTH_CLIENT` holds the content of the client file. See the [distribution checklist](docs/qt-distribution.md).
+variable `GOOGLE_OAUTH_CLIENT` holds the content of the client file. See the
+[distribution checklist](docs/qt-distribution.md).
 
 ## Install Desktop Shortcut
 

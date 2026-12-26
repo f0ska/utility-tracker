@@ -71,7 +71,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
             allow_older_provider_actions=True, shared_plans_allowed=lambda: self.shared_plans_allowed,
         )
         self.catalogue.refresh()
-        self.window = Gtk.Window()
+        self.window = Gtk.Window(default_width=1024, default_height=700)
         self.addCleanup(self.window.destroy)
         self.window.set_child(self.tabs.widget)
         self.window.present()

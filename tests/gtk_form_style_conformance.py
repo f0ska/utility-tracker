@@ -587,13 +587,13 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
         import subprocess
 
         from gtk_ui.controls import label
-        from gtk_ui.households.page import HouseholdEditor
+        from gtk_ui.views import GtkEditor
 
         for width, height in ((1024, 700), (1200, 800)):
             for reason in ('Уточнення суми за попередній період', 'Причина' * 500):
                 with self.subTest(shell_width=width, reason_length=len(reason)):
                     shell = Gtk.Window(default_width=width, default_height=height)
-                    editor = HouseholdEditor('Деталі операції', lambda: None, parent=shell)
+                    editor = GtkEditor('Деталі операції', lambda: None, parent=shell)
                     message = label(reason)
                     editor.box.append(message)
                     try:

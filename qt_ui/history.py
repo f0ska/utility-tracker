@@ -29,12 +29,12 @@ from presentation.palette import palette_for
 from qt_ui.appearance import is_dark
 from qt_ui.controls import TextLabel
 from qt_ui.form_style import (
+    HeadingRow,
     PageTitle,
     action_area,
     action_button,
     card_header,
     content_card,
-    heading_row,
     page_layout,
 )
 from qt_ui.layouts import SideCommandsLayout, SummaryLayout
@@ -108,7 +108,7 @@ class QtHistory:
             screen.export_label, lambda: self._callbacks.open_retained_history_export(screen.context),
         )
         export.setObjectName("history-export")
-        layout.addLayout(heading_row(PageTitle(screen.title), [export]))
+        layout.addLayout(HeadingRow(PageTitle(screen.title), [export]))
 
         if screen.empty_message:
             layout.addWidget(TextLabel(screen.empty_message, role="empty-message"))

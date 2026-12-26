@@ -302,10 +302,11 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
 
         from gtk_ui.dashboard import GtkDashboard
         from gtk_ui.history import GtkHistory
-        from gtk_ui.households.accounts import GtkHouseholdAccounts
         from gtk_ui.period_form import GtkPeriodForm
         from gtk_ui.reporting_forms import GtkExportForm, GtkQuickReport
         from gtk_ui.styles import install_application_styles
+        from gtk_ui.views import GtkPage
+        from presentation.households.accounts import HouseholdAccountScreen
         from tests.gtk_dashboard_conformance import GtkRecordingDashboardCallbacks
         from tests.gtk_form_style_conformance import settle
         from tests.gtk_household_conformance import GtkHouseholdConformanceTests
@@ -336,13 +337,13 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
         fixture = GtkHouseholdConformanceTests('runTest')
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        accounts = GtkHouseholdAccounts(fixture.workflow, lambda: None, lambda: None)
+        accounts = HouseholdAccountScreen(fixture.workflow, GtkPage(), lambda: None, back=lambda: None)
         accounts.show(fixture.workflow.context, fixture.accounts[fixture.a].account_id)
         dashboard = GtkDashboard(StubDashboardWorkflow(maximal_dashboard_screen()), GtkRecordingDashboardCallbacks())
         history = GtkHistory(StubHistoryWorkflow(maximal_history_screen()), RecordingHistoryCallbacks())
         for adapter in (accounts, dashboard, history):
             adapter.refresh()
-        routes = [('accounts', accounts), ('dashboard', dashboard), ('history', history),
+        routes = [('accounts', accounts.view), ('dashboard', dashboard), ('history', history),
                   ('period', GtkPeriodForm(period_form(), lambda command: None, lambda: None)),
                   ('export', GtkExportForm(export_form(), lambda command: None, lambda: None)),
                   ('report', GtkQuickReport(quick_report_screen(), lambda text: None))]
@@ -409,13 +410,13 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
         import subprocess
 
         from gtk_ui.billing_forms import GtkBilledForm
-        from gtk_ui.households.page import HouseholdEditor
+        from gtk_ui.views import GtkEditor
         from tests.gtk_form_style_conformance import settle
         from tests.parity.billing_form_cases import billed_form
 
         Gtk.init()
         for width in (450, 760):
-            household = HouseholdEditor('Налаштування послуги', lambda: None)
+            household = GtkEditor('Налаштування послуги', lambda: None)
             household.entry('name', 'Назва', ' 123,45 ')
             household.action('Зберегти налаштування', lambda: None)
             financial = GtkBilledForm(billed_form(), lambda command: None, lambda: None)

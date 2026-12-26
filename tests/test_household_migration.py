@@ -16,6 +16,7 @@ from adapters.household_migration import apply, inventory, preview
 from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.sqlite_account_ledger import read_source_account_ledger
 from adapters.sqlite_households import SQLiteHouseholds
+from adapters.sqlite_households.resolution import read_quantity_defaults
 from adapters.sqlite_metering import SQLiteMetering
 from core.household_migration import (
     SOURCE_FAMILIES,
@@ -162,7 +163,9 @@ class MigrationTests(MigrationFixture):
             editor = periods.editor(self.household, month)
             self.assertIsNone(editor.period_revision)
             for projected in editor.quantity_values:
-                self.assertEqual(self.store.quantity_defaults(self.household, projected.service_id)[1], projected.values)
+                with self.store.transaction() as conn:
+                    _, defaults = read_quantity_defaults(conn, self.household, projected.service_id)
+                self.assertEqual(defaults, projected.values)
             inputs = tuple(UtilityPeriodInput(s.service.service_id, quantities=next(q.values for q in editor.quantity_values if q.service_id == s.service.service_id)) for s in editor.services)
             with self.assertRaises(HouseholdError):
                 periods.save(editor, (UtilityPeriodInput('foreign'),))

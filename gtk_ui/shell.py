@@ -13,8 +13,6 @@ from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.details import GtkDetails
 from gtk_ui.form_style import FormPage
 from gtk_ui.history import GtkHistory
-from gtk_ui.households.accounts import GtkHouseholdAccounts
-from gtk_ui.households.services import GtkHouseholdServices
 from gtk_ui.service_catalogue import GtkCatalogue
 from gtk_ui.sidebar_icons import sidebar_image
 from gtk_ui.views import GtkPage, GtkSelectorView
@@ -25,6 +23,8 @@ from presentation.navigation import (
     METERS,
     OPEN_LOG_CAPTION,
     READINGS_CAPTION,
+    SERVICE_ACCOUNT,
+    SERVICES,
     SIDEBAR_ROUTES,
 )
 
@@ -65,7 +65,9 @@ def build_shell(shell, appearance, *, catalogue_only):
             sidebar_box.append(shell.sidebar[entry.route])
 
     selector = GtkSelectorView()
-    shell._create_household_screens(selector, management=GtkPage(), meters=GtkPage())
+    shell._create_household_screens(
+        selector, management=GtkPage(), meters=GtkPage(), services=GtkPage(), account=GtkPage(),
+    )
     sidebar_box.append(selector.widget)
 
     spacer = Gtk.Box()
@@ -114,12 +116,10 @@ def build_shell(shell, appearance, *, catalogue_only):
     # Build views
     _build_dashboard_view(shell)
     _build_history_view(shell)
-    _build_accounts_view(shell)
+    shell.stack.add_named(shell.accounts.view.widget, SERVICE_ACCOUNT)
     shell.stack.add_named(shell.meters.view.widget, METERS)
     _build_details_view(shell)
-    shell.services = GtkHouseholdServices(shell.workflows, shell._household_changed,
-                                         open_account=shell.open_service_account)
-    shell.stack.add_named(shell.services.widget, "services")
+    shell.stack.add_named(shell.services.view.widget, SERVICES)
     shell.catalogue = GtkCatalogue(
         shell.workflows, today=lambda: kyiv_clock().date(), on_cutoff_changed=shell._provider_cutoff_changed,
         allow_older_provider_actions=not catalogue_only,
@@ -198,11 +198,6 @@ def _build_dashboard_view(shell):
 def _build_history_view(shell):
     shell.history = GtkHistory(shell.workflows, shell)
     shell.stack.add_named(shell.history.widget, "history")
-
-
-def _build_accounts_view(shell):
-    shell.accounts = GtkHouseholdAccounts(shell.workflows, shell._household_changed, shell.close_service_account)
-    shell.stack.add_named(shell.accounts.widget, "service-account")
 
 
 def _build_details_view(shell):

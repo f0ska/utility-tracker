@@ -393,8 +393,9 @@ def content_card(*, spacing=16):
 class FormSection(Adw.PreferencesGroup):
     """Native headings with explicit content rhythm and append/remove compatibility."""
 
-    def __init__(self):
+    def __init__(self, spacing=16):
         super().__init__()
+        self._spacing = spacing
         self.add_css_class('form-section')
         self._content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._content.add_css_class('form-section-content')
@@ -404,7 +405,7 @@ class FormSection(Adw.PreferencesGroup):
         previous = False
         child = self._content.get_first_child()
         while child is not None:
-            child.set_margin_top(16 if previous else 0)
+            child.set_margin_top(self._spacing if previous else 0)
             if child.get_visible():
                 previous = True
             child = child.get_next_sibling()
@@ -426,8 +427,8 @@ class FormSection(Adw.PreferencesGroup):
             self._content.remove(child)
 
 
-def section(title=None, description=None, *, card=False):
-    group = FormSection()
+def section(title=None, description=None, *, card=False, spacing=16):
+    group = FormSection(spacing)
     if title:
         group.set_title(title)
     if description:
@@ -547,6 +548,9 @@ class CommandButton(Gtk.Button):
 
     def set_caption(self, caption):
         self.set_label(caption)
+
+    def remove(self):
+        self.get_parent().remove(self)
 
 
 def action_button(text, style='btn-secondary'):

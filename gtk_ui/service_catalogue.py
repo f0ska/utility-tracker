@@ -44,7 +44,7 @@ from gtk_ui.form_style import (
     field_row,
     section,
 )
-from gtk_ui.households.page import HouseholdEditor
+from gtk_ui.views import GtkEditor
 from presentation.catalogue_feedback import catalogue_error_message
 from presentation.household_display import distinct_labels
 
@@ -145,7 +145,7 @@ class GtkCatalogue:
 
     def _editor(self, title, changed):
         parent = self.widget.get_root()
-        return HouseholdEditor(title, changed, parent if isinstance(parent, Gtk.Window) else None)
+        return GtkEditor(title, changed, parent if isinstance(parent, Gtk.Window) else None)
 
     def _retained_editor(self, title):
         return self._editor(title, self._retained_changed)

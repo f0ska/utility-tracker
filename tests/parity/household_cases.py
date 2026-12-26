@@ -7,6 +7,7 @@ choices, and save; page controls are keyed by stable application identities.
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from application.catalogue_storage import CatalogServiceCommand
 from application.household_storage import ServiceSetup
@@ -14,6 +15,7 @@ from composition import build_desktop_workflow
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.metering import ChannelValue, MeasurementChannel
 from core.service_catalogue import CatalogService, ServiceTariffPlan
+from tests.household_records import add_stream, adjustments, payments, streams
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -71,6 +73,11 @@ class HouseholdCases(HouseholdFixture):
         raise NotImplementedError
 
     def open(self, page, key):
+        if isinstance(key, tuple) and key not in page.controls:
+            # The command of a service is on its page, which opens from the service list.
+            if (key[0], 'open') not in page.controls:
+                self.click(page.controls['back'])
+            self.click(page.controls[key[0], 'open'])
         self.click(page.controls[key])
         return page.dialogs[-1]
 
@@ -105,7 +112,7 @@ class HouseholdCases(HouseholdFixture):
             errors.assert_not_called()
         self.assertEqual(Decimal('-123'), self.workflow.account_settlement(self.accounts[self.a].account_id).balance)
 
-    def exercise_native_financial_recovery(self, open_form, errors, *, account_editor=None):
+    def exercise_native_financial_recovery(self, open_form, errors, *, account_editor):
         """Actual shell dialogs retain corrections and reject retained revisions."""
         account = self.accounts[self.a].account_id
         def balance(value):
@@ -128,51 +135,38 @@ class HouseholdCases(HouseholdFixture):
         self.fill(payment['fields']['amount'], '25')
         self.click(payment['submit'])
         balance('-98')
-        paid, = self.workflow.account_payments(self.workflow.context, account)
+        paid, = payments(self.workflow, account)
         self.assertEqual(Decimal('25'), paid.amount)
-        accounts = self.make_page('accounts') if account_editor is None else None
-        adjustment_caption = ('Зберегти коригування' if account_editor else
-                              'Скоригувати баланс (знак суми визначає напрям)')
-
-        def open_account_editor():
-            if account_editor:
-                return account_editor('adjustment')
-            editor = self.open(accounts, account)
-            self.submit(editor, month='2026-01')
-            return editor
+        adjustment_caption, reversal_caption = 'Зберегти коригування', 'Скасувати операцію'
 
         def rejected_adjustment(editor, caption, reason):
             self.fill(editor.entries['reason'], reason)
             before = self.native_facts()
-            self.click(self.find_button(editor.window if account_editor else editor.box, caption))
+            self.click(self.find_button(editor.window, caption))
             self.assertTrue(self.rendered(editor.error))
             self.assertEqual(reason, self.entry_text(editor.entries['reason']))
             self.assertEqual(before, self.native_facts())
 
-        payment_reversal = account_editor(('payment', paid.fact_id, 'reverse')) if account_editor else open_account_editor()
-        payment_reversal_caption = 'Скасувати операцію' if account_editor else f'Скасувати {paid.fact_id}'
-        rejected_adjustment(payment_reversal, payment_reversal_caption, '')
+        payment_reversal = account_editor(('payment', paid.fact_id, 'reverse'))
+        rejected_adjustment(payment_reversal, reversal_caption, '')
         balance('-98')
         self.fill(payment_reversal.entries['reason'], 'Duplicate')
-        self.click(self.find_button(
-            payment_reversal.window if account_editor else payment_reversal.box, payment_reversal_caption,
-        ))
+        self.click(self.find_button(payment_reversal.window, reversal_caption))
         balance('-123')
-        adjustment = open_account_editor()
+        adjustment = account_editor('adjustment')
         self.fill(adjustment.entries['amount'], '10')
         rejected_adjustment(adjustment, adjustment_caption, '')
         self.assertEqual('10', self.entry_text(adjustment.entries['amount']))
         self.assertEqual('2026-01', self.entry_text(adjustment.entries['month']))
         self.fill(adjustment.entries['reason'], 'Opening credit')
-        self.click(self.find_button(adjustment.window if account_editor else adjustment.box, adjustment_caption))
+        self.click(self.find_button(adjustment.window, adjustment_caption))
         balance('-113')
-        fact, = self.workflow.account_adjustments(self.workflow.context, account)
-        reversal_caption = 'Скасувати операцію' if account_editor else f'Скасувати {fact.fact_id}'
-        reversal = account_editor(('adjustment', fact.fact_id, 'reverse')) if account_editor else open_account_editor()
+        fact, = adjustments(self.workflow, account)
+        reversal = account_editor(('adjustment', fact.fact_id, 'reverse'))
         rejected_adjustment(reversal, reversal_caption, '')
         balance('-113')
         self.fill(reversal.entries['reason'], 'Correction')
-        self.click(self.find_button(reversal.window if account_editor else reversal.box, reversal_caption))
+        self.click(self.find_button(reversal.window, reversal_caption))
         balance('-123')
         # The retained forms cannot borrow the fresh revision reconstructed during submit.
         payment, billed = open_form('payment'), open_form('billed')
@@ -184,15 +178,15 @@ class HouseholdCases(HouseholdFixture):
         self.click(fresh['submit'])
         rejected(payment, 'amount', '25')
         rejected(billed, 'amount', '130')
-        adjustment = open_account_editor()
+        adjustment = account_editor('adjustment')
         self.conn.execute('UPDATE household_accounts SET revision=revision+1 WHERE account_id=?', (account,))
         self.conn.commit()
         self.fill(adjustment.entries['amount'], '10')
         rejected_adjustment(adjustment, adjustment_caption, 'Opening credit')
-        fresh = open_account_editor()
+        fresh = account_editor('adjustment')
         self.fill(fresh.entries['amount'], '10')
         self.fill(fresh.entries['reason'], 'Opening credit')
-        self.click(self.find_button(fresh.window if account_editor else fresh.box, adjustment_caption))
+        self.click(self.find_button(fresh.window, adjustment_caption))
         balance('-113')
         fresh = open_form('payment')
         fresh['custom']()
@@ -267,16 +261,6 @@ class HouseholdCases(HouseholdFixture):
         self.assertEqual('87.00 грн', self.workflow.details('2026-01').summary.rows[-1].values[3])
         self.assertEqual(['107'], [i.text for c in self.workflow.quick_report('2026-01').cards for i in c.items])
 
-    def test_quantity_plan_cannot_create_new_household_service(self):
-        from core.households import HouseholdError
-
-        plan = self.workflow.create_plan(self.workflow.context, 'gas_dist', 'Legacy quantity')
-        with self.assertRaisesRegex(HouseholdError, 'Quantity configuration requires replacement'):
-            self.workflow.create_service(
-                self.workflow.context, 'gas_dist', 'Quantity', '2026-02',
-                self.accounts[self.a].account_id, plan.plan_id,
-            )
-
     def assert_empty_month_facts(self, household, saved):
         self.assertEqual(int(saved), self.conn.execute('SELECT count(*) FROM household_periods WHERE household_id=?', (household,)).fetchone()[0])
         for table in ('charges', 'charge_inputs', 'payments', 'adjustments'):
@@ -292,55 +276,27 @@ class HouseholdCases(HouseholdFixture):
     def control_enabled(self, control):
         raise NotImplementedError
 
-    def test_shell_creation_selection_and_stale_service_creation(self):
-        services = self.make_page('services')
-        retained = self.open(services, 'new')
-        self.choose(retained.choices['preset'], 'water')
-        self.choose(retained.choices['account'], self.accounts[self.a].account_id)
-        self.choose(retained.choices['plan'], self.plan.plan_id)
-        self.fill(retained.entries['title'], 'Stale')
-        self.fill(retained.entries['month'], '2026-02')
-        self.click(retained.save)
-        self.workflow.select_household(self.b)
-        services_before = self.workflow.list_services()
-        self.click(retained.save)
-        self.assertTrue(self.rendered(retained.error))
-        self.assertEqual(services_before, self.workflow.list_services())
+    def refresh(self, page) -> Any:
+        raise NotImplementedError
 
-    def test_duplicate_service_stream_binding_install_remove_and_history(self):
-        services = self.make_page('services')
-        editor = self.open(services, 'new')
-        self.choose(editor.choices['preset'], 'water')
-        self.choose(editor.choices['account'], self.accounts[self.a].account_id)
-        self.choose(editor.choices['plan'], self.plan.plan_id)
-        self.submit(editor, title='Hot water', month='2026-02')
-        self.submit(editor)
-        hot = next(s for s in self.workflow.list_services() if s.title == 'Hot water')
-        self.assertNotEqual(self.services[self.a].service_id, hot.service_id)
-        before = {s.stream.stream_id for s in self.workflow.list_streams()}
-        self.click(services.controls[hot.service_id, 'stream'])
-        stream_id = next(s.stream.stream_id for s in self.workflow.list_streams() if s.stream.stream_id not in before)
-        binding = self.open(services, (hot.service_id, 'binding'))
-        # Both water components explicitly select the same new stream.
-        choices = [(s.stream.stream_id, c.channel_id) for s in self.workflow.list_streams() for c in s.stream.channels if c.unit == 'м³' and c.role == 'main']
-        index = str(choices.index((stream_id, 'main')))
-        for key in ('supply', 'drainage'):
-            self.choose(binding.choices[key], index)
-        self.submit(binding)
-        resolved = self.workflow.resolve_service(hot.service_id, '2026-02')
-        self.assertEqual({stream_id}, {b.stream_id for b in resolved.bindings})
-        install = self.open(services, (stream_id, 'install'))
-        self.assertIn('2026-02', self.rendered(install.box))
-        self.submit(install, main='5')
-        self.assertNotIn((stream_id, 'install'), services.controls)
-        installed, = (item for item in self.workflow.meter_installations(self.workflow.context)
-                      if item.snapshot.stream.stream_id == stream_id)
-        self.assertEqual(Decimal('5'), installed.history[0].values[0].value)
-        self.assertEqual(0, self.conn.execute('SELECT count(*) FROM metering_activations').fetchone()[0])
+    def command(self, editor, caption):
+        raise NotImplementedError
 
     def end_service(self, page, service_id, month, *, shared=False):
-        editor = self.open(page, (service_id, 'disable'))
-        self.submit(editor, month=month)
+        if shared:
+            # Supply continues under another agreement. Seed the retired agreement
+            # so this scenario can exercise the native resumption controls.
+            form = self.workflow.disconnection_form(service_id, month)
+            self.workflow.submit_activity(form)
+            self.refresh(page)
+            return
+        editor = self.open(page, (service_id, 'cease'))
+        self.fill(editor.entries['closure_date'], {'2026-01': '2026-01-31', '2026-02': '2026-02-28'}[month])
+        self.click(self.command(editor, 'Перевірити'))
+        self.assertEqual('', self.rendered(editor.error))
+        for key, entry in editor.entries.items():
+            if key != 'closure_date':
+                self.fill(entry, '120')
         self.submit(editor)
 
     def test_services_disable_gap_resume_and_shared_stream_continuity(self):
@@ -353,15 +309,15 @@ class HouseholdCases(HouseholdFixture):
         self.submit(resume, month='2026-04')
         self.fill(resume.entries[('a', 'main')], '5')
         self.submit(resume)
-        snapshots = self.workflow.list_streams()
+        snapshots = streams(self.workflow)
         snapshot = next(s for s in snapshots if s.stream.stream_id == 'a')
         self.assertEqual(2, len(snapshot.episodes))
         self.assertEqual(Decimal('5'), snapshot.episodes[-1].opening_values[0].value)
         history = self.open(page, (service_id, 'history'))
-        self.assertIn('2026-04', self.rendered(history.box))
+        self.assertIn('2026-04', self.rendered(history.window))
         # Shared active consumer means no independent gap episode is needed.
-        shared = self.workflow.create_service(self.workflow.context, 'water', 'Shared consumer', '2026-04', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
-        page.refresh()
+        shared = self.store.create_service(self.a, 'water', 'Shared consumer', '2026-04', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
+        self.refresh(page)
         self.now = datetime(2026, 5, 21)
         self.end_service(page, shared.service_id, '2026-04', shared=True)
         self.now = datetime(2026, 6, 21)
@@ -369,58 +325,7 @@ class HouseholdCases(HouseholdFixture):
         self.submit(resume, month='2026-06')
         self.assertEqual({'month'}, set(resume.entries))
         self.submit(resume)
-        self.assertEqual(2, len(next(s for s in self.workflow.list_streams() if s.stream.stream_id == 'a').episodes))
-
-    def test_account_assignment_old_account_payment_adjustment_reversals(self):
-        accounts = self.make_page('accounts')
-        supplier = self.open(accounts, 'supplier')
-        self.submit(supplier, name='Replacement supplier')
-        supplier_id = next(s.supplier_id for s in self.workflow.list_suppliers() if s.name == 'Replacement supplier')
-        external = self.open(accounts, 'supplier_account')
-        self.choose(external.choices['supplier'], supplier_id)
-        self.submit(external, number='999')
-        supplier_account = next(a for a in self.workflow.list_supplier_accounts() if a.account_number == '999')
-        account = self.open(accounts, 'account')
-        self.choose(account.choices['supplier_account'], supplier_account.supplier_account_id)
-        self.submit(account, title='Replacement account')
-        new = next(a for a in self.workflow.list_accounts() if a.title == 'Replacement account')
-        # A plan without a supplier permits independently selected payment roles.
-        plan = self.workflow.create_plan(self.workflow.context, 'water', 'Independent')
-        services = self.make_page('services')
-        self.now = datetime(2026, 3, 21)
-        assignment = self.open(services, (self.services[self.a].service_id, 'assignment'))
-        self.submit(assignment, month='2026-03')
-        self.choose(assignment.choices['account'], new.account_id)
-        self.choose(assignment.choices['plan'], plan.plan_id)
-        self.choose(assignment.choices['submission'], supplier_account.supplier_account_id)
-        self.submit(assignment)
-        self.assertEqual(new.account_id, self.workflow.resolve_service(self.services[self.a].service_id, '2026-03').assignment.account_id)
-        old = self.accounts[self.a].account_id
-        editor = self.open(accounts, old)
-        self.submit(editor, month='2026-01')
-        self.fill(editor.entries['amount'], '50')
-        self.fill(editor.entries['date'], '2026-02-21')
-        self.click(self.find_button(editor.box, 'Оплатити рахунок'))
-        self.assertEqual(Decimal('-73'), self.workflow.account_settlement(old).balance)
-        editor = self.open(accounts, old)
-        self.submit(editor, month='2026-01')
-        payment = self.workflow.account_payments(self.workflow.context, old)[0]
-        self.fill(editor.entries['reason'], 'Duplicate')
-        self.click(self.find_button(editor.box, f'Скасувати {payment.fact_id}'))
-        self.assertEqual(Decimal('-123'), self.workflow.account_settlement(old).balance)
-        editor = self.open(accounts, old)
-        self.submit(editor, month='2026-01')
-        self.fill(editor.entries['amount'], '10')
-        self.fill(editor.entries['reason'], 'Opening credit')
-        self.click(self.find_button(editor.box, 'Скоригувати баланс (знак суми визначає напрям)'))
-        self.assertEqual(Decimal('-113'), self.workflow.account_settlement(old).balance)
-        editor = self.open(accounts, old)
-        self.submit(editor, month='2026-01')
-        adjustment = self.workflow.account_adjustments(self.workflow.context, old)[0]
-        self.fill(editor.entries['reason'], 'Correction')
-        self.click(self.find_button(editor.box, f'Скасувати {adjustment.fact_id}'))
-        self.assertEqual(Decimal('-123'), self.workflow.account_settlement(old).balance)
-        self.assertEqual(Decimal('0'), self.workflow.account_settlement(new.account_id).balance)
+        self.assertEqual(2, len(next(s for s in streams(self.workflow) if s.stream.stream_id == 'a').episodes))
 
     @staticmethod
     def choice_labels(control):
@@ -449,39 +354,6 @@ class HouseholdCases(HouseholdFixture):
         self.assertGreaterEqual(text.lower().count('не задано'), 2)
         self.assertEqual([], page.dialogs)
 
-    def test_meter_labels_hide_opaque_ids_and_keep_binding_and_action_keys(self):
-        from core.metering import MeasurementStream
-
-        stream_id = 'opaque-stream-f19'
-        self.meters.create_stream(MeasurementStream(stream_id, self.a, (
-            MeasurementChannel('opaque-channel-a', 'main', 'м³'),
-            MeasurementChannel('opaque-channel-b', 'main', 'м³'),
-        )))
-        service = self.store.create_service(self.a, 'water', 'Second water', '2026-01',
-            self.accounts[self.a].account_id, self.plan.plan_id,
-            bindings=(('supply', stream_id, 'opaque-channel-a'), ('drainage', stream_id, 'opaque-channel-a')))
-        def values(value):
-            return tuple(ChannelValue(channel, Decimal(value)) for channel in ('opaque-channel-a', 'opaque-channel-b'))
-        snapshot = self.meters.meters.install(stream_id, 'opaque-episode-first', '2026-01', values('5'), expected_revision=0)
-        snapshot = self.meters.meters.remove(stream_id, 'opaque-episode-first', '2026-01', values('8'), expected_revision=snapshot.revision)
-        self.meters.meters.install(stream_id, 'opaque-episode-second', '2026-02', values('10'), expected_revision=snapshot.revision)
-        page = self.make_page('services')
-        binding = self.open(page, (service.service_id, 'binding'))
-        labels = [label for control in binding.choices.values() for label in self.choice_labels(control)]
-        text = self.rendered(binding.box) + '\n' + '\n'.join(labels)
-        for identity in (self.a, service.service_id, stream_id, 'opaque-channel-a', 'opaque-channel-b'):
-            with self.subTest(identity=identity):
-                self.assertNotIn(identity, text)
-        self.assertIn('м³', text)
-        self.assertEqual(3, len(set(labels)))
-        options = [(s.stream.stream_id, c.channel_id) for s in self.workflow.list_streams() for c in s.stream.channels if c.unit == 'м³' and c.role == 'main']
-        chosen = str(options.index((stream_id, 'opaque-channel-b')))
-        for key in ('supply', 'drainage'):
-            self.choose(binding.choices[key], chosen)
-        self.submit(binding)
-        resolved = self.workflow.resolve_service(service.service_id, '2026-02')
-        self.assertEqual({(stream_id, 'opaque-channel-b')}, {(b.stream_id, b.channel_id) for b in resolved.bindings})
-
     def test_plan_copy_preview_save_only_and_correct_all(self):
         tariffs = self.make_page('tariffs')
         copied = self.open(tariffs, self.plan.plan_id)
@@ -506,58 +378,32 @@ class HouseholdCases(HouseholdFixture):
         self.click(self.find_button(editor.box, 'Скоригувати всі показані нарахування'))
         self.assertEqual(Decimal('143'), self.periods.read(self.a, '2026-01').charges[0].calculated)
         self.assertEqual(Decimal('101'), self.periods.read(self.b, '2026-01').charges[0].calculated)
-    def test_retained_configuration_and_meter_forms_reject_selection_change(self):
-        self.now = datetime(2026, 4, 21)
-        services = self.make_page('services')
-        service_id = self.services[self.a].service_id
-        assignment = self.open(services, (service_id, 'assignment'))
-        self.submit(assignment, month='2026-03')
-        resume = self.open(services, (service_id, 'resume'))
-        self.submit(resume, month='2026-04')
-        for key in resume.entries:
-            if key != 'month':
-                self.fill(resume.entries[key], '120')
-        defaults = self.open(services, (service_id, 'defaults'))
-        binding = self.open(services, (service_id, 'binding'))
-        tariffs = self.make_page('tariffs')
-        plan = self.open(tariffs, self.plan.plan_id)
-        self.fill(plan.entries['effective_date'], '2026-01-01')
-        for key, value in [('supply', '11'), ('drainage', '2'), ('subscription', '3')]:
-            self.fill(plan.entries[key], value)
-        self.workflow.select_household(self.b)
-        for editor in (assignment, resume, defaults, binding, plan):
-            self.click(editor.save)
-            self.assertTrue(self.rendered(editor.error))
-            self.assertTrue('changed' in self.rendered(editor.error) or 'змінився' in self.rendered(editor.error))
-        self.assertEqual(Decimal('123'), self.periods.read(self.a, '2026-01').charges[0].calculated)
-        self.assertEqual(Decimal('87'), self.periods.read(self.b, '2026-01').charges[0].calculated)
-
     def test_mixed_resume_controls_submit_only_dormant_stream(self):
         context = self.workflow.context
-        streams = {}
+        meters = {}
         for name, role in [('night', 'night'), ('dormant', 'day'), ('continuous', 'day')]:
-            streams[name] = self.workflow.create_stream(context, (MeasurementChannel('main', role, 'кВт·год'),)).stream.stream_id
+            meters[name] = add_stream(self.workflow, (MeasurementChannel('main', role, 'кВт·год'),)).stream.stream_id
         plan = self.workflow.create_plan(context, 'electricity', 'Two channel plan', rates={key: (TariffRateDefinition('2026-02-01', Decimal('1')),) for key in ('night', 'day')})
-        mixed = self.workflow.create_service(context, 'electricity', 'Mixed', '2026-02', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', streams['night'], 'main'), ('day', streams['dormant'], 'main')))
-        self.workflow.create_service(context, 'electricity', 'Continuous', '2026-02', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', streams['night'], 'main'), ('day', streams['continuous'], 'main')))
-        for stream in streams.values():
+        mixed = self.store.create_service(self.a, 'electricity', 'Mixed', '2026-02', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', meters['night'], 'main'), ('day', meters['dormant'], 'main')))
+        self.store.create_service(self.a, 'electricity', 'Continuous', '2026-02', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', meters['night'], 'main'), ('day', meters['continuous'], 'main')))
+        for stream in meters.values():
             self.workflow.submit_meter(self.workflow.meter_form(stream, 'install'), (ChannelValue('main', Decimal('100')),))
         services = self.make_page('services')
         self.now = datetime(2026, 3, 21)
         self.end_service(services, mixed.service_id, '2026-02', shared=True)
         period = self.workflow.period_form('2026-02')
         self.workflow.submit_period(period.submission({f.key: '110' for g in period.groups for f in g.fields if f.editable}))
-        continuous = next(s for s in self.workflow.list_streams() if s.stream.stream_id == streams['night'])
+        continuous = next(s for s in streams(self.workflow) if s.stream.stream_id == meters['night'])
         self.now = datetime(2026, 4, 21)
         resume = self.open(services, (mixed.service_id, 'resume'))
         self.submit(resume, month='2026-04')
-        self.assertEqual({'month', (streams['dormant'], 'main')}, set(resume.entries))
-        self.fill(resume.entries[(streams['dormant'], 'main')], '2')
+        self.assertEqual({'month', (meters['dormant'], 'main')}, set(resume.entries))
+        self.fill(resume.entries[(meters['dormant'], 'main')], '2')
         self.submit(resume)
-        after = {s.stream.stream_id: s for s in self.workflow.list_streams()}
-        self.assertEqual(continuous, after[streams['night']])
-        self.assertEqual(2, len(after[streams['dormant']].episodes))
-        self.assertEqual(Decimal('2'), after[streams['dormant']].episodes[-1].opening_values[0].value)
+        after = {s.stream.stream_id: s for s in streams(self.workflow)}
+        self.assertEqual(continuous, after[meters['night']])
+        self.assertEqual(2, len(after[meters['dormant']].episodes))
+        self.assertEqual(Decimal('2'), after[meters['dormant']].episodes[-1].opening_values[0].value)
 
     def find_button(self, widget, caption):
         raise NotImplementedError
@@ -602,7 +448,7 @@ class HouseholdCases(HouseholdFixture):
             assert restarted.context is not None
             self.assertEqual('household', restarted.context.workspace_kind)
             self.assertEqual({'Cold water', 'Hot water'}, {s.title for s in restarted.list_services()})
-            self.assertEqual([0, 1], sorted(len(s.episodes) for s in restarted.list_streams()))
+            self.assertEqual([0, 1], sorted(len(s.episodes) for s in streams(restarted)))
             with sqlite3.connect(target) as conn:
                 for table in ('household_periods', 'household_charges', 'household_payments', 'household_adjustments'):
                     self.assertEqual(0, conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0], table)
@@ -614,7 +460,7 @@ class HouseholdCases(HouseholdFixture):
         raise NotImplementedError
 
     def test_duplicate_instances_render_outputs_after_restart(self):
-        self.workflow.create_service(self.workflow.context, 'water', 'Hot water', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
+        self.store.create_service(self.a, 'water', 'Hot water', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
         self.save(self.a, '2026-02', '120')
         self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 21))
         observation = self.observe_native_outputs('2026-02')

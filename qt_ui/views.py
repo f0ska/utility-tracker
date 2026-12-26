@@ -1,38 +1,56 @@
 """The view contract of shared screens built from Qt widgets."""
-from collections.abc import Callable, Hashable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QStandardItemModel
-from PySide6.QtWidgets import QFrame, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from presentation.views import (
     CLOSE_CAPTION,
     CommandRole,
     Editor,
     FormArea,
+    NoticeTone,
     Page,
     SelectorItem,
     SelectorView,
 )
-from qt_ui.controls import KeyDropDown, NumberField, OverflowMenu, Tabs, TextLabel
+from qt_ui.controls import (
+    CheckBox,
+    FoldButton,
+    KeyDropDown,
+    NumberField,
+    OverflowMenu,
+    Tabs,
+    TextLabel,
+)
 from qt_ui.dialogs import ModalWindow
 from qt_ui.form_style import (
+    SECTION_SPACING,
     FormFeedback,
     FormPage,
     FormSection,
+    HeadingRow,
+    Notice,
     PageTitle,
     action_area,
     action_button,
     add_area_command,
-    add_heading_command,
     card_header,
     choice_row,
     clear_layout,
     content_card,
+    discard_widget,
     entry_row,
     field_row,
-    heading_row,
     order_tab_stops,
     page_layout,
     table,
@@ -41,55 +59,127 @@ from qt_ui.form_style import (
 from qt_ui.scrolling import ScrollArea
 
 _CARD_MENU = ("⋮", "Дії картки")
+_PAGE_MENU = ("⋮", "Дії сторінки")
+
+
+class _CommandRow:
+    """Commands whose area leaves no gap while none of them is shown."""
+
+    def __init__(self, area: QWidget, holder: QWidget):
+        self.area = area
+        self._holder = holder
+        self._shown: set[QPushButton] = set()
+        holder.hide()
+
+    def add(self, button: QPushButton) -> "QtCommand":
+        add_area_command(self.area, button)
+        self.show(button, True)
+        return QtCommand(button, self)
+
+    def show(self, button: QPushButton, visible: bool) -> None:
+        button.setVisible(visible)
+        (self._shown.add if visible else self._shown.discard)(button)
+        self._holder.setVisible(bool(self._shown))
+
+    def remove(self, button: QPushButton) -> None:
+        self.show(button, False)
+        layout = self.area.layout()
+        assert layout is not None
+        layout.removeWidget(button)
+        discard_widget(button)
 
 
 class QtCommand:
-    def __init__(self, button: QPushButton):
+    def __init__(self, button: QPushButton, row: _CommandRow):
         self.button = button
+        self._row = row
 
     def set_enabled(self, enabled: bool) -> None:
         self.button.setEnabled(enabled)
 
     def set_visible(self, visible: bool) -> None:
-        self.button.setVisible(visible)
+        self._row.show(self.button, visible)
 
     def set_caption(self, caption: str) -> None:
         self.button.setText(caption)
+
+    def remove(self) -> None:
+        self._row.remove(self.button)
+
+
+class QtText:
+    def __init__(self, label: TextLabel):
+        self.label = label
+
+    def set_text(self, text: str) -> None:
+        if isinstance(self.label, Notice):
+            self.label.show_text(text)
+        else:
+            self.label.setText(text)
+
+    def set_visible(self, visible: bool) -> None:
+        self.label.setVisible(visible)
 
 
 def _command_button(caption: str, run: Callable[[], None], role: CommandRole) -> QPushButton:
     return action_button(caption, run, None if role == "secondary" else role)
 
 
+def _table_cells(row: Sequence[str], *, header: bool, numeric_columns: Sequence[int]) -> list[TextLabel]:
+    return [table_cell(value, header=header, numeric=column in numeric_columns) for column, value in enumerate(row)]
+
+
 class QtFormArea:
     """Form content inside a form section."""
 
-    def __init__(self, section: FormSection):
+    def __init__(self, section: FormSection, holder: QWidget | None = None):
         self.section = section
+        self._holder = holder or section.widget
 
-    def add_text(self, text: str) -> None:
-        self.section.add(TextLabel(text))
+    def _add_label(self, label: TextLabel) -> QtText:
+        self.section.add(label)
+        return QtText(label)
+
+    def add_text(self, text: str) -> QtText:
+        return self._add_label(TextLabel(text))
+
+    def add_heading(self, text: str) -> None:
+        self.section.add(card_header(text))
+
+    def add_notice(self, text: str = "", *, tone: NoticeTone = "warning") -> QtText:
+        notice = self._add_label(Notice("prompt" if tone == "warning" else "form-error"))
+        notice.set_text(text)
+        return notice
+
+    def add_command(self, caption: str, callback: Callable[[], None]) -> QtCommand:
+        area = action_area()
+        self.section.add(area)
+        return _CommandRow(area, area).add(action_button(caption, callback))
 
     def add_table(
         self, headers: Sequence[str], rows: Iterable[Sequence[str]], *,
         numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
     ) -> None:
         self.section.add(table(len(headers), [
-            table_cell(value, header=index == 0, numeric=column in numeric_columns)
-            for index, row in enumerate((headers, *rows)) for column, value in enumerate(row)
+            cell for index, row in enumerate((headers, *rows))
+            for cell in _table_cells(row, header=index == 0, numeric_columns=numeric_columns)
         ], expanding=expanding_columns))
 
-    def add_section(self, title: str | None = None) -> "QtFormArea":
-        nested = FormSection(title)
+    def add_section(self, title: str | None = None, *, groups: bool = False) -> "QtFormArea":
+        nested = FormSection(title, spacing=SECTION_SPACING if groups else 16)
         self.section.add(nested.widget)
         return QtFormArea(nested)
+
+    def set_visible(self, visible: bool) -> None:
+        self._holder.setVisible(visible)
 
     def clear(self) -> None:
         self.section.clear()
 
 
 class QtEditor(Editor):
-    def __init__(self, title: str, on_success: Callable[[], None], parent: QWidget, *, dismiss: str = CLOSE_CAPTION):
+    def __init__(self, title: str, on_success: Callable[[], None], parent: QWidget, *,
+                 dismiss: str | None = CLOSE_CAPTION):
         super().__init__(on_success)
         self.window = ModalWindow(title, parent)
         self._open = False
@@ -101,12 +191,24 @@ class QtEditor(Editor):
         self.entries: dict[Hashable, QLineEdit] = {}
         self.choices: dict[Hashable, KeyDropDown] = {}
         self.numbers: dict[Hashable, NumberField] = {}
-        self.actions = self.page.add_actions([action_button(dismiss, self.close)])
+        self.checks: dict[Hashable, CheckBox] = {}
+        self.save: QPushButton | None = None
+        self._empty_hints: dict[Hashable, TextLabel] = {}
+        self.actions = self.page.add_actions([])
+        holder = self.actions.parentWidget()
+        assert holder is not None
+        self._commands = _CommandRow(self.actions, holder)
+        if dismiss is not None:
+            self._commands.add(action_button(dismiss, self.close))
         self.window.add_view(self.page)
 
     @property
     def body(self) -> QtFormArea:
         return self._body
+
+    def add_section(self, title: str) -> QtFormArea:
+        section = self.page.add_section(title, before=self.actions)
+        return QtFormArea(section, section.widget.parentWidget())
 
     def _section(self, area: FormArea | None) -> FormSection:
         if area is None:
@@ -116,11 +218,13 @@ class QtEditor(Editor):
 
     def entry(
         self, key: Hashable, caption: str, initial: object = "", *,
-        area: FormArea | None = None, read_only: bool = False,
+        area: FormArea | None = None, read_only: bool = False, field_key: str | None = None,
     ) -> QLineEdit:
         entry = entry_row(self._section(area), caption, initial)
         entry.setReadOnly(read_only)
         self.entries[key] = entry
+        if field_key is not None:
+            self._field_keys[field_key] = key
         self._order_controls()
         return entry
 
@@ -128,16 +232,37 @@ class QtEditor(Editor):
         self, key: Hashable, caption: str, items: Iterable[tuple[Hashable, str]], selected: Hashable = None, *,
         area: FormArea | None = None,
     ) -> KeyDropDown:
-        control = KeyDropDown()
-        control.replace_choices(items, selected)
-        if control.count():
-            choice_row(self._section(area), caption, control)
-        else:
-            unavailable = TextLabel(f"Немає доступних варіантів: {caption.lower()}", role="value-label")
-            field_row(self._section(area), caption, unavailable)
-        self.choices[key] = control
+        control = self.choices[key] = KeyDropDown()
+        hint = self._empty_hints[key] = TextLabel(f"Немає доступних варіантів: {caption.lower()}", role="value-label")
+        slot = QWidget()
+        layout = QVBoxLayout(slot)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(control)
+        layout.addWidget(hint)
+        field_row(self._section(area), caption, slot, named=control)
+        self.replace_choices(key, items, selected)
         self._order_controls()
         return control
+
+    def replace_choices(self, key: Hashable, items: Iterable[tuple[Hashable, str]], selected: Hashable) -> None:
+        control = self.choices[key]
+        control.replace_choices(items, selected)
+        control.setVisible(control.count() > 0)
+        self._empty_hints[key].setVisible(control.count() == 0)
+
+    def select(self, key: Hashable, selected: Hashable) -> None:
+        control = self.choices[key]
+        index = control.index_of(selected)
+        if index >= 0:
+            control.blockSignals(True)
+            control.setCurrentIndex(index)
+            control.blockSignals(False)
+
+    def check(self, key: Hashable, caption: str, checked: bool, *, area: FormArea | None = None) -> None:
+        control = self.checks[key] = CheckBox()
+        control.setChecked(checked)
+        field_row(self._section(area), caption, control)
+        self._order_controls()
 
     def number(self, key: Hashable, caption: str, *, lower: int, upper: int) -> None:
         control = NumberField(lower, upper)
@@ -158,28 +283,49 @@ class QtEditor(Editor):
             raise ValueError("Спочатку додайте необхідні дані для вибору")
         return value
 
+    def selected(self, key: Hashable) -> Any:
+        return self.choices[key].get_selected_key()
+
+    def checked(self, key: Hashable) -> bool:
+        return self.checks[key].isChecked()
+
     def value(self, key: Hashable) -> int:
         control = self.numbers[key]
         control.interpretText()
         return control.value()
 
-    def take(self, key: Hashable) -> str:
+    def take(self, key: Hashable) -> Any:
+        if key in self.choices:
+            return self.choices.pop(key).get_selected_key()
+        if key in self.checks:
+            return self.checks.pop(key).isChecked()
         return self.entries.pop(key).text()
+
+    def _control(self, key: Hashable) -> QWidget:
+        fields: tuple[Mapping[Hashable, QWidget], ...] = (self.entries, self.choices, self.checks, self.numbers)
+        return next(controls[key] for controls in fields if key in controls)
+
+    def set_enabled(self, key: Hashable, enabled: bool) -> None:
+        self._control(key).setEnabled(enabled)
 
     def watch(self, key: Hashable, callback: Callable[[], None]) -> None:
         if key in self.numbers:
             self.numbers[key].valueChanged.connect(lambda _value: callback())
+        elif key in self.choices:
+            self.choices[key].currentIndexChanged.connect(lambda _index: callback())
+        elif key in self.checks:
+            self.checks[key].toggled.connect(lambda _checked: callback())
         else:
             self.entries[key].textChanged.connect(lambda _text: callback())
 
     def add_command(self, caption: str, callback: Callable[[], None], role: CommandRole) -> QtCommand:
-        button = _command_button(caption, callback, role)
-        add_area_command(self.actions, button)
+        self.save = _command_button(caption, callback, role)
+        command = self._commands.add(self.save)
         self._order_controls()
-        return QtCommand(button)
+        return command
 
-    def show_error(self, message: str) -> None:
-        self.error.show_message(message)
+    def show_error(self, message: str, *, focus: Hashable | None = None) -> None:
+        self.error.show_message(message, focus=None if focus is None else self._control(focus))
 
     def clear_error(self) -> None:
         self.error.clear_message()
@@ -195,7 +341,10 @@ class QtEditor(Editor):
 
     def present(self) -> None:
         self._open = True
-        next(stop for stop in self._order_controls() if stop.isVisibleTo(self.window) and stop.isEnabled()).setFocus()
+        for stop in self._order_controls():
+            if stop.isVisibleTo(self.window) and stop.isEnabled():
+                stop.setFocus()
+                break
         self.window.present()
 
     def close(self) -> None:
@@ -208,12 +357,14 @@ class QtEditor(Editor):
 class QtCard:
     """A record card that shows its menu and its commands once it has any."""
 
-    def __init__(self, page: "QtPage", title: str):
+    def __init__(self, page: "QtPage", title: str | None, *, compact: bool = False):
         self._page = page
         self.widget, self._layout = content_card()
-        self._header = card_header(title)
-        self._layout.addWidget(self._header)
-        self._space_header(6, 7)
+        self._header = card_header(title or "")
+        if title is not None:
+            self._layout.addWidget(self._header)
+            if not compact:
+                self._space_header(6, 7)
         self._menu: OverflowMenu | None = None
         self._commands: QWidget | None = None
 
@@ -221,17 +372,19 @@ class QtCard:
         """A title alone has the space of a section heading; a menu brings its own height."""
         self._header.setContentsMargins(0, above, 0, below)
 
-    def add_text(self, text: str) -> None:
-        self._layout.addWidget(TextLabel(text))
+    def add_text(self, text: str, *, strong: bool = False) -> None:
+        self._layout.addWidget(TextLabel(text, role="section-title" if strong else None))
 
     def add_command(
         self, key: Hashable, caption: str, callback: Callable[[], Editor | None], *,
-        role: CommandRole = "secondary",
+        role: CommandRole = "secondary", label: str | None = None,
     ) -> None:
         if self._commands is None:
             self._commands = action_area()
             self._layout.addWidget(self._commands)
         button = _command_button(caption, lambda: self._page.invoke(callback), role)
+        if label is not None:
+            button.setAccessibleName(label)
         add_area_command(self._commands, button)
         self._page.controls[key] = button
 
@@ -247,6 +400,111 @@ class QtCard:
         self._page.controls[key] = self._menu.add_action(
             caption, lambda: self._page.invoke(callback), destructive=destructive,
         )
+
+
+class QtTable:
+    """A table whose last column holds a command or the menu of each row."""
+
+    def __init__(
+        self, page: "QtPage", headers: Sequence[str], rows: Iterable[Sequence[str]], *,
+        numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
+    ):
+        self._page = page
+        self._commands: list[QHBoxLayout] = []
+        self._menus: dict[int, OverflowMenu] = {}
+        self.keys: list[Hashable] = []
+        cells: list[QWidget] = [*_table_cells(headers, header=True, numeric_columns=numeric_columns)]
+        for row in rows:
+            cells += _table_cells(row, header=False, numeric_columns=numeric_columns)
+            if len(row) == len(headers):
+                continue
+            commands = QFrame()
+            commands.setProperty("role", "table-commands")
+            layout = QHBoxLayout(commands)
+            layout.setContentsMargins(0, 0, 0, 0)
+            self._commands.append(layout)
+            cells.append(commands)
+        self.widget = table(len(headers), cells, expanding=expanding_columns)
+
+    def _keep(self, key: Hashable, command: QPushButton) -> None:
+        self._page.controls[key] = command
+        self.keys.append(key)
+
+    def add_command(
+        self, row: int, key: Hashable, caption: str, callback: Callable[[], Editor | None], *, label: str,
+    ) -> None:
+        command = action_button(caption, lambda: self._page.invoke(callback))
+        command.setAccessibleName(label)
+        self._commands[row].addWidget(command)
+        self._keep(key, command)
+
+    def add_menu_command(
+        self, row: int, key: Hashable, caption: str, callback: Callable[[], Editor | None], *,
+        destructive: bool = False,
+    ) -> None:
+        if row not in self._menus:
+            self._menus[row] = OverflowMenu(*_PAGE_MENU)
+            self._commands[row].addWidget(self._menus[row])
+        self._keep(key, self._menus[row].add_action(
+            caption, lambda: self._page.invoke(callback), destructive=destructive,
+        ))
+
+
+class QtListing:
+    def __init__(self, page: "QtPage", title: str, *, expanded: bool, on_expanded: Callable[[bool], None]):
+        self._page = page
+        self.widget = QWidget()
+        self._layout = QVBoxLayout(self.widget)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(16)
+        self._layout.addWidget(card_header(title))
+        self._filters = FormSection()
+        folding = QVBoxLayout()
+        folding.setSpacing(0)
+        self.expander = FoldButton(expanded=expanded)
+        folding.addWidget(self.expander, 0, Qt.AlignmentFlag.AlignLeft)
+        folding.addWidget(self._filters.widget)
+        self._layout.addLayout(folding)
+        self._filters.widget.setVisible(expanded)
+        self.expander.toggled.connect(self._filters.widget.setVisible)
+        self.expander.toggled.connect(on_expanded)
+        self._content = QVBoxLayout()
+        self._layout.addLayout(self._content)
+        self._table: QtTable | None = None
+
+    def add_filter(
+        self, key: Hashable, caption: str, items: Iterable[tuple[Hashable, str]], selected: Hashable,
+        on_change: Callable[[Any], None],
+    ) -> None:
+        control = KeyDropDown()
+        control.replace_choices(items, selected)
+        choice_row(self._filters, caption, control)
+        control.currentIndexChanged.connect(lambda _index: on_change(control.get_selected_key()))
+        self._page.filters[key] = control
+
+    def set_filters_caption(self, caption: str) -> None:
+        self.expander.setText(caption)
+
+    def _replace(self, content: QWidget) -> None:
+        clear_layout(self._content)
+        for key in self._table.keys if self._table is not None else ():
+            del self._page.controls[key]
+        self._table = None
+        self._content.addWidget(content)
+
+    def show_text(self, text: str) -> None:
+        self._replace(TextLabel(text))
+
+    def show_table(
+        self, headers: Sequence[str], rows: Iterable[Sequence[str]], *,
+        numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
+    ) -> QtTable:
+        table = QtTable(
+            self._page, headers, rows, numeric_columns=numeric_columns, expanding_columns=expanding_columns,
+        )
+        self._replace(table.widget)
+        self._table = table
+        return table
 
 
 class _TabPanel:
@@ -277,28 +535,54 @@ class QtPage(Page):
         self.widget = ScrollArea(content)
         self.dialogs: list[QtEditor] = []
         self.controls: dict[Hashable, QPushButton] = {}
+        self.filters: dict[Hashable, KeyDropDown] = {}
         self.tabs: Tabs | None = None
 
-    def start(self, title: str) -> None:
+    def start(self, title: str, *, parent_title: str | None = None) -> None:
         clear_layout(self._layout)
         self.controls = {}
+        self.filters = {}
         self.tabs = None
-        self._heading = heading_row(PageTitle(title))
+        self._menu: OverflowMenu | None = None
+        self._heading = HeadingRow(PageTitle(title, parent_title))
         self._layout.addLayout(self._heading)
+        # Feedback and texts about the whole page follow each other without a gap.
+        self._open_content = QWidget()
+        self._open_texts = QVBoxLayout(self._open_content)
+        self._open_texts.setContentsMargins(0, 0, 0, 0)
+        self._open_texts.setSpacing(0)
         self.error = FormFeedback(inset=35)
-        self._layout.addWidget(self.error)
+        self._open_texts.addWidget(self.error)
+        self._layout.addWidget(self._open_content)
+        self._open_content.hide()
         self._layout.addStretch(1)
 
     def _add(self, child: QWidget) -> None:
         self._layout.insertWidget(self._layout.count() - 1, child)
 
     def add_text(self, text: str) -> None:
-        self._add(TextLabel(text))
+        self._open_texts.addWidget(TextLabel(text))
+        self._open_content.show()
 
-    def add_card(self, title: str) -> QtCard:
-        card = QtCard(self, title)
+    def add_heading(self, text: str) -> None:
+        self._add(card_header(text))
+
+    def add_card(self, title: str | None = None, *, compact: bool = False) -> QtCard:
+        card = QtCard(self, title, compact=compact)
         self._add(card.widget)
         return card
+
+    def add_table(
+        self, headers: Sequence[str], rows: Iterable[Sequence[str]], *, expanding_columns: Sequence[int] = (),
+    ) -> QtTable:
+        table = QtTable(self, headers, rows, expanding_columns=expanding_columns)
+        self._add(table.widget)
+        return table
+
+    def add_listing(self, title: str, *, expanded: bool, on_expanded: Callable[[bool], None]) -> QtListing:
+        listing = QtListing(self, title, expanded=expanded, on_expanded=on_expanded)
+        self._add(listing.widget)
+        return listing
 
     def add_tabs(
         self, titles: Sequence[str], selected: int, on_select: Callable[[int], None],
@@ -317,19 +601,32 @@ class QtPage(Page):
         role: CommandRole = "secondary",
     ) -> None:
         button = _command_button(caption, lambda: self.invoke(callback), role)
-        add_heading_command(self._heading, button)
+        self._heading.add_command(button)
         self.controls[key] = button
 
-    def new_editor(self, title: str, on_success: Callable[[], None], *, dismiss: str = CLOSE_CAPTION) -> QtEditor:
-        editor = QtEditor(title, on_success, self.widget.window(), dismiss=dismiss)
+    def add_menu_command(self, key: Hashable, caption: str, callback: Callable[[], Editor | None]) -> None:
+        if self._menu is None:
+            self._menu = OverflowMenu(*_PAGE_MENU)
+            self._heading.add_command(self._menu)
+        self.controls[key] = self._menu.add_action(caption, lambda: self.invoke(callback))
+
+    def new_editor(
+        self, title: str, on_success: Callable[[], None], *, dismiss: str | None = CLOSE_CAPTION,
+        over: Editor | None = None,
+    ) -> QtEditor:
+        assert over is None or isinstance(over, QtEditor)
+        parent = self.widget.window() if over is None else over.window
+        editor = QtEditor(title, on_success, parent, dismiss=dismiss)
         self.dialogs.append(editor)
         return editor
 
     def show_error(self, message: str) -> None:
+        self._open_content.show()
         self.error.show_message(message)
 
     def clear_error(self) -> None:
         self.error.clear_message()
+        self._open_content.setVisible(self._open_texts.count() > 1)
 
 
 class QtSelectorView(SelectorView):

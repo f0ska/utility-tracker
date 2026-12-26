@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, ClassVar, Protocol
 
+from application.catalogue_storage import ProviderAvailabilityNotice
 from application.desktop.contract import (
     ActionKey,
     ConflictError,
@@ -18,7 +19,9 @@ from application.desktop.contract import (
 from application.desktop.interfaces import DesktopWorkflows
 from constants import APP_LOGGER_NAME
 from core.households import HouseholdContext, PendingFinalReading
+from presentation.command_errors import command_error_message
 from presentation.entry_forms import EntryFormFlows
+from presentation.households.accounts import HouseholdAccountScreen
 from presentation.households.management import (
     HouseholdManagementScreen,
     household_creation_editor,
@@ -28,6 +31,7 @@ from presentation.households.selection import (
     HouseholdSelector,
     has_selected_household,
 )
+from presentation.households.services import HouseholdServicesScreen
 from presentation.households.terminal import terminal_editor
 from presentation.views import Page, SelectorView
 
@@ -110,6 +114,8 @@ class ShellNavigation:
     household_selector: HouseholdSelector
     household_management: HouseholdManagementScreen
     meters: HouseholdMetersScreen
+    services: HouseholdServicesScreen
+    accounts: HouseholdAccountScreen
 
     def _initialize_shell_navigation(self) -> None:
         self._managing_households = False
@@ -127,7 +133,9 @@ class ShellNavigation:
             "show_error": lambda *args, **kwargs: self.show_error_dialog(*args, **kwargs),
         }
 
-    def _create_household_screens(self, selector: SelectorView, *, management: Page, meters: Page) -> None:
+    def _create_household_screens(
+        self, selector: SelectorView, *, management: Page, meters: Page, services: Page, account: Page,
+    ) -> None:
         self.household_selector = HouseholdSelector(
             self.workflows, selector, self._workspace_changed,
             open_management=lambda: self.switch_tab(MANAGEMENT),
@@ -139,6 +147,12 @@ class ShellNavigation:
         )
         self.meters = HouseholdMetersScreen(
             self.workflows, meters, self._household_changed, open_final_period=self._open_meter_final_period,
+        )
+        self.services = HouseholdServicesScreen(
+            self.workflows, services, self._household_changed, open_account=self.open_service_account,
+        )
+        self.accounts = HouseholdAccountScreen(
+            self.workflows, account, self._household_changed, back=self.close_service_account,
         )
 
     def _start_shell_navigation(self) -> None:
@@ -182,7 +196,8 @@ class ShellNavigation:
         if route == MANAGEMENT and not self._managing_households:
             self.workflows.enter_household_management()
             self._managing_households = True
-            self.forget_household_pages()
+            self.services.forget()
+            self.accounts.forget()
             self.details_period = None
         self._show_route(route)
         if route in (DASHBOARD, GETTING_STARTED):
@@ -238,6 +253,23 @@ class ShellNavigation:
         self.show_details_view(period, origin=HISTORY)
 
     # Refreshes
+
+    def refresh_page(self, route: str, *, restart: bool = False) -> None:
+        """Reload one page; restart returns it to its first view."""
+        if route == SERVICES:
+            if restart:
+                self.services.forget()
+            self.services.refresh()
+        elif route == SERVICE_ACCOUNT:
+            if restart:
+                self.accounts.forget()
+            self.accounts.refresh()
+        elif route == METERS:
+            self.meters.refresh()
+        elif route == MANAGEMENT:
+            self.household_management.refresh()
+        else:
+            self.refresh_native_page(route, restart=restart)
 
     def refresh_dashboard(self) -> None:
         active = self._has_active_households
@@ -323,6 +355,27 @@ class ShellNavigation:
             self.workflows, lambda title: self.meters.view.new_editor(title, self._provider_cutoff_changed),
             context, pending.service_id, pending=pending, revalidate=revalidate,
         ).present()
+
+    def open_service_account(self, context: HouseholdContext, account_id: str, parent_title: str) -> None:
+        if self._workspace_actions_allowed():
+            self.accounts.show(context, account_id, parent_title=parent_title)
+            self._show_route(SERVICE_ACCOUNT)
+
+    def close_service_account(self) -> None:
+        if self._workspace_actions_allowed() and self.accounts.context == self.workflows.context:
+            self._show_route(SERVICES)
+            self.refresh_page(SERVICES)
+
+    def open_provider_followup(
+        self, context: HouseholdContext | None, notice: ProviderAvailabilityNotice, *, switch: bool,
+    ) -> None:
+        if not self._validate_retained_context(context):
+            return
+        assert context is not None
+        try:
+            self.services.provider_followup(context, notice, switch=switch).present()
+        except ValueError as error:
+            self.show_error_dialog("Помилка", command_error_message(error))
 
     def _open_household_creation(self) -> None:
         if self._managing_households:
@@ -491,12 +544,8 @@ class ShellNavigation:
         """Mark active_sidebar_route and apply route_enabled and readings_enabled."""
         raise NotImplementedError
 
-    def refresh_page(self, route: str, *, restart: bool = False) -> None:
-        """Reload one page; restart returns it to its first view."""
-        raise NotImplementedError
-
-    def forget_household_pages(self) -> None:
-        """Drop what the service and account pages opened, without reloading them."""
+    def refresh_native_page(self, route: str, *, restart: bool = False) -> None:
+        """Reload the history or the catalogue; restart returns it to its first view."""
         raise NotImplementedError
 
     def show_dashboard_prompt(self, message: str | None) -> None:

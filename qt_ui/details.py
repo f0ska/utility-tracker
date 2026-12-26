@@ -21,9 +21,9 @@ from presentation.details import (
 )
 from qt_ui.controls import Tabs, TextLabel
 from qt_ui.form_style import (
+    HeadingRow,
     PageTitle,
     action_button,
-    heading_row,
     page_layout,
     table,
     table_cell,
@@ -56,7 +56,7 @@ class QtDetails:
 
         back = action_button(screen.back_label, self._callbacks.close_details)
         back.setObjectName("details-back")
-        layout.addLayout(heading_row(PageTitle(screen.title, parent_title), [back]))
+        layout.addLayout(HeadingRow(PageTitle(screen.title, parent_title), [back]))
 
         surface = QFrame()
         surface.setProperty("role", "tabs")

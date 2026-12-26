@@ -364,11 +364,6 @@ def sync_service(conn, household_id, service_id, *, mutation='fill', effective_m
     if boundary is None:
         _issue(conn, 'agreement', service_id, 'missing-assignment')
         return
-    if mutation == 'bindings':
-        if conn.execute("SELECT 1 FROM utility_measurement_bindings WHERE service_id=? AND origin='explicit'", (service_id,)).fetchone():
-            raise HouseholdError('Legacy write conflicts with explicit measurement configuration')
-        conn.execute('DELETE FROM utility_source_terms WHERE service_id=?', (service_id,))
-        conn.execute('DELETE FROM utility_measurement_bindings WHERE service_id=?', (service_id,))
     for component, stream, channel, role in conn.execute('SELECT b.component_key,b.stream_id,b.channel_id,p.channel_role FROM household_component_bindings b JOIN household_assignments a USING(household_id,service_id) JOIN household_plan_components p ON p.plan_id=a.plan_id AND p.component_key=b.component_key WHERE b.household_id=? AND b.service_id=? AND a.effective_month=?', (household_id, service_id, boundary)):
         sync_stream(conn, stream)
         found = conn.execute('SELECT 1 FROM utility_measurement_bindings WHERE service_id=? AND component_key=? AND effective_month=?', (service_id, component, boundary)).fetchone()

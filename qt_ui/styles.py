@@ -150,7 +150,7 @@ QLineEdit:focus { padding: 8px 9px; }
 QSpinBox:focus { border: 2px solid @accent; padding: 7px 77px 7px 9px; }
 QComboBox[role="compact-choice"]:focus { padding-left: 15px; }
 QComboBox[role="workspace-selector"]:focus { padding-left: 13px; padding-right: 13px; }
-QComboBox::drop-down { border: none; width: 28px; }
+QComboBox::drop-down { border: none; width: 21px; }
 QComboBox::down-arrow { image: none; }
 QComboBox QAbstractItemView {
     background: @surface; color: @ink; border: 1px solid @line;
@@ -194,6 +194,7 @@ QLabel[role="table-header"], QLabel[role="table-cell"] {
 }
 QLabel[role="table-header"] { background: @secondary_soft; font-weight: 600; }
 QLabel[role="table-cell"] { background: @surface; }
+QFrame[role="table-commands"] { background: @surface; }
 QLabel[role="table-cell"][total="true"] { font-weight: 600; }
 
 QFrame#log-banner {
@@ -261,6 +262,10 @@ QPushButton[role="menu-item"][tone="danger"] {{
 }}
 QPushButton[role="menu-item"][tone="danger"]:hover {{ background: {_shade(colors["danger_soft"], 0.95)}; }}
 QPushButton[role="menu-item"][tone="danger"]:pressed {{ background: {_shade(colors["danger_soft"], 0.88)}; }}
+QPushButton[role="fold"] {{
+    background: transparent; color: {colors["ink"]}; font-weight: normal;
+    min-height: 0; padding: 0 0 0 16px; text-align: left; border-radius: 6px;
+}}
 QPushButton[role="step"], QPushButton[role="step"]:disabled {{
     background: transparent; border: none; border-left: 1px solid {colors["line"]}; border-radius: 0; padding: 0;
 }}

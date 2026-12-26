@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from presentation.palette import palette_for
 from qt_ui.appearance import is_dark
 from qt_ui.controls import DropDown, TextLabel
-from qt_ui.layouts import ActionLayout, CardHeaderLayout, TableLayout
+from qt_ui.layouts import ActionLayout, CardHeaderLayout, ClampLayout, TableLayout
 from qt_ui.scrolling import ScrollArea
 from qt_ui.styles import blend
 
@@ -28,6 +28,7 @@ PAGE_MARGIN = 24
 SECTION_SPACING = 24
 MODAL_MARGIN = 20
 MODAL_CONTENT_WIDTH = 760
+MODAL_TIGHTENING_WIDTH = 560
 
 
 class PageTitle(TextLabel):
@@ -54,20 +55,25 @@ class PageTitle(TextLabel):
             self._render()
 
 
-def heading_row(title: QLabel, commands: Iterable[QPushButton] = ()) -> QHBoxLayout:
+class HeadingRow(QHBoxLayout):
     """Title at the left and its commands at the right of one centred row."""
-    row = QHBoxLayout()
-    row.setSpacing(6)
-    row.addWidget(title, 1, Qt.AlignmentFlag.AlignVCenter)
-    for command in commands:
-        add_heading_command(row, command)
-    return row
 
+    def __init__(self, title: QLabel, commands: Iterable[QPushButton] = ()):
+        super().__init__()
+        self.setSpacing(16)
+        self.addWidget(title, 1, Qt.AlignmentFlag.AlignVCenter)
+        self._commands = QHBoxLayout()
+        self._commands.setSpacing(6)
+        for command in commands:
+            self.add_command(command)
 
-def add_heading_command(row: QHBoxLayout, command: QPushButton) -> None:
-    if row.count() == 1:
-        row.addSpacing(10)
-    row.addWidget(command, 0, Qt.AlignmentFlag.AlignVCenter)
+    def add_command(self, command: QPushButton) -> None:
+        if self._commands.count() == 0:
+            self.addLayout(self._commands)
+            self.setAlignment(self._commands, Qt.AlignmentFlag.AlignVCenter)
+        # Commands of one row share the height of the tallest.
+        command.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self._commands.addWidget(command)
 
 
 def page_layout(content: QWidget) -> QVBoxLayout:
@@ -141,16 +147,20 @@ def table(columns: int, cells: Iterable[QWidget], *, expanding: Sequence[int] = 
     return widget
 
 
+def discard_widget(widget: QWidget) -> None:
+    """Take a widget away; a command of its own may still be running."""
+    widget.hide()
+    widget.setParent(None)
+    QTimer.singleShot(0, widget.deleteLater)
+
+
 def clear_layout(layout: QLayout) -> None:
-    """Remove the widgets of a layout; a command of theirs may still be running."""
     while (item := layout.takeAt(0)) is not None:
         nested, widget = item.layout(), item.widget()
         if nested is not None:
             clear_layout(nested)
         elif widget is not None:
-            widget.hide()
-            widget.setParent(None)
-            QTimer.singleShot(0, widget.deleteLater)
+            discard_widget(widget)
 
 
 def _section_description(text: str) -> QLabel:
@@ -161,35 +171,49 @@ def _section_description(text: str) -> QLabel:
     return label
 
 
-class FormFeedback(TextLabel):
-    """The message of the last failure: focusable, but its text offers no selection or caret."""
+class Notice(TextLabel):
+    """A highlighted message: focusable, but its text offers no selection or caret."""
 
-    def __init__(self, inset: int = 11) -> None:
-        super().__init__(role="form-error")
-        self._inset = inset
+    def __init__(self, role: str = "prompt") -> None:
+        super().__init__(role=role)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.hide()
+
+    def show_text(self, message: str) -> None:
+        """Show the message, or take no space without one."""
+        self.setText(message)
+        self.setAccessibleName(message)
+        self.setVisible(bool(message))
+        if message:
+            QAccessible.updateAccessibility(QAccessibleEvent(self, QAccessible.Event.Alert))
+
+
+class FormFeedback(Notice):
+    """The message of the last failure."""
+
+    def __init__(self, inset: int = 11) -> None:
+        super().__init__("form-error")
+        self._inset = inset
+        self._focus: QWidget = self
         self._reveal_timer = QTimer(self)
         self._reveal_timer.setSingleShot(True)
         self._reveal_timer.setInterval(0)
         self._reveal_timer.timeout.connect(self._reveal)
 
-    def show_message(self, message: str) -> None:
+    def show_message(self, message: str, *, focus: QWidget | None = None) -> None:
         """Show the message and bring it into view, also when it repeats the previous one."""
-        self.setText(message)
-        self.setAccessibleName(message)
-        self.show()
-        QAccessible.updateAccessibility(QAccessibleEvent(self, QAccessible.Event.Alert))
+        self.show_text(message)
+        self._focus = focus or self
         # The position is known only after the layout made room for the message.
         self._reveal_timer.start()
 
     def clear_message(self) -> None:
         self._reveal_timer.stop()
-        self.setText("")
-        self.hide()
+        self.show_text("")
 
     def _reveal(self) -> None:
-        self.setFocus()
+        if not (isinstance(self._focus, QLineEdit) and focus_entry(self._focus)):
+            self._focus.setFocus()
         area = self.parentWidget()
         while area is not None and not isinstance(area, ScrollArea):
             area = area.parentWidget()
@@ -225,13 +249,13 @@ def order_tab_stops(content: QWidget) -> list[QWidget]:
 
 
 class FormSection:
-    """Fields under an optional heading and description, 16 px apart."""
+    """Fields under an optional heading and description, 16 px apart unless spaced otherwise."""
 
-    def __init__(self, title: str | None = None, description: str | None = None):
+    def __init__(self, title: str | None = None, description: str | None = None, *, spacing: int = 16):
         self.widget = QWidget()
         self._layout = QVBoxLayout(self.widget)
         self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(16)
+        self._layout.setSpacing(spacing)
         if title or description:
             header = QVBoxLayout()
             header.setSpacing(5)
@@ -260,15 +284,17 @@ class FormSection:
         holder.setVisible(visible)
 
 
-def field_row(section: FormSection, caption: str, control: QWidget, *, hint: str | None = None) -> None:
-    """One field owns its caption, control and hint."""
+def field_row(
+    section: FormSection, caption: str, control: QWidget, *, hint: str | None = None, named: QWidget | None = None,
+) -> None:
+    """One field owns its caption, control and hint; the caption can name a part of the control."""
     row = QWidget()
     layout = QVBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(8)
     label = TextLabel(caption, natural_chars=30)
-    label.setBuddy(control)
-    control.setAccessibleName(caption)
+    label.setBuddy(named or control)
+    (named or control).setAccessibleName(caption)
     layout.addWidget(label)
     layout.addWidget(control)
     if hint:
@@ -302,14 +328,11 @@ def choice_row(section: FormSection, caption: str, control: DropDown) -> DropDow
 
 
 class _ModalContent(QWidget):
-    """Form content centred at its largest readable width."""
+    """Form content centred at its readable width."""
 
     def __init__(self, body: QWidget):
         super().__init__()
-        body.setMaximumWidth(MODAL_CONTENT_WIDTH)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(body)
+        ClampLayout(self, maximum=MODAL_CONTENT_WIDTH, threshold=MODAL_TIGHTENING_WIDTH).addWidget(body)
 
 
 class FormPage(ScrollArea):
@@ -328,9 +351,12 @@ class FormPage(ScrollArea):
         self._body.addStretch(1)
         self.setWidget(_ModalContent(body))
 
-    def add_section(self, title: str | None = None, description: str | None = None) -> FormSection:
+    def add_section(
+        self, title: str | None = None, description: str | None = None, *, before: QWidget | None = None,
+    ) -> FormSection:
+        """Add a section at the end, or before an area of commands."""
         section = FormSection(title, description)
-        self._add(section.widget, SECTION_SPACING)
+        self._add(section.widget, SECTION_SPACING, before)
         return section
 
     def add_widget(self, child: QWidget) -> None:
@@ -342,10 +368,13 @@ class FormPage(ScrollArea):
         self._add(area, 16)
         return area
 
-    def _add(self, child: QWidget, spacing: int) -> None:
+    def _add(self, child: QWidget, spacing: int, before: QWidget | None = None) -> None:
         holder = QWidget()
         layout = QVBoxLayout(holder)
         layout.setContentsMargins(0, spacing, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(child)
-        self._body.insertWidget(self._body.count() - 1, holder)
+        following = before.parentWidget() if before is not None else None
+        self._body.insertWidget(
+            self._body.count() - 1 if following is None else self._body.indexOf(following), holder,
+        )

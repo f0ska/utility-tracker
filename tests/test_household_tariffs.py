@@ -154,7 +154,7 @@ class HouseholdTariffTests(HouseholdFixture):
         self.workflow.confirm_plan(self.preview(), True)
         self.assertEqual(self.periods.read(self.a, '2026-01').charges[0].calculated, Decimal(223))
 
-    def test_copy_defaults_and_cancel_are_scoped_without_financial_facts(self):
+    def test_copy_quantity_setup_and_cancel_are_scoped_without_financial_facts(self):
         form = self.workflow.plan_form(self.plan.plan_id)
         copied = self.workflow.copy_plan(form, 'Independent')
         self.assertNotEqual(copied.plan_id, self.plan.plan_id)
@@ -163,13 +163,10 @@ class HouseholdTariffTests(HouseholdFixture):
         self.workflow.cancel_plan(preview)
         with self.assertRaises(HouseholdConflictError):
             self.workflow.confirm_plan(preview)
-        # Quantity defaults use a built-in quantity preset, separate from meters.
         preset = next(p for p in BUILT_IN_PRESETS.all() if any(c.charge_kind == 'quantity' for c in p.components))
         plan = self.store.create_plan(preset.key, 'Quantity plan')
         with self.assertRaises(HouseholdError):
             self.store.create_service(self.a, preset.key, 'Quantity', '2026-01', self.accounts[self.a].account_id, plan.plan_id)
-        with self.assertRaises(HouseholdError):
-            self.workflow.defaults_form(self.services[self.b].service_id)
         self.assertEqual(self.snapshot('payments'), ())
 
     def test_saved_ordinary_quantity_and_split_tariff_ignore_later_defaults(self):

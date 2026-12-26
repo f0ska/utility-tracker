@@ -34,6 +34,8 @@ from presentation.dashboard import (
     card_commands,
     card_menu,
     copy_amount_label,
+    provider_notice_commands,
+    provider_notice_text,
     validate_dashboard,
 )
 
@@ -248,30 +250,20 @@ class GtkDashboard:
         for notice in screen.provider_notices:
             container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             container.add_css_class("reminder-banner")
-            message = f"«{notice.service_title}» · {notice.provider_name} · припинення з {notice.cutoff_month}"
-            switch = notice.switch_month
-            cessation = notice.cessation_month
-            if switch is None:
-                message += "\nНемає доступного місяця для зміни постачальника."
-            elif switch != notice.cutoff_month:
-                message += f"\nЗмінити постачальника з {switch}"
-            if cessation is None:
-                message += "\nНемає доступного місяця для припинення послуги."
-            elif cessation != notice.cutoff_month:
-                message += f"\nПрипинити послугу з {cessation}"
-            caption = Gtk.Label(label=message, wrap=True, xalign=0)
+            caption = Gtk.Label(label=provider_notice_text(notice), wrap=True, xalign=0)
             caption.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
             container.append(caption)
-            if switch is not None or cessation is not None:
-                controls = action_area()
+            commands = provider_notice_commands(notice)
+            controls = action_area()
+            if commands:
                 container.append(controls)
-                if switch is not None:
-                    notice_action(controls, "Змінити постачальника",
-                                  lambda item=notice: self._callbacks.open_provider_followup(screen.context, item, switch=True))
-                if cessation is not None:
-                    notice_action(controls, "Припинити послугу",
-                                  lambda item=notice: self._callbacks.open_provider_followup(screen.context, item, switch=False),
-                                  "btn-danger")
+            for command in commands:
+                notice_action(
+                    controls, command.caption,
+                    lambda item=notice, switch=command.switch: self._callbacks.open_provider_followup(
+                        screen.context, item, switch=switch),
+                    "btn-secondary" if command.switch else "btn-danger",
+                )
             self._utility.append(container)
 
     def _append_reminders(self, screen):

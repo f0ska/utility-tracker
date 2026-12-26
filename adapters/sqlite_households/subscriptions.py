@@ -43,8 +43,6 @@ from .records import (
 )
 from .reporting_month import earliest_desktop_month
 from .resolution import (
-    _preset_bindings,
-    read_quantity_defaults,
     reject_removed_meter_sources,
     resolve_subscription,
     validate_assignment,
@@ -53,7 +51,6 @@ from .resolution import (
 from .saved_state import (
     assert_reactivation_preserves_saved_periods,
     has_saved_charges,
-    saved_months,
 )
 from .subscription_configuration import commit_subscription, prepare_subscription
 from .transactions import HouseholdTransactions
@@ -103,8 +100,7 @@ class SubscriptionOperations(HouseholdTransactions):
 
     def create_service(self, household_id: str, preset_key: str, title: str, effective_month: str,
                        account_id: str, plan_id: str, *, submission_supplier_account_id: str | None = None,
-                       bindings: tuple[tuple[str, str, str], ...] = (), sort_order: int = 0,
-                       protect_saved_periods: bool = False) -> HouseholdService:
+                       bindings: tuple[tuple[str, str, str], ...] = (), sort_order: int = 0) -> HouseholdService:
         validate_month(effective_month)
         preset = BUILT_IN_PRESETS.get(preset_key)
         service = HouseholdService(uuid4().hex, household_id, preset_key, preset.version, required_name(title), sort_order)
@@ -116,8 +112,6 @@ class SubscriptionOperations(HouseholdTransactions):
             validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id, writable=True)
             validate_bindings(conn, service, records)
             reject_removed_meter_sources(conn, household_id, records)
-            if protect_saved_periods and next(saved_months(conn, household_id, effective_month), None) is not None:
-                raise HouseholdError('Ця зміна зачіпає збережений період оселі. Оберіть інший місяць.')
             conn.execute('INSERT INTO household_services(service_id,household_id,preset_key,preset_version,title,sort_order,revision) VALUES (?,?,?,?,?,?,?)', (service.service_id, household_id, preset_key, preset.version, service.title, sort_order, 0))
             conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,?,?,0)', (household_id, service.service_id, effective_month, account_id, submission_supplier_account_id, plan_id))
             conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,0)', (household_id, service.service_id, effective_month, 1))
@@ -199,34 +193,3 @@ class SubscriptionOperations(HouseholdTransactions):
 
     def disconnect_service(self, household_id: str, service_id: str, final_month: str, *, expected_revision: int) -> HouseholdService:
         return self.set_activity(household_id, service_id, next_month(final_month), False, expected_revision=expected_revision)
-
-    def replace_bindings(self, household_id: str, service_id: str, bindings: tuple[HouseholdComponentBinding, ...], *, expected_revision: int) -> HouseholdService:
-        with self.transaction(write=True) as conn:
-            require_household_status(conn, household_id, archived=False)
-            service = read_service(conn, household_id, service_id)
-            require_revision(service, expected_revision)
-            if service.catalog_service_id is not None:
-                raise HouseholdError('Canonical service requires canonical configuration')
-            validate_bindings(conn, service, bindings)
-            previous = set(_preset_bindings(conn, household_id, service_id))
-            reject_removed_meter_sources(conn, household_id, set(bindings) - previous)
-            if set(bindings) == previous:
-                return service
-            if conn.execute('SELECT 1 FROM household_charges WHERE household_id=? AND service_id=?', (household_id, service_id)).fetchone():
-                raise HouseholdError('Saved measurement bindings are pinned')
-            conn.execute('DELETE FROM household_component_bindings WHERE household_id=? AND service_id=?', (household_id, service_id))
-            for b in bindings:
-                conn.execute('INSERT INTO household_component_bindings VALUES (?,?,?,?,?)', (household_id, service_id, b.component_key, b.stream_id, b.channel_id))
-            conn.execute('UPDATE household_services SET revision=revision+1 WHERE household_id=? AND service_id=?', (household_id, service_id))
-            configuration.sync_service(conn, household_id, service_id, mutation='bindings')
-            return read_service(conn, household_id, service_id)
-
-    def quantity_defaults(self, household_id, service_id):
-        with self.transaction() as conn:
-            return read_quantity_defaults(conn, household_id, service_id)
-
-    def save_quantity_defaults(self, household_id, service_id, expected_revision, values):
-        with self.transaction(write=True) as conn:
-            service = read_service(conn, household_id, service_id)
-            require_revision(service, expected_revision)
-            raise HouseholdError('Quantity configuration requires replacement')

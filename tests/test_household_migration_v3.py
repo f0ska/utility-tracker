@@ -23,6 +23,7 @@ from core.household_migration import (
 from core.households import HouseholdError
 from core.service_catalogue import ProviderCutoff
 from presentation.quick_report import build_quick_report
+from tests.household_records import streams
 from tests.test_household_migration import MigrationFixture
 from tests.test_normalized_periods import SourcePeriodFixtureReader
 
@@ -366,11 +367,11 @@ class MigrationV3Tests(MigrationFixture):
             workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
         self.assertEqual(before, tuple(self.conn.iterdump()))
         workflow.select_household(self.household)
-        streams = workflow.list_streams()
+        measured = streams(workflow)
         for service in manifest.services:
             if service.cutover_active:
                 workflow.submit_activity(workflow.activity_form(service.service_id, '2026-09', active=False))
-        self.assertEqual(streams, workflow.list_streams())
+        self.assertEqual(measured, streams(workflow))
         workflow.archive_household(workflow.enter_household_management(), self.household)
 
     def test_late_failure_rolls_back_created_entities(self):

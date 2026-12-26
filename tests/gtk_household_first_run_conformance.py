@@ -39,6 +39,7 @@ from tests.gtk_household_controls import (
     catalogue_inline_buttons,
     descendants,
 )
+from tests.household_records import streams
 
 
 class GtkHouseholdFirstRunTests(GtkHouseholdControls):
@@ -805,7 +806,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.click(app.sidebar['getting-started'])
         self.click(button(app.guide.widget, 'Послуги оселі'))
         self.assertEqual('services', app.stack.get_visible_child_name())
-        accounts = app.services
+        accounts = app.services.view
         self.click(accounts.controls['accounts'])
         for index, (title, provider, _, _, _) in enumerate(catalogue_cases, 1):
             personal = self.open(accounts, 'supplier_account')
@@ -875,7 +876,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
 
         self.click(app.sidebar['services'])
         for title, provider, tariff, method, components in reversed(catalogue_cases):
-            connection = self.open(app.services, 'new')
+            connection = self.open(app.services.view, 'new')
             self.fill(connection.entries['month'], month)
             self.choose(connection.choices['service'], catalogue_ids[title])
             self.choose(connection.choices['provider'], provider_ids[provider])
@@ -1088,12 +1089,12 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
 
         self.click(app.sidebar['services'])
         before = facts()
-        cancelled = open_editor(app.services, 'new')
+        cancelled = open_editor(app.services.view, 'new')
         self.choose(cancelled.choices['service'], 'water')
         cancelled.window.destroy()
         self.assertEqual(before, facts())
 
-        editor = open_editor(app.services, 'new')
+        editor = open_editor(app.services.view, 'new')
         self.choose(editor.choices['service'], 'water')
         self.choose(editor.choices['provider'], alternate)
         self.assertFalse(editor.choices['plan'].set_selected_key(plan.plan_id))
@@ -1148,11 +1149,11 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         assert bindings is not None
         self.assertEqual((identities[1], '1'), (bindings[0].sources[0].stream_id, bindings[0].sources[0].channel_id))
         self.assertEqual('services', app.stack.get_visible_child_name())
-        self.assertIn('Вода', self.rendered(app.services.widget))
-        self.assertEqual(2, len(workflows.list_streams()))
+        self.assertIn('Вода', self.rendered(app.services.view.widget))
+        self.assertEqual(2, len(streams(workflows)))
         self.assertTrue(all(item.installed for item in workflows.meter_installations(context)))
 
-        monthly = open_editor(app.services, 'new')
+        monthly = open_editor(app.services.view, 'new')
         self.choose(monthly.choices['service'], internet_id)
         self.assertFalse(monthly.choices['provider'].set_selected_key(alternate))
         self.choose(monthly.choices['provider'], provider)
@@ -1164,7 +1165,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         internet_assignment = workflows.resolve_service(internet.service_id, '2026-02').assignment
         self.assertIsNone(internet_assignment.plan_id)
         self.assertIsNone(internet_assignment.submission_supplier_account_id)
-        self.assertIn('Інтернет', self.rendered(app.services.widget))
+        self.assertIn('Інтернет', self.rendered(app.services.view.widget))
 
         self.click(app.sidebar['meters'])
         meters = app.meters.view
@@ -1175,7 +1176,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         self.fill(retained_meter.entries['value', 0], '4')
         self.fill(retained_meter.entries['month'], '2026-02')
         self.click(app.sidebar['services'])
-        retained = open_editor(app.services, 'new')
+        retained = open_editor(app.services.view, 'new')
         self.choose(retained.choices['service'], internet_id)
         self.choose(retained.choices['method'], 'monthly_amount')
         self.fill(retained.entries['month'], '2026-03')

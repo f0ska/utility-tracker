@@ -538,26 +538,26 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         app = self.shell(household.workflow)
 
         app.sidebar['services'].emit('clicked')
-        app.services.controls['accounts'].emit('clicked')
-        app.services.controls[household.accounts[household.a].account_id].emit('clicked')
+        app.services.view.controls['accounts'].emit('clicked')
+        app.services.view.controls[household.accounts[household.a].account_id].emit('clicked')
         self.assertEqual('service-account', app.stack.get_visible_child_name())
         self.assertTrue(app.sidebar['services'].has_css_class('sidebar-button-active'))
-        household.submit(household.open(app.accounts, 'payment'),
+        household.submit(household.open(app.accounts.view, 'payment'),
                          amount='10', date='2026-02-21', month='2026-01')
-        expander = next(node for node in descendants(app.accounts.widget) if isinstance(node, Gtk.Expander))
+        expander = next(node for node in descendants(app.accounts.view.widget) if isinstance(node, Gtk.Expander))
         expander.activate()
-        household.choose(app.accounts.operation_filter, 'payment')
+        household.choose(app.accounts.view.filters['operation'], 'payment')
         for width in (450, 760):
             self.inspect(app, 'household-populated-filters-open', 'service-account', width)
         expander.activate()
         for width in (450, 760):
             self.inspect(app, 'household-populated-filters-active', 'service-account', width)
-        correction = household.open(app.accounts, 'correct')
+        correction = household.open(app.accounts.view, 'correct')
         capture_modal_widths(self, correction.window, 'service-account-correction')
         correction.window.destroy()
-        app.accounts.controls['back'].emit('clicked')
+        app.accounts.view.controls['back'].emit('clicked')
         self.assertEqual('services', app.stack.get_visible_child_name())
-        self.assertIn('back', app.services.controls)
+        self.assertIn('back', app.services.view.controls)
 
 
 class GtkDesktopIconConformanceTests(unittest.TestCase):

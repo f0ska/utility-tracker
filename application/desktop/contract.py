@@ -16,8 +16,7 @@ __all__ = [
     "UtilityFieldGroup", "SubmitPeriod", "PeriodForm", "MutationResult",
     "SubmitBilled", "BilledForm", "PaymentChoiceOption", "SubmitPayment",
     "PaymentForm", "BalanceAdjustmentKind",
-    "SubmitBalanceAdjustment", "BalanceAdjustmentItem",
-    "SubmitBalanceAdjustmentCancellation", "BalanceAdjustmentForm",
+    "SubmitBalanceAdjustment", "BalanceAdjustmentForm",
     "DashboardReminder", "DashboardAmount", "DashboardAction", "DashboardCard",
     "DashboardScreen", "HistoryServiceSummary", "HistoryAction",
     "HistoryPeriod", "HistoryScreen", "DataRow", "DataTable",
@@ -202,29 +201,10 @@ class SubmitBalanceAdjustment:
 
 
 @dataclass(frozen=True)
-class BalanceAdjustmentItem:
-    id: int | str
-    period: str
-    amount: Decimal
-    reason: str
-
-
-@dataclass(frozen=True)
-class SubmitBalanceAdjustmentCancellation:
-    account_key: str
-    adjustment_id: int | str
-    reason: str
-    context: HouseholdContext | None = None
-    financial_state: "HouseholdFinancialForm | None" = None
-
-
-@dataclass(frozen=True)
 class BalanceAdjustmentForm:
     account_key: str
     account_title: str
-    current_balance: Decimal
     effective_period: str
-    adjustments: tuple[BalanceAdjustmentItem, ...]
     context: HouseholdContext | None = None
     financial_state: "HouseholdFinancialForm | None" = None
 
@@ -237,11 +217,6 @@ class BalanceAdjustmentForm:
                 else effective_period
             ),
             kind, amount, reason, self.context, self.financial_state,
-        )
-
-    def cancellation(self, adjustment_id, reason):
-        return SubmitBalanceAdjustmentCancellation(
-            self.account_key, adjustment_id, reason, self.context, self.financial_state,
         )
 
 

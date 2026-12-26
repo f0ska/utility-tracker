@@ -1,7 +1,9 @@
 """Dashboard rules both desktops render: amount selection, card commands and copy feedback."""
 from collections.abc import Hashable
+from dataclasses import dataclass
 from decimal import Decimal
 
+from application.catalogue_storage import ProviderAvailabilityNotice
 from application.desktop.contract import (
     ActionKey,
     DashboardAction,
@@ -51,6 +53,36 @@ def card_commands(card: DashboardCard) -> tuple[DashboardAction, ...]:
 
 def card_menu(card: DashboardCard) -> tuple[DashboardAction, ...]:
     return tuple(action for action in card.actions if action.key in _MENU_COMMANDS)
+
+
+def provider_notice_text(notice: ProviderAvailabilityNotice) -> str:
+    """State when a provider stops a service and from which month the user can react."""
+    lines = [f"«{notice.service_title}» · {notice.provider_name} · припинення з {notice.cutoff_month}"]
+    if notice.switch_month is None:
+        lines.append("Немає доступного місяця для зміни постачальника.")
+    elif notice.switch_month != notice.cutoff_month:
+        lines.append(f"Змінити постачальника з {notice.switch_month}")
+    if notice.cessation_month is None:
+        lines.append("Немає доступного місяця для припинення послуги.")
+    elif notice.cessation_month != notice.cutoff_month:
+        lines.append(f"Припинити послугу з {notice.cessation_month}")
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class ProviderNoticeCommand:
+    caption: str
+    # Switch to another provider, or end the service.
+    switch: bool
+
+
+def provider_notice_commands(notice: ProviderAvailabilityNotice) -> tuple[ProviderNoticeCommand, ...]:
+    commands = []
+    if notice.switch_month is not None:
+        commands.append(ProviderNoticeCommand("Змінити постачальника", switch=True))
+    if notice.cessation_month is not None:
+        commands.append(ProviderNoticeCommand("Припинити послугу", switch=False))
+    return tuple(commands)
 
 
 class AmountSelection[ControlT: Hashable]:

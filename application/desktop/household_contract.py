@@ -22,7 +22,6 @@ from core.households import (
     HouseholdService,
 )
 from core.metering_records import SupplierAccount
-from core.period_workflow import NamedValue
 
 
 @dataclass(frozen=True)
@@ -112,14 +111,6 @@ class SharedPlanPreview:
     trusted_month: str
     attached: tuple[tuple[str, str, str, str], ...]
     eligible: tuple[tuple[str, str, str], ...]
-
-
-@dataclass(frozen=True)
-class HouseholdDefaultsForm:
-    context: HouseholdContext
-    service_id: str
-    expected_revision: int
-    values: tuple[NamedValue, ...]
 
 
 @dataclass(frozen=True)

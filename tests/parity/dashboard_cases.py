@@ -52,6 +52,9 @@ class RecordingDashboardCallbacks:
     def open_quick_report(self, period: str) -> None:
         self.calls.append(("report", period))
 
+    def open_provider_followup(self, context, notice, *, switch: bool) -> None:
+        self.calls.append(("switch" if switch else "cease", notice))
+
     def copy_amount(self, amount: Decimal) -> None:
         self.calls.append(("copy", amount))
 

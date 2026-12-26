@@ -141,6 +141,11 @@ class GtkHouseholdControls(TestCase):
         return self.find_button(editor.window, caption)
 
     def open(self, page, key):
+        if isinstance(key, tuple) and key not in page.controls:
+            # The command of a service is on its page, which opens from the service list.
+            if (key[0], 'open') not in page.controls:
+                self.click(page.controls['back'])
+            self.click(page.controls[key[0], 'open'])
         self.click(page.controls[key])
         return page.dialogs[-1]
 

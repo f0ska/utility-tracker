@@ -1,7 +1,7 @@
 """Application windows shown by the Qt shell."""
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QSize, Qt
 from PySide6.QtGui import QKeyEvent, QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
@@ -52,6 +52,9 @@ class ModalWindow(QDialog):
         view.setVisible(visible)
         if isinstance(view, ScrollArea):
             self._minimum_width = _FORM_WIDTH
+            content = view.widget()
+            assert content is not None
+            content.installEventFilter(self)
 
     def show_view(self, view: Any) -> None:
         for other in self._views:
@@ -68,6 +71,14 @@ class ModalWindow(QDialog):
     def close_form(self) -> None:
         self.accept()
 
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # Changed fields can need more width than the window opened with; a form never scrolls sideways.
+        if event.type() == QEvent.Type.LayoutRequest and isinstance(watched, QWidget) and self.isVisible():
+            needed = watched.minimumSizeHint().width()
+            if needed > self.width():
+                self.resize(needed, self.height())
+        return super().eventFilter(watched, event)
+
     def showEvent(self, event: QShowEvent) -> None:
         if not event.spontaneous():
             self._fit()
@@ -79,6 +90,10 @@ class ModalWindow(QDialog):
         areas = [view] if isinstance(view, ScrollArea) else view.findChildren(ScrollArea)
         for area in areas:
             area.request_content_size(True)
+        # Layouts keep sizes they measured before the stylesheet applied to their controls.
+        for child in reversed(view.findChildren(QWidget)):
+            child.ensurePolished()
+            child.updateGeometry()
         natural = view.sizeHint().width()
         width = min(limit.width(), max(self._minimum_width, natural))
         height = view.heightForWidth(width) if view.hasHeightForWidth() else view.sizeHint().height()

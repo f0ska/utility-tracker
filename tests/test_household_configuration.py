@@ -11,7 +11,6 @@ from adapters.sqlite_households import SQLiteHouseholds
 from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from core.catalog import TariffRateDefinition
 from core.households import (
-    HouseholdComponentBinding,
     HouseholdConflictError,
     HouseholdError,
 )
@@ -180,24 +179,7 @@ class HouseholdConfigurationTests(unittest.TestCase):
         self.store.assign_service(self.a, self.cold.service_id, '2026-02', new.account_id, self.plan.plan_id, expected_revision=1)
         self.assertEqual(self.store.resolve_service(self.a, self.cold.service_id, '2026-03').assignment.account_id, new.account_id)
 
-    def test_binding_validation_and_saved_pin(self):
-        def bindings(stream):
-            return tuple(HouseholdComponentBinding(self.a, self.cold.service_id, key, stream, 'main') for key in ('supply', 'drainage'))
-        with self.assertRaises(HouseholdError):
-            self.store.replace_bindings(self.a, self.cold.service_id, bindings('b-stream'), expected_revision=0)
-        with self.assertRaises(HouseholdError):
-            self.store.replace_bindings(self.a, self.cold.service_id, bindings('a-stream')[:1], expected_revision=0)
-        self.save_charge('2026-02')
-        with self.assertRaises(HouseholdError):
-            self.store.replace_bindings(self.a, self.cold.service_id, bindings('a-other'), expected_revision=0)
-        self.assertEqual({b.stream_id for b in self.store.resolve_service(self.a, self.cold.service_id, '2026-02').bindings}, {'a-stream'})
-
-    def test_binding_replacement_revision_and_legacy_refusal(self):
-        bindings = tuple(HouseholdComponentBinding(self.a, self.cold.service_id, key, 'a-other', 'main') for key in ('supply', 'drainage'))
-        changed = self.store.replace_bindings(self.a, self.cold.service_id, bindings, expected_revision=0)
-        self.assertEqual(changed.revision, 1)
-        with self.assertRaises(HouseholdConflictError):
-            self.store.replace_bindings(self.a, self.cold.service_id, bindings, expected_revision=0)
+    def test_stream_of_unreviewed_migration_is_refused(self):
         self.conn.execute("INSERT INTO metering_activations VALUES ('a-stream',?,'2026-01','manual')", (self.a,))
         self.conn.commit()
         before = len(self.store.list_services(self.a))
@@ -209,6 +191,10 @@ class HouseholdConfigurationTests(unittest.TestCase):
         before = tuple(self.conn.iterdump())
         with self.assertRaises(HouseholdError):
             self.store.create_service(self.a, 'water', 'Incomplete', '2026-01', self.aa.account_id, self.plan.plan_id)
+        self.assertEqual(tuple(self.conn.iterdump()), before)
+        with self.assertRaises(HouseholdError):
+            self.store.create_service(self.a, 'water', 'Foreign meter', '2026-01', self.aa.account_id, self.plan.plan_id,
+                                      bindings=(('supply', 'b-stream', 'main'), ('drainage', 'b-stream', 'main')))
         self.assertEqual(tuple(self.conn.iterdump()), before)
         with self.assertRaises(HouseholdError):
             self.store.create_account(self.a, 'Foreign', self.sb.supplier_account_id)

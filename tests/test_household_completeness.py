@@ -185,8 +185,8 @@ class PrimaryAccountingTests(unittest.TestCase):
         for toolkit, native in (('GTK', 'gtk'), ('Qt', 'qt')):
             primary = ROOT / 'tests' / f'{native}_household_conformance.py'
             groups = sorted(primary.parent.glob(f'{native}_household_*_conformance.py'))
-            shared = primary.parent / 'parity' / 'household_cases.py'
-            trees = [ast.parse(path.read_text()) for path in (primary, *groups, shared)]
+            shared = [primary.parent / 'parity' / name for name in ('household_cases.py', 'household_screen_cases.py')]
+            trees = [ast.parse(path.read_text()) for path in (primary, *groups, *shared)]
             methods = {node.name for tree in trees for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
             rows = {line.split('|')[2].strip(): line for line in table.splitlines() if line.startswith('| ' + toolkit + ' |')}
             for line in rows.values():

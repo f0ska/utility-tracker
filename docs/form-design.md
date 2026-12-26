@@ -62,12 +62,15 @@ definition never sees a toolkit type.
 
 | Element | What a screen does with it |
 | --- | --- |
-| `Page` | Starts with a heading and its commands, then adds texts, cards or tabs. Creates form windows. |
+| `Page` | Starts with a heading, its parent and its commands, then adds texts, headings, cards, tables, a listing or tabs. Creates form windows, also over another form. |
 | `Card` | Adds texts, commands at its end and rarer commands behind «⋮». |
+| `Table` | Rows of texts whose last column holds one command or a «⋮» of each row. |
+| `Listing` | A heading, filters that fold away, and a table or a text below them. |
 | `CardArea` | Content of one tab: texts and cards. |
 | `Editor` | A form window: fields under stable keys, footer commands, feedback and dismissal. |
-| `FormArea` | Order of texts, tables and nested sections. `clear` makes room for changed fields; `Editor.take` keeps their raw text before that. |
-| `Command` | A footer command that changes its caption, visibility or availability. |
+| `FormArea` | Order of texts, headings, notices, commands, tables and nested sections; it can be hidden. `clear` makes room for changed fields; `Editor.take` keeps their raw text before that. |
+| `Text` | A text or notice that changes; without a text it takes no space. |
+| `Command` | A command of a form that changes its caption, visibility or availability, or is removed. |
 | `SelectorView` | The household selector of the sidebar, or one command in its place. |
 
 A form without fields is a confirmation: its first command dismisses it and has the focus.
@@ -79,8 +82,9 @@ To add a shared screen:
 
 1. Write the definition in `presentation`. Give it the workflows, its `Page` and the
    callbacks that leave it, and build the content in `refresh`.
-2. Create it in `ShellNavigation` with a page of the current window.
-3. In both shells add the page to the stack and to the pages `refresh_page` renders.
+2. Create it in `ShellNavigation` with a page of the current window and refresh it in
+   `refresh_page`.
+3. In both shells add the page to the stack.
 4. Add an element to `presentation.views` only when a screen needs one that is missing,
    and implement it in both `views` modules.
 5. Test the screen in `tests/parity/household_screen_cases.py`. Both desktops run it.
@@ -126,7 +130,7 @@ distinct geometry. Native check and radio selections use the primary accent.
 The tariff editors share `component_count_spinner` and own the associated field
 labels and component updates. Wrapped form feedback uses the danger alert role.
 
-`heading_row` owns the 19 px page title and optional inline commands. Titles use the
+The heading row owns the 19 px page title and optional inline commands. Titles use the
 normal ink colour. Card and section headings use 18 px. Descriptions remain below the page title.
 `content_card` uses a raised surface, a 1 px
 border, 12 px corners and 20 px padding across light, dark and inactive windows.
@@ -148,7 +152,7 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 
 | Element | Property or helper |
 | --- | --- |
-| Page heading with commands | `qt_ui.form_style.PageTitle`, `heading_row` |
+| Page heading with commands | `qt_ui.form_style.PageTitle`, `HeadingRow` |
 | Page margins and section spacing | `qt_ui.form_style.page_layout` |
 | Card and its heading | `qt_ui.form_style.content_card`, `card_header` |
 | Form window and its content | `qt_ui.dialogs.ModalWindow`, `qt_ui.form_style.FormPage` |
@@ -167,7 +171,10 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Badge | `role` `status-badge` with the status `tone` |
 | Alert | `role` `alert` with `tone` `info`, `success` or `danger`; `role` `form-error` |
 | Muted caption | `role` `value-label` |
-| Choice, check box | `qt_ui.controls.KeyDropDown`, `CheckBox` |
+| Choice, check box | `qt_ui.controls.KeyDropDown`, `CheckBox`; a choice is as wide as its selected caption |
+| Heading that folds content away | `qt_ui.controls.FoldButton` |
+| Notice inside a form | `role` `prompt` |
+| Form content that narrows in a wide window | `qt_ui.layouts.ClampLayout` |
 
 `qt_ui.scrolling.PageStack` slides a new page in for 250 ms and the sidebar highlight
 fades for 200 ms, as in GTK. `ScrollArea` draws its bar over the content and never

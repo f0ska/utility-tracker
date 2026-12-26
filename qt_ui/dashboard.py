@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from application.catalogue_storage import ProviderAvailabilityNotice
 from application.desktop.contract import (
     ActionKey,
     DashboardAction,
@@ -29,16 +30,18 @@ from presentation.dashboard import (
     account_caption,
     card_commands,
     card_menu,
+    provider_notice_commands,
+    provider_notice_text,
     validate_dashboard,
 )
 from qt_ui.controls import CheckBox, CopyAmountButton, OverflowMenu, TextLabel
 from qt_ui.form_style import (
+    HeadingRow,
     PageTitle,
     action_area,
     action_button,
     card_header,
     content_card,
-    heading_row,
     page_layout,
 )
 from qt_ui.layouts import CardLayout
@@ -57,6 +60,10 @@ class DashboardCallbacks(Protocol):
     def open_retained_quick_report(self, period: str, context: HouseholdContext | None) -> None: ...
 
     def copy_retained_amount(self, amount: Decimal, context: HouseholdContext | None) -> bool: ...
+
+    def open_provider_followup(
+        self, context: HouseholdContext | None, notice: ProviderAvailabilityNotice, *, switch: bool,
+    ) -> None: ...
 
 
 class QtDashboard:
@@ -103,10 +110,12 @@ class QtDashboard:
             )
             details.setObjectName("details")
             commands.append(details)
-        layout.addLayout(heading_row(PageTitle(screen.title), commands))
+        layout.addLayout(HeadingRow(PageTitle(screen.title), commands))
 
         for reminder in screen.reminders:
             layout.addWidget(self._build_reminder(reminder))
+        for notice in screen.provider_notices:
+            layout.addWidget(self._build_provider_notice(notice, screen.context))
 
         self._total = QFrame()
         self._total.setProperty("role", "selection-total")
@@ -142,6 +151,27 @@ class QtDashboard:
         layout.setSpacing(11)
         layout.addWidget(TextLabel(reminder.title, role="reminder-title"))
         layout.addWidget(TextLabel(reminder.message))
+        return banner
+
+    def _build_provider_notice(
+        self, notice: ProviderAvailabilityNotice, context: HouseholdContext | None,
+    ) -> QFrame:
+        banner = QFrame()
+        banner.setProperty("role", "reminder")
+        banner.setProperty("tone", "warning")
+        layout = QVBoxLayout(banner)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(16)
+        layout.addWidget(TextLabel(provider_notice_text(notice)))
+        commands = [
+            action_button(
+                command.caption,
+                lambda switch=command.switch: self._callbacks.open_provider_followup(context, notice, switch=switch),
+                None if command.switch else "danger",
+            ) for command in provider_notice_commands(notice)
+        ]
+        if commands:
+            layout.addWidget(action_area(commands))
         return banner
 
     def _build_card(self, model: DashboardCard, context: HouseholdContext | None) -> QFrame:

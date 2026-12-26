@@ -102,7 +102,7 @@ class HouseholdLedgerTests(HouseholdFixture):
             workflow.submit_financial(SubmitHouseholdFinancial(form, 'skip'))
         form = workflow.financial_form('2026-02', account_id=self.account)
         fact = workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal(50), '2026-02-10'))
-        self.assertEqual(workflow.account_payments(selection.context, self.account)[0].fact_id, fact)
+        self.assertEqual(self.ledger.list_payments(self.account)[0].fact_id, fact)
         workflow.submit_financial(SubmitHouseholdFinancial(form, 'reverse_payment', fact_id=fact, reason='Undo'))
         self.assertEqual(self.ledger.list_payments(self.account), ())
 

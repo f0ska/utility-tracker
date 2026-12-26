@@ -25,7 +25,6 @@ from gi.repository import Gdk, Gtk
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from application.catalogue_storage import CatalogServiceCommand
 from application.desktop.household_contract import SharedRateEdit
-from application.desktop.interfaces import DesktopWorkflows
 from application.household_storage import (
     MeterMetadata,
     ServiceChange,
@@ -51,7 +50,6 @@ from core.service_catalogue import (
     TariffPlan,
 )
 from gtk_ui.form_style import FormFeedback
-from gtk_ui.households.services import GtkHouseholdServices
 from gtk_ui.views import GtkEditor, GtkPage
 from presentation.households.selection import MANAGEMENT_CHOICE
 from tests.gtk_household_controls import (
@@ -61,6 +59,7 @@ from tests.gtk_household_controls import (
     catalogue_menu_items,
     descendants,
 )
+from tests.household_records import add_stream, payments, streams
 from tests.parity import household_cases, household_screen_cases
 
 
@@ -77,11 +76,7 @@ class GtkHouseholdConformanceTests(
     def make_page(self, kind):
         if kind == 'tariffs':
             return self.open_shared_plans(self.build_test_shell())
-        if kind == 'services':
-            page = GtkHouseholdServices(cast(DesktopWorkflows, self.workflow), lambda: None)
-            page.refresh()
-        else:
-            page = self.make_shared_page(kind, self.workflow, GtkPage())
+        page = self.make_shared_page(kind, self.workflow, GtkPage())
         self.pages.append(page)
         return page
 
@@ -114,11 +109,21 @@ class GtkHouseholdConformanceTests(
         self.drain()
 
     def focused(self, control):
+        from tests.gtk_form_style_conformance import settle
+
+        settle()
         focus = control.get_root().get_focus()
         return focus is control or focus is not None and focus.is_ancestor(control)
 
     def is_open(self, editor):
         return editor.window.get_visible()
+
+    def caption(self, command):
+        return command.get_label()
+
+    def toggle(self, check):
+        check.set_active(not check.get_active())
+        self.drain()
 
     def selected_tab(self, page):
         return page.tabs.get_current_page()
@@ -136,10 +141,6 @@ class GtkHouseholdConformanceTests(
         return SimpleNamespace(widget=host, catalogue=app.catalogue, dialogs=[])
 
     def open(self, page, key):
-        if isinstance(page, GtkHouseholdServices) and isinstance(key, tuple) and key not in page.controls:
-            if (key[0], 'open') not in page.controls:
-                self.click(page.controls['back'])
-            self.click(page.controls[key[0], 'open'])
         if not hasattr(page, 'catalogue'):
             return super().open(page, key)
         if key == 'new':
@@ -151,20 +152,6 @@ class GtkHouseholdConformanceTests(
         editor = self.open_catalogue_editor(getattr(page, 'catalogue'), root, caption)
         page.dialogs.append(editor)
         return editor
-
-    def test_retained_configuration_and_meter_forms_reject_selection_change(self):
-        self.catalogue_meter_service('electricity')
-        service = self.services[self.a]
-        page = self.make_page('services')
-        binding = self.open(page, (service.service_id, 'binding'))
-        self.submit(binding, month='2026-02')
-        meters = self.make_page('meters')
-        addition = self.open(meters, 'named')
-        self.workflow.select_household(self.b)
-        for editor in (binding, addition):
-            self.click(editor.save)
-            self.assertTrue(editor.error.get_visible())
-            self.assertTrue(editor.window.get_visible())
 
     def test_unnamed_meter_keeps_its_display_name_after_serial_edit(self):
         context = self.workspace(self.workflow)
@@ -194,7 +181,7 @@ class GtkHouseholdConformanceTests(
     def test_meter_labels_hide_opaque_ids_and_keep_binding_and_action_keys(self):
         context = self.workspace(self.workflow)
         for name, unit, opening in (('Водомір', 'м³', '7'), ('Водомір', 'м³', '8'), ('Газомір', 'kWh', '0')):
-            meter = self.workflow.create_stream(context, (MeasurementChannel('main', 'main', unit),))
+            meter = add_stream(self.workflow, (MeasurementChannel('main', 'main', unit),))
             stream = meter.stream.stream_id
             self.meters.meters.install(stream, f'installed-{stream}', '2026-02', self.values(opening),
                                       expected_revision=meter.revision)
@@ -340,11 +327,11 @@ class GtkHouseholdConformanceTests(
             self.assertFalse(app.dashboard_warning.get_visible())
             self.assertTrue(app.btn_readings.get_sensitive())
             app.switch_tab('services')
-            self.assertEqual('Додати послугу', app.services.controls['new'].get_label())
-            self.assertNotIn('catalogue', app.services.controls)
-            self.click(app.services.controls['accounts'])
-            self.assertIn('Рахунків ще немає', self.rendered(app.services.widget))
-            self.assertIn('account', app.services.controls)
+            self.assertEqual('Додати послугу', app.services.view.controls['new'].get_label())
+            self.assertNotIn('catalogue', app.services.view.controls)
+            self.click(app.services.view.controls['accounts'])
+            self.assertIn('Рахунків ще немає', self.rendered(app.services.view.widget))
+            self.assertIn('account', app.services.view.controls)
             app.switch_tab('meters')
             self.assertNotIn('create', app.meters.view.controls)
             self.assertNotIn('binding', app.meters.view.controls)
@@ -443,7 +430,7 @@ class GtkHouseholdConformanceTests(
         app.build_ui()
         self.click(app.sidebar['services'])
         self.assertEqual('services', app.stack.get_visible_child_name())
-        self.pages.append(app.services)
+        self.pages.append(app.services.view)
         return app
 
     def test_native_cutoff_dashboard_retains_household_service_and_first_editable_month(self):
@@ -514,7 +501,7 @@ class GtkHouseholdConformanceTests(
         self.choose(self.shell_selector(app), home)
 
         self.click(app.sidebar['services'])
-        setup_editor = self.open(app.services, 'new')
+        setup_editor = self.open(app.services.view, 'new')
         self.fill(setup_editor.entries['month'], '2026-02')
         self.choose(setup_editor.choices['service'], 'other')
         self.choose(setup_editor.choices['service'], 'canonical')
@@ -563,7 +550,7 @@ class GtkHouseholdConformanceTests(
         app.refresh_dashboard()
         self.assertIn('Змінити постачальника з 2026-05', self.rendered(dashboard))
         self.click(self.find_button(dashboard, 'Припинити послугу'))
-        cease = app.services.dialogs[-1]
+        cease = app.services.view.dialogs[-1]
         self.assertEqual('2026-03', cease.text('month'))
         before = self.native_facts()
         preview = self.find_button(cease.box, 'Перевірити')
@@ -578,7 +565,7 @@ class GtkHouseholdConformanceTests(
         self.assertFalse(cease.window.get_visible())
 
         self.click(self.find_button(dashboard, 'Змінити постачальника'))
-        switch = app.services.dialogs[-1]
+        switch = app.services.view.dialogs[-1]
         self.assertEqual('2026-05', switch.text('month'))
         self.assertIn('Чинний постачальник: Canonical provider', self.rendered(switch.box))
         self.choose(switch.choices['provider'], alternate.supplier_id)
@@ -604,7 +591,7 @@ class GtkHouseholdConformanceTests(
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
         app.refresh_dashboard()
         self.click(self.find_button(dashboard, 'Змінити постачальника'))
-        empty_switch = app.services.dialogs[-1]
+        empty_switch = app.services.view.dialogs[-1]
         self.assertEqual('2026-05', empty_switch.text('month'))
         self.assertFalse(empty_switch.choices['provider'].get_visible())
         self.assertTrue(any(isinstance(widget, Gtk.Label) and widget.get_visible()
@@ -659,7 +646,7 @@ class GtkHouseholdConformanceTests(
         self.assertNotIn('final-readings', app.meters.view.controls)
         page = app.household_management.view
         app.services.refresh()
-        self.pages.append(app.services)
+        self.pages.append(app.services.view)
         self.choose(self.shell_selector(app), MANAGEMENT_CHOICE)
         self.pages.append(page)
         active_archive = self.open(page, (home.household_id, 'archive'))
@@ -670,7 +657,7 @@ class GtkHouseholdConformanceTests(
         self.click(self.find_button(active_archive.box, 'Закрити'))
         self.choose(self.shell_selector(app), home.household_id)
         self.click(self.find_button(app.dashboard.widget, 'Припинити послугу'))
-        cease = app.services.dialogs[-1]
+        cease = app.services.view.dialogs[-1]
         self.assertEqual('2026-01-31', cease.text('closure_date'))
         self.click(self.command(cease, 'Перевірити'))
         self.assertIn('Вода', self.rendered(cease.box))
@@ -678,7 +665,7 @@ class GtkHouseholdConformanceTests(
         cease.window.close()
         workflow.submit_activity(workflow.activity_form(affected.service_id, '2026-02', active=False))
         self.assertFalse(workflow.resolve_service(affected.service_id, '2026-02').activity.active)
-        self.assertIsNone(workflow.list_streams()[0].episodes[0].closing)
+        self.assertIsNone(streams(workflow)[0].episodes[0].closing)
         now[0] = datetime(2026, 3, 21)
         workflow.submit_activity(workflow.activity_form(shared.service_id, '2026-03', active=False))
         now[0] = datetime(2026, 4, 21)
@@ -726,7 +713,7 @@ class GtkHouseholdConformanceTests(
         archive, charges, _ = persisted()
         self.assertEqual((), archive)
         self.assertEqual([shared.service_id], [key for _, month, key in charges if month == '2026-02'])
-        self.assertEqual((ChannelValue('1', Decimal(120)),), workflow.list_streams()[0].episodes[0].closing_values)
+        self.assertEqual((ChannelValue('1', Decimal(120)),), streams(workflow)[0].episodes[0].closing_values)
         self.choose(self.shell_selector(app), MANAGEMENT_CHOICE)
         self.click(self.open(page, (home.household_id, 'archive')).save)
         archive, final_charges, _ = persisted()
@@ -862,7 +849,7 @@ class GtkHouseholdConformanceTests(
         retiring = connect('Питна вода')
         shared = connect('Спільний споживач')
         app = self.open_services_from_shell()
-        page = app.services
+        page = app.services.view
         self.click(page.controls[retiring, 'open'])
 
         def preview(service_id: str, provider: str, plan: str = 'new',
@@ -900,7 +887,7 @@ class GtkHouseholdConformanceTests(
         self.assertEqual(('2026-01',), self.periods.list_periods(self.a))
         confirmation.window.destroy()
         draft.window.destroy()
-        page.refresh()
+        app.services.refresh()
 
         _, confirmation = preview(retiring, new)
         if environ.get('GTK_FORM_RENDER_DIR'):
@@ -911,8 +898,8 @@ class GtkHouseholdConformanceTests(
         self.assertFalse(confirmation.window.get_visible(), confirmation.error.get_text())
         charge, = self.periods.read(self.a, '2026-02').charges
         self.assertEqual((retiring, accounts[old], Decimal('50')), (charge.service_id, charge.account_id, charge.lines[0].quantity))
-        successor = page.service_id
-        page.show_list()
+        successor = app.services.service_id
+        app.services.show_list()
         self.assertIn((successor, 'open'), page.controls)
         self.assertNotIn((retiring, 'open'), page.controls)
 
@@ -948,20 +935,20 @@ class GtkHouseholdConformanceTests(
         self.assertIn('2026-02-15 — 2026-02-28', details)
 
         self.now = datetime(2026, 4, 14)
-        with patch('gtk_ui.households.services.kyiv_clock', side_effect=lambda: self.now):
-            page.show_list()
+        with patch('presentation.households.services.kyiv_clock', side_effect=lambda: self.now):
+            app.services.show_list()
             _, scheduled = preview(successor, old, 'old', '2026-04-15')
             self.assertFalse(scheduled.entries)
             if environ.get('GTK_FORM_RENDER_DIR'):
                 capture_modal_widths(self, scheduled.window, 'dated-provider-scheduled')
             self.click(scheduled.save)
             self.assertFalse(scheduled.window.get_visible(), scheduled.error.get_text())
-            page.show_list()
+            app.services.show_list()
             self.assertIn((successor, 'open'), page.controls)
             key = (successor, 'final-readings', ('2026-04', False))
             self.assertNotIn(key, page.controls)
             self.now = datetime(2026, 4, 15)
-            page.refresh()
+            app.services.refresh()
             terminal = self.open(page, key)
             self.click(self.command(terminal, 'Перевірити'))
             endpoint, = [entry for field, entry in terminal.entries.items() if field != 'closure_date']
@@ -1018,21 +1005,21 @@ class GtkHouseholdConformanceTests(
                               submission_supplier_account_id=personal_accounts[second],
                               bindings=(MeasurementBinding(service.service_id, 'usage', destination_role, '2026-06', members, 'SUM'),))
         self.store.commit_service(self.store.prepare_service(later))
-        with patch('gtk_ui.households.services.kyiv_clock', return_value=datetime(2026, 3, 1)):
+        with patch('presentation.households.services.kyiv_clock', return_value=datetime(2026, 3, 1)):
             app = self.open_services_from_shell()
-        with patch('gtk_ui.households.services.kyiv_clock', return_value=datetime(2026, 3, 1)):
-            self.click(app.services.controls[service.service_id, 'open'])
-        card = catalogue_card(app.services.widget, 'Налаштування послуги')
+        with patch('presentation.households.services.kyiv_clock', return_value=datetime(2026, 3, 1)):
+            self.click(app.services.view.controls[service.service_id, 'open'])
+        card = catalogue_card(app.services.view.widget, 'Налаштування послуги')
         self.assertIn('Старий постачальник', self.rendered(card))
         self.assertIn('Тариф: old', self.rendered(card))
         row = (service.service_id, 'switch')
         _, switch = next(catalogue_menu_items(card, 'Змінити постачальника'))
-        self.assertIs(switch, app.services.controls[row])
+        self.assertIs(switch, app.services.view.controls[row])
         self.assertFalse(catalogue_inline_buttons(card, 'Змінити постачальника'))
         for generic in ('Лічильники', 'Послуги й тарифи'):
             self.assertFalse(list(catalogue_menu_items(card, generic)))
         before = self.native_facts()
-        cancelled = self.open(app.services, row)
+        cancelled = self.open(app.services.view, row)
         self.fill(cancelled.entries['month'], '2026-03')
         submission = cancelled.choices['submission']
         self.assertEqual(personal_accounts[first], submission.get_selected_key())
@@ -1048,7 +1035,7 @@ class GtkHouseholdConformanceTests(
         self.assertEqual(before, self.native_facts())
 
         def prepare():
-            editor = self.open(app.services, row)
+            editor = self.open(app.services.view, row)
             self.assertNotIn('service', editor.choices)
             self.assertIn('Вода для переходу', self.rendered(editor.box))
             self.assertIn('Питна вода', self.rendered(editor.box))
@@ -1399,143 +1386,6 @@ class GtkHouseholdConformanceTests(
         assert bindings is not None
         self.assertEqual(setup_command('water', water).bindings[0].sources, bindings[0].sources)
 
-    def end_service(self, page, service_id, month, *, shared=False):
-        if shared:
-            # Supply continues under another agreement. Seed the retired agreement
-            # so this scenario can exercise the native resumption controls.
-            form = self.workflow.disconnection_form(service_id, month)
-            self.workflow.submit_activity(form)
-            page.refresh()
-            return
-        editor = self.open(page, (service_id, 'cease'))
-        self.fill(editor.entries['closure_date'], {'2026-01': '2026-01-31', '2026-02': '2026-02-28'}[month])
-        self.click(self.command(editor, 'Перевірити'))
-        self.assertEqual('', editor.error.get_text())
-        for key, entry in editor.entries.items():
-            if key != 'closure_date':
-                self.fill(entry, '120')
-        self.submit(editor)
-
-    def test_native_resumption_restores_opening_after_contiguous_draft(self):
-        service_id = self.services[self.a].service_id
-        self.now = datetime(2026, 3, 21)
-        page = self.make_page('services')
-        self.end_service(page, service_id, '2026-02')
-
-        self.now = datetime(2026, 4, 21)
-        before = self.native_facts()
-        resume = self.open(page, (service_id, 'resume'))
-        opening = ('a', 'main')
-        self.submit(resume, month='2026-04')
-        self.fill(resume.entries[opening], '5')
-        for month in ('2026-03', '2026-04'):
-            self.fill(resume.entries['month'], month)
-            self.click(self.find_button(resume.box, 'Підготувати початкові показники'))
-            self.assertFalse(resume.error.get_visible())
-            self.assertEqual({'month', opening} if month == '2026-04' else {'month'}, set(resume.entries))
-        self.assertEqual(before, self.native_facts())
-        self.assertEqual('5', resume.entries[opening].get_text())
-
-        self.submit(resume)
-        snapshot = next(s for s in self.workflow.list_streams() if s.stream.stream_id == 'a')
-        self.assertEqual('2026-04', snapshot.episodes[-1].opening.month)
-        self.assertEqual(self.values('5'), snapshot.episodes[-1].opening_values)
-        meters = self.make_page('meters')
-        item, = self.workflow.meter_installations(self.workflow.context)
-        self.assertTrue(item.installed)
-        history = self.open(meters, (item.installation_id, 'history'))
-        self.assertIn('2026-04', self.rendered(history.box))
-        self.assertIn('2026-01', self.rendered(history.box))
-
-    def test_native_preset_resumption_explains_migration_cutover(self):
-        self.conn.execute(
-            "INSERT INTO household_migration_runs VALUES ('calendar-test','source','mapping','2026-02',1,'{}',0)",
-        )
-        self.conn.execute(
-            "INSERT INTO household_migration_households VALUES ('calendar-test',?,'2026-02')", (self.a,),
-        )
-        self.conn.execute("UPDATE household_migration_runs SET completed=1 WHERE migration_id='calendar-test'")
-        self.conn.commit()
-        before = self.native_facts()
-        page = self.make_page('services')
-        editor = self.open(page, (self.services[self.a].service_id, 'resume'))
-        self.fill(editor.entries['month'], '2026-01')
-        self.click(editor.save)
-        self.assertIn('перенесенню даних', editor.error.get_text())
-        self.assertEqual(before, self.native_facts())
-
-    def test_native_canonical_cessation_confirms_exact_cutoff_and_future_resumption(self):
-        service = self.canonical_fixed_service()
-        workflow = self.workflow
-        ceased = self.store.set_activity(self.a, service.service_id, '2026-06', False,
-                                         expected_revision=service.revision)
-        resumed = self.store.set_activity(self.a, service.service_id, '2026-06', True,
-                                          expected_revision=ceased.revision)
-        self.now = datetime(2026, 4, 21)
-        app = self.open_services_from_shell()
-        self.click(app.services.controls[service.service_id, 'open'])
-        row = (service.service_id, 'cease')
-        self.assertEqual('Припинити послугу', app.services.controls[row].get_label())
-        self.assertIn((service.service_id, 'resume'), app.services.controls)
-        before = self.native_facts()
-        cancelled = self.open(app.services, row)
-        preview = self.find_button(cancelled.box, 'Перевірити')
-        for bad_month, message in (('2026-13', 'РРРР-ММ'), ('2026-01', 'ще не налаштовано')):
-            with self.subTest(month=bad_month):
-                self.fill(cancelled.entries['month'], bad_month)
-                self.click(preview)
-                self.assertIn(message, cancelled.error.get_text())
-                self.assertFalse(cancelled.save.get_sensitive())
-        self.fill(cancelled.entries['month'], '2026-03')
-        self.click(preview)
-        self.assertIn('«Canonical service» неактивна з 2026-03', self.rendered(cancelled.box))
-        self.assertIn('Заплановане відновлення з 2026-06', self.rendered(cancelled.box))
-        self.assertNotIn('Закрити', self.rendered(cancelled.window))
-        cancelled.window.close()
-        self.assertFalse(cancelled.window.get_visible())
-        self.assertEqual(before, self.native_facts())
-
-        stale = self.open(app.services, row)
-        preview = self.find_button(stale.box, 'Перевірити')
-        self.fill(stale.entries['month'], '2026-03')
-        self.click(preview)
-        self.assertTrue(stale.save.get_sensitive())
-        self.fill(stale.entries['month'], '2026-04')
-        self.assertFalse(stale.save.get_sensitive())
-        self.assertNotIn('неактивна з 2026-03', self.rendered(stale.box))
-        self.click(preview)
-        self.assertIn('неактивна з 2026-04', self.rendered(stale.box))
-        self.choose(self.shell_selector(app), self.b)
-        self.click(stale.save)
-        self.assertTrue(stale.error.get_visible())
-        self.assertIn('Робочий простір змінився', stale.error.get_text())
-        self.assertEqual('2026-04', stale.entries['month'].get_text())
-        self.assertEqual(before, self.native_facts())
-        stale.window.destroy()
-        self.choose(self.shell_selector(app), self.a)
-
-        revised = self.open(app.services, row)
-        self.fill(revised.entries['month'], '2026-03')
-        self.click(self.find_button(revised.box, 'Перевірити'))
-        self.store.set_activity(self.a, service.service_id, '2026-08', False, expected_revision=resumed.revision)
-        revised_facts = self.native_facts()
-        self.click(revised.save)
-        self.assertIn('Послуга змінилася', revised.error.get_text())
-        self.assertEqual('2026-03', revised.entries['month'].get_text())
-        self.assertEqual(revised_facts, self.native_facts())
-        revised.window.destroy()
-        app.services.refresh()
-
-        valid = self.open(app.services, row)
-        self.fill(valid.entries['month'], '2026-03')
-        self.click(self.find_button(valid.box, 'Перевірити'))
-        self.click(valid.save)
-        self.assertFalse(valid.window.get_visible())
-        for month, active in (('2026-02', True), ('2026-03', False), ('2026-05', False), ('2026-06', True)):
-            self.assertEqual(active, workflow.resolve_service(service.service_id, month).activity.active)
-            services = self.periods.editor(self.a, month).services
-            self.assertEqual(active, any(item.service.service_id == service.service_id for item in services))
-
     def make_period_dialog(self, form):
         from gtk_ui.period_form import GtkPeriodForm
         def submit(command):
@@ -1591,9 +1441,9 @@ class GtkHouseholdConformanceTests(
             self.exercise_native_skip_recovery(lambda caption: self.click(self.find_button(app.dashboard.widget, caption)), errors)
             def account_editor(key):
                 self.click(app.sidebar['services'])
-                self.click(app.services.controls['accounts'])
-                self.click(app.services.controls[self.accounts[self.a].account_id])
-                editor = self.open(app.accounts, key)
+                self.click(app.services.view.controls['accounts'])
+                self.click(app.services.view.controls[self.accounts[self.a].account_id])
+                editor = self.open(app.accounts.view, key)
                 if key == 'adjustment':
                     editor.entries['month'].set_text('2026-01')
                 self.addCleanup(editor.window.destroy)
@@ -1605,7 +1455,7 @@ class GtkHouseholdConformanceTests(
 
         self.now = datetime(2026, 3, 21)
         app = self.build_test_shell()
-        self.pages.extend((app.services, app.accounts))
+        self.pages.extend((app.services.view, app.accounts.view))
         account_id = self.accounts[self.a].account_id
         service_id = self.services[self.a].service_id
         account = next(a for a in self.workflow.list_accounts() if a.account_id == account_id)
@@ -1628,17 +1478,17 @@ class GtkHouseholdConformanceTests(
             self.a, 'water', 'Майбутня вода', '2026-06', account_id, self.plan.plan_id,
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
-        with patch('gtk_ui.households.services.kyiv_clock', return_value=self.now):
+        with patch('presentation.households.services.kyiv_clock', return_value=self.now):
             self.click(app.sidebar['services'])
-            self.assertIn('Спільний рахунок', self.rendered(app.services.widget))
-            card = catalogue_card(app.services.widget, self.services[self.a].title)
+            self.assertIn('Спільний рахунок', self.rendered(app.services.view.widget))
+            card = catalogue_card(app.services.view.widget, self.services[self.a].title)
             detail, = catalogue_inline_buttons(card, 'Детально')
-            self.assertIs(detail, app.services.controls[service_id, 'open'])
+            self.assertIs(detail, app.services.view.controls[service_id, 'open'])
             self.assertNotIsInstance(card, Gtk.Button)
             self.assertTrue(detail.has_css_class('btn-secondary'))
             self.click(detail)
-            assert_muted_breadcrumb(self, app.services.box.get_first_child().title, 'Послуги оселі')
-            editor = self.open(app.services, 'replace-account')
+            assert_muted_breadcrumb(self, app.services.view.box.get_first_child().title, 'Послуги оселі')
+            editor = self.open(app.services.view, 'replace-account')
             self.choose(editor.choices['provider'], self.plan.supplier_id)
             self.submit_preview(editor, month='2026-04', title='Новий рахунок', number='00224')
             editor.entries['title'].set_text('Новий рахунок оселі')
@@ -1649,15 +1499,15 @@ class GtkHouseholdConformanceTests(
             new = self.workflow.resolve_service(service_id, '2026-04').assignment.account_id
             self.assertNotEqual(account_id, new)
             self.assertEqual(account_id, self.workflow.resolve_service(service_id, '2026-03').assignment.account_id)
-            self.assertIn('Запланований рахунок з 2026-04', self.rendered(app.services.widget))
+            self.assertIn('Запланований рахунок з 2026-04', self.rendered(app.services.view.widget))
             self.now = datetime(2026, 4, 21)
-            with patch('gtk_ui.households.services.kyiv_clock', return_value=self.now):
+            with patch('presentation.households.services.kyiv_clock', return_value=self.now):
                 app.services.refresh()
             self.assertEqual(account_id, self.workflow.resolve_service(shared.service_id, '2026-03').assignment.account_id)
-            previous = next(key for key in app.services.controls
+            previous = next(key for key in app.services.view.controls
                             if isinstance(key, tuple) and key[0] == 'account' and key[-1] == account_id)
             self.assertEqual('Попередній платіжний рахунок', previous[1])
-            assignment_history = self.open(app.services, (service_id, 'history'))
+            assignment_history = self.open(app.services.view, (service_id, 'history'))
             grids = [grid for grid in descendants(assignment_history.window)
                      if isinstance(grid, Gtk.Grid) and grid.has_css_class('details-grid')]
             self.assertEqual(2, len(grids))
@@ -1670,14 +1520,14 @@ class GtkHouseholdConformanceTests(
             self.assertNotIn('Закрити', self.rendered(assignment_history.window))
             assignment_history.window.close()
             self.assertFalse(assignment_history.window.get_visible())
-            self.assertEqual('Деталі рахунку', app.services.controls[previous].get_label())
-            self.click(app.services.controls[previous])
+            self.assertEqual('Деталі рахунку', app.services.view.controls[previous].get_label())
+            self.click(app.services.view.controls[previous])
         self.assertEqual('service-account', app.stack.get_visible_child_name())
         self.assertTrue(app.sidebar['services'].has_css_class('sidebar-button-active'))
-        self.assertIn(shared.title, self.rendered(app.accounts.widget))
+        self.assertIn(shared.title, self.rendered(app.accounts.view.widget))
         service_parent = f'Послуги оселі > {self.services[self.a].title}'
-        assert_muted_breadcrumb(self, app.accounts.box.get_first_child().title, service_parent)
-        related = self.rendered(app.accounts.widget)
+        assert_muted_breadcrumb(self, app.accounts.view.box.get_first_child().title, service_parent)
+        related = self.rendered(app.accounts.view.widget)
         self.assertIn('Спільна вода №1', related)
         self.assertIn('Оплата · Подання показників', related)
         self.assertNotIn('Спільна вода №2', related)
@@ -1685,24 +1535,24 @@ class GtkHouseholdConformanceTests(
         self.assertNotIn('Спільний рахунок', related)
         self.now = datetime(2026, 5, 21)
         app.accounts.refresh()
-        related = self.rendered(app.accounts.widget)
+        related = self.rendered(app.accounts.view.widget)
         self.assertIn('Спільна вода №2', related)
         self.assertIn('Спільний рахунок', related)
         self.now = datetime(2026, 4, 21)
         app.accounts.refresh()
-        correction = self.open(app.accounts, 'correct')
+        correction = self.open(app.accounts.view, 'correct')
         self.assertEqual({'title', 'number'}, set(correction.entries))
         self.assertNotIn(shared.title, self.rendered(correction.window))
         values = {'title': 'Виправлена вода'}
         if account.supplier_account_id:
             values['number'] = '00123'
         self.submit(correction, **values)
-        self.assertIn('Виправлена вода', self.rendered(app.accounts.widget))
-        assert_muted_breadcrumb(self, app.accounts.box.get_first_child().title, service_parent)
-        self.click(app.accounts.controls['back'])
+        self.assertIn('Виправлена вода', self.rendered(app.accounts.view.widget))
+        assert_muted_breadcrumb(self, app.accounts.view.box.get_first_child().title, service_parent)
+        self.click(app.accounts.view.controls['back'])
         self.assertEqual('services', app.stack.get_visible_child_name())
         self.assertEqual(f'Послуги оселі > {self.services[self.a].title}',
-                         app.services.box.get_first_child().title.get_text())
+                         app.services.view.box.get_first_child().title.get_text())
 
         from gtk_ui.billing_forms import GtkPaymentForm
 
@@ -1726,61 +1576,61 @@ class GtkHouseholdConformanceTests(
         self.assertEqual(account_id, form._form.financial_state.account_id)
         form.widget.get_root().destroy()
         self.click(app.sidebar['services'])
-        self.click(app.services.controls['accounts'])
-        assert_muted_breadcrumb(self, app.services.box.get_first_child().title, 'Послуги оселі')
-        table = next(grid for grid in descendants(app.services.widget)
+        self.click(app.services.view.controls['accounts'])
+        assert_muted_breadcrumb(self, app.services.view.box.get_first_child().title, 'Послуги оселі')
+        table = next(grid for grid in descendants(app.services.view.widget)
                      if isinstance(grid, Gtk.Grid) and grid.has_css_class('details-grid'))
         self.assertEqual(['Рахунок', 'Баланс', 'Дії'],
                          [table.get_child_at(column, 0).get_text() for column in range(3)])
         for row, identity in ((new, 'Новий рахунок оселі'), (account_id, 'Виправлена вода')):
-            control = app.services.controls[row]
+            control = app.services.view.controls[row]
             self.assertIs(table, control.get_parent())
             self.assertEqual('Деталі рахунку', control.get_label())
             self.click(control)
-            self.assertIn(identity, app.accounts.box.get_first_child().title.get_text())
-            assert_muted_breadcrumb(self, app.accounts.box.get_first_child().title,
+            self.assertIn(identity, app.accounts.view.box.get_first_child().title.get_text())
+            assert_muted_breadcrumb(self, app.accounts.view.box.get_first_child().title,
                                    'Послуги оселі > Рахунки оселі')
             if row == new:
-                self.click(app.accounts.controls['back'])
+                self.click(app.accounts.view.controls['back'])
                 self.assertEqual('services', app.stack.get_visible_child_name())
                 self.assertEqual('Послуги оселі > Рахунки оселі',
-                                 app.services.box.get_first_child().title.get_text())
-                self.assertIn(account_id, app.services.controls)
-                table = app.services.controls[account_id].get_parent()
-        payment = self.open(app.accounts, 'payment')
+                                 app.services.view.box.get_first_child().title.get_text())
+                self.assertIn(account_id, app.services.view.controls)
+                table = app.services.view.controls[account_id].get_parent()
+        payment = self.open(app.accounts.view, 'payment')
         self.submit(payment, amount='50', date='2026-02-21', month='2026-01')
-        fact, = self.workflow.account_payments(self.workflow.context, account_id)
+        fact, = payments(self.workflow, account_id)
         self.assertEqual(Decimal('-73'), self.workflow.account_settlement(account_id).balance)
-        expander = next(node for node in descendants(app.accounts.widget) if isinstance(node, Gtk.Expander))
+        expander = next(node for node in descendants(app.accounts.view.widget) if isinstance(node, Gtk.Expander))
         self.assertFalse(expander.get_expanded())
         expander.activate()
         self.assertTrue(expander.get_expanded())
-        self.choose(app.accounts.period_filter, '2026-01')
-        self.choose(app.accounts.operation_filter, 'adjustment')
-        self.assertIn('За цими фільтрами операцій немає', self.rendered(app.accounts.widget))
-        self.choose(app.accounts.operation_filter, 'payment')
+        self.choose(app.accounts.view.filters['period'], '2026-01')
+        self.choose(app.accounts.view.filters['operation'], 'adjustment')
+        self.assertIn('За цими фільтрами операцій немає', self.rendered(app.accounts.view.widget))
+        self.choose(app.accounts.view.filters['operation'], 'payment')
         expander.activate()
         self.assertFalse(expander.get_expanded())
         self.assertEqual('Фільтри · Активні', expander.get_label())
-        reverse = self.open(app.accounts, ('payment', fact.fact_id, 'reverse'))
+        reverse = self.open(app.accounts.view, ('payment', fact.fact_id, 'reverse'))
         self.submit(reverse, reason='Повторний платіж')
-        self.assertEqual('payment', app.accounts.operation_filter.get_selected_key())
-        self.assertEqual('2026-01', app.accounts.period_filter.get_selected_key())
-        expander = next(node for node in descendants(app.accounts.widget) if isinstance(node, Gtk.Expander))
+        self.assertEqual('payment', app.accounts.view.filters['operation'].get_selected_key())
+        self.assertEqual('2026-01', app.accounts.view.filters['period'].get_selected_key())
+        expander = next(node for node in descendants(app.accounts.view.widget) if isinstance(node, Gtk.Expander))
         self.assertFalse(expander.get_expanded())
         self.assertEqual('Фільтри · Активні', expander.get_label())
-        self.assertNotIn(('payment', fact.fact_id, 'reverse'), app.accounts.controls)
-        details = self.open(app.accounts, ('payment', fact.fact_id, 'details'))
+        self.assertNotIn(('payment', fact.fact_id, 'reverse'), app.accounts.view.controls)
+        details = self.open(app.accounts.view, ('payment', fact.fact_id, 'details'))
         self.assertIn('Повторний платіж', self.rendered(details.window))
         details.window.destroy()
         self.assertEqual(Decimal('-123'), self.workflow.account_settlement(account_id).balance)
-        self.choose(app.accounts.operation_filter, '')
+        self.choose(app.accounts.view.filters['operation'], '')
         for direction, expected in (('credit', '-113'), ('debt', '-123')):
-            editor = self.open(app.accounts, 'adjustment')
+            editor = self.open(app.accounts.view, 'adjustment')
             self.choose(editor.choices['direction'], direction)
             self.submit(editor, amount='10', reason='Звірка', month='2026-01')
             self.assertEqual(Decimal(expected), self.workflow.account_settlement(account_id).balance)
-        stale = self.open(app.accounts, 'payment')
+        stale = self.open(app.accounts.view, 'payment')
         self.choose(app.household_selector.view.selector, self.b)
         self.choose(app.household_selector.view.selector, self.a)
         stale.entries['amount'].set_text('40')
@@ -1799,13 +1649,13 @@ class GtkHouseholdConformanceTests(
         )
         self.conn.commit()
         self.click(app.sidebar['services'])
-        self.click(app.services.controls['accounts'])
-        self.click(app.services.controls[account_id])
-        ledger = self.rendered(app.accounts.widget)
+        self.click(app.services.view.controls['accounts'])
+        self.click(app.services.view.controls[account_id])
+        ledger = self.rendered(app.accounts.view.widget)
         self.assertLess(ledger.index('2026-02-14'), ledger.index('Невідома'))
         self.assertNotIn('imported-dated', ledger)
-        self.choose(app.accounts.period_filter, '2025-12')
-        ledger = self.rendered(app.accounts.widget)
+        self.choose(app.accounts.view.filters['period'], '2025-12')
+        ledger = self.rendered(app.accounts.view.widget)
         self.assertIn('2026-02-14', ledger)
         self.assertNotIn('Невідома', ledger)
         self.assertIn('Борг 113.00 грн', ledger)
@@ -1814,25 +1664,25 @@ class GtkHouseholdConformanceTests(
     def test_service_account_controls_cover_future_assignment_and_malformed_amounts(self):
         self.now = datetime(2026, 2, 21)
         app = self.build_test_shell()
-        self.pages.extend((app.services, app.accounts))
+        self.pages.extend((app.services.view, app.accounts.view))
         account = self.accounts[self.a]
         service = self.store.create_service(
             self.a, 'water', 'Майбутня послуга', '2026-04', account.account_id, self.plan.plan_id,
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
-        with patch('gtk_ui.households.services.kyiv_clock', return_value=self.now):
+        with patch('presentation.households.services.kyiv_clock', return_value=self.now):
             self.click(app.sidebar['services'])
-            choice = app.services.controls[service.service_id, 'open']
+            choice = app.services.view.controls[service.service_id, 'open']
             with self.subTest('The service card has a detail action'):
-                card = catalogue_card(app.services.widget, service.title)
+                card = catalogue_card(app.services.view.widget, service.title)
                 self.assertNotIsInstance(card, Gtk.Button)
                 self.assertIn('На поточний місяць послугу не налаштовано', self.rendered(card))
                 self.assertEqual([choice], list(catalogue_inline_buttons(card, 'Детально')))
             self.click(choice)
             with self.subTest('Future account replacement'):
-                self.assertIn('Запланований рахунок з 2026-04', self.rendered(app.services.widget))
-                self.assertIn('replace-account', app.services.controls)
-                editor = self.open(app.services, 'replace-account')
+                self.assertIn('Запланований рахунок з 2026-04', self.rendered(app.services.view.widget))
+                self.assertIn('replace-account', app.services.view.controls)
+                editor = self.open(app.services.view, 'replace-account')
                 self.assertEqual('2026-04', editor.entries['month'].get_text())
                 self.choose(editor.choices['provider'], self.plan.supplier_id)
                 self.submit_preview(editor, title='Запланований рахунок', number='00033')
@@ -1840,11 +1690,11 @@ class GtkHouseholdConformanceTests(
                 self.assertNotEqual(account.account_id, self.workflow.resolve_service(
                     service.service_id, '2026-04').assignment.account_id)
         self.click(app.sidebar['services'])
-        self.click(app.services.controls['accounts'])
-        self.click(app.services.controls[account.account_id])
+        self.click(app.services.view.controls['accounts'])
+        self.click(app.services.view.controls[account.account_id])
         for key in ('payment', 'adjustment'):
             with self.subTest(key):
-                editor = self.open(app.accounts, key)
+                editor = self.open(app.accounts.view, key)
                 self.fill(editor.entries['amount'], 'помилка')
                 if key == 'adjustment':
                     self.fill(editor.entries['reason'], 'Звірка')
@@ -2206,7 +2056,7 @@ class GtkHouseholdConformanceTests(
         )
         personal = self.workflow.create_supplier_account(context, provider, '123')
         account = self.workflow.create_account(context, 'Water', personal.supplier_account_id)
-        retained = self.open(app.services, 'new')
+        retained = self.open(app.services.view, 'new')
         self.choose(retained.choices['service'], 'stale-water')
         self.choose(retained.choices['method'], 'monthly_amount')
         self.choose(retained.choices['account'], account.account_id)
@@ -2380,9 +2230,9 @@ class GtkHouseholdConformanceTests(
         from core.payments import PaymentAmountChoice
         from gtk_ui.billing_forms import GtkBilledForm, GtkPaymentForm
         context = self.workflow.context
-        stream = self.workflow.create_stream(context, (MeasurementChannel('main', 'main', 'м³'),))
+        stream = add_stream(self.workflow, (MeasurementChannel('main', 'main', 'м³'),))
         identity = stream.stream.stream_id
-        service = self.workflow.create_service(context, 'water', 'Absent meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', identity, 'main'), ('drainage', identity, 'main')))
+        service = self.store.create_service(self.a, 'water', 'Absent meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', identity, 'main'), ('drainage', identity, 'main')))
         meters = self.make_page('meters')
         self.assertFalse(any(item.snapshot.stream.stream_id == identity for item in
                              self.workflow.meter_installations(context)))
@@ -2410,7 +2260,7 @@ class GtkHouseholdConformanceTests(
         payment._custom_entry.set_text('42')
         self.click(next(w for w in descendants(payment.widget) if isinstance(w, Gtk.Button) and w.get_label() == 'Підтвердити оплату'))
         self.assertEqual(Decimal('-186'), self.workflow.account_settlement(self.accounts[self.a].account_id).balance)
-        self.assertEqual((), next(s for s in self.workflow.list_streams() if s.stream.stream_id == identity).episodes)
+        self.assertEqual((), next(s for s in streams(self.workflow) if s.stream.stream_id == identity).episodes)
 
     def test_onboarding_real_controls_duplicates_cancel_validation_and_restart(self):
         workflow = self.workflow
@@ -2444,7 +2294,7 @@ class GtkHouseholdConformanceTests(
         restarted = build_desktop_workflow(self.store.connection_factory, clock=lambda: self.now)
         self.assertEqual(home.household_id, self.workspace(restarted).household_id)
         self.assertEqual(identities, {service.service_id for service in restarted.list_services()})
-        self.assertEqual((), restarted.list_streams())
+        self.assertEqual((), streams(restarted))
         self.assert_empty_month_facts(home.household_id, saved=False)
 
     def observe_native_outputs(self, period):
@@ -2626,9 +2476,9 @@ class GtkHouseholdConformanceTests(
         for selected in (self.a, self.b, self.a, empty, self.a):
             self.choose(app.household_selector.view.selector, selected)
             self.click(app.sidebar['services'])
-            adapter = app.services
+            adapter = app.services.view
             for _ in range(2):
-                adapter.refresh()
+                app.services.refresh()
                 if 'accounts' in retained_boxes:
                     self.assertIs(retained_boxes['accounts'], adapter.box)
                 retained_boxes['accounts'] = adapter.box
@@ -2654,7 +2504,7 @@ class GtkHouseholdConformanceTests(
         for route, command, key in (('services', app.sidebar['services'], 'supplier'),
                                     ('meters', app.sidebar['meters'], 'named')):
             self.click(command)
-            page = app.meters.view if route == "meters" else app.services
+            page = app.meters.view if route == "meters" else app.services.view
             if route == 'services':
                 self.click(page.controls['accounts'])
             editor = self.open(page, key)
@@ -2669,10 +2519,9 @@ class GtkHouseholdConformanceTests(
 
     def test_hidden_open_feedback_has_one_header_card_gap(self):
         from gtk_ui.form_style import content_card, show_error
-        from gtk_ui.households.page import HouseholdPage
         from tests.gtk_form_style_conformance import settle
         for width in (450, 760):
-            page = HouseholdPage(cast(DesktopWorkflows, self.workflow), lambda: None)
+            page = GtkPage()
             page.start('Оселя')
             card = content_card()
             card.append(Gtk.Label(label='Запис'))
@@ -2778,7 +2627,7 @@ class GtkHouseholdConformanceTests(
                 observe(app.win, f'household-{route}-{size[0]}', size)
         self.choose(app.household_selector.view.selector, self.a)
         self.click(app.sidebar['services'])
-        page = app.services
+        page = app.services.view
         service_id = self.services[self.a].service_id
         for key in ('new', 'supplier', 'supplier_account', 'account'):
             if key == 'supplier':
@@ -2794,7 +2643,7 @@ class GtkHouseholdConformanceTests(
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
         sizes = ((1024, 700), (1200, 800))
-        with patch('gtk_ui.households.services.kyiv_clock', return_value=datetime(2026, 2, 21)):
+        with patch('presentation.households.services.kyiv_clock', return_value=datetime(2026, 2, 21)):
             for size in sizes:
                 self.click(app.sidebar['services'])
                 observe(app.win, f'service-list-{size[0]}', size)
@@ -2815,27 +2664,27 @@ class GtkHouseholdConformanceTests(
                            and key[0] == 'account' and key[-1] == account_id)
                 self.click(page.controls[key])
                 observe(app.win, f'account-empty-{size[0]}', size)
-        correction = self.open(app.accounts, 'correct')
+        correction = self.open(app.accounts.view, 'correct')
         observe(correction.window, 'account-correction', (460, 600))
         correction.window.destroy()
-        payment_editor = self.open(app.accounts, 'payment')
+        payment_editor = self.open(app.accounts.view, 'payment')
         self.click(payment_editor.save)
         observe(payment_editor.window, 'account-payment-feedback', (460, 500))
         self.submit(payment_editor, amount='25', month='2026-01', date='2026-02-21')
-        payment = self.workflow.account_payments(self.workflow.context, account_id)[0]
-        reversal = self.open(app.accounts, ('payment', payment.fact_id, 'reverse'))
+        payment = payments(self.workflow, account_id)[0]
+        reversal = self.open(app.accounts.view, ('payment', payment.fact_id, 'reverse'))
         observe(reversal.window, 'account-reversal', (460, 500))
         self.submit(reversal, reason='Повторний запис')
-        adjustment = self.open(app.accounts, 'adjustment')
+        adjustment = self.open(app.accounts.view, 'adjustment')
         observe(adjustment.window, 'account-adjustment', (460, 500))
         self.submit(adjustment, amount='10', month='2026-01', reason='Звірка балансу')
         for size in sizes:
-            self.choose(app.accounts.operation_filter, '')
+            self.choose(app.accounts.view.filters['operation'], '')
             observe(app.win, f'account-populated-{size[0]}', size)
-            self.choose(app.accounts.operation_filter, 'adjustment')
+            self.choose(app.accounts.view.filters['operation'], 'adjustment')
             observe(app.win, f'account-filtered-{size[0]}', size)
         for key in ((service_id, 'assignment'), (service_id, 'cease'), (service_id, 'resume'),
-                    (service_id, 'defaults'), (service_id, 'history')):
+                    (service_id, 'history')):
             self.click(app.sidebar['services'])
             editor = self.open(page, key)
             observe(editor.window, 'service-' + key[1])
@@ -2949,7 +2798,7 @@ class GtkHouseholdConformanceTests(
         self.click(app.sidebar['services'])
         service_id = self.services[self.workflow.context.household_id].service_id
         for size in sizes:
-            binding = self.open(app.services, (service_id, 'binding'))
+            binding = self.open(app.services.view, (service_id, 'binding'))
             self.submit(binding, month='2026-02')
             observe(binding.window, f'household-meter-binding-{size[0]}', (460 if size[0] == 1024 else 620, 600))
             binding.window.destroy()

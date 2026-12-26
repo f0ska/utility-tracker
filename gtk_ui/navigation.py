@@ -12,10 +12,6 @@ from presentation.navigation import (
     CATALOGUE,
     HISTORY,
     LOG_BANNER_REFRESH_SECONDS,
-    MANAGEMENT,
-    METERS,
-    SERVICE_ACCOUNT,
-    SERVICES,
     ShellNavigation,
 )
 
@@ -55,26 +51,11 @@ class GtkShellNavigation(ShellNavigation):
                 button.remove_css_class("sidebar-button-active")
         self.btn_readings.set_sensitive(self.readings_enabled)
 
-    def refresh_page(self, route, *, restart=False):
+    def refresh_native_page(self, route, *, restart=False):
         if route == HISTORY:
             self.history.refresh(restart=restart)
-        elif route == SERVICES and restart:
-            self.services.show_list()
-        else:
-            if route == SERVICE_ACCOUNT and restart:
-                self.accounts.context = None
-            {
-                METERS: self.meters,
-                SERVICES: self.services,
-                SERVICE_ACCOUNT: self.accounts,
-                CATALOGUE: self.catalogue,
-                MANAGEMENT: self.household_management,
-            }[route].refresh()
-
-    def forget_household_pages(self):
-        self.services.service_id = None
-        self.services.show_accounts = False
-        self.accounts.context = None
+        elif route == CATALOGUE:
+            self.catalogue.refresh()
 
     def show_dashboard_prompt(self, message):
         self.dashboard_warning.set_label(message or "")
@@ -101,24 +82,6 @@ class GtkShellNavigation(ShellNavigation):
 
     def show_details(self, screen, *, parent_title):
         self.details.show(screen, parent_title=parent_title)
-
-    def open_service_account(self, context, account_id, parent_title):
-        if self._workspace_actions_allowed():
-            self.accounts.show(context, account_id, parent_title=parent_title)
-            self._show_route(SERVICE_ACCOUNT)
-
-    def close_service_account(self):
-        if self._workspace_actions_allowed() and self.accounts.context == self.workflows.context:
-            self._show_route(SERVICES)
-            self.refresh_page(SERVICES)
-
-    def open_provider_followup(self, context, notice, *, switch):
-        if not self._validate_retained_context(context):
-            return
-        try:
-            self.services.open_provider_followup(context, notice, switch=switch)
-        except ValueError as error:
-            self.show_error_dialog("Помилка", str(error))
 
     # Effects
 

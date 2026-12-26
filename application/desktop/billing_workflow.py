@@ -1,7 +1,6 @@
 
 from application.desktop.contract import (
     BalanceAdjustmentForm,
-    BalanceAdjustmentItem,
     BalanceAdjustmentKind,
     BilledForm,
     ConflictError,
@@ -116,18 +115,6 @@ class DesktopHouseholdBillingWorkflow:
             return self.ledger_factory(household).get(account_id)
         return _household_financial_call(operation)
 
-    def account_payments(self, context, account_id):
-        def operation():
-            household = self.selection.require_context(context)
-            return self.ledger_factory(household).list_payments(account_id)
-        return _household_financial_call(operation)
-
-    def account_adjustments(self, context, account_id):
-        def operation():
-            household = self.selection.require_context(context)
-            return self.ledger_factory(household).list_adjustments(account_id)
-        return _household_financial_call(operation)
-
 
 class HouseholdDesktopBilling:
     """Existing desktop forms backed by retained household financial commands."""
@@ -229,7 +216,7 @@ class HouseholdDesktopBilling:
             raise NotFoundError('Особовий рахунок не знайдено')
         month = previous_period(self._clock())
         state = self._state(month, account=account_key)
-        return BalanceAdjustmentForm(account_key, account.title, self._account_ledger.get(account_key).balance, month, tuple(BalanceAdjustmentItem(a.fact_id, a.month, a.amount, a.reason) for a in self._account_ledger.list_adjustments(account_key)), state.context, state)
+        return BalanceAdjustmentForm(account_key, account.title, month, state.context, state)
 
     def submit_balance_adjustment(self, command):
         from dataclasses import replace
@@ -251,10 +238,6 @@ class HouseholdDesktopBilling:
             raise ValidationError('Введіть додатну суму', (FieldProblem('balance_adjustment.amount', 'Сума має бути більшою за нуль'),))
         command = replace(command, financial_state=replace(command.financial_state, month=command.effective_period))
         return self._submit(command, 'adjustment', amount=amount if kind is BalanceAdjustmentKind.CREDIT else -amount, reason=reason)
-
-    def cancel_balance_adjustment(self, command):
-        reason = self._reason(command.reason, 'balance_adjustment.cancellation_reason')
-        return self._submit(command, 'reverse_adjustment', fact_id=command.adjustment_id, reason=reason)
 
     @staticmethod
     def _reason(value, field):

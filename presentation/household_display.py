@@ -1,7 +1,7 @@
 """Pure human-readable household tariff and physical-meter labels."""
 import json
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 
 from core.catalog import ChargeKind, TariffComponentDefinition
 from core.households import HouseholdPlan
@@ -68,7 +68,7 @@ def tariff_schedule(plan: HouseholdPlan) -> str:
     return '\n'.join(lines)
 
 
-def distinct_labels(items: list[tuple[str, str]]) -> dict[str, str]:
+def distinct_labels[KeyT: Hashable](items: list[tuple[KeyT, str]]) -> dict[KeyT, str]:
     """Keep equal visible names distinguishable without displaying identifiers."""
     totals = Counter(value for _, value in items)
     seen: Counter[str] = Counter()

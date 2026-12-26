@@ -109,7 +109,22 @@ class TextLabel(QLabel):
 
 
 class DropDown(QComboBox):
-    """A combo box with the arrow GTK draws."""
+    """A combo box with the arrow GTK draws, as wide as its selected caption."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.currentIndexChanged.connect(self.updateGeometry)
+
+    def setCurrentIndex(self, index: int) -> None:
+        super().setCurrentIndex(index)
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        self.ensurePolished()
+        return QSize(self.fontMetrics().horizontalAdvance(self.currentText()) + 48, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
@@ -129,8 +144,12 @@ class KeyDropDown(DropDown):
         self.clear()
         for key, title in items:
             self.addItem(title, key)
-        self.setCurrentIndex(max(0, self.findData(selected)))
+        self.setCurrentIndex(max(0, self.index_of(selected)))
         self.blockSignals(False)
+
+    def index_of(self, key: Hashable) -> int:
+        """Position of an equal key, or -1; `findData` finds only the identical tuple."""
+        return next((index for index in range(self.count()) if self.itemData(index) == key), -1)
 
     def get_selected_key(self):
         return self.currentData()
@@ -220,6 +239,32 @@ class CheckBox(QCheckBox):
         mark = tinted_pixmap(CHECK_ICON, palette_for(is_dark())["canvas"], 14, self.devicePixelRatioF())
         with QPainter(self) as painter:
             painter.drawPixmap(box.x() + (box.width() - 14) // 2, box.y() + (box.height() - 14) // 2, mark)
+
+
+def _fold_color() -> str:
+    colors = palette_for(is_dark())
+    return blend(colors["ink"], colors["canvas"], 0.7)
+
+
+class FoldButton(QPushButton):
+    """A caption with an arrow that folds the content below it away."""
+
+    def __init__(self, *, expanded: bool):
+        super().__init__()
+        self.setProperty("role", "fold")
+        self.setCheckable(True)
+        self.setChecked(expanded)
+        self.setAutoDefault(True)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        arrow = tinted_pixmap(ARROW_ICON, _fold_color(), 16, self.devicePixelRatioF())
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.translate(8, self.height() / 2)
+            if not self.isChecked():
+                painter.rotate(-90)
+            painter.drawPixmap(-8, -8, arrow)
 
 
 class GlyphLabel(QLabel):

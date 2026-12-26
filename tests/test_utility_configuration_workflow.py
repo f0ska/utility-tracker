@@ -32,6 +32,7 @@ from core.metering_records import MeteringStorageError
 from core.period_workflow import AmountUpdate, UtilityPeriodInput
 from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 from tests import test_utility_configuration_periods as fixtures
+from tests.household_records import add_stream
 
 
 class UtilityConfigurationWorkflowTests(unittest.TestCase):
@@ -511,7 +512,7 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 15))
         workflow.select_household(self.h)
         channel = MeasurementChannel('main', 'Custom register', 'м³')
-        identity = workflow.create_stream(workflow.context, (channel,)).stream.stream_id
+        identity = add_stream(workflow, (channel,)).stream.stream_id
         bindings = tuple(MeasurementBinding(self.service.service_id, key, key, '2026-02', (MeterCapability(identity, 'main', 'м³'),), 'single') for key in ('supply', 'drainage'))
         workflow.submit_utility(workflow.utility_form(UtilityAgreementChange(self.h, self.service.service_id, '2026-02', self.account.account_id, 'water-plan', 'offer', bindings)))
         installed = workflow.submit_meter(workflow.meter_form(identity, 'install'), self.values('10'))

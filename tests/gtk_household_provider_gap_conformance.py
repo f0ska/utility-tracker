@@ -45,6 +45,7 @@ from tests.gtk_household_controls import (
     catalogue_menu_items,
     descendants,
 )
+from tests.household_records import streams
 
 
 class GtkHouseholdProviderGapTests(GtkHouseholdControls):
@@ -111,7 +112,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
     def test_native_provider_switch_bills_absence_after_dormant_closure(self):
         database, now, desktop, home, _, service, stream, first, second = self.provider_gap_fixture(late=True)
         workflow = desktop.workflows
-        original, = workflow.list_streams()
+        original, = streams(workflow)
         now[0] = datetime(2026, 2, 1)
         meters = HouseholdMetering(SQLiteHouseholds(connection_factory(database), desktop_clock=lambda: now[0])).meters
         meters.save_monthly_reading(
@@ -121,7 +122,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         now[0] = datetime(2026, 1, 21)
         cutoff = ProviderCutoff(first, 'water', '2026-02')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
-        closed, = workflow.list_streams()
+        closed, = streams(workflow)
         self.assertEqual(self.values('110'), closed.episodes[0].closing_values)
         now[0] = datetime(2026, 4, 21)
         self.save_native_absent_bill(workflow, '2026-03', service.service_id)
@@ -133,9 +134,9 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
             self.assertEqual(('2026-01', '2026-01'), reopened.execute(
                 'SELECT last_active_month,dormant_after_month FROM household_stream_collection WHERE stream_id=?', (stream,),
             ).fetchone())
-        self.assertEqual((closed,), workflow.list_streams())
+        self.assertEqual((closed,), streams(workflow))
         workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('300'))
-        reopened_stream, = workflow.list_streams()
+        reopened_stream, = streams(workflow)
         old, fresh = reopened_stream.episodes
         self.assertEqual(closed.episodes[0], old)
         self.assertEqual(('2026-04', self.values('300')), (fresh.opening.month, fresh.opening_values))
@@ -181,7 +182,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
                 'SELECT provider_id FROM household_charges WHERE household_id=? AND month=?',
                 (home.household_id, '2026-04'),
             ).fetchone())
-        self.assertEqual(self.values('120'), workflow.list_streams()[0].episodes[0].closing_values)
+        self.assertEqual(self.values('120'), streams(workflow)[0].episodes[0].closing_values)
         self.assertEqual([], shortcuts())
 
     def confirm_late_water_cutoff(self, app):
@@ -205,7 +206,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
 
         database, now, desktop, home, _, service, stream, first, _ = self.provider_gap_fixture(late=True)
         workflow = desktop.workflows
-        original, = workflow.list_streams()
+        original, = streams(workflow)
         now[0] = datetime(2026, 2, 1)
         meters = HouseholdMetering(SQLiteHouseholds(connection_factory(database), desktop_clock=lambda: now[0])).meters
         meters.save_monthly_reading(
@@ -228,7 +229,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
 
         self.assertEqual(1, len(shortcuts()))
         workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('300'))
-        before, = workflow.list_streams()
+        before, = streams(workflow)
         closed, successor = before.episodes
         self.assertEqual(self.values('110'), closed.closing_values)
         self.assertEqual('2026-03', successor.opening.month)
@@ -254,14 +255,14 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         database, now, desktop, home, _, service, stream, first, _ = self.provider_gap_fixture(late=True)
         workflow = desktop.workflows
         now[0] = datetime(2026, 4, 21)
-        original, = workflow.list_streams()
+        original, = streams(workflow)
         app = UtilityTrackerApp(WorkspaceLaunch(desktop=desktop, database=database))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
         self.confirm_late_water_cutoff(app)
         self.assertEqual((ProviderCutoff(first, 'water', '2026-02'),), workflow.list_provider_cutoffs())
-        self.assertEqual((original,), workflow.list_streams())
+        self.assertEqual((original,), streams(workflow))
         app.refresh_meters()
         self.assertTrue(any(isinstance(widget, Gtk.Button) and widget.get_visible()
                             and widget.get_label() == 'Відкрити показники за 2026-01'
@@ -379,7 +380,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.assertEqual((('2026-01', service.service_id),), charges)
         reopened = build_desktop_workflow(database=database, clock=lambda: now[0])
         reopened.select_household(home.household_id)
-        episode, = next(item.episodes for item in reopened.list_streams() if item.stream.stream_id == stream)
+        episode, = next(item.episodes for item in streams(reopened) if item.stream.stream_id == stream)
         self.assertEqual('2026-01', episode.closing.month if episode.closing else None)
         self.assertEqual(self.values('110'), episode.closing_values)
         self.assertEqual([], shortcuts())
@@ -391,7 +392,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.assertIn('Місяць операції: 2026-03', self.rendered(install.box))
         self.fill(install.entries['1'], '300')
         self.click(install.save)
-        _, replacement = next(item.episodes for item in reopened.list_streams() if item.stream.stream_id == stream)
+        _, replacement = next(item.episodes for item in streams(reopened) if item.stream.stream_id == stream)
         self.assertEqual('2026-03', replacement.opening.month)
         self.assertEqual(self.values('300'), replacement.opening_values)
         resumed, = (item for item in reopened.meter_installations(self.workspace(reopened))
@@ -402,9 +403,9 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.assertIn('2026-01', self.rendered(history.box))
         history.window.close()
         app.services.show_list()
-        self.click(app.services.controls[service.service_id, 'open'])
-        self.pages.append(app.services)
-        stop = self.open(app.services, (service.service_id, 'cease'))
+        self.click(app.services.view.controls[service.service_id, 'open'])
+        self.pages.append(app.services.view)
+        stop = self.open(app.services.view, (service.service_id, 'cease'))
         self.fill(stop.entries['closure_date'], '2026-04-21')
         self.click(self.command(stop, 'Перевірити'))
         self.assertEqual('', stop.error.get_text())

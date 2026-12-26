@@ -304,12 +304,13 @@ Qt provides:
   payment of unpaid charges, bill details, the quick report and Excel export;
 - entry of readings for a new month, correction of saved readings, provider amounts,
   payments, skips and their cancellation;
-- «Послуги оселі»: services based on the built-in presets except gas distribution, their
-  account and tariff by month, their connection to meters, disabling and resuming;
+- «Послуги оселі»: connecting catalogue services, switching their provider, their account,
+  tariff and meters by month, stopping with final readings, and resuming;
 - «Лічильники»: meters, their readings, adding, editing, removal and pending final readings;
 - «Тарифи»: preset tariffs, rate changes with a preview, and optional correction of
   the previous month's charges;
-- «Рахунки»: accounts, account payments, balance adjustments and their reversal;
+- the accounts of a household: new providers and accounts, corrections, payments, balance
+  adjustments and their reversal;
 - «Керування оселями»: creating, archiving, restoring and deleting households;
 - selecting a household, the theme saved by GTK, and new log warnings above
   the page.
@@ -317,9 +318,7 @@ Qt provides:
 These functions are available only in GTK:
 
 - «Послуги й тарифи»: the catalogue of providers, services and tariffs, and provider
-  cutoffs with their dashboard notices;
-- connecting a household to a catalogue service and switching its provider;
-- editing accounts, and stopping a service with its final readings;
+  cutoffs;
 - «Налаштування»: the theme, backups and Google Drive;
 - «Початок роботи» and startup recovery.
 

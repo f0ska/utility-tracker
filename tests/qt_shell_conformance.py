@@ -173,7 +173,7 @@ class QtShellConformanceTests(unittest.TestCase):
         texts = {label.text() for label in self.shell.dashboard.widget.findChildren(QLabel)}
         self.assertIn("Поточний стан", texts)
         self.assertEqual(
-            ["Панель", "Історія", "Лічильники", "Послуги оселі", "Тарифи", "Рахунки"],
+            ["Панель", "Історія", "Лічильники", "Послуги оселі", "Тарифи"],
             [button.text() for button in self.shell.sidebar.values()],
         )
 

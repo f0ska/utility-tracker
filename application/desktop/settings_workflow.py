@@ -1,5 +1,5 @@
 
-from application.desktop.household_contract import HouseholdDefaultsForm, SharedPlanForm
+from application.desktop.household_contract import SharedPlanForm
 from core.households import HouseholdConflictError
 
 
@@ -41,12 +41,3 @@ class DesktopHouseholdSettingsWorkflow:
     def copy_plan(self, form, name):
         self._plan_context(form.context)
         return self.storage.copy_plan(form.plan.plan_id, name, form.plan.revision)
-
-    def defaults_form(self, service_id):
-        household = self.selection.require_context(self.selection.context)
-        revision, values = self.storage.quantity_defaults(household, service_id)
-        return HouseholdDefaultsForm(self.selection.context, service_id, revision, values)
-
-    def submit_defaults(self, form, values):
-        household = self.selection.require_context(form.context)
-        self.storage.save_quantity_defaults(household, form.service_id, form.expected_revision, values)

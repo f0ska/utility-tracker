@@ -14,6 +14,7 @@ from application.onboarding import (
     HouseholdOnboardingWorkflow,
 )
 from composition import build_desktop_workflow
+from tests.household_records import streams
 
 
 class HouseholdOnboardingTests(unittest.TestCase):
@@ -29,9 +30,9 @@ class HouseholdOnboardingTests(unittest.TestCase):
             assert desktop.context is not None
             self.assertEqual('household', desktop.context.workspace_kind)
             self.assertEqual({'Cold', 'Hot'}, {s.title for s in desktop.list_services()})
-            streams = desktop.list_streams()
-            self.assertEqual([0, 1], sorted(len(s.episodes) for s in streams))
-            self.assertEqual(Decimal('100'), next(s for s in streams if s.episodes).episodes[0].opening_values[0].value)
+            measured = streams(desktop)
+            self.assertEqual([0, 1], sorted(len(s.episodes) for s in measured))
+            self.assertEqual(Decimal('100'), next(s for s in measured if s.episodes).episodes[0].opening_values[0].value)
             with sqlite3.connect(target) as conn:
                 for table in ('tariffs', 'accounts', 'utility_services', 'tariff_rates', 'household_periods', 'household_charges', 'household_payments', 'household_adjustments', 'periods', 'charges', 'account_payments', 'account_balance_adjustments'):
                     self.assertEqual(0, conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0], table)

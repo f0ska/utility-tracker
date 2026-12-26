@@ -1,6 +1,7 @@
 """Real Qt household controls share the GTK observation scenarios."""
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 from unittest.mock import Mock
 
 from PySide6.QtCore import Qt
@@ -11,18 +12,18 @@ from PySide6.QtWidgets import (
     QPushButton,
     QWidget,
 )
+from shiboken6 import isValid
 
 from application.desktop.contract import ActionKey
 from core.metering import MeasurementChannel
 from core.payments import PaymentAmountChoice
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.controls import CopyAmountButton
-from qt_ui.households.accounts import QtHouseholdAccounts
-from qt_ui.households.services import QtHouseholdServices
 from qt_ui.households.tariffs import QtHouseholdTariffs
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.shell import QtShell
 from qt_ui.views import QtPage, QtSelectorView
+from tests.household_records import add_stream, streams
 from tests.parity import household_cases, household_screen_cases
 from tests.qt_dialog_helpers import open_windows, rendered_labels
 
@@ -33,9 +34,11 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
         cls.app = QApplication.instance() or QApplication([])
 
     def make_page(self, kind):
-        constructors = {'services': QtHouseholdServices, 'accounts': QtHouseholdAccounts, 'tariffs': QtHouseholdTariffs}
-        page = constructors[kind](self.workflow, lambda: None)
-        page.refresh()
+        if kind == 'tariffs':
+            page = QtHouseholdTariffs(self.workflow, lambda: None)
+            page.refresh()
+        else:
+            page = self.make_shared_page(kind, self.workflow, self.new_view())
         self.pages.append(page)
         return page
 
@@ -52,10 +55,17 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
         self.app.processEvents()
 
     def choose(self, control, key):
-        index = control.findData(key)
+        index = control.index_of(key)
         self.assertGreaterEqual(index, 0)
         control.setCurrentIndex(index)
         self.app.processEvents()
+
+    def submit(self, editor, **values):
+        for key, value in values.items():
+            self.fill(editor.entries[key], value)
+        self.click(editor.save)
+        if isValid(editor.error):  # an accepted form closes with its window
+            self.assertEqual('', self.rendered(editor.error))
 
     def fill(self, entry, value):
         entry.setText(value)
@@ -136,27 +146,15 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
     def is_open(self, editor):
         return editor.window in open_windows()
 
+    def caption(self, command):
+        return command.text()
+
+    def toggle(self, check):
+        check.click()
+        self.app.processEvents()
+
     def selected_tab(self, page):
         return page.tabs.currentIndex()
-
-    def test_canonical_records_preserve_qt_preset_controls_and_navigation(self):
-        canonical = self.canonical_fixed_service()
-        legacy = self.services[self.a].service_id
-        with self.subTest(surface='services'):
-            services = self.make_page('services')
-            self.assertIn('Canonical service', self.rendered(services.widget))
-            for action in ('assignment', 'stream', 'binding', 'defaults'):
-                self.assertNotIn((canonical.service_id, action), services.controls)
-                self.assertIn((legacy, action), services.controls)
-        with self.subTest(surface='tariffs and shell'):
-            self.workflow.select_household(self.b)
-            shell, _, _ = self.shell()
-            self.choose(self.selector(shell), self.a)
-            self.click(shell.findChild(QPushButton, 'route-tariffs'))
-            self.assertIn(self.plan.plan_id, self.rendered(shell.tariffs.widget))
-            self.click(shell.findChild(QPushButton, 'route-meters'))
-            self.assertEqual('meters', shell.active_tab)
-            self.assertIn('Показники за 2026-01', self.rendered(shell._pages['meters']))
 
     def test_native_financial_validation_recovery(self):
         shell, dialogs, _ = self.shell()
@@ -180,9 +178,32 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
                 result.update(custom=lambda: button.setChecked(True), selected=button.isChecked)
             return result
         self.exercise_native_skip_recovery(lambda caption: self.click(self.find_button(shell.dashboard.widget, caption)), dialogs.show_error)
-        self.exercise_native_financial_recovery(open_form, dialogs.show_error)
+        def account_editor(key):
+            services: Any = shell.services.view
+            shell.switch_tab('services')
+            self.click(services.controls['accounts'])
+            self.click(services.controls[self.accounts[self.a].account_id])
+            editor = self.open(shell.accounts.view, key)
+            if key == 'adjustment':
+                self.fill(editor.entries['month'], '2026-01')
+            return editor
+        self.exercise_native_financial_recovery(open_form, dialogs.show_error, account_editor=account_editor)
         for window in open_windows():
             window.close()
+
+    def test_form_widens_for_a_longer_choice(self):
+        plain = self.accounts[self.a].account_id
+        self.store.create_account(self.a, 'Рахунок із довгою назвою для оплати всіх послуг двох квартир')
+        page = self.make_page('services')
+        self.click(page.controls[self.services[self.a].service_id, 'open'])
+        editor: Any = self.open(page, 'replace-account')
+        width, choice = editor.window.width(), editor.choices['target']
+        self.choose(choice, next(row.account_id for row in self.workflow.list_accounts() if row.account_id != plain))
+        for _ in range(5):
+            self.app.processEvents()
+        self.assertGreater(editor.window.width(), width)
+        self.assertLessEqual(choice.mapTo(editor.window, choice.rect().bottomRight()).x(), editor.window.width())
+        self.assertGreater(choice.width(), choice.fontMetrics().horizontalAdvance(choice.currentText()))
 
     def test_native_saved_role_report_clipboard(self):
         household, service, account, plan = self.saved_role_fixture()
@@ -401,7 +422,7 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
         self.assertFalse(readings.isEnabled())
         self.choose(self.selector(shell), self.b)
         self.choose(self.selector(shell), self.a)
-        for route in ('accounts', 'tariffs', 'meters', 'services', 'history', 'dashboard'):
+        for route in ('tariffs', 'meters', 'services', 'history', 'dashboard'):
             self.click(shell.findChild(QPushButton, 'route-' + route))
             self.assertEqual(route, shell.active_tab)
             self.assertTrue(shell._pages[route].isVisibleTo(shell))
@@ -409,7 +430,7 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
     def test_real_shell_navigation_destinations_scoped_reports_and_locked_month(self):
         self.now = self.now.replace(month=3)
         shell, dialogs, effects = self.shell()
-        for route in ('accounts', 'tariffs', 'meters', 'services', 'history', 'dashboard'):
+        for route in ('tariffs', 'meters', 'services', 'history', 'dashboard'):
             self.click(shell.findChild(QPushButton, 'route-' + route))
             self.assertEqual(route, shell.active_tab)
         self.assertIn('Water', self.rendered(shell.dashboard.widget))
@@ -448,7 +469,6 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
         effects.save_export.assert_not_called()
         dialogs.show_error.assert_called()
         self.choose(self.selector(shell), self.a)
-        shell.switch_tab('accounts')
         shell.switch_tab('tariffs')
         self.assertIn(self.plan.plan_id, self.rendered(shell.tariffs.widget))
 
@@ -464,9 +484,9 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
         dialogs.show_error.assert_called()
 
     def test_initial_absence_provider_bill_payment_and_stale_financial_forms(self):
-        stream = self.workflow.create_stream(self.workflow.context, (MeasurementChannel('main', 'main', 'м³'),))
+        stream = add_stream(self.workflow, (MeasurementChannel('main', 'main', 'м³'),))
         identity = stream.stream.stream_id
-        service = self.workflow.create_service(self.workflow.context, 'water', 'Absent meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', identity, 'main'), ('drainage', identity, 'main')))
+        service = self.store.create_service(self.a, 'water', 'Absent meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', identity, 'main'), ('drainage', identity, 'main')))
         self.now = datetime(2026, 3, 21)
         form = self.workflow.period_form('2026-02')
         def submit_period(command):
@@ -492,7 +512,7 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
         payment._custom.setText('42')
         self.click(payment.findChild(QPushButton, 'payment-submit'))
         self.assertEqual(Decimal('-186'), self.workflow.account_settlement(self.accounts[self.a].account_id).balance)
-        self.assertEqual((), next(s for s in self.workflow.list_streams() if s.stream.stream_id == identity).episodes)
+        self.assertEqual((), next(s for s in streams(self.workflow) if s.stream.stream_id == identity).episodes)
         shell, dialogs, _effects = self.shell()
         shell.open_billed_form('2026-02', service.service_id)
         stale = open_windows()[-1].current_view

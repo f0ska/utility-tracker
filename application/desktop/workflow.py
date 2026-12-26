@@ -160,13 +160,6 @@ class DesktopWorkflow:
         self._check_command(command)
         return self._billing_call('submit_balance_adjustment', command)
 
-    def cancel_balance_adjustment(
-        self,
-        command: SubmitBalanceAdjustmentCancellation,
-    ) -> MutationResult:
-        self._check_command(command)
-        return self._billing_call('cancel_balance_adjustment', command)
-
     def period_form(self, period: str | None = None, *, installation_labels: bool = False, amend: bool = False) -> PeriodForm:
         self._selected_household()
         return self._period.period_form(period, installation_labels=installation_labels, amend=amend)
@@ -431,17 +424,11 @@ class DesktopWorkflow:
     def list_services(self):
         return self.household.list_services()
 
-    def create_service(self, context, preset_key, title, effective_month, account_id, plan_id, *, submission_supplier_account_id=None, bindings=(), sort_order=0):
-        return self.household.create_service(context, preset_key, title, effective_month, account_id, plan_id, submission_supplier_account_id=submission_supplier_account_id, bindings=bindings, sort_order=sort_order)
-
     def service_histories(self, service_id):
         return self.household.service_histories(service_id)
 
     def resolve_service(self, service_id, month):
         return self.household.resolve_service(service_id, month)
-
-    def replace_service_bindings(self, context, service_id, bindings, *, expected_revision):
-        return self.household.replace_service_bindings(context, service_id, bindings, expected_revision=expected_revision)
 
     def meter_binding_form(self, context: HouseholdContext, service_id: str, month: str) -> MeterBindingForm:
         return self.household.meter_binding_form(context, service_id, month)
@@ -460,12 +447,6 @@ class DesktopWorkflow:
 
     def remove_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, month: str, finals: tuple[Decimal, ...], removed_on: date | None) -> MeterInstallation:
         return self.household.remove_meter_installation(context, expected, month, finals, removed_on)
-
-    def list_streams(self):
-        return self.household.list_streams()
-
-    def create_stream(self, context, channels):
-        return self.household.create_stream(context, channels)
 
     def assignment_form(self, service_id, month):
         return self.household.assignment_form(service_id, month)
@@ -514,15 +495,3 @@ class DesktopWorkflow:
 
     def copy_plan(self, form, name):
         return self.household_settings.copy_plan(form, name)
-
-    def defaults_form(self, service_id):
-        return self.household_settings.defaults_form(service_id)
-
-    def submit_defaults(self, form, values):
-        return self.household_settings.submit_defaults(form, values)
-
-    def account_payments(self, context, account_id):
-        return self.household_finance.account_payments(context, account_id)
-
-    def account_adjustments(self, context, account_id):
-        return self.household_finance.account_adjustments(context, account_id)

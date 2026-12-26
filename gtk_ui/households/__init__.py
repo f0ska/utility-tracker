@@ -1,1 +1,0 @@
-"""Native GTK household screens."""

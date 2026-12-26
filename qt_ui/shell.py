@@ -18,8 +18,8 @@ from application.desktop.contract import (
     DetailsScreen,
 )
 from application.desktop.interfaces import DesktopWorkflows
+from presentation.command_errors import command_error_message
 from presentation.navigation import (
-    CATALOGUE,
     DASHBOARD,
     DETAILS,
     HIDE_LOG_BANNER_CAPTION,
@@ -45,21 +45,14 @@ from qt_ui.effects import QtShellEffects
 from qt_ui.entry_forms import QtEntryForms, ShellEffects
 from qt_ui.form_style import PAGE_MARGIN
 from qt_ui.history import QtHistory
-from qt_ui.households.accounts import QtHouseholdAccounts
-from qt_ui.households.services import QtHouseholdServices
 from qt_ui.households.tariffs import QtHouseholdTariffs
 from qt_ui.scrolling import PageStack
 from qt_ui.sidebar_icons import SidebarButton
 from qt_ui.views import QtPage, QtSelectorView
 
-# Pages that shared screens replace; they have no route of their own there.
+# The catalogue replaces this page; it has no route of its own there.
 _TARIFFS = "tariffs"
-_ACCOUNTS = "accounts"
-_INTERIM_ROUTES = (
-    SidebarRoute(_TARIFFS, "Тарифи", "tariffs"),
-    SidebarRoute(_ACCOUNTS, "Рахунки", "accounts"),
-)
-_INTERIM_PAGES = {CATALOGUE: _TARIFFS, SERVICE_ACCOUNT: _ACCOUNTS}
+_INTERIM_ROUTES = (SidebarRoute(_TARIFFS, "Тарифи", "tariffs"),)
 
 
 class QtShell(ShellNavigation, QMainWindow):
@@ -108,11 +101,11 @@ class QtShell(ShellNavigation, QMainWindow):
         self.history = QtHistory(self.workflows, self)
         self.details = QtDetails(self)
         self._selector_view = QtSelectorView()
-        management, meters = QtPage(), QtPage()
-        self._create_household_screens(self._selector_view, management=management, meters=meters)
-        self.services = QtHouseholdServices(self.workflows, self._household_changed)
+        management, meters, services, account = QtPage(), QtPage(), QtPage(), QtPage()
+        self._create_household_screens(
+            self._selector_view, management=management, meters=meters, services=services, account=account,
+        )
         self.tariffs = QtHouseholdTariffs(self.workflows, self._household_changed)
-        self.accounts = QtHouseholdAccounts(self.workflows, self._household_changed)
 
         dashboard_page = QWidget()
         dashboard_layout = QVBoxLayout(dashboard_page)
@@ -135,9 +128,9 @@ class QtShell(ShellNavigation, QMainWindow):
             (HISTORY, self.history.widget),
             (DETAILS, self.details.widget),
             (METERS, meters.widget),
-            (SERVICES, self.services.widget),
+            (SERVICES, services.widget),
             (_TARIFFS, self.tariffs.widget),
-            (_ACCOUNTS, self.accounts.widget),
+            (SERVICE_ACCOUNT, account.widget),
             (MANAGEMENT, management.widget),
         ):
             self._pages[route] = page
@@ -215,25 +208,16 @@ class QtShell(ShellNavigation, QMainWindow):
         self.btn_readings.setEnabled(self.readings_enabled)
 
     def refresh_page(self, route: str, *, restart: bool = False) -> None:
-        page = _INTERIM_PAGES.get(route, route)
-        if page not in (SERVICES, MANAGEMENT) and not self._workspace_actions_allowed():
-            return
         try:
-            if page == HISTORY:
-                self.history.refresh(restart=restart)
-                return
-            {
-                METERS: self.meters,
-                MANAGEMENT: self.household_management,
-                SERVICES: self.services,
-                _TARIFFS: self.tariffs,
-                _ACCOUNTS: self.accounts,
-            }[page].refresh()
+            super().refresh_page(route, restart=restart)
         except (DesktopWorkflowError, ValueError) as error:
-            self.show_error_dialog("Помилка", str(error))
+            self.show_error_dialog("Помилка", command_error_message(error))
 
-    def forget_household_pages(self) -> None:
-        """The services and accounts pages of Qt always show their whole list."""
+    def refresh_native_page(self, route: str, *, restart: bool = False) -> None:
+        if route == HISTORY:
+            self.history.refresh(restart=restart)
+        elif self._workspace_actions_allowed():
+            self.tariffs.refresh()
 
     def refresh_dashboard(self) -> None:
         try:

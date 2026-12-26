@@ -28,7 +28,6 @@ from application.desktop.contract import (
     PeriodForm,
     QuickReportScreen,
     SubmitBalanceAdjustment,
-    SubmitBalanceAdjustmentCancellation,
     SubmitBilled,
     SubmitExport,
     SubmitHouseholdFinancial,
@@ -40,7 +39,6 @@ from application.desktop.household_contract import (
     AccountReplacementPreview,
     HouseholdActivityForm,
     HouseholdAssignmentForm,
-    HouseholdDefaultsForm,
     HouseholdMeterForm,
     HouseholdResumeForm,
     HouseholdTerminalForm,
@@ -63,11 +61,9 @@ from application.household_storage import (
     UtilityAgreementChange,
     UtilityAgreementSetup,
 )
-from core.account_ledger import HouseholdLedgerFact
 from core.catalog import TariffRateDefinition
 from core.households import (
     HouseholdAccount,
-    HouseholdComponentBinding,
     HouseholdContext,
     HouseholdPlan,
     HouseholdService,
@@ -77,7 +73,7 @@ from core.households import (
     ServiceActivity,
     ServiceAssignment,
 )
-from core.metering import ChannelValue, MeasurementChannel
+from core.metering import ChannelValue
 from core.metering_records import (
     Household,
     HouseholdManagementRow,
@@ -85,7 +81,6 @@ from core.metering_records import (
     Supplier,
     SupplierAccount,
 )
-from core.period_workflow import NamedValue
 from core.service_catalogue import (
     CatalogService,
     ProviderCutoff,
@@ -131,11 +126,6 @@ class DesktopBillingWorkflows(Protocol):
     def submit_balance_adjustment(
         self,
         command: SubmitBalanceAdjustment,
-    ) -> MutationResult: ...
-
-    def cancel_balance_adjustment(
-        self,
-        command: SubmitBalanceAdjustmentCancellation,
     ) -> MutationResult: ...
 
     def billed_form(self, period: str, service_key: str) -> BilledForm: ...
@@ -228,8 +218,7 @@ class DesktopHouseholdPlanWorkflows(
     _SharedPlanCopyAndCancelWorkflows,
     Protocol,
 ):
-    def defaults_form(self, service_id: str) -> HouseholdDefaultsForm: ...
-    def submit_defaults(self, form: HouseholdDefaultsForm, values: tuple[NamedValue, ...]) -> None: ...
+    """Rate edits and copies of shared household plans."""
 
 
 class DesktopCatalogueWorkflows(
@@ -278,10 +267,8 @@ class DesktopHouseholdWorkflows(
     def list_accounts(self) -> tuple[HouseholdAccount, ...]: ...
     def create_account(self, context: HouseholdContext, title: str, supplier_account_id: str | None = None) -> HouseholdAccount: ...
     def list_services(self) -> tuple[HouseholdService, ...]: ...
-    def create_service(self, context: HouseholdContext, preset_key: str, title: str, effective_month: str, account_id: str, plan_id: str, *, submission_supplier_account_id: str | None = None, bindings: tuple[tuple[str, str, str], ...] = (), sort_order: int = 0) -> HouseholdService: ...
     def service_histories(self, service_id: str) -> tuple[tuple[ServiceAssignment, ...], tuple[ServiceActivity, ...]]: ...
     def resolve_service(self, service_id: str, month: str) -> ResolvedService: ...
-    def replace_service_bindings(self, context: HouseholdContext, service_id: str, bindings: tuple[HouseholdComponentBinding, ...], *, expected_revision: int) -> HouseholdService: ...
     def meter_binding_form(self, context: HouseholdContext, service_id: str, month: str) -> MeterBindingForm: ...
     def submit_meter_bindings(self, form: MeterBindingForm, bindings: tuple[MeasurementBinding, ...]) -> HouseholdService: ...
 
@@ -293,8 +280,6 @@ class DesktopHouseholdWorkflows(
 
     def remove_meter_installation(self, context: HouseholdContext, expected: MeterInstallation, month: str, finals: tuple[Decimal, ...], removed_on: date | None) -> MeterInstallation: ...
 
-    def list_streams(self) -> tuple[StreamSnapshot, ...]: ...
-    def create_stream(self, context: HouseholdContext, channels: tuple[MeasurementChannel, ...]) -> StreamSnapshot: ...
     def assignment_form(self, service_id: str, month: str) -> HouseholdAssignmentForm: ...
     def submit_assignment(self, form: HouseholdAssignmentForm) -> HouseholdService: ...
     def activity_form(self, service_id: str, month: str, *, active: bool) -> HouseholdActivityForm: ...
@@ -310,8 +295,6 @@ class DesktopHouseholdWorkflows(
 
     def financial_form(self, month: str, *, account_id: str | None = None, service_id: str | None = None) -> HouseholdFinancialForm: ...
     def submit_financial(self, command: SubmitHouseholdFinancial) -> str | None: ...
-    def account_payments(self, context: HouseholdContext, account_id: str) -> tuple[HouseholdLedgerFact, ...]: ...
-    def account_adjustments(self, context: HouseholdContext, account_id: str) -> tuple[HouseholdLedgerFact, ...]: ...
     def execute_action(self, command: DesktopActionCommand) -> MutationResult: ...
 
 

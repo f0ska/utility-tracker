@@ -1,6 +1,7 @@
 """Reusable Qt controls with the look of the GTK ones."""
 import re
 from collections.abc import Callable, Hashable, Iterable
+from html import escape
 from math import ceil
 from typing import Any
 
@@ -73,6 +74,21 @@ def _with_breaks(word: str) -> str:
     )
 
 
+def _break_long_words(text: str) -> str:
+    return _LONG_WORD.sub(lambda word: _with_breaks(word.group()), text)
+
+
+def breaking_markup(text: str) -> str:
+    """Markup of a text whose long words can end a line.
+
+    The interface font has no glyph for a break. The small size keeps the font that lends one from
+    making the line taller.
+    """
+    small = f'<span style="font-size: 1px">{_BREAK}</span>'
+    markup = escape(_break_long_words(text)).replace(_BREAK, small)
+    return f'<span style="white-space: pre-wrap">{markup}</span>'
+
+
 class TextLabel(QLabel):
     """Wrapping text that asks for the width of its longest line, as a GTK label does.
 
@@ -85,7 +101,6 @@ class TextLabel(QLabel):
     ):
         super().__init__()
         self._natural_chars = natural_chars
-        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setText(text)
         self.setWordWrap(True)
         if role is not None:
@@ -94,10 +109,21 @@ class TextLabel(QLabel):
             self.setProperty("tone", tone)
 
     def setText(self, text: str) -> None:
-        super().setText(_LONG_WORD.sub(lambda word: _with_breaks(word.group()), text))
+        if _LONG_WORD.search(text):
+            self.show_markup(breaking_markup(text), text)
+            return
+        self._text: str | None = text
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        super().setText(text)
+
+    def show_markup(self, markup: str, text: str | None = None) -> None:
+        """Show markup; a text it spells out in the font of the label sets the width."""
+        self._text = text
+        self.setTextFormat(Qt.TextFormat.RichText)
+        super().setText(markup)
 
     def text(self) -> str:
-        return super().text().replace(_BREAK, "")
+        return super().text() if self._text is None else self._text
 
     def _padding(self) -> tuple[int, int]:
         margins = self.contentsMargins()
@@ -109,7 +135,7 @@ class TextLabel(QLabel):
         return ceil(max((metrics.horizontalAdvance(piece) for piece in pieces), default=0))
 
     def _natural_width(self) -> int:
-        if self.textFormat() is Qt.TextFormat.RichText:
+        if self._text is None:
             document = QTextDocument()
             document.setDefaultFont(self.font())
             document.setDocumentMargin(0)
@@ -127,9 +153,10 @@ class TextLabel(QLabel):
 
     def minimumSizeHint(self) -> QSize:
         self.ensurePolished()
-        text = super().text()
-        if self.textFormat() is Qt.TextFormat.RichText:
-            text = re.sub(r"<[^>]*>", " ", text)
+        if self._text is None:
+            text = re.sub(r"<[^>]*>", " ", super().text())
+        else:
+            text = _break_long_words(self._text)
         width = self._content_width(text.replace(_BREAK, " ").split()) + 1 + self._padding()[0]
         return QSize(width, self.fontMetrics().height() + self._padding()[1])
 

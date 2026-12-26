@@ -27,27 +27,6 @@ def _descends_from(pid: int, ancestor: int, proc: Path) -> bool:
     return False
 
 
-def find_application_child(wrapper_pid: int, appdir: Path, proc: Path = Path("/proc")) -> int:
-    """Return exactly one real executable below the wrapper, otherwise fail closed."""
-    expected_root = appdir.resolve()
-    candidates: list[int] = []
-    for process in proc.iterdir():
-        if not process.name.isdecimal():
-            continue
-        try:
-            pid = int(process.name)
-            executable = (process / "exe").resolve(strict=True)
-        except (OSError, ValueError):
-            continue
-        if pid == wrapper_pid or expected_root not in executable.parents:
-            continue
-        if _descends_from(pid, wrapper_pid, proc):
-            candidates.append(pid)
-    if len(candidates) != 1:
-        raise RuntimeError("Could not identify exactly one actual AppImage child process")
-    return candidates[0]
-
-
 def resolve_reported_gui_pid(wrapper_pid: int, ready_log: Path, proc: Path = Path("/proc")) -> int:
     """Return the sole live GUI_READY PID when it belongs to the Xvfb process tree.
 

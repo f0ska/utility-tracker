@@ -56,9 +56,9 @@ class WindowsPortableZipTests(unittest.TestCase):
     def test_windows_suffix_model_is_case_and_separator_insensitive_but_not_outside(self):
         root = Path("C:/Data/External")
         cases = (
-            ("c:\\data\\external\\UTILITYTRACKER-QT\\UTILITY_TRACKER.DB", (True, True)),
-            ("C:/Data/External/wrong/utility_tracker.db", (True, False)),
-            ("C:/Elsewhere/utilitytracker-qt/utility_tracker.db", (False, False)),
+            ("c:\\data\\external\\UTILITYTRACKER\\UTILITY_TRACKER.DB", (True, True)),
+            ("C:/Data/External/utilitytracker-qt/utility_tracker.db", (True, False)),
+            ("C:/Elsewhere/utilitytracker/utility_tracker.db", (False, False)),
         )
         from pathlib import PureWindowsPath
         for path, expected in cases:

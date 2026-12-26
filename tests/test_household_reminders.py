@@ -4,6 +4,14 @@ from datetime import datetime
 from adapters.household_periods import HouseholdPeriodReader
 from core.metering import MeasurementChannel, MeasurementStream, MonthlyReading
 from core.reminders import ReminderKind
+from tests.household_records import create_stream
+from tests.legacy_services import (
+    OfferedService,
+    create_offered_plan,
+    create_offered_service,
+    create_provider_offering,
+    create_service_type,
+)
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -14,13 +22,12 @@ def multi_stream_fixture(case):
     case.save_reading('a', snapshot.episodes[0].episode_id,
         MonthlyReading('2026-02', case.values('120')), expected_revision=snapshot.revision)
     for stream in ('second', 'third', 'complete', 'inactive'):
-        case.meters.create_stream(MeasurementStream(stream, case.a, (MeasurementChannel('main', 'main', 'м³'),)))
+        create_stream(case.meters, MeasurementStream(stream, case.a, (MeasurementChannel('main', 'main', 'м³'),)))
     case.add_service(case.a, 'second', 'Second')
     case.add_service(case.a, 'third', 'Third')
     case.add_service(case.a, 'a', 'Shared')
     from decimal import Decimal
 
-    from application.household_storage import UtilityAgreementSetup
     from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
     from core.households import MeasurementBinding, MeterCapability
     from core.service_catalogue import (
@@ -31,15 +38,15 @@ def multi_stream_fixture(case):
     )
     provider = case.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
         (case.accounts[case.a].supplier_account_id,)).fetchone()[0]
-    case.store.create_service_type(ServiceType('combined-type', 'Combined', 'volume'))
-    case.store.create_provider_offering(ProviderOffering('combined-offer', provider, 'combined-type'))
+    create_service_type(case.store, ServiceType('combined-type', 'Combined', 'volume'))
+    create_provider_offering(case.store, ProviderOffering('combined-offer', provider, 'combined-type'))
     component = TariffComponentDefinition('sum', 'Sum', ChargeKind.METERED, 'м³', 'sum',
         (TariffRateDefinition('2026-01-01', Decimal('1')),))
-    case.store.create_utility_plan(TariffPlan('combined-plan', 'combined-offer', 'Combined',
+    create_offered_plan(case.store, TariffPlan('combined-plan', 'combined-offer', 'Combined',
         (component,), (TariffMeasurementRole('sum', 'Sum', 'м³'),)))
     binding = MeasurementBinding('prepared', 'sum', 'sum', '2026-02',
         tuple(MeterCapability(stream, 'main', 'м³') for stream in ('a', 'second')), 'SUM')
-    case.store.configure_utility(UtilityAgreementSetup(case.a, 'combined-type', 'combined-offer',
+    create_offered_service(case.store, OfferedService(case.a, 'combined-type', 'combined-offer',
         'combined-plan', case.accounts[case.a].account_id, '2026-02', 'Combined', (binding,)))
     case.add_service(case.a, 'second', 'Same')
     case.add_service(case.a, 'third', 'Same')

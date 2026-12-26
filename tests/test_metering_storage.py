@@ -5,8 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import db
-from adapters.sqlite_metering import SQLiteMetering
 from core.metering_records import Household
+from tests.metering_store import MeterStore
 
 
 class MeteringStorageTests(unittest.TestCase):
@@ -19,56 +19,8 @@ class MeteringStorageTests(unittest.TestCase):
         with self.factory() as conn:
             names = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
             self.normalized_before = {name: conn.execute(f'SELECT * FROM "{name}"').fetchall() for name in names}
-        self.store = SQLiteMetering(self.factory)
+        self.store = MeterStore(self.factory)
         self.store.initialize()
-
-    def test_identity_survives_restart_and_reinitialization(self):
-        home = Household('home', 'Home', 'Address')
-        self.store.create_household(home)
-        reopened = SQLiteMetering(self.factory)
-        reopened.initialize()
-        reopened.initialize()
-        self.assertEqual(reopened.get_household('home'), home)
-        with self.assertRaises(ValueError):
-            reopened.create_household(home)
-
-    def test_management_lists_are_isolated_stable_and_read_only(self):
-        from contextlib import contextmanager
-
-        from core.metering_records import Supplier, SupplierAccount
-        self.assertEqual(self.store.list_households(), ())
-        self.assertEqual(self.store.list_suppliers(), ())
-        for identity in ('z', 'a'):
-            self.store.create_household(Household(identity, 'Same name'))
-            self.store.create_supplier(Supplier(identity, 'Same supplier name'))
-            self.store.create_supplier_account(SupplierAccount(identity, identity, identity, '123'))
-        self.assertEqual(self.store.list_streams('z'), ())
-        self.home_stream(stream_id='z-first', household='z')
-        self.home_stream(stream_id='foreign', household='a')
-        self.store.install('z-first', 'old', '2026-06', self.values('10'), expected_revision=0)
-        self.store.remove('z-first', 'old', '2026-06', self.values('12'), expected_revision=1)
-        self.store.install('z-first', 'new', '2026-06', self.values('0'), expected_revision=2)
-        first = self.store.list_streams('z')
-        self.home_stream(stream_id='a-second', household='z')
-        with self.factory() as conn:
-            before = tuple(conn.iterdump())
-            @contextmanager
-            def read_only():
-                conn.execute('PRAGMA query_only = ON')
-                yield conn
-            reopened = SQLiteMetering(read_only)
-            self.assertEqual([home.household_id for home in reopened.list_households()], ['z', 'a'])
-            self.assertEqual([supplier.supplier_id for supplier in reopened.list_suppliers()], ['z', 'a'])
-            self.assertEqual(reopened.list_supplier_accounts('z'), (SupplierAccount('z', 'z', 'z', '123'),))
-            streams = reopened.list_streams('z')
-            self.assertEqual(streams[:1], first)
-            self.assertEqual([item.stream.stream_id for item in streams], ['z-first', 'a-second'])
-            self.assertEqual([item.episode_id for item in streams[0].episodes], ['old', 'new'])
-            self.assertIsNotNone(streams[0].episodes[0].closing)
-            self.assertEqual(tuple(conn.iterdump()), before)
-        for listing in (self.store.list_streams, self.store.list_supplier_accounts):
-            with self.assertRaises(ValueError):
-                listing('missing')
 
     def home_stream(self, *, stream_id='water', household='home', channels=None):
         from core.metering import MeasurementChannel, MeasurementStream
@@ -96,7 +48,7 @@ class MeteringStorageTests(unittest.TestCase):
         self.store.remove('water', 'temporary', '2026-06', self.values('57'), expected_revision=3)
         self.store.install('water', 'returned', '2026-06', self.values('1015'), expected_revision=4)
         self.store.save_monthly_reading('water', 'returned', MonthlyReading('2026-06', self.values('1023')), expected_revision=5)
-        reopened = SQLiteMetering(self.factory)
+        reopened = MeterStore(self.factory)
         result = reopened.calculate_monthly_consumption('water', '2026-06')
         self.assertEqual(result.channels[0].quantity, Decimal('27'))
         snapshot = reopened.load_stream('water')
@@ -110,7 +62,7 @@ class MeteringStorageTests(unittest.TestCase):
         from core.metering import MonthlyReading
         from core.metering_records import MeteringConflictError
         self.home_stream()
-        other = SQLiteMetering(self.factory)
+        other = MeterStore(self.factory)
         before = other.load_stream('water')
         self.store.install('water', 'old', '2026-06', self.values('0'), expected_revision=0)
         with self.assertRaises(MeteringConflictError):
@@ -181,7 +133,7 @@ class MeteringStorageTests(unittest.TestCase):
             conn.commit()
         with self.assertRaises((ValueError, sqlite3.DatabaseError)):
             self.store.install('water', 'failed', '2026-06', self.values('10'), expected_revision=0)
-        self.assertEqual(SQLiteMetering(self.factory).load_stream('water'), before)
+        self.assertEqual(MeterStore(self.factory).load_stream('water'), before)
         with self.factory() as conn:
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM metering_episode_values').fetchone()[0], 0)
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM metering_episodes').fetchone()[0], 0)
@@ -202,7 +154,7 @@ class MeteringStorageTests(unittest.TestCase):
         for command in commands:
             with self.assertRaises(ValueError):
                 command()
-            self.assertEqual(SQLiteMetering(self.factory).load_stream('water'), before)
+            self.assertEqual(MeterStore(self.factory).load_stream('water'), before)
 
     def test_invalid_endpoints_months_and_lifecycle_preserve_state(self):
         from decimal import Decimal
@@ -246,7 +198,7 @@ class MeteringStorageTests(unittest.TestCase):
         self.home_stream()
         exact = '123456789012345678901234567890.12345678901234567890'
         self.store.install('water', 'meter', '2026-06', self.values(exact), expected_revision=0)
-        self.assertEqual(SQLiteMetering(self.factory).load_stream('water').episodes[0].opening_values[0].value.as_tuple(), Decimal(exact).as_tuple())
+        self.assertEqual(MeterStore(self.factory).load_stream('water').episodes[0].opening_values[0].value.as_tuple(), Decimal(exact).as_tuple())
         self.store.save_monthly_reading('water', 'meter', MonthlyReading('2026-06', self.values(exact)), expected_revision=1)
         with self.factory() as conn:
             conn.execute("UPDATE metering_episode_values SET value = 'invalid' WHERE kind = 'monthly'")
@@ -284,12 +236,12 @@ class MeteringStorageTests(unittest.TestCase):
             conn.execute("INSERT INTO metering_episodes VALUES ('e','v1','2026-07',0,NULL,NULL)")
             conn.execute("INSERT INTO metering_episode_values VALUES ('e','v1','opening','2026-07','main','10')")
             conn.commit()
-        old = SQLiteMetering(factory).load_stream('v1')
-        SQLiteMetering(factory).initialize()
-        self.assertEqual(SQLiteMetering(factory).load_stream('v1'), old)
+        old = MeterStore(factory).load_stream('v1')
+        MeterStore(factory).initialize()
+        self.assertEqual(MeterStore(factory).load_stream('v1'), old)
         with factory() as conn:
             first = tuple(conn.iterdump())
-        SQLiteMetering(factory).initialize()
+        MeterStore(factory).initialize()
         with factory() as conn:
             self.assertEqual(tuple(conn.iterdump()), first)
             self.assertEqual(conn.execute('SELECT version FROM metering_schema_versions').fetchone()[0], 2)
@@ -298,7 +250,7 @@ class MeteringStorageTests(unittest.TestCase):
         from core.metering_records import MeteringStorageError
         blank_path = Path(self.temp.name) / 'blank.sqlite'
         with self.assertRaises(MeteringStorageError):
-            SQLiteMetering(db.connection_factory(blank_path)).initialize()
+            MeterStore(db.connection_factory(blank_path)).initialize()
         with self.factory() as conn:
             conn.execute('UPDATE metering_schema_versions SET version = 3')
             conn.commit()
@@ -327,51 +279,20 @@ class MeteringStorageTests(unittest.TestCase):
                 conn.set_authorizer(authorize)
                 yield conn
         with self.assertRaises(sqlite3.DatabaseError):
-            SQLiteMetering(failing_factory).initialize()
+            MeterStore(failing_factory).initialize()
         with db.get_connection(path) as conn:
             self.assertEqual(conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'metering_%'").fetchall(), [])
-        SQLiteMetering(db.connection_factory(path)).initialize()
+        MeterStore(db.connection_factory(path)).initialize()
 
-    def test_supplier_accounts_and_identity_conflicts(self):
-        from core.metering_records import (
-            Supplier,
-            SupplierAccount,
-        )
-        self.store.create_household(Household('home', 'Home'))
-        self.store.create_household(Household('other', 'Other'))
-        self.store.create_supplier(Supplier('company', 'Company'))
-        self.store.create_supplier(Supplier('submission', 'Submission company'))
-        account = SupplierAccount('payment', 'home', 'company', '')
-        self.store.create_supplier_account(account)
-        self.store.create_supplier_account(SupplierAccount('submission', 'home', 'submission', '123'))
-        self.assertEqual(self.store.get_supplier_account('payment'), account)
-        self.assertEqual(self.store.get_supplier('company'), Supplier('company', 'Company'))
-        self.assertEqual(self.store.get_household('other'), Household('other', 'Other'))
-        with self.assertRaises(ValueError):
-            self.store.create_supplier(Supplier('company', 'Again'))
-        with self.assertRaises(ValueError):
-            self.store.create_supplier_account(account)
-    def test_invalid_identity_stream_and_unknown_identity(self):
+    def test_invalid_stream_and_unknown_identity(self):
         from core.metering import MeasurementChannel, MeasurementStream
-        from core.metering_records import (
-            MeteringUnknownIdentityError,
-            Supplier,
-            SupplierAccount,
-        )
-        for home in (Household('', 'Home'), Household('home', ' ')):
-            with self.assertRaises(ValueError):
-                self.store.create_household(home)
-        with self.assertRaises(ValueError):
-            self.store.create_supplier(Supplier('', 'Supplier'))
-        with self.assertRaises(ValueError):
-            self.store.create_supplier_account(SupplierAccount('account', 'unknown', 'unknown', ''))
+        from core.metering_records import MeteringUnknownIdentityError
         self.store.create_household(Household('home', 'Home'))
         for stream in (MeasurementStream('empty', 'home', ()), MeasurementStream('bad', 'missing', (MeasurementChannel('value', 'quantity', 'unit'),))):
             with self.assertRaises(ValueError):
                 self.store.create_stream(stream)
-        for getter in (self.store.get_household, self.store.get_supplier, self.store.get_supplier_account, self.store.load_stream):
-            with self.assertRaises(MeteringUnknownIdentityError):
-                getter('missing')
+        with self.assertRaises(MeteringUnknownIdentityError):
+            self.store.load_stream('missing')
 
     def test_corrupt_value_relationships_and_endpoints_are_not_discarded(self):
         from core.metering import MonthlyReading
@@ -405,4 +326,4 @@ class MeteringStorageTests(unittest.TestCase):
                     copy.execute(statement)
                     copy.commit()
                 with self.assertRaises(ValueError):
-                    SQLiteMetering(db.connection_factory(backup)).load_stream('water')
+                    MeterStore(db.connection_factory(backup)).load_stream('water')

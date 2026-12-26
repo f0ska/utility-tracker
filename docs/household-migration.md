@@ -24,7 +24,7 @@ financial facts, inactive definitions and the household receiving empty periods.
 
 Close writers before making the offline source copy and retain it unchanged. Use
 three distinct, previously absent destinations for inventory, preview and rehearsal.
-Known GTK/packaged Qt production paths, symlink aliases and hardlink aliases are
+The locations of the working database, its symlink aliases and hardlink aliases are
 rejected. Existing destinations are never overwritten. Keep manifests and reports
 local: they contain database facts.
 

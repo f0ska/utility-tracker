@@ -47,7 +47,9 @@ def _wait_ready(process: subprocess.Popen[str], timeout: float = 20) -> None:
 def main() -> None:
     executable = Path(os.environ["UTILITYTRACKER_PACKAGED_EXE"]).resolve()
     with tempfile.TemporaryDirectory() as root:
-        environment = os.environ | {"LOCALAPPDATA": str(Path(root) / "local")}
+        environment = os.environ | {
+            "APPDATA": str(Path(root) / "roaming"), "LOCALAPPDATA": str(Path(root) / "local"),
+        }
         _verify_timezone(executable, environment)
         holder = _start(executable, environment, 30)
         try:

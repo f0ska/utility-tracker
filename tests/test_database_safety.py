@@ -12,7 +12,7 @@ import database_safety
 from database_safety import (
     DatabaseWriterLock,
     DatabaseWriterLockError,
-    create_verified_database_backup,
+    create_verified_database_backup_canonical,
 )
 
 
@@ -177,7 +177,7 @@ class DatabaseBackupTests(unittest.TestCase):
                 patch.object(database_safety.sqlite3, "connect", open_connection),
                 patch.object(database_safety.os, "link", publish),
             ):
-                result = create_verified_database_backup(source, destination)
+                result = create_verified_database_backup_canonical(source, destination)
 
             self.assertEqual(4, len(connections))
             self.assertEqual(destination, result)
@@ -204,5 +204,5 @@ class DatabaseBackupTests(unittest.TestCase):
             destination.write_text("keep", encoding="utf-8")
 
             with self.assertRaisesRegex(ValueError, "already exists"):
-                create_verified_database_backup(source, destination)
+                create_verified_database_backup_canonical(source, destination)
             self.assertEqual("keep", destination.read_text(encoding="utf-8"))

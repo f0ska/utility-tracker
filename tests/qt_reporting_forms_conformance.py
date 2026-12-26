@@ -3,6 +3,8 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
 
 from application.desktop.contract import QuickReportScreen
@@ -46,6 +48,12 @@ class QtReportingFormsConformanceTests(unittest.TestCase):
         copies[1].click()
         self.assertEqual(["1000000002"], copied)
         self.assertEqual("Скопійовано", copies[1].text())
+        # A value can be selected without a mouse: Tab stops at it before its copy command.
+        copies[1].setFocus()
+        QTest.keyClick(copies[1], Qt.Key.Key_Tab)
+        value = report.focusWidget()
+        assert isinstance(value, QLabel), value
+        self.assertEqual("1836", value.text())
 
     def test_empty_quick_report_is_renderable(self):
         screen = quick_report_screen()

@@ -2,13 +2,14 @@ import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import patch
 
 import db
 from adapters.normalized_periods import NormalizedPeriodReader
+from application.household_storage import HouseholdPeriodDetails
 from core.period_workflow import (
     CalculationDetailsStatus,
-    PeriodBillDetails,
     validate_period,
 )
 
@@ -69,14 +70,15 @@ class SourcePeriodFixtureReader(NormalizedPeriodReader):
         billed_values = [
             utility.billed for utility in utilities if utility.billed is not None
         ]
-        return PeriodBillDetails(
+        return HouseholdPeriodDetails(
             period=period,
-            utilities=utilities,
+            utilities=cast(Any, utilities),
             calculated_total=sum(
                 (utility.calculated or Decimal("0") for utility in utilities),
                 Decimal("0"),
             ),
             billed_total=sum(billed_values, Decimal("0")) if billed_values else None,
+            household_id="", household_name="",
         )
 
 def update_account(key, value):

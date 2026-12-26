@@ -35,7 +35,21 @@ from core.metering import (
 from core.period_workflow import AmountUpdate, UtilityPeriodInput
 from core.services import PeriodUtility
 from db_migrations import _create_schema
-from tests.household_records import disconnect_service, list_payments, list_streams
+from tests.household_records import (
+    create_stream,
+    disconnect_service,
+    list_payments,
+    list_streams,
+)
+from tests.legacy_services import (
+    OfferedService,
+    create_offered_plan,
+    create_offered_service,
+    create_preset_service,
+    create_provider_offering,
+    create_service_type,
+)
+from tests.metering_store import MeterStore
 
 
 def reporting_day(month):
@@ -70,11 +84,11 @@ class HouseholdFixture(unittest.TestCase):
         self.plan = self.store.create_plan('water', 'Shared', supplier, {key: (TariffRateDefinition('2026-01-01', Decimal(value)),) for key, value in [('supply', '10'), ('drainage', '2'), ('subscription', '3')]})
         self.services = {}
         for household, stream in ((self.a, 'a'), (self.b, 'b')):
-            self.meters.create_stream(MeasurementStream(stream, household, (MeasurementChannel('main', 'main', 'м³'),)))
+            create_stream(self.meters, MeasurementStream(stream, household, (MeasurementChannel('main', 'main', 'м³'),)))
             self.services[household] = self.add_service(household, stream)
 
     def add_service(self, household, stream, title='Water'):
-        return self.store.create_service(household, 'water', title, '2026-01', self.accounts[household].account_id, self.plan.plan_id, bindings=(('supply', stream, 'main'), ('drainage', stream, 'main')))
+        return create_preset_service(self.store, household, 'water', title, '2026-01', self.accounts[household].account_id, self.plan.plan_id, bindings=(('supply', stream, 'main'), ('drainage', stream, 'main')))
 
     def map_utility_plan(self, plan_id, provider):
         from application.catalogue_storage import CatalogServiceCommand
@@ -99,7 +113,7 @@ class HouseholdFixture(unittest.TestCase):
 
     def save_reading(self, stream, episode, reading, *, expected_revision):
         with self.reporting_clock(reading.month):
-            return self.meters.meters.save_monthly_reading(
+            return MeterStore(self.store.connection_factory).save_monthly_reading(
                 stream, episode, reading, expected_revision=expected_revision,
             )
 
@@ -133,8 +147,8 @@ class HouseholdFixture(unittest.TestCase):
         plan = self.store.create_plan('electricity', 'Report rates', supplier, {key: (TariffRateDefinition('2026-01-01', Decimal(rate)),) for key, rate in (('night', '1'), ('day', '2'))})
         for stream, role, opening in (('report-a-day', 'day', '230'), ('report-z-night', 'night', '90')):
             channels = (MeasurementChannel('main', role, 'кВт·год'), MeasurementChannel('spare', role, 'кВт·год'))
-            self.meters.create_stream(MeasurementStream(stream, household, channels))
-        service = self.store.create_service(household, 'electricity', 'Role electricity', '2026-01', account.account_id, plan.plan_id, submission_supplier_account_id=external.supplier_account_id, bindings=(('night', 'report-z-night', 'main'), ('day', 'report-a-day', 'main')))
+            create_stream(self.meters, MeasurementStream(stream, household, channels))
+        service = create_preset_service(self.store, household, 'electricity', 'Role electricity', '2026-01', account.account_id, plan.plan_id, submission_supplier_account_id=external.supplier_account_id, bindings=(('night', 'report-z-night', 'main'), ('day', 'report-a-day', 'main')))
         for stream, opening in (('report-a-day', '230'), ('report-z-night', '90')):
             self.meters.commit(self.meters.prepare(household, stream, 'install'), (ChannelValue('main', Decimal(opening)), ChannelValue('spare', Decimal('990'))))
         editor = self.periods.editor(household, '2026-01')
@@ -243,7 +257,7 @@ class HouseholdPeriodTests(HouseholdFixture):
             'drainage': (TariffRateDefinition('2026-01-01', Decimal('2')),),
             'subscription': (TariffRateDefinition('2026-01-01', Decimal('3')),),
         })
-        service = self.store.create_service(
+        service = create_preset_service(self.store,
             household, 'water', 'Split water', '2026-01', self.accounts[household].account_id, plan.plan_id,
             bindings=(('supply', 'b', 'main'), ('drainage', 'b', 'main')),
         ).service_id
@@ -269,7 +283,7 @@ class HouseholdPeriodTests(HouseholdFixture):
         household = self.store.create_household('Waste').household_id
         account = self.store.create_account(household, 'Waste account')
         plan = self.store.create_plan('garbage', 'Waste rate', rates={'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
-        service = self.store.create_service(household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
+        service = create_preset_service(self.store, household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
         editor = self.periods.editor(household, '2026-02')
         self.assertEqual((), editor.streams)
         charge = self.save_period(editor, (UtilityPeriodInput(service.service_id),)).charges[0]
@@ -288,7 +302,6 @@ class HouseholdPeriodTests(HouseholdFixture):
 
     def test_explicit_fixed_description_uses_frozen_plan(self):
         from adapters.household_periods import HouseholdPeriodReader
-        from application.household_storage import UtilityAgreementSetup
         from core.catalog import ChargeKind, TariffComponentDefinition
         from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 
@@ -296,12 +309,12 @@ class HouseholdPeriodTests(HouseholdFixture):
         supplier = self.store.create_supplier('Fixed supplier')
         external = self.store.create_supplier_account(household, supplier.supplier_id, 'fixed')
         account = self.store.create_account(household, 'Account', external.supplier_account_id)
-        self.store.create_service_type(ServiceType('fixed-type', 'Fixed', 'none'))
-        self.store.create_provider_offering(ProviderOffering('fixed-offer', supplier.supplier_id, 'fixed-type'))
-        self.store.create_utility_plan(TariffPlan('fixed-plan', 'fixed-offer', 'Fixed',
+        create_service_type(self.store, ServiceType('fixed-type', 'Fixed', 'none'))
+        create_provider_offering(self.store, ProviderOffering('fixed-offer', supplier.supplier_id, 'fixed-type'))
+        create_offered_plan(self.store, TariffPlan('fixed-plan', 'fixed-offer', 'Fixed',
             (TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, rates=(TariffRateDefinition('2026-01-01', Decimal('5')),)),), ()))
         self.map_utility_plan('fixed-plan', supplier.supplier_id)
-        service = self.store.configure_utility(UtilityAgreementSetup(household, 'fixed-type', 'fixed-offer',
+        service = create_offered_service(self.store, OfferedService(household, 'fixed-type', 'fixed-offer',
             'fixed-plan', account.account_id, '2026-01', 'Fixed', ()))
         charge = self.save_period(self.periods.editor(household, '2026-01'), (UtilityPeriodInput(service.service_id),)).charges[0]
         self.assertEqual(Decimal('5'), charge.calculated)
@@ -309,19 +322,18 @@ class HouseholdPeriodTests(HouseholdFixture):
         self.assertEqual('Фіксований тариф', cast(tuple[PeriodUtility, ...], reader.get_utilities('2026-01'))[0].description)
 
     def test_mixed_fixed_quantity_plan_is_not_fixed_description(self):
-        from application.household_storage import UtilityAgreementSetup
         from core.catalog import ChargeKind, TariffComponentDefinition
         from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 
         provider = self.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?', (self.accounts[self.a].supplier_account_id,)).fetchone()[0]
-        self.store.create_service_type(ServiceType('quantity-type', 'Quantity', 'none'))
-        self.store.create_provider_offering(ProviderOffering('quantity-offer', provider, 'quantity-type'))
+        create_service_type(self.store, ServiceType('quantity-type', 'Quantity', 'none'))
+        create_provider_offering(self.store, ProviderOffering('quantity-offer', provider, 'quantity-type'))
         component = TariffComponentDefinition('quantity', 'Quantity', ChargeKind.QUANTITY, 'м³', rates=(TariffRateDefinition('2026-01-01', Decimal('5')),))
         fixed = TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, rates=(TariffRateDefinition('2026-01-01', Decimal('1')),))
-        self.store.create_utility_plan(TariffPlan('quantity-plan', 'quantity-offer', 'Quantity', (component, fixed), ()))
+        create_offered_plan(self.store, TariffPlan('quantity-plan', 'quantity-offer', 'Quantity', (component, fixed), ()))
         self.map_utility_plan('quantity-plan', provider)
         with self.assertRaises(HouseholdError):
-            self.store.configure_utility(UtilityAgreementSetup(self.a, 'quantity-type', 'quantity-offer', 'quantity-plan', self.accounts[self.a].account_id, '2026-01', 'Quantity', ()))
+            create_offered_service(self.store, OfferedService(self.a, 'quantity-type', 'quantity-offer', 'quantity-plan', self.accounts[self.a].account_id, '2026-01', 'Quantity', ()))
 
     def test_mixed_metered_plan_is_not_fixed_description(self):
         from adapters.household_periods import HouseholdPeriodReader
@@ -410,30 +422,29 @@ class HouseholdPeriodTests(HouseholdFixture):
             self.assertEqual('Показники: Night role 100 kWh | Day role 250 kWh', cast(tuple[PeriodUtility, ...], reader.get_utilities('2026-01'))[0].description)
 
     def test_explicit_multiple_quantities_preserve_order_and_zero(self):
-        from application.household_storage import UtilityAgreementSetup
         from core.catalog import ChargeKind, TariffComponentDefinition
         from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 
         provider = self.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?', (self.accounts[self.a].supplier_account_id,)).fetchone()[0]
-        self.store.create_service_type(ServiceType('quantity-type', 'Quantity', 'none'))
-        self.store.create_provider_offering(ProviderOffering('quantity-offer', provider, 'quantity-type'))
+        create_service_type(self.store, ServiceType('quantity-type', 'Quantity', 'none'))
+        create_provider_offering(self.store, ProviderOffering('quantity-offer', provider, 'quantity-type'))
         component = TariffComponentDefinition('quantity', 'Quantity', ChargeKind.QUANTITY, 'м³', rates=(TariffRateDefinition('2026-01-01', Decimal('5')),))
         other = TariffComponentDefinition('other', 'Other', ChargeKind.QUANTITY, 'шт', rates=(TariffRateDefinition('2026-01-01', Decimal('1')),))
-        self.store.create_utility_plan(TariffPlan('quantity-plan', 'quantity-offer', 'Quantity', (component, other), ()))
+        create_offered_plan(self.store, TariffPlan('quantity-plan', 'quantity-offer', 'Quantity', (component, other), ()))
         self.map_utility_plan('quantity-plan', provider)
         with self.assertRaises(HouseholdError):
-            self.store.configure_utility(UtilityAgreementSetup(self.a, 'quantity-type', 'quantity-offer', 'quantity-plan', self.accounts[self.a].account_id, '2026-01', 'Quantity', ()))
+            create_offered_service(self.store, OfferedService(self.a, 'quantity-type', 'quantity-offer', 'quantity-plan', self.accounts[self.a].account_id, '2026-01', 'Quantity', ()))
 
     def test_water_gas_shared_main_filters_extra_channels_and_deduplicates(self):
         from adapters.household_periods import HouseholdPeriodReader
         household = self.store.create_household('Shared main').household_id
         account = self.store.create_account(household, 'Shared account')
-        self.meters.create_stream(MeasurementStream('shared-main', household, (MeasurementChannel('main', 'main', 'м³'), MeasurementChannel('gas', 'main', 'м³'), MeasurementChannel('spare', 'main', 'м³'))))
+        create_stream(self.meters, MeasurementStream('shared-main', household, (MeasurementChannel('main', 'main', 'м³'), MeasurementChannel('gas', 'main', 'м³'), MeasurementChannel('spare', 'main', 'м³'))))
         gas = self.store.create_plan('gas', 'Gas', rates={'usage': (TariffRateDefinition('2026-01-01', Decimal('1')),)})
         water = self.store.create_plan('water', 'Water', rates={key: (TariffRateDefinition('2026-01-01', Decimal('1')),) for key in ('supply', 'drainage', 'subscription')})
         services = {}
         for key, plan, bindings in (('gas', gas, (('usage', 'shared-main', 'gas'),)), ('water', water, (('supply', 'shared-main', 'main'), ('drainage', 'shared-main', 'main')))):
-            services[key] = self.store.create_service(household, key, key, '2026-01', account.account_id, plan.plan_id, bindings=bindings)
+            services[key] = create_preset_service(self.store, household, key, key, '2026-01', account.account_id, plan.plan_id, bindings=bindings)
         self.meters.commit(self.meters.prepare(household, 'shared-main', 'install'), (ChannelValue('main', Decimal('90')), ChannelValue('gas', Decimal('60')), ChannelValue('spare', Decimal('990'))))
         editor = self.periods.editor(household, '2026-01')
         self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), (HouseholdStreamInput('shared-main', editor.streams[0].episodes[0].episode_id, (ChannelValue('main', Decimal('100')), ChannelValue('gas', Decimal('70')), ChannelValue('spare', Decimal('999')))),))
@@ -464,9 +475,9 @@ class HouseholdPeriodTests(HouseholdFixture):
         household = self.store.create_household('One stream').household_id
         account = self.store.create_account(household, 'One stream account')
         plan = self.store.create_plan('electricity', 'One stream rates', rates={key: (TariffRateDefinition('2026-01-01', Decimal(rate)),) for key, rate in (('night', '1'), ('day', '2'))})
-        self.meters.create_stream(MeasurementStream('one-stream', household, (MeasurementChannel('a', 'day', 'кВт·год'), MeasurementChannel('z', 'night', 'кВт·год'), MeasurementChannel('spare', 'day', 'кВт·год'))))
+        create_stream(self.meters, MeasurementStream('one-stream', household, (MeasurementChannel('a', 'day', 'кВт·год'), MeasurementChannel('z', 'night', 'кВт·год'), MeasurementChannel('spare', 'day', 'кВт·год'))))
         for title in ('Electricity one', 'Electricity two'):
-            self.store.create_service(household, 'electricity', title, '2026-01', account.account_id, plan.plan_id, bindings=(('night', 'one-stream', 'z'), ('day', 'one-stream', 'a')))
+            create_preset_service(self.store, household, 'electricity', title, '2026-01', account.account_id, plan.plan_id, bindings=(('night', 'one-stream', 'z'), ('day', 'one-stream', 'a')))
         self.meters.commit(self.meters.prepare(household, 'one-stream', 'install'), (ChannelValue('z', Decimal('90')), ChannelValue('a', Decimal('230')), ChannelValue('spare', Decimal('990'))))
         snapshot, = list_streams(self.meters, household)
         meter = physical_meter('one-stream', 'electricity', True, '2026-01', snapshot, household, '2026-01')
@@ -483,12 +494,6 @@ class HouseholdPeriodTests(HouseholdFixture):
             self.assertEqual(('night', 'day'), item.active_channel_keys)
             self.assertEqual((Decimal('100'), Decimal('250')), tuple(r.value for r in item.readings))
             self.assertEqual(Decimal('50'), item.calculated)
-
-    def test_quantity_projection_defaults_saved_authority_and_stale_editor(self):
-
-        plan = self.store.create_plan('gas_dist', 'Distribution', rates={'distribution': (TariffRateDefinition('2026-01-01', Decimal('1')),)})
-        with self.assertRaises(HouseholdError):
-            self.store.create_service(self.a, 'gas_dist', 'Quantity', '2026-02', self.accounts[self.a].account_id, plan.plan_id)
 
     def test_two_households_duplicate_instances_and_shared_water_quantity(self):
         self.install(self.a, 'a')

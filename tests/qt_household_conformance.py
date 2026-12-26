@@ -29,6 +29,7 @@ from tests.household_records import (
     list_streams,
     streams,
 )
+from tests.legacy_services import create_preset_service
 from tests.parity import catalogue_cases, household_cases, household_screen_cases
 from tests.qt_dialog_helpers import open_windows, rendered_labels
 
@@ -500,7 +501,7 @@ class QtHouseholdConformanceTests(
     def test_initial_absence_provider_bill_payment_and_stale_financial_forms(self):
         stream = add_stream(self.workflow, (MeasurementChannel('main', 'main', 'м³'),))
         identity = stream.stream.stream_id
-        service = self.store.create_service(self.a, 'water', 'Absent meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', identity, 'main'), ('drainage', identity, 'main')))
+        service = create_preset_service(self.store, self.a, 'water', 'Absent meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', identity, 'main'), ('drainage', identity, 'main')))
         self.now = datetime(2026, 3, 21)
         form = self.workflow.period_form('2026-02')
         def submit_period(command):
@@ -533,16 +534,6 @@ class QtHouseholdConformanceTests(
         self.choose(self.selector(shell), self.b)
         self.click(stale.findChild(QPushButton, 'billed-submit'))
         dialogs.show_error.assert_called()
-
-    def make_onboarding(self, workflow, on_complete, on_cancel):
-        from qt_ui.onboarding import QtInitialConfiguration
-        page = QtInitialConfiguration(workflow, on_complete, on_cancel)
-        self.addCleanup(page.close)
-        return page
-
-    def set_checked(self, control):
-        control.setChecked(True)
-        self.app.processEvents()
 
     def observe_native_outputs(self, period):
         shell, _dialogs, effects = self.shell()

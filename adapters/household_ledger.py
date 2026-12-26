@@ -23,12 +23,6 @@ from core.settlement import (
 )
 
 
-def assert_reading_financially_mutable(conn, household, month, service):
-    assert_reading_account_mutable(
-        conn, household, month, service.service.service_id, service.assignment.account_id,
-    )
-
-
 def assert_reading_account_mutable(conn, household, month, identity, account):
     charge = conn.execute(
         'SELECT account_id,billed FROM household_charges WHERE household_id=? AND month=? AND service_id=?',

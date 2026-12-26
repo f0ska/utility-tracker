@@ -32,7 +32,6 @@ from core.service_catalogue import (
     ProviderCutoff,
     ProviderOffering,
     ProviderService,
-    ServiceType,
     effective_provider_cutoff,
 )
 
@@ -83,14 +82,6 @@ def _next_service_event(conn: sqlite3.Connection, table: str, household_id: str,
 
 
 class CatalogueOperations(HouseholdTransactions):
-    def create_service_type(self, record: ServiceType) -> None:
-        with self.transaction(write=True) as conn:
-            conn.execute('INSERT INTO utility_service_types VALUES (?,?,?,?,?)', (record.service_type_id, record.title, record.measurement_kind, record.revision, record.archived))
-
-    def create_provider_offering(self, record: ProviderOffering) -> None:
-        with self.transaction(write=True) as conn:
-            conn.execute('INSERT INTO utility_provider_offerings VALUES (?,?,?,?,?)', (record.offering_id, record.provider_id, record.service_type_id, record.revision, record.active))
-
     def list_provider_offerings(self) -> tuple[ProviderOffering, ...]:
         with self.transaction() as conn:
             return tuple(ProviderOffering(r[0], r[1], r[2], r[3], bool(r[4])) for r in conn.execute('SELECT * FROM utility_provider_offerings ORDER BY offering_id'))

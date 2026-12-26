@@ -450,34 +450,3 @@ class ServiceConfigurationPreparation:
     service_revision: int | None
     configuration: tuple[tuple[object, ...], ...]
     handoff: HouseholdTerminalPreparation | None = None
-
-
-@dataclass(frozen=True)
-class UtilityAgreementSetup:
-    """Complete atomic setup; catalogue identities already exist before preparation."""
-    household_id: str
-    service_type_id: str
-    offering_id: str
-    plan_id: str
-    account_id: str
-    effective_month: str
-    title: str
-    bindings: tuple['MeasurementBinding', ...] = ()
-
-
-@dataclass(frozen=True)
-class UtilityAgreementChange:
-    household_id: str
-    service_id: str
-    effective_month: str
-    account_id: str
-    plan_id: str
-    offering_id: str | None
-    bindings: tuple[MeasurementBinding, ...]
-
-
-@dataclass(frozen=True)
-class UtilityConfigurationPreparation:
-    command: UtilityAgreementSetup | UtilityAgreementChange
-    service_revision: int | None
-    configuration: tuple[tuple[object, ...], ...]

@@ -1078,7 +1078,6 @@ def close_dormant_stream(
     values = final_values if final_values is not None else (reading.values if reading is not None else ())
     if {v.channel_id for v in values} != {c.channel_id for c in snapshot.stream.channels}:
         raise HouseholdError('Final active endpoints required before resumption')
-    meters = SQLiteMetering()
-    snapshot = meters._remove(conn, stream_id, opened.episode_id, final_month, values, snapshot.revision, observed_on=observed_on)
+    snapshot = SQLiteMetering._remove(conn, stream_id, opened.episode_id, final_month, values, snapshot.revision, observed_on=observed_on)
     conn.execute('INSERT INTO household_stream_collection(stream_id,household_id,last_active_month,dormant_after_month) VALUES (?,?,?,?) ON CONFLICT(stream_id) DO UPDATE SET last_active_month=excluded.last_active_month,dormant_after_month=excluded.dormant_after_month,revision=revision+1', (stream_id, household_id, final_month, final_month))
     return snapshot

@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QObject, Qt, QUrl, Slot
+from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from composition.qt_application import QtDesktop
@@ -32,6 +34,16 @@ class ShownDesktop:
     def settings(self) -> Any:
         assert isinstance(self.desktop.window, QtShell)
         return self.desktop.window.settings
+
+
+class OpenedAddresses(QObject):
+    def __init__(self):
+        super().__init__()
+        self.addresses: list[str] = []
+
+    @Slot(QUrl)
+    def open(self, address: QUrl) -> None:
+        self.addresses.append(address.toString())
 
 
 class QtSettingsTests(SettingsCases, TestCase):
@@ -128,3 +140,24 @@ class QtSettingsTests(SettingsCases, TestCase):
             leave.side_effect = lambda: self.assertEqual(1, len(self.restarts))
             self.wait(lambda: leave.called)
         self.assertTrue(desktop.backup_session.shutting_down)
+
+    def test_link_in_a_text_opens_its_whole_address_and_keeps_the_line_height(self):
+        address = "https://myaccount.google.com/connections"
+        opened = OpenedAddresses()
+        QDesktopServices.setUrlHandler("https", opened, "open")  # pyright: ignore[reportArgumentType]
+        self.addCleanup(QDesktopServices.unsetUrlHandler, "https")
+        form = QtPageForm()
+        self.addCleanup(form.widget.close)
+        form.start("Налаштування")
+        area = form.add_section("Google Диск")
+        area.add_text("", link=address).set_text(f"Відкличте дозвіл на сторінці {address}")
+        area.add_text("Відкличте дозвіл")
+        form.widget.resize(1000, 400)
+        form.widget.show()
+        self.app.processEvents()
+        link, plain = form.widget.findChildren(QLabel)[-2:]
+        self.assertEqual(plain.height(), link.height())
+        link.setFocus()
+        QTest.keyClick(link, Qt.Key.Key_Tab)
+        QTest.keyClick(link, Qt.Key.Key_Return)
+        self.assertEqual([address], opened.addresses)

@@ -12,7 +12,7 @@ from core.household_migration import MigrationError
 from database_safety import (
     DatabaseWriterLock,
     DatabaseWriterLockError,
-    create_verified_database_backup,
+    create_verified_database_backup_canonical,
     validate_preview_database_paths,
 )
 from household_migration import main, prepare_copy, run
@@ -211,7 +211,7 @@ class RehearsalTests(MigrationFixture):
         self.assertEqual(5, next(row['target_count'] for row in prepared['inventory'] if row['family'] == 'periods'))
         self.assertEqual(0, sum(row['unexplained_count'] for row in result['inventory']))
         self.assertEqual(before, tuple(self.conn.iterdump()))
-        restored = create_verified_database_backup(self.path, self.root / 'restored.db')
+        restored = create_verified_database_backup_canonical(Path(self.path), self.root / 'restored.db')
         with sqlite3.connect(restored) as connection:
             self.assertEqual(before, tuple(connection.iterdump()))
             self.assertEqual('ok', connection.execute('PRAGMA integrity_check').fetchone()[0])
@@ -260,5 +260,5 @@ class BackupVerificationTests(unittest.TestCase):
                 connection.execute('CREATE TABLE child(id INTEGER REFERENCES parent(id))')
                 connection.execute('INSERT INTO child VALUES (1)')
             with self.assertRaisesRegex(ValueError, 'foreign key'):
-                create_verified_database_backup(source, root / 'backup.db')
+                create_verified_database_backup_canonical(source, root / 'backup.db')
             self.assertEqual({'source?#.db'}, {p.name for p in root.iterdir()})

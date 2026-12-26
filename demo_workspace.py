@@ -77,9 +77,8 @@ def _selected_database(workspace: Path) -> Path:
     return database
 
 
-def _open_desktop(arguments: list[str], database: Path) -> int:
-    script, *options = arguments
-    os.execv(sys.executable, [sys.executable, project_path(script), *options, "--database", str(database)])
+def _open_desktop(script: str, database: Path) -> int:
+    os.execv(sys.executable, [sys.executable, project_path(script), "--database", str(database)])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -96,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         if options.recreate:
             _clear(directory)
         database = _selected_database(workspace)
-        return _open_desktop(["app_qt.py", "--local-database"] if options.qt else ["app_gtk.py"], database)
+        return _open_desktop("app_qt.py" if options.qt else "app_gtk.py", database)
     except (OSError, ValueError) as error:
         print(f"Не вдалося відкрити демо. {error}", file=sys.stderr)
         return 1

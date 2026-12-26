@@ -67,6 +67,7 @@ class QtQuickReport(QWidget):
         value.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard,
         )
+        value.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         row.addWidget(value, 1)
         copy = action_button(self._screen.copy_label, lambda: self._copy(copy, item.text))
         copy.setProperty("copyPayload", item.text)

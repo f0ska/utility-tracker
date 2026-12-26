@@ -26,3 +26,22 @@ class GtkConfigPathTests(TestCase):
             ):
                 self.assertEqual(str(home / '.local/share/utilitytracker'), user_data_dir())
                 self.assertIn(home / '.local/share/utilitytracker/utility_tracker.db', legacy_database_candidates())
+
+    def test_packaged_windows_build_requires_an_absolute_application_data_folder(self):
+        roaming = 'C:\\Users\\home\\AppData\\Roaming'
+        with TemporaryDirectory() as home, patch('paths.sys.platform', 'win32'):
+            for packaged in (False, True):
+                for value in (None, '', 'AppData', roaming):
+                    with (
+                        self.subTest(packaged=packaged, value=value), patch.dict(os.environ, {'HOME': home}),
+                        patch('paths.sys.frozen', packaged, create=True),
+                    ):
+                        os.environ.pop('APPDATA', None)
+                        if value is not None:
+                            os.environ['APPDATA'] = value
+                        if packaged and value != roaming:
+                            for directory in (user_data_dir, user_config_dir):
+                                with self.assertRaisesRegex(OSError, 'APPDATA'):
+                                    directory()
+                        else:
+                            self.assertEqual(os.path.join(value or home, 'utilitytracker'), user_data_dir())

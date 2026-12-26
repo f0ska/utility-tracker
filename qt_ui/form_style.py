@@ -38,14 +38,13 @@ class PageTitle(TextLabel):
         super().__init__(title, role="page-title")
         self._title, self._parent_title = title, parent_title
         if parent_title is not None:
-            self.setTextFormat(Qt.TextFormat.RichText)
             self.setAccessibleName(f"{parent_title} > {title}")
             self._render()
 
     def _render(self) -> None:
         colors = palette_for(is_dark())
         muted = blend(colors["ink"], colors["canvas"], 0.65)
-        self.setText(
+        self.show_markup(
             f'<span style="color:{muted}">{escape(self._parent_title or "")} &gt; </span>{escape(self._title)}'
         )
 
@@ -175,8 +174,8 @@ def clear_layout(layout: QLayout) -> None:
 
 def _section_description(text: str) -> QLabel:
     # Only rich text can have the wider line pitch of a GTK section description.
-    label = TextLabel(f'<div style="line-height: 125%">{escape(text)}</div>', role="section-description")
-    label.setTextFormat(Qt.TextFormat.RichText)
+    label = TextLabel(role="section-description")
+    label.show_markup(f'<div style="line-height: 125%">{escape(text)}</div>')
     label.setAccessibleName(text)
     return label
 

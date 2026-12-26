@@ -17,7 +17,6 @@ from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.sqlite_account_ledger import read_source_account_ledger
 from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_households.resolution import read_quantity_defaults
-from adapters.sqlite_metering import SQLiteMetering
 from core.household_migration import (
     SOURCE_FAMILIES,
     MigrationError,
@@ -33,6 +32,8 @@ from core.metering import (
 from core.period_workflow import UtilityPeriodInput
 from presentation.quick_report import build_quick_report
 from tests import test_normalized_periods
+from tests.legacy_services import create_preset_service
+from tests.metering_store import MeterStore
 from tests.test_household_periods import reporting_day
 from tests.test_normalized_periods import SourcePeriodFixtureReader
 
@@ -91,7 +92,7 @@ class MigrationFixture(unittest.TestCase):
         self.household = household
         supplier = self.store.create_supplier('Supplier').supplier_id
         self.supplier_account = self.store.create_supplier_account(household,supplier,'submission').supplier_account_id
-        meter = SQLiteMetering(self.factory)
+        meter = MeterStore(self.factory)
         meter.create_stream(MeasurementStream('real-gas',household,(MeasurementChannel('main','main','м³'),)))
         meter.install('real-gas','old','2026-05',(ChannelValue('main',Decimal(100)),),expected_revision=0)
         meter.remove('real-gas','old','2026-06',(ChannelValue('main',Decimal(102)),),expected_revision=1)
@@ -191,7 +192,7 @@ class MigrationTests(MigrationFixture):
         self.assertEqual(1, periods.save(empty, ()).revision)
         account = self.store.create_account('empty', 'new')
         plan = self.store.create_plan('garbage', 'new', None, {})
-        self.store.create_service('empty', 'garbage', 'later', '2026-10', account.account_id, plan.plan_id)
+        create_preset_service(self.store, 'empty', 'garbage', 'later', '2026-10', account.account_id, plan.plan_id)
         with self.assertRaises(HouseholdError):
             periods.save(periods.editor('empty', '2026-10'), ())
         for household, month in (('empty', '2026-05'), (self.household, '2026-06')):
@@ -277,7 +278,7 @@ class MigrationTests(MigrationFixture):
         projections = {m:before.get_utilities(m) for m in before.list_periods()}
         ledger = {a.source_account_key:read_source_account_ledger(self.conn, a.source_account_key) for a in manifest.accounts}
         source_workbook = build_periods_workbook(tuple(d for d in details.values() if d is not None), (), '2026-01', '2026-12')
-        real = SQLiteMetering(self.factory).load_stream('real-gas')
+        real = MeterStore(self.factory).load_stream('real-gas')
         prepared = preview(self.conn,manifest)
         self.assertEqual((),prepared.diagnostics)
         result = apply(self.conn,manifest,prepared)
@@ -321,7 +322,7 @@ class MigrationTests(MigrationFixture):
                         values[1] = service_ids[values[1]]
                     original_rows[row_index] = tuple(values)
             self.assertEqual(original_rows,target_rows,source_sheet.title)
-        self.assertEqual(real,SQLiteMetering(self.factory).load_stream('real-gas'))
+        self.assertEqual(real,MeterStore(self.factory).load_stream('real-gas'))
         self.assertIn('2026-05',HouseholdPeriods(self.store).list_periods('empty'))
         self.assertIn('2026-07',target.list_periods())
         self.assertIn('2026-08',target.list_periods())

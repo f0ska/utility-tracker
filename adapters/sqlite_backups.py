@@ -36,7 +36,7 @@ from db_backup_registry import (
     read_backup_registry,
 )
 from db_location import occupied_target_message
-from paths import packaged_qt_database_path, user_data_dir
+from paths import user_data_dir
 
 _OUTDATED = "Список баз змінився. Оновіть його і повторіть дію."
 
@@ -47,7 +47,6 @@ class BackupSelection:
     context: str
     standalone: bool
     recorded: bool
-    available: bool
     identity: tuple[int, int] | None
     reason: str | None = None
 
@@ -120,15 +119,6 @@ class SQLiteBackups:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    @staticmethod
-    def _protect(path: Path) -> None:
-        packaged = packaged_qt_database_path().resolve()
-        if path.resolve() == packaged:
-            raise BackupError("Операції з резервними копіями недоступні для бази пакета Qt")
-        packaged_id = identity(packaged)
-        if packaged_id is not None and identity(path) == packaged_id:
-            raise BackupError("Операції з резервними копіями недоступні для бази пакета Qt")
-
     def select(
         self, explicit: Path | None, default_database: Callable[[], str | os.PathLike[str]],
     ) -> BackupSelection:
@@ -147,19 +137,13 @@ class SQLiteBackups:
             record = None
 
         reason = None
-        available = True
         try:
-            self._protect(path)
             actual = identity(path)
-        except BackupError as error:
-            actual = None
-            reason = str(error)
-            available = record is not None
         except (OSError, ValueError) as error:
             actual = None
             reason = str(error)
 
-        if explicit is not None and available:
+        if explicit is not None:
             for key, stored in state.items():
                 if key == DEFAULT_CONTEXT:
                     continue
@@ -167,14 +151,15 @@ class SQLiteBackups:
                 if member is not None and (actual is None or _entry(member).identity == actual):
                     context, record = key, member
                     break
-            if reason is not None and record is None:
-                available = False
+            if record is None:
+                # Opening the file names the failure of an argument that was never recorded.
+                reason = None
 
         if reason is None and record is not None and (
             path.resolve() != path or _entry(record).identity != actual
         ):
             reason = f"Збережена база даних відсутня або була замінена: {path}"
-        return BackupSelection(path, context, explicit is not None, record is not None, available, actual, reason)
+        return BackupSelection(path, context, explicit is not None, record is not None, actual, reason)
 
     def relocate_default(self, source: Path | None, target: Path) -> BackupSelection | None:
         """Move the default selection to a verified copy at target, keeping the outgoing file.
@@ -267,11 +252,7 @@ class SQLiteBackups:
     def _context(
         self, state: dict[str, BackupContext], selection: BackupSelection, *, recovery: bool = False,
     ) -> BackupContext:
-        if not selection.available:
-            raise BackupError(selection.reason or "Резервне копіювання недоступне")
         path = selection.path
-        if not recovery or selection.reason is None:
-            self._protect(path)
         key = str(path)
         context = state.get(selection.context)
         if context is not None:
@@ -303,7 +284,6 @@ class SQLiteBackups:
             or expected.path.resolve() != expected.path or identity(expected.path) != expected.identity
         ):
             raise BackupError(_OUTDATED)
-        self._protect(expected.path)
         return expected
 
 
@@ -348,7 +328,6 @@ class _BoundBackups:
             if path.is_symlink():
                 raise BackupError(f"Файл уже існує: {path}")
             target = path.resolve()
-            self._registry._protect(target)
             with self._registry._lock(target):
                 publish_snapshot(self._selection.path, target, cancelled=self._cancelled)
             return _entry(_record(target, target, self._registry._clock()))
@@ -377,7 +356,6 @@ class _BoundBackups:
                 ).path
             else:
                 path = source.expanduser().resolve()
-            self._registry._protect(path)
             target = outgoing.with_name(f"{outgoing.stem}.restored-{uuid4().hex}.sqlite3")
             return self._publish(state, context["pending"], path, target, restored=True)
 
@@ -415,7 +393,6 @@ class _BoundBackups:
         self, state: dict[str, BackupContext], inventory: dict[str, FileRecord],
         source: Path, target: Path, *, restored: bool = False, now: datetime | None = None,
     ) -> BackupEntry:
-        self._registry._protect(target)
         with self._registry._lock(target):
             return self._registry._publish(
                 state, inventory, source, target, restored=restored, now=now, cancelled=self._cancelled,

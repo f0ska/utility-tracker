@@ -66,6 +66,13 @@ from tests.household_records import (
     payments,
     streams,
 )
+from tests.legacy_services import (
+    create_offered_plan,
+    create_preset_service,
+    create_provider_offering,
+    create_service_type,
+)
+from tests.metering_store import MeterStore
 from tests.parity import catalogue_cases, household_cases, household_screen_cases
 
 
@@ -194,7 +201,7 @@ class GtkHouseholdConformanceTests(
         for name, unit, opening in (('Водомір', 'м³', '7'), ('Водомір', 'м³', '8'), ('Газомір', 'kWh', '0')):
             meter = add_stream(self.workflow, (MeasurementChannel('main', 'main', unit),))
             stream = meter.stream.stream_id
-            self.meters.meters.install(stream, f'installed-{stream}', '2026-02', self.values(opening),
+            MeterStore(self.store.connection_factory).install(stream, f'installed-{stream}', '2026-02', self.values(opening),
                                       expected_revision=meter.revision)
             self.conn.execute("UPDATE utility_meter_metadata SET name=?, origin='explicit' WHERE stream_id=?",
                               (name, stream))
@@ -1470,12 +1477,12 @@ class GtkHouseholdConformanceTests(
         account_id = self.accounts[self.a].account_id
         service_id = self.services[self.a].service_id
         account = next(a for a in self.workflow.list_accounts() if a.account_id == account_id)
-        shared = self.store.create_service(
+        shared = create_preset_service(self.store,
             self.a, 'water', 'Спільна вода', '2026-02', account_id, self.plan.plan_id,
             submission_supplier_account_id=account.supplier_account_id,
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
-        duplicate = self.store.create_service(
+        duplicate = create_preset_service(self.store,
             self.a, 'water', shared.title, '2026-02', account_id, self.plan.plan_id,
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')), sort_order=1,
         )
@@ -1485,7 +1492,7 @@ class GtkHouseholdConformanceTests(
         self.store.set_activity(
             self.a, duplicate.service_id, '2026-05', True, expected_revision=duplicate.revision,
         )
-        self.store.create_service(
+        create_preset_service(self.store,
             self.a, 'water', 'Майбутня вода', '2026-06', account_id, self.plan.plan_id,
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
@@ -1677,7 +1684,7 @@ class GtkHouseholdConformanceTests(
         app = self.build_test_shell()
         self.pages.extend((app.services.view, app.accounts.view))
         account = self.accounts[self.a]
-        service = self.store.create_service(
+        service = create_preset_service(self.store,
             self.a, 'water', 'Майбутня послуга', '2026-04', account.account_id, self.plan.plan_id,
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
@@ -2243,7 +2250,7 @@ class GtkHouseholdConformanceTests(
         context = self.workflow.context
         stream = add_stream(self.workflow, (MeasurementChannel('main', 'main', 'м³'),))
         identity = stream.stream.stream_id
-        service = self.store.create_service(self.a, 'water', 'Absent meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', identity, 'main'), ('drainage', identity, 'main')))
+        service = create_preset_service(self.store, self.a, 'water', 'Absent meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', identity, 'main'), ('drainage', identity, 'main')))
         meters = self.make_page('meters')
         self.assertFalse(any(item.snapshot.stream.stream_id == identity for item in
                              self.workflow.meter_installations(context)))
@@ -2647,7 +2654,7 @@ class GtkHouseholdConformanceTests(
             editor.window.destroy()
         account_id = self.accounts[self.a].account_id
         self.workflow.create_account(self.workflow.context, 'Резервний рахунок для спільного приміщення')
-        self.store.create_service(
+        create_preset_service(self.store,
             self.a, 'water', 'Гаряча вода для спільного приміщення з додатковою назвою',
             '2026-02', account_id, self.plan.plan_id,
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
@@ -2928,12 +2935,12 @@ class GtkHouseholdConformanceTests(
 
     def test_provider_card_uses_catalogue_forms_with_legacy_tariff_data(self):
         provider = self.store.create_supplier('Tariff provider')
-        self.store.create_service_type(ServiceType('tariff-type', 'Tariff type', 'volume'))
-        self.store.create_provider_offering(ProviderOffering('tariff-offer', provider.supplier_id, 'tariff-type'))
+        create_service_type(self.store, ServiceType('tariff-type', 'Tariff type', 'volume'))
+        create_provider_offering(self.store, ProviderOffering('tariff-offer', provider.supplier_id, 'tariff-type'))
         component = TariffComponentDefinition(
             'fee', 'Абонплата', ChargeKind.FIXED, '', None, (TariffRateDefinition('2026-01-01', Decimal('20')),)
         )
-        self.store.create_utility_plan(TariffPlan('legacy-tariff', 'tariff-offer', 'Legacy tariff', (component,)))
+        create_offered_plan(self.store, TariffPlan('legacy-tariff', 'tariff-offer', 'Legacy tariff', (component,)))
         app = self.build_test_shell()
         self.click(app.sidebar['catalogue'])
         app.catalogue.view.widget.set_current_page(1)
@@ -2969,8 +2976,8 @@ class GtkHouseholdConformanceTests(
     def test_provider_card_distinguishes_tariff_from_service_with_the_same_name(self):
         title = 'Вивіз сміття'
         provider = self.store.create_supplier('Спецкомунтранс')
-        self.store.create_service_type(ServiceType('waste-type', title, 'none'))
-        self.store.create_provider_offering(ProviderOffering('waste-offering', provider.supplier_id, 'waste-type'))
+        create_service_type(self.store, ServiceType('waste-type', title, 'none'))
+        create_provider_offering(self.store, ProviderOffering('waste-offering', provider.supplier_id, 'waste-type'))
         self.workflow.save_catalog_service_with_providers(
             CatalogServiceCommand(CatalogService('waste', title)), (provider.supplier_id,), (),
         )

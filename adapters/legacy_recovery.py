@@ -232,7 +232,7 @@ def recover_legacy_database(source: Path, destination: Path) -> dict:
     if requested.is_symlink():
         raise ValueError('Destination is a symlink')
     destination = requested.resolve()
-    protected = (*paths.legacy_database_candidates(), paths.packaged_qt_database_path())
+    protected = paths.legacy_database_candidates()
     if destination == source or destination in {Path(p).expanduser().resolve() for p in protected}:
         raise ValueError('Destination must be distinct and not a production database')
     if os.path.lexists(requested):

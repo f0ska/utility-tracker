@@ -20,7 +20,6 @@ from adapters.sqlite_backups import SQLiteBackups
 from application.backups import BackupContent, BackupError
 from database_safety import (
     DatabaseWriterLock,
-    validate_preview_database_path,
     validate_preview_database_paths,
 )
 from db_backup_registry import backup_registry_path
@@ -295,15 +294,11 @@ class SQLiteBackupTests(unittest.TestCase):
             os.link(entry.path, alias)
             symlink = entry.path.with_suffix(".symlink")
             symlink.symlink_to(entry.path)
-            for protected in (entry.path, symlink):
-                with self.assertRaises(ValueError):
-                    validate_preview_database_path(protected, ())
             for protected in (entry.path, symlink, alias):
                 for arguments in ((protected, self.root / "preview"), (self.root / "preview", protected)):
                     with self.assertRaises(ValueError):
                         validate_preview_database_paths(*arguments, ())
         isolated = self.root / "isolated.sqlite3"
-        self.assertEqual(isolated, validate_preview_database_path(isolated, ()))
         self.assertEqual((isolated, self.root / "other"), validate_preview_database_paths(isolated, self.root / "other", ()))
         workflow = self.registry.bind(current)
         previous = workflow.view().previous
@@ -385,19 +380,3 @@ class SQLiteBackupTests(unittest.TestCase):
         with self.assertRaises(BackupError):
             workflow.prepare_switch(previous)
         self.assertTrue(self.original.exists())
-
-    def test_packaged_qt_and_its_aliases_cannot_be_managed(self):
-        packaged = self.root / "data" / "utilitytracker-qt" / "utility_tracker.db"
-        packaged.parent.mkdir(parents=True)
-        db.init_db(packaged, now=self.now, desktop=True)
-        alias = self.root / "alias"
-        os.link(packaged, alias)
-        symlink = self.root / "symlink"
-        symlink.symlink_to(packaged)
-        workflow = self.registry.bind(self._open())
-        for candidate in (packaged, alias, symlink):
-            self.assertFalse(self._open(candidate).available)
-            with self.assertRaises(BackupError):
-                workflow.prepare_restore(candidate)
-            with self.assertRaises(BackupError):
-                workflow.create_manual(candidate)

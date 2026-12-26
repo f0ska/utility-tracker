@@ -16,7 +16,6 @@ gi.require_version('Gdk', '4.0')
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk
 
-from adapters.household_metering import HouseholdMetering
 from adapters.sqlite_households import SQLiteHouseholds
 from application.catalogue_storage import CatalogServiceCommand
 from application.household_storage import (
@@ -46,6 +45,7 @@ from tests.gtk_household_controls import (
     descendants,
 )
 from tests.household_records import streams
+from tests.metering_store import MeterStore
 
 
 class GtkHouseholdProviderGapTests(GtkHouseholdControls):
@@ -114,7 +114,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         workflow = desktop.workflows
         original, = streams(workflow)
         now[0] = datetime(2026, 2, 1)
-        meters = HouseholdMetering(SQLiteHouseholds(connection_factory(database), desktop_clock=lambda: now[0])).meters
+        meters = MeterStore(connection_factory(database))
         meters.save_monthly_reading(
             stream, original.episodes[0].episode_id, MonthlyReading('2026-01', self.values('110')),
             expected_revision=original.revision,
@@ -208,7 +208,7 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         workflow = desktop.workflows
         original, = streams(workflow)
         now[0] = datetime(2026, 2, 1)
-        meters = HouseholdMetering(SQLiteHouseholds(connection_factory(database), desktop_clock=lambda: now[0])).meters
+        meters = MeterStore(connection_factory(database))
         meters.save_monthly_reading(
             stream, original.episodes[0].episode_id, MonthlyReading('2026-01', self.values('110')),
             expected_revision=original.revision,

@@ -21,7 +21,8 @@ RETIRED_MODULES = {
     'application.metering_storage', 'core.accounts', 'core.defaults', 'core.period_editor',
     'core.tariff_settings', 'core.tariff_workflow', 'ui.accounts', 'ui.tariffs',
     'gtk_ui.accounts', 'gtk_ui.backup_settings', 'gtk_ui.drive_settings', 'gtk_ui.tariffs',
-    'qt_ui.accounts', 'qt_ui.metering', 'qt_ui.tariffs',
+    'qt_ui.accounts', 'qt_ui.metering', 'qt_ui.onboarding', 'qt_ui.tariffs', 'qt_storage',
+    'adapters.sqlite_households.legacy_configuration', 'core.utility_configuration',
 }
 RETIRED_SYMBOLS = {
     'select_legacy', 'allow_legacy', 'import_legacy_reading', 'SQLiteInitialConfiguration',
@@ -36,6 +37,7 @@ RETIRED_SYMBOLS = {
     'open_balance_adjustment', 'on_adjust_balance_clicked', 'on_cancel_balance_adjustment_clicked',
     'GtkBalanceAdjustmentForm', 'GtkBalanceAdjustmentCancellationForm',
     'QtBalanceAdjustmentForm', 'QtBalanceAdjustmentCancellationForm',
+    'HouseholdOnboardingWorkflow', 'SQLiteHouseholdInitialConfiguration', 'UtilityAgreementSetup', 'UtilityAgreementChange',
 }
 SOURCE_SURFACES = {
     'adapters.normalized_periods': {'NormalizedPeriodReader': {'get_utility_details', '_details', '_project'}},
@@ -319,7 +321,7 @@ assert importlib.import_module(port) is sys.modules[port]
         graph = explicit_graph(self.production)
         self.assertEqual(list(layer_violations(graph)), [])
         self.assertIsNone(forbidden_path(
-            graph, 'core.service_catalogue', {'core.households', 'core.utility_configuration'},
+            graph, 'core.service_catalogue', {'core.households'},
         ))
 
     def test_storage_ports_have_no_explicit_desktop_dependencies(self):

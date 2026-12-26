@@ -107,21 +107,6 @@ def source_consumers(conn: sqlite3.Connection, household_id: str, stream_id: str
     """, (household_id, stream_id, household_id, stream_id, household_id, stream_id)))
 
 
-def household_endpoint_owned(conn: sqlite3.Connection, household: str, stream: str) -> bool:
-    if not conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='household_stream_collection'",
-    ).fetchone():
-        return False
-    return bool(source_consumers(conn, household, stream) or conn.execute(
-        "SELECT 1 FROM household_stream_collection WHERE household_id=? AND stream_id=? "
-        "UNION ALL SELECT 1 FROM household_meter_installations i JOIN metering_episodes e USING(episode_id) "
-        "WHERE i.household_id=? AND e.stream_id=? "
-        "UNION ALL SELECT 1 FROM household_charge_provenance p,json_each(p.payload,'$.streams') s "
-        "WHERE p.household_id=? AND json_extract(s.value,'$.stream.stream_id')=? LIMIT 1",
-        (household, stream, household, stream, household, stream),
-    ).fetchone())
-
-
 def source_events(conn: sqlite3.Connection, household_id: str, stream_id: str) -> tuple[str, ...]:
     events = set()
     for service in source_consumers(conn, household_id, stream_id):

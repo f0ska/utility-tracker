@@ -88,11 +88,11 @@ billed-only services. An `agreement_interval` must lie within the month.
 
 ## Storage
 
-- `SQLiteMetering.initialize()` is additive and safe to repeat. It creates only
+- `db_metering.initialize()` is additive and safe to repeat. It creates only
   `metering_*` structures.
 - Streams and identities are insert-only. Persisted opening and closing values are
   changed only by the reading correction of household accounting.
-- `install`, `remove` and `save_monthly_reading` require the expected stream revision
+- An installation, a removal and a saved reading require the expected stream revision
   and increase it by one. A stale or repeated command raises `MeteringConflictError`.
 - Each write is one transaction. A failure restores all rows and the revision.
 - Final readings may replace a saved reading of the same month only with values that are
@@ -106,7 +106,7 @@ billed-only services. An `agreement_interval` must lie within the month.
 
 ## Automatic operation month
 
-Qt installation and removal, and an installation during Qt first-run setup, have no month
+The installation and removal forms of a meter from the previous accounting have no month
 field. The operation uses the previous calendar month by the Kyiv clock unless that month
 is closed. It then uses the current month. The previous month is closed when:
 

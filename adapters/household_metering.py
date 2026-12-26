@@ -8,7 +8,6 @@ from decimal import Decimal
 from uuid import uuid4
 
 import db_utility_configuration as configuration
-from adapters.household_ledger import assert_reading_financially_mutable
 from adapters.provider_availability import (
     require_assignment_open,
     source_consumers,
@@ -19,7 +18,6 @@ from adapters.provider_availability import (
 from adapters.sqlite_households import SQLiteHouseholds
 from adapters.sqlite_households.availability import service_collecting
 from adapters.sqlite_households.collection import (
-    assert_monthly_endpoint_mutable,
     assert_stream_mutable,
     check_gained_streams,
     close_dormant_stream,
@@ -27,13 +25,9 @@ from adapters.sqlite_households.collection import (
     displaced_replacement_sources,
     finish_collection_change,
     pending_final_readings,
-    pending_terminal_settlements,
-    period_episodes,
-    scheduled_resource_stops,
     service_use_before,
     stream_collecting,
     streams_collection_before,
-    terminal_today,
 )
 from adapters.sqlite_households.installations import (
     catalogue_meter_service,
@@ -52,7 +46,6 @@ from adapters.sqlite_households.records import (
     require_household_status,
     require_revision,
 )
-from adapters.sqlite_households.reporting_month import require_reporting_month
 from adapters.sqlite_households.resolution import (
     binding_semantics,
     enforce_distinct_group_contributions,
@@ -102,7 +95,6 @@ from core.households import (
 from core.metering import (
     ChannelValue,
     MeasurementStream,
-    MonthlyReading,
 )
 from core.metering_records import StreamSnapshot
 from core.service_catalogue import ServiceType
@@ -134,56 +126,6 @@ class HouseholdMetering:
     def __init__(self, households: SQLiteHouseholds, clock: Callable[[], date] = date.today):
         self.households = households
         self.clock = clock
-        self.meters = SQLiteMetering(households.connection_factory, household_monthly_guard=self._guard_monthly_reading)
-
-    def _guard_monthly_reading(
-        self, conn: sqlite3.Connection, snapshot: StreamSnapshot, episode_id: str, reading: MonthlyReading,
-    ) -> Callable[[], None]:
-        month = reading.month
-        clock = self.households._desktop_clock
-        require_reporting_month(clock, month)
-        household = snapshot.stream.household_id
-        stream = snapshot.stream.stream_id
-        self.owned(conn, household, stream)
-        episode = next((item for item in period_episodes(snapshot, month) if item.episode_id == episode_id), None)
-        if episode is None or (episode.closing is not None and episode.closing.month == month):
-            raise HouseholdError('Inactive episode endpoint')
-        services = tuple(
-            resolve_subscription(conn, household, service, month)
-            for service in source_consumers(conn, household, stream)
-            if service_collecting(conn, household, service, month)
-        )
-        stops = scheduled_resource_stops(conn, household)
-        stopping = {
-            service for _, target, _, scope in stops if target == month
-            for service, _, _, _ in json.loads(scope)['services']
-        }
-        services = tuple(service for service in services if service.service.service_id not in stopping and any(
-            binding.stream_id == stream for binding in service.bindings
-        ))
-        if not services:
-            raise HouseholdError('Inactive stream endpoint')
-        active = {service.service.service_id for service in services}
-        if any(
-            pending.month < month and pending.service.service.service_id in active
-            and any(episode_id in source.episode_ids for source in pending.sources)
-            for pending in pending_terminal_settlements(conn, household, stream, terminal_today(clock))
-        ):
-            raise HouseholdError('Complete prior final readings before continuing collection')
-        if any(
-            service in active and stream in {source for source, _ in sources}
-            for _, target, _, scope in stops if target < month
-            for service, sources in json.loads(scope)['sources']
-        ):
-            raise HouseholdError('Complete the scheduled resource stop before continuing collection')
-        assert_monthly_endpoint_mutable(conn, snapshot, episode_id, month, reading.values)
-        existing = next((item.values for item in episode.readings if item.month == month), ())
-        changed = {value.channel_id for value in existing if value not in reading.values}
-        for service in services:
-            if any(binding.stream_id == stream and binding.channel_id in changed for binding in service.bindings):
-                assert_reading_financially_mutable(conn, household, month, service)
-        return lambda: require_reporting_month(clock, month)
-
 
     @staticmethod
     def owned(conn: sqlite3.Connection, household_id: str, stream_id: str) -> StreamSnapshot:
@@ -192,9 +134,6 @@ class HouseholdMetering:
             raise HouseholdError('Foreign stream')
         assert_household_stream(conn, household_id, stream_id)
         return snapshot
-
-    def create_stream(self, stream: MeasurementStream) -> StreamSnapshot:
-        return self.meters.create_stream(stream)
 
     @classmethod
     def _streams(cls, conn: sqlite3.Connection, household_id: str) -> tuple[StreamSnapshot, ...]:
@@ -305,7 +244,7 @@ class HouseholdMetering:
         self.record_installations(conn, snapshot)
         current = next((i for i in self._installations(conn, snapshot) if i.installed), None)
         episode_id = uuid4().hex
-        result = self.meters._install(conn, snapshot.stream.stream_id, episode_id, month, values, snapshot.revision)
+        result = SQLiteMetering._install(conn, snapshot.stream.stream_id, episode_id, month, values, snapshot.revision)
         if current is not None:
             insert_owner(conn, episode_id, current.installation_id, snapshot.stream.household_id, current.metadata)
         return result
@@ -340,9 +279,9 @@ class HouseholdMetering:
             require_household_status(conn, household_id, archived=False)
             self._lifecycle_month(conn, household_id, month)
             require_active_catalogue_meter_service(conn, catalog_service_id)
-            self.meters._create_stream(conn, stream, sync_legacy=False)
+            SQLiteMetering._create_stream(conn, stream)
             episode = uuid4().hex
-            snapshot = self.meters._install(conn, stream.stream_id, episode, month, values, 0)
+            snapshot = SQLiteMetering._install(conn, stream.stream_id, episode, month, values, 0)
             conn.execute('INSERT INTO utility_catalogue_meters VALUES (?,?)', (stream.stream_id, catalog_service_id))
             insert_owner(conn, episode, episode, household_id, replace(metadata, zone_names=()))
             return self._installations(conn, snapshot)[0]
@@ -391,7 +330,7 @@ class HouseholdMetering:
             stream = snapshot.stream
             values = self._lifecycle_values(stream, finals)
             episode = snapshot.episodes[-1]
-            self.meters._boundary(snapshot, month)
+            SQLiteMetering._boundary(snapshot, month)
             assert_stream_mutable(conn, household_id, stream.stream_id, month, physical_date=removed_on)
             terminal = terminal_month_before_write(conn, snapshot, month, episode.episode_id)
             if terminal is not None:
@@ -439,7 +378,7 @@ class HouseholdMetering:
                 monthly = next((r for r in episode.readings if r.month == month), None)
                 if monthly is not None:
                     supplemental = (month, 'monthly', monthly.values)
-                snapshot = self.meters._remove(
+                snapshot = SQLiteMetering._remove(
                     conn, stream.stream_id, episode.episode_id, month, values, snapshot.revision,
                     observed_on=removed_on.isoformat() if removed_on else None,
                 )
@@ -725,7 +664,7 @@ class HouseholdMetering:
             if expected.action == 'install':
                 return self._resume_installation(conn, snapshot, expected.operation_month, values)
             opened = next(e for e in snapshot.episodes if e.closing is None)
-            return self.meters._remove(conn, expected.stream_id, opened.episode_id, expected.operation_month, values, snapshot.revision)
+            return SQLiteMetering._remove(conn, expected.stream_id, opened.episode_id, expected.operation_month, values, snapshot.revision)
 
     def close_dormant(self, conn: sqlite3.Connection, household_id: str, stream_id: str, final_month: str) -> StreamSnapshot:
         return close_dormant_stream(conn, household_id, stream_id, final_month)

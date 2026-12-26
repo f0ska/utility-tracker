@@ -25,6 +25,7 @@ from application.onboarding import OnboardingError
 from composition import DesktopApplication, build_desktop_application
 from composition.backup_session import BackupSession
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
+from paths import former_packaged_qt_database_path
 from presentation.command_errors import opening_error_message, storage_error_message
 from presentation.startup import Recovery
 
@@ -74,7 +75,6 @@ class WorkspaceLaunch:
     recover: Callable[[object], tuple[BackupWorkflow | None, tuple[BackupEntry, ...]]] = _no_history
     restart_with: Callable[[BackupEntry], object] = _no_restart
     restart_current: Callable[[], object] | None = None
-    backups_unavailable_reason: str | None = None
     cancellation: Event = field(default_factory=Event)
     drive_workflow: DriveWorkflow | None = None
 
@@ -94,7 +94,6 @@ class WorkspaceLaunch:
     def backup_session(self, post: Callable[[Callable[[], None]], None]) -> BackupSession:
         return BackupSession(
             post=post, cancellation=self.cancellation, drive_workflow=self.drive_workflow,
-            unavailable_reason=self.backups_unavailable_reason,
         )
 
     def open(self) -> DesktopApplication:
@@ -170,6 +169,16 @@ def _check_sqlite_argument(path: Path) -> None:
         raise ValueError(f"Invalid --database path {path}: {error}") from error
 
 
+def _report_former_packaged_database(working: Path) -> None:
+    """Name the separate database of earlier packaged versions, which no launch opens on its own."""
+    former = former_packaged_qt_database_path()
+    if former != working and os.path.lexists(former):
+        LOGGER.warning(
+            "Базу даних колишньої окремої версії Qt не використано: %s. "
+            "Її дані можна відновити з цього файлу в налаштуваннях.", former,
+        )
+
+
 def run_desktop(
     argv: Sequence[str], default_database: Callable[[], str | os.PathLike[str]],
     create: Callable[[WorkspaceLaunch], DesktopProcess], *,
@@ -199,6 +208,8 @@ def run_desktop(
         # the message even while another window owns the ordinary one.
         message = WorkspaceLaunch(standalone=True, settings=settings, issue=storage_error_message(error))
         return create(message).run(toolkit_argv) or 2
+    if explicit is None:
+        _report_former_packaged_database(selection.path)
     with ExitStack() as locks:
         candidate = None
         issue = None
@@ -220,7 +231,7 @@ def run_desktop(
                     candidate = prepared
                     database = candidate.path
 
-        if issue is None and candidate is None and selection.available:
+        if issue is None and candidate is None:
             issue = selection.reason
         if candidate is not None or (issue is None and (selection.standalone or selection.recorded)):
             try:
@@ -252,13 +263,13 @@ def run_desktop(
             else:
                 restart_current = restart_selected
 
-        def commit() -> BackupWorkflow | None:
+        def commit() -> BackupWorkflow:
             nonlocal selection
             if candidate is not None:
                 with registry.launch_guard():
                     selection = registry.commit_switch(selection, candidate)
                     writer_lock.release()
-            return registry.bind(selection, cancelled=cancellation.is_set) if selection.available else None
+            return registry.bind(selection, cancelled=cancellation.is_set)
 
         def recover(reason: object) -> tuple[BackupWorkflow | None, tuple[BackupEntry, ...]]:
             if not selection.recorded:
@@ -270,7 +281,6 @@ def run_desktop(
             database=database, writer_lock=candidate_lock, standalone=selection.standalone,
             settings=settings, issue=issue, commit=commit, recover=recover,
             restart_with=restart_with, restart_current=restart_current,
-            backups_unavailable_reason=selection.reason if not selection.available else None,
             cancellation=cancellation,
             drive_workflow=None if selection.standalone else build_drive_workflow(),
         )).run(toolkit_argv)

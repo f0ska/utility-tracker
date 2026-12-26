@@ -28,7 +28,6 @@ class BackupService(Protocol):
     """Backup operations of the application, which run one at a time for all its windows."""
 
     workflow: BackupWorkflow | None
-    unavailable_reason: str | None
     startup_error: str | None
     busy: bool
 
@@ -109,7 +108,7 @@ class BackupSettings:
         if self._service.workflow is None:
             for area in (self.schedule, self.monthly, self.previous):
                 area.set_visible(False)
-            self._show_status(self._service.unavailable_reason or 'Резервне копіювання недоступне.')
+            self._show_status('Резервне копіювання недоступне.')
             return
         self._refresh()
 

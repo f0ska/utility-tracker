@@ -31,6 +31,7 @@ from presentation.households.meters import HouseholdMetersScreen
 from presentation.households.selection import MANAGEMENT_CHOICE
 from presentation.households.services import HouseholdServicesScreen
 from tests.household_records import add_stream, payments, streams
+from tests.metering_store import MeterStore
 
 ADD_HOUSEHOLD = 'Додати оселю'
 ADD_METER = 'Додати лічильник'
@@ -441,7 +442,7 @@ class HouseholdScreenCases:
 
         workflow, service = self.workflow, self.services[self.a]
         spare = add_stream(workflow, (MeasurementChannel('main', 'main', 'м³'),))
-        self.meters.meters.install(spare.stream.stream_id, 'spare', '2026-02', self.values('7'), expected_revision=spare.revision)
+        MeterStore(self.store.connection_factory).install(spare.stream.stream_id, 'spare', '2026-02', self.values('7'), expected_revision=spare.revision)
         plan = workflow.create_plan(workflow.context, 'water', 'Незалежний тариф')
         page = self.make_shared_page('services', workflow, self.new_view())
         self.pages.append(page)

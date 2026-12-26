@@ -10,7 +10,6 @@ from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from application.desktop.settings_workflow import DesktopHouseholdSettingsWorkflow
 from application.household_storage import HouseholdStreamInput
 from core.households import HouseholdConflictError, HouseholdError
-from core.service_presets import BUILT_IN_PRESETS
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -154,7 +153,7 @@ class HouseholdTariffTests(HouseholdFixture):
         self.workflow.confirm_plan(self.preview(), True)
         self.assertEqual(self.periods.read(self.a, '2026-01').charges[0].calculated, Decimal(223))
 
-    def test_copy_quantity_setup_and_cancel_are_scoped_without_financial_facts(self):
+    def test_copy_and_cancel_are_scoped_without_financial_facts(self):
         form = self.workflow.plan_form(self.plan.plan_id)
         copied = self.workflow.copy_plan(form, 'Independent')
         self.assertNotEqual(copied.plan_id, self.plan.plan_id)
@@ -163,22 +162,7 @@ class HouseholdTariffTests(HouseholdFixture):
         self.workflow.cancel_plan(preview)
         with self.assertRaises(HouseholdConflictError):
             self.workflow.confirm_plan(preview)
-        preset = next(p for p in BUILT_IN_PRESETS.all() if any(c.charge_kind == 'quantity' for c in p.components))
-        plan = self.store.create_plan(preset.key, 'Quantity plan')
-        with self.assertRaises(HouseholdError):
-            self.store.create_service(self.a, preset.key, 'Quantity', '2026-01', self.accounts[self.a].account_id, plan.plan_id)
         self.assertEqual(self.snapshot('payments'), ())
-
-    def test_saved_ordinary_quantity_and_split_tariff_ignore_later_defaults(self):
-        from core.catalog import TariffRateDefinition
-
-        household = self.store.create_household('Quantity household').household_id
-        account = self.store.create_account(household, 'Internal')
-        preset = next(p for p in BUILT_IN_PRESETS.all() if any(c.charge_kind == 'quantity' for c in p.components))
-        plan = self.store.create_plan(preset.key, 'Quantity', rates={c.key: (TariffRateDefinition('2025-01-01', Decimal(10)),) for c in preset.components})
-        with self.assertRaises(HouseholdError):
-            self.store.create_service(household, preset.key, 'Saved quantity', '2025-12', account.account_id, plan.plan_id)
-        self.assertEqual(0, self.conn.execute('SELECT count(*) FROM household_periods WHERE household_id=?', (household,)).fetchone()[0])
 
     def test_rollover_during_write_rolls_back_and_invalid_edit_does_not_write(self):
         preview = self.preview()

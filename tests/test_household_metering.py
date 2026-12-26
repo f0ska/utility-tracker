@@ -19,7 +19,6 @@ from adapters.sqlite_households.collection import (
     prepare_terminal_settlement,
 )
 from adapters.sqlite_households.installations import insert_owner
-from adapters.sqlite_metering import SQLiteMetering
 from application.catalogue_storage import CatalogServiceCommand
 from application.household_storage import (
     HouseholdStreamInput,
@@ -41,7 +40,6 @@ from core.metering import (
     MeasurementStream,
     MonthlyReading,
 )
-from core.metering_records import MeteringStorageError
 from core.period_workflow import UtilityPeriodInput
 from core.service_catalogue import (
     CatalogService,
@@ -50,10 +48,13 @@ from core.service_catalogue import (
 )
 from tests.household_records import (
     add_named_meter,
+    create_stream,
     disconnect_service,
     list_payments,
     list_streams,
 )
+from tests.legacy_services import create_preset_service
+from tests.metering_store import MeterStore
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -278,7 +279,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         definition = MeasurementStream(stream_id, self.a, (MeasurementChannel('main', 'main', 'м³'),))
         stream = add_named_meter(self.meters, definition, metadata.name)
         episode = stream_id + '-episode'
-        self.meters.meters.install(stream_id, episode, month, self.values(opening),
+        MeterStore(self.store.connection_factory).install(stream_id, episode, month, self.values(opening),
                                    expected_revision=stream.revision)
         with self.store.transaction(write=True) as conn:
             insert_owner(conn, episode, episode, self.a, metadata, resource_type)
@@ -333,6 +334,14 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.assertEqual({'cold:1': (b,), 'hot:1': (a,)}, {
             binding.role_key: binding.sources for binding in resolved.measurement_bindings or ()
         })
+
+    def test_provider_switch_cannot_select_removed_meter(self):
+        context, service, (_, b, c) = self.two_water_meter_groups()
+        spare = next(item for item in self.meters.meter_installations(self.a)
+                     if item.snapshot.stream.stream_id == c.stream_id)
+        self.meters.remove_meter_installation(self.a, spare, '2026-02', (Decimal(6),), None)
+        with self.assertRaisesRegex(HouseholdError, 'знятий'):
+            self.store.prepare_service(self.prepare_water_provider_switch(context, service, (c,), (b,)))
 
     def test_provider_switch_cannot_infer_two_replaced_groups_from_local_group_text(self):
         context, service, (_, _, c) = self.two_water_meter_groups()
@@ -527,19 +536,6 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.assertFalse(archived.installed)
         self.assertEqual(previous, self.periods.read(self.a, '2026-01'))
 
-    def test_preset_cannot_select_removed_meter(self):
-        self.install(self.a, 'a')
-        old, = self.meters.meter_installations(self.a)
-        self.meters.remove_meter_installation(self.a, old, '2026-01', (Decimal(115),), None)
-        with self.assertRaisesRegex(HouseholdError, 'знятий'):
-            self.add_service(self.a, 'a', 'Second service')
-
-    def test_preset_cannot_select_legacy_removed_meter(self):
-        self.install(self.a, 'a')
-        self.meters.commit(self.meters.prepare(self.a, 'a', 'remove'), self.values('115'))
-        with self.assertRaisesRegex(HouseholdError, 'знятий'):
-            self.add_service(self.a, 'a', 'Second service')
-
     def test_standalone_lifecycle_preserves_unrelated_saved_period(self):
         self.install(self.a, 'a')
         month = '2026-01'
@@ -686,51 +682,6 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.save(self.a, '2026-01')
         with self.store.transaction() as conn:
             self.assertEqual(pending_terminal_settlements(conn, self.a, 'a', date(2026, 2, 1)), ())
-
-    def test_shared_unsaved_endpoint_financial_lock_is_by_channel_and_active_payment(self):
-        stream = 'shared-registers'
-        self.meters.create_stream(MeasurementStream(stream, self.a, (
-            MeasurementChannel('main', 'main', 'м³'),
-            MeasurementChannel('other', 'other', 'м³'),
-        )))
-        self.add_service(self.a, stream, 'Supply')
-        supplier = self.plan.supplier_id
-        assert supplier is not None
-        external = self.store.create_supplier_account(self.a, supplier, 'Shared consumer')
-        account = self.store.create_account(self.a, 'Shared consumer', external.supplier_account_id)
-        self.store.create_service(self.a, 'water', 'Drainage', '2026-01', account.account_id, self.plan.plan_id,
-                                  bindings=(('supply', stream, 'main'), ('drainage', stream, 'main')))
-        initial = self.meters.meters.install(stream, 'shared-open', '2026-01', (
-            ChannelValue('main', Decimal(100)), ChannelValue('other', Decimal(200)),
-        ), expected_revision=0)
-        ledger = HouseholdLedger(self.store, self.a)
-        paid = ledger.append_account_payment(account.account_id, '2026-01', Decimal(1), '2026-02-01')
-
-        def save(snapshot, *values):
-            return self.save_reading(stream, 'shared-open', MonthlyReading('2026-01', values),
-                                     expected_revision=snapshot.revision)
-
-        main = ChannelValue('main', Decimal(110))
-        other = ChannelValue('other', Decimal(210))
-        first = save(initial, main)
-        complete = save(first, main, other)
-        changed = ChannelValue('main', Decimal(111))
-        for values in ((changed, other), (other,)):
-            with self.assertRaisesRegex(HouseholdError, 'чинну оплату'):
-                save(complete, *values)
-            self.assertEqual(complete, self.meters.meters.load_stream(stream))
-        independent = save(complete, main, ChannelValue('other', Decimal(212)))
-        ledger.reverse_payment(account.account_id, paid, 'Fixture reversal')
-        updated = save(independent, changed, ChannelValue('other', Decimal(212)))
-        self.assertEqual(Decimal(111), updated.episodes[0].readings[0].values[0].value)
-        naked_store = SQLiteMetering(self.store.connection_factory)
-        with self.assertRaisesRegex(MeteringStorageError, 'trusted household workflow'):
-            naked_store.save_monthly_reading(stream, 'shared-open', MonthlyReading('2026-01', (changed,)),
-                                             expected_revision=updated.revision)
-        with self.assertRaisesRegex(MeteringStorageError, 'household meter workflow'):
-            naked_store.remove(stream, 'shared-open', '2026-01', (changed, other),
-                               expected_revision=updated.revision)
-        self.assertEqual(updated, self.meters.meters.load_stream(stream))
 
     def test_later_frozen_charge_locks_terminal_interval_it_used(self):
         for earlier_reading in (False, True):
@@ -937,7 +888,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.install(self.a, 'a')
         disabled = self.disconnect()
         self.save(self.a, '2026-01', '110')
-        self.store.create_service(
+        create_preset_service(self.store,
             self.a, 'water', 'Shared after closure', '2026-02', self.accounts[self.a].account_id,
             self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
@@ -947,11 +898,11 @@ class HouseholdMeteringTests(HouseholdFixture):
 
     def mixed_resume(self):
         for stream, role in [('n', 'night'), ('c', 'day'), ('d', 'day')]:
-            self.meters.create_stream(MeasurementStream(stream, self.a, (MeasurementChannel('main', role, 'кВт·год'),)))
+            create_stream(self.meters, MeasurementStream(stream, self.a, (MeasurementChannel('main', role, 'кВт·год'),)))
         self.install(self.a, 'a')
         plan = self.store.create_plan('electricity', 'Two channels', rates={key: (TariffRateDefinition('2026-01-01', Decimal('1')),) for key in ('night', 'day')})
-        original = self.store.create_service(self.a, 'electricity', 'Mixed', '2026-01', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', 'n', 'main'), ('day', 'c', 'main')))
-        other = self.store.create_service(self.a, 'electricity', 'Continuous', '2026-01', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', 'n', 'main'), ('day', 'd', 'main')))
+        original = create_preset_service(self.store, self.a, 'electricity', 'Mixed', '2026-01', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', 'n', 'main'), ('day', 'c', 'main')))
+        other = create_preset_service(self.store, self.a, 'electricity', 'Continuous', '2026-01', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', 'n', 'main'), ('day', 'd', 'main')))
         for stream in ('n', 'c', 'd'):
             self.install(self.a, stream)
         self.services[self.a] = original

@@ -44,8 +44,6 @@ toolkit renders it.
   A hook does not decide a transition.
 - The page shown and the current route are one state from the first window on.
   A page that fails to load stays current and its error is reported.
-- Until a shared screen replaces it, an existing Qt page keeps its sidebar entry.
-  A route Qt cannot show is absent from its sidebar.
 
 ### Look
 

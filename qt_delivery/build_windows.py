@@ -13,7 +13,6 @@ from .package_common import copy_pyside_licenses, require_delivery_material
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-BUILD = ROOT / "build"
 NAME = "UtilityTracker"
 
 

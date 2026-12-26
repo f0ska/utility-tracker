@@ -15,10 +15,8 @@ gas_dist, water і garbage. Шаблон не є рядком SQL-каталог
 **Початкова конфігурація**:
 
 The setup of a new database. An ordinary launch publishes an empty catalogue, and the
-household is created afterwards. The packaged Qt database starts with a selected household
-with named preset services,
-optional accounts, complete rates and manual meter openings or an absent meter.
-Neither creates periods, charges, payments or monetary opening facts.
+household is created afterwards. It creates no
+periods, charges, payments or monetary opening facts.
 
 **Household workspace and service instance**:
 

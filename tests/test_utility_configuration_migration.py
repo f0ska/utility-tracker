@@ -10,8 +10,7 @@ import db_households
 import db_metering
 import db_utility_configuration as configuration
 from adapters.sqlite_households import SQLiteHouseholds
-from adapters.sqlite_metering import SQLiteMetering
-from application.household_storage import NewPaymentAccount, UtilityAgreementSetup
+from application.household_storage import NewPaymentAccount
 from composition import build_desktop_workflow
 from core.catalog import ChargeKind, TariffComponentDefinition
 from core.households import HouseholdError, MeasurementBinding, MeterCapability
@@ -24,6 +23,15 @@ from core.service_catalogue import (
 )
 from core.service_presets import BUILT_IN_PRESETS
 from db_migrations import _create_schema
+from tests.legacy_services import (
+    OfferedService,
+    create_offered_plan,
+    create_offered_service,
+    create_preset_service,
+    create_provider_offering,
+    create_service_type,
+)
+from tests.metering_store import MeterStore
 
 
 class UtilityConfigurationMigrationTests(unittest.TestCase):
@@ -42,7 +50,7 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         def factory():
             yield self.conn
         self.store = SQLiteHouseholds(factory)
-        self.meters = SQLiteMetering(factory)
+        self.meters = MeterStore(factory)
 
     def rows(self, table):
         return tuple(tuple(r) for r in self.conn.execute(f'SELECT * FROM {table} ORDER BY 1,2'))
@@ -57,7 +65,7 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         account = self.store.create_account(h, 'Account', sa.supplier_account_id)
         plan = self.store.create_plan('water', 'Water', provider)
         self.meters.create_stream(MeasurementStream('stream', h, (MeasurementChannel('main', 'main', 'м³'),)))
-        service = self.store.create_service(h, 'water', 'Water', '2026-01', account.account_id, plan.plan_id, bindings=(('supply', 'stream', 'main'), ('drainage', 'stream', 'main')))
+        service = create_preset_service(self.store, h, 'water', 'Water', '2026-01', account.account_id, plan.plan_id, bindings=(('supply', 'stream', 'main'), ('drainage', 'stream', 'main')))
         return h, provider, account, plan, service
 
     def test_post_initialization_creation_activity_replacement_and_reopen(self):
@@ -102,15 +110,15 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
 
     def test_complete_atomic_explicit_setup_with_sum_and_shared_account(self):
         h, provider, account, _, _ = self.fixture()
-        self.store.create_service_type(ServiceType('hot_water', 'Hot water', 'volume'))
-        self.store.create_provider_offering(ProviderOffering('hot-offering', provider, 'hot_water'))
-        self.store.create_utility_plan(TariffPlan('hot-plan', 'hot-offering', 'Hot', (TariffComponentDefinition('drainage', 'Drainage', ChargeKind.METERED, 'м³', 'total'),), (TariffMeasurementRole('total', 'Total', 'м³'),)))
+        create_service_type(self.store, ServiceType('hot_water', 'Hot water', 'volume'))
+        create_provider_offering(self.store, ProviderOffering('hot-offering', provider, 'hot_water'))
+        create_offered_plan(self.store, TariffPlan('hot-plan', 'hot-offering', 'Hot', (TariffComponentDefinition('drainage', 'Drainage', ChargeKind.METERED, 'м³', 'total'),), (TariffMeasurementRole('total', 'Total', 'м³'),)))
         self.meters.create_stream(MeasurementStream('second-stream', h, (MeasurementChannel('main', 'main', 'м³'),)))
         binding = MeasurementBinding('prepared', 'drainage', 'total', '2026-02',
                                      (MeterCapability('stream', 'main', 'м³'),
                                       MeterCapability('second-stream', 'main', 'м³')), 'SUM')
-        setup = UtilityAgreementSetup(h, 'hot_water', 'hot-offering', 'hot-plan', account.account_id, '2026-02', 'Hot', (binding,))
-        service = self.store.configure_utility(setup)
+        setup = OfferedService(h, 'hot_water', 'hot-offering', 'hot-plan', account.account_id, '2026-02', 'Hot', (binding,))
+        service = create_offered_service(self.store, setup)
         self.assertEqual(tuple(self.conn.execute('SELECT account_id,plan_id,origin FROM utility_assignment_metadata WHERE service_id=?', (service.service_id,)).fetchone()), (account.account_id, 'hot-plan', 'explicit'))
         workflow = build_desktop_workflow(self.store.connection_factory)
         context = workflow.select_household(h)
@@ -209,7 +217,7 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
 
     def test_restart_does_not_mask_conflicting_assignment_candidates(self):
         h, _, account, plan, _ = self.fixture()
-        second = self.store.create_service(h, 'water', 'Second', '2026-01', account.account_id, plan.plan_id,
+        second = create_preset_service(self.store, h, 'water', 'Second', '2026-01', account.account_id, plan.plan_id,
             bindings=(('supply', 'stream', 'main'), ('drainage', 'stream', 'main')))
         self.conn.execute("UPDATE household_services SET preset_key='gas' WHERE service_id=?", (second.service_id,))
         self.conn.commit()

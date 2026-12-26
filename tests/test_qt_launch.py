@@ -1,10 +1,9 @@
 """The Qt desktop on the working database: its locks, selection, restart and startup failures."""
 import io
 import os
-import sqlite3
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -22,6 +21,7 @@ from adapters.settings import SettingsStore
 from adapters.sqlite_backups import SQLiteBackups
 from composition.qt_application import QtDesktop
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
+from db_backup_registry import backup_registry_path
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.form_style import FormFeedback
 
@@ -47,7 +47,7 @@ class QtLaunchTests(unittest.TestCase):
         ))
         self.enterContext(patch("app_qt.sys.argv", ["app_qt.py"]))
 
-    def run_application(self, act, arguments=("--local-database",)) -> int:
+    def run_application(self, act, arguments=()) -> int:
         """Run until the window closes; act gets the desktop once its window is shown."""
         failures = []
         desktops: list[QtDesktop] = []
@@ -115,6 +115,13 @@ class QtLaunchTests(unittest.TestCase):
         self.assertEqual(db.CATALOGUE_DATABASE_ORIGIN, db.database_origin(self.database))
         self.assertEqual(self.database, self.selected())
         self.assert_unlocked(self.database)
+
+        # Desktop entries installed by earlier versions name the working database with an option.
+        def reopened(desktop):
+            self.assertEqual((self.database, False), (desktop.launch.database, desktop.launch.standalone))
+            desktop.window.close()
+
+        self.assertEqual(0, self.run_application(reopened, ("--local-database",)))
         self.assertEqual([], self.messages)
 
     def test_open_database_and_unusable_location_are_explained_in_a_window(self):
@@ -153,7 +160,7 @@ class QtLaunchTests(unittest.TestCase):
         candidate, = candidates
         (_, command), = commands
         self.assertEqual(
-            ["app_qt.py", "--local-database", "--backup-handoff", str(self.database), str(candidate)],
+            ["app_qt.py", "--backup-handoff", str(self.database), str(candidate)],
             command[1:],
         )
 
@@ -176,10 +183,10 @@ class QtLaunchTests(unittest.TestCase):
         self.assert_unlocked(self.database)
 
     def test_restart_command_on_each_platform(self):
-        arguments = ["app_qt.py", "--local-database"]
+        arguments = ["app_qt.py", "--database"]
         for platform, frozen, expected in (
-            ("linux", False, ["python", *arguments]), ("linux", True, ["python", "--local-database"]),
-            ("win32", False, ["python", *arguments]), ("win32", True, ["python", "--local-database"]),
+            ("linux", False, ["python", *arguments]), ("linux", True, ["python", "--database"]),
+            ("win32", False, ["python", *arguments]), ("win32", True, ["python", "--database"]),
         ):
             with (
                 self.subTest(platform=platform, frozen=frozen), patch.dict(os.environ),
@@ -257,52 +264,47 @@ class QtLaunchTests(unittest.TestCase):
             ))
             desktop.window.close()
 
-        self.assertEqual(0, self.run_application(act, ("--local-database", "--database", str(other))))
+        self.assertEqual(0, self.run_application(act, ("--database", str(other))))
         self.assertEqual(self.database, self.selected())
-        self.assertEqual(2, self.run_application(self.fail, ("--local-database", "--database", str(self.root))))
+        self.assertEqual(2, self.run_application(self.fail, ("--database", str(self.root))))
         self.assertEqual(1, len(self.messages))
 
-    def test_local_mode_rejects_every_operational_mode_before_side_effects(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "source.sqlite3"
-            with sqlite3.connect(source) as connection:
-                connection.execute("CREATE TABLE facts (value TEXT)")
-            destination = root / "destination.sqlite3"
-            cases = (
-                (("--lock-probe", "0"), "--local-database cannot be used with --lock-probe"),
-                (("--gui-probe", "0"), "--local-database cannot be used with --gui-probe"),
-                (("--timezone-probe",), "--local-database cannot be used with --timezone-probe"),
-                (
-                    (
-                        "--database", str(destination),
-                        "--prepare-preview-from", str(source),
-                    ),
-                    "--local-database cannot be used with --prepare-preview-from",
-                ),
-            )
-            for mode, expected in cases:
-                with self.subTest(mode=mode), patch(
-                    "app_qt.working_database_path"
-                ) as local_path, patch("app_qt.create_qt_application") as create_application, patch(
-                    "app_qt.open_packaged_qt_database"
-                ) as packaged, patch("app_qt.kyiv_clock") as clock, patch(
-                    "app_qt.preview_database_path"
-                ) as preview_path, patch("app_qt.validate_preview_backup_paths") as backup_paths, patch(
-                    "app_qt.create_verified_database_backup_canonical"
-                ) as backup:
-                    stderr = io.StringIO()
-                    with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
-                        app_qt.main(["--local-database", *mode])
-                self.assertEqual(2, error.exception.code)
-                self.assertIn(expected, stderr.getvalue())
-                local_path.assert_not_called()
-                create_application.assert_not_called()
-                packaged.assert_not_called()
-                clock.assert_not_called()
-                preview_path.assert_not_called()
-                backup_paths.assert_not_called()
-                backup.assert_not_called()
+    def test_lock_probe_holds_the_database_of_an_ordinary_launch(self):
+        def probe():
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(0, app_qt.main(["--lock-probe", "0"]))
+            self.assertEqual(f"LOCK_READY {self.database}\n", output.getvalue())
+
+        with patch("app_qt.time.sleep", side_effect=lambda _seconds: self.assert_locked(self.database)) as held:
+            probe()
+            probe()
+        self.assertEqual(2, held.call_count)
+        self.assertEqual(db.CATALOGUE_DATABASE_ORIGIN, db.database_origin(self.database))
+        self.assertFalse(backup_registry_path().exists())
+
+        errors = io.StringIO()
+        with DatabaseWriterLock(self.database), redirect_stderr(errors), self.assertRaises(SystemExit) as refusal:
+            app_qt.main(["--lock-probe", "0"])
+        self.assertEqual(2, refusal.exception.code)
+        self.assertIn("already open", errors.getvalue())
+        self.assertEqual([], self.messages)
+
+    def test_database_of_earlier_packaged_versions_is_only_named(self):
+        former = self.root / "data/utilitytracker-qt/utility_tracker.db"
+        former.parent.mkdir(parents=True)
+        former.write_bytes(b"former packaged database")
+        with self.assertLogs("utilitytracker", "WARNING") as logs:
+            self.assertEqual(0, self.run_application(lambda desktop: desktop.window.close()))
+        record, = logs.records
+        self.assertIn(str(former), record.getMessage())
+        self.assertEqual(self.database, self.selected())
+        with self.assertNoLogs("utilitytracker", "WARNING"):
+            self.assertEqual(0, self.run_application(
+                lambda desktop: desktop.window.close(), ("--database", str(self.database)),
+            ))
+        self.assertEqual([former], list(former.parent.iterdir()))
+        self.assertEqual(b"former packaged database", former.read_bytes())
 
 
 if __name__ == "__main__":

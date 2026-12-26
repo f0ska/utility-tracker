@@ -7,7 +7,6 @@ from .collection import (
     retain_closed_account_months,
     terminal_today,
 )
-from .legacy_configuration import LegacyConfigurationOperations
 from .payment_accounts import PaymentAccountOperations
 from .plans import PlanOperations
 from .subscriptions import SubscriptionOperations
@@ -21,7 +20,6 @@ class SQLiteHouseholds(
     CatalogueOperations,
     PlanOperations,
     SubscriptionOperations,
-    LegacyConfigurationOperations,
 ):
     """Compose household operations around one connection and clock policy."""
 

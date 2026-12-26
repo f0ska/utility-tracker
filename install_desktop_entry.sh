@@ -48,10 +48,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_PATH="${SCRIPT_DIR}/app_gtk.py"
 if [[ "${MODE}" == "qt" ]]; then
     APP_PATH="${SCRIPT_DIR}/app_qt.py"
-    EXEC_ARGS=" --local-database"
     CATEGORIES="Utility;Qt;"
 else
-    EXEC_ARGS=""
     CATEGORIES="Utility;GTK;"
 fi
 ICON_SOURCE="${SCRIPT_DIR}/assets/icon-${ICON_VARIANT}.svg"
@@ -93,7 +91,7 @@ cat > "${DESKTOP_FILE}" <<EOF
 Type=Application
 Name=${APP_NAME}
 Comment=Track utility readings, bills, payments, and tariffs
-Exec=python3 "${APP_PATH}"${EXEC_ARGS} %i
+Exec=python3 "${APP_PATH}" %i
 Icon=${ICON_VALUE}
 Terminal=false
 Categories=${CATEGORIES}

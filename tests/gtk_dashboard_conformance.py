@@ -24,6 +24,7 @@ from core.households import HouseholdContext
 from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.form_style import Adw
 from gtk_ui.styles import install_application_styles
+from tests.legacy_services import create_preset_service
 from tests.parity.dashboard_cases import (
     DASHBOARD_CONTEXT,
     EXPECTED_DASHBOARD_ACTION_CALLS,
@@ -134,7 +135,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
         household = fixture.store.create_household('Waste').household_id
         account = fixture.store.create_account(household, 'Waste account')
         plan = fixture.store.create_plan('garbage', 'Waste rate', rates={'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
-        service = fixture.store.create_service(household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
+        service = create_preset_service(fixture.store, household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
         with fixture.reporting_clock('2026-02'):
             fixture.periods.save(fixture.periods.editor(household, '2026-02'), (UtilityPeriodInput(service.service_id),))
         workflow = build_desktop_workflow(fixture.store.connection_factory, clock=lambda: reporting_day('2026-02'))

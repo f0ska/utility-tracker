@@ -1,14 +1,15 @@
-"""Narrow production persistence adapter for initial configuration."""
+"""Creation of the working database at the first launch."""
 import os
 import sqlite3
 import tempfile
 import warnings
 from collections.abc import Callable
 from datetime import datetime
-from functools import partial
 from pathlib import Path
 
 import db
+import db_households
+import db_metering
 
 
 class OnboardingPersistenceError(RuntimeError):
@@ -19,21 +20,18 @@ class OnboardingCleanupWarning(RuntimeWarning):
     """Publication succeeded but its restrictive staging file remains."""
 
 
-class _SQLiteConfigurationPublisher:
+class SQLiteCatalogueInitialConfiguration:
+    """Publish an empty catalogue database without replacing an existing file."""
+
     def __init__(
-        self, target: str | os.PathLike[str], init_database,
-        after_configuration=None, link=os.link, unlink=os.unlink, chmod=os.chmod,
-        now: datetime | None = None,
+        self, target: str | os.PathLike[str], *, now: datetime | None = None,
+        link: Callable[[Path, Path], None] = os.link,
     ):
         self.target = Path(target)
-        self._init_database = init_database
-        self._after_configuration = after_configuration
-        self._link = link
-        self._unlink = unlink
-        self._chmod = chmod
         self._now = now
+        self._link = link
 
-    def complete(self, command, registry):
+    def complete(self) -> Path:
         if os.path.lexists(self.target):
             raise OnboardingPersistenceError("База даних вже існує")
         try:
@@ -45,12 +43,8 @@ class _SQLiteConfigurationPublisher:
         published = False
         try:
             os.close(fd)
-            self._chmod(staging, 0o600)
-            if self._now is None:
-                self._init_database(staging)
-            else:
-                self._init_database(staging, now=self._now)
-            self._configure_staging(staging, command, registry)
+            os.chmod(staging, 0o600)
+            self._initialize(staging)
             # link is no-clobber and the publication linearization point.
             try:
                 self._link(staging, self.target)
@@ -60,7 +54,7 @@ class _SQLiteConfigurationPublisher:
                 raise OnboardingPersistenceError("Не вдалося опублікувати базу") from error
             published = True
             try:
-                self._unlink(staging)
+                os.unlink(staging)
             except OSError:
                 warnings.warn(
                     "Initial configuration was published; temporary staging cleanup failed",
@@ -76,7 +70,7 @@ class _SQLiteConfigurationPublisher:
                 cleanup_error = None
                 for candidate in (staging, Path(f"{staging}-wal"), Path(f"{staging}-shm")):
                     try:
-                        self._unlink(candidate)
+                        os.unlink(candidate)
                     except FileNotFoundError:
                         pass
                     except OSError as error:
@@ -86,75 +80,8 @@ class _SQLiteConfigurationPublisher:
                         "Не вдалося прибрати тимчасову базу"
                     ) from cleanup_error
 
-    def _configure_staging(self, staging, command, registry):
-        raise NotImplementedError
-
-
-class SQLiteHouseholdInitialConfiguration(_SQLiteConfigurationPublisher):
-    """Build only explicit household facts before atomic no-clobber publication."""
-
-    def __init__(self, target, init_database: Callable[..., None] = partial(db.init_db, desktop=True), **kwargs):
-        super().__init__(target, init_database=init_database, **kwargs)
-
-    def _configure_staging(self, staging, command, registry):
-        from decimal import Decimal
-        from uuid import uuid4
-
-        from adapters.household_metering import HouseholdMetering
-        from adapters.sqlite_households import SQLiteHouseholds
-        from adapters.sqlite_metering import SQLiteMetering
-        from core.catalog import TariffRateDefinition
-        from core.households import HouseholdContext
-        from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
-
-        connections = db.connection_factory(staging)
-        metering = SQLiteMetering(connections)
-        metering.initialize()
-        storage = SQLiteHouseholds(connections)
-        storage.initialize()
-        household = storage.create_household(command.name, command.address.strip() or None)
-        meters = HouseholdMetering(storage, lambda: self._now or datetime.now())
-        for order, service in enumerate(command.services):
-            preset = registry.get(service.preset_key)
-            supplier_account = None
-            if service.account_number.strip():
-                supplier = storage.create_supplier(service.title)
-                supplier_account = storage.create_supplier_account(household.household_id, supplier.supplier_id, service.account_number.strip())
-            account = storage.create_account(household.household_id, service.title, supplier_account.supplier_account_id if supplier_account else None)
-            plan = storage.create_plan(preset.key, service.title, rates={key: (TariffRateDefinition(command.effective_month + '-01', Decimal(value)),) for key, value in service.rates})
-            stream = None
-            bindings = ()
-            if preset.channels:
-                stream = MeasurementStream(uuid4().hex, household.household_id, tuple(MeasurementChannel(c.key, c.key, c.unit) for c in preset.channels))
-                meters.create_stream(stream)
-                bindings = tuple((c.key, stream.stream_id, c.channel_key) for c in preset.components if c.channel_key is not None)
-            storage.create_service(household.household_id, preset.key, service.title, command.effective_month, account.account_id, plan.plan_id, submission_supplier_account_id=supplier_account.supplier_account_id if supplier_account else None, bindings=bindings, sort_order=order)
-            if stream is not None and service.opening_values is not None:
-                meters.commit(meters.prepare(household.household_id, stream.stream_id, 'install'), tuple(ChannelValue(key, Decimal(value)) for key, value in service.opening_values))
-        storage.save_workspace(HouseholdContext('household', household.household_id, 0))
-        with sqlite3.connect(staging) as conn:
-            conn.execute("INSERT INTO normalized_state(key,value) VALUES ('initial_configuration','completed')")
-            conn.execute("INSERT INTO normalized_state(key,value) VALUES ('database_origin','household_initial_configuration')")
-            if self._after_configuration is not None:
-                self._after_configuration(conn)
-            conn.commit()
-            if conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                raise OnboardingPersistenceError('Перевірка цілісності бази не пройшла')
-
-
-class SQLiteCatalogueInitialConfiguration(_SQLiteConfigurationPublisher):
-    """Publish an empty catalogue database using the common no-clobber publisher."""
-
-    def __init__(self, target, *, now: datetime | None = None, link=os.link):
-        super().__init__(target, init_database=partial(db.init_db, catalogue_only=True), now=now, link=link)
-
-    def complete(self, command=None, registry=None):
-        return super().complete(command, registry)
-
-    def _configure_staging(self, staging, command, registry):
-        import db_households
-        import db_metering
-
+    def _initialize(self, staging: Path) -> None:
+        db.init_db(staging, now=self._now, catalogue_only=True)
         with db.get_connection(staging) as conn:
             db_metering.initialize(conn)
             db_households.initialize(conn)

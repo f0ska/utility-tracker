@@ -56,7 +56,7 @@ class BackupSession:
 
     def __init__(
         self, *, post: Callable[[Callable[[], None]], None], cancellation: Event,
-        drive_workflow: DriveWorkflow | None = None, unavailable_reason: str | None = None,
+        drive_workflow: DriveWorkflow | None = None,
     ):
         self._post = post
         self._cancellation = cancellation
@@ -68,7 +68,6 @@ class BackupSession:
             post=post, changed=self._notify_drive,
         )
         self.workflow: BackupWorkflow | None = None
-        self.unavailable_reason = unavailable_reason
         self.startup_error: str | None = None
         self.busy = False
         self.shutting_down = False

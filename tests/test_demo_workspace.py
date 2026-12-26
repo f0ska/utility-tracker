@@ -82,8 +82,7 @@ class DemoWorkspaceTests(unittest.TestCase):
         self.assertEqual(before, initial.read_bytes())
         for option, script in ((), "app_gtk.py"), (("--qt",), "app_qt.py"):
             command = json.loads(self.run_script(LAUNCH, *option).stdout)["arguments"]
-            self.assertEqual([script, str(initial)], [Path(command[1]).name, command[-1]])
-            self.assertEqual(option == ("--qt",), "--local-database" in command)
+            self.assertEqual([script, "--database", str(initial)], [Path(command[1]).name, *command[2:]])
 
         restore = self.run_script(RESTORE, str(initial), environment=environment)
         self.assertEqual(0, restore.returncode, restore.stderr)

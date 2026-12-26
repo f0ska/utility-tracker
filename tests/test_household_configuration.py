@@ -16,6 +16,14 @@ from core.households import (
 )
 from db_migrations import _create_schema
 from tests.household_records import disconnect_service
+from tests.legacy_services import (
+    OfferedService,
+    create_offered_plan,
+    create_offered_service,
+    create_preset_service,
+    create_provider_offering,
+    create_service_type,
+)
 
 
 class HouseholdConfigurationTests(unittest.TestCase):
@@ -49,7 +57,7 @@ class HouseholdConfigurationTests(unittest.TestCase):
         self.hot = self.service('Hot')
 
     def service(self, title, **kwargs):
-        return self.store.create_service(self.a, 'water', title, '2026-01', self.aa.account_id, self.plan.plan_id, bindings=(('supply', 'a-stream', 'main'), ('drainage', 'a-stream', 'main')), **kwargs)
+        return create_preset_service(self.store, self.a, 'water', title, '2026-01', self.aa.account_id, self.plan.plan_id, bindings=(('supply', 'a-stream', 'main'), ('drainage', 'a-stream', 'main')), **kwargs)
 
     def save_charge(self, month):
         c = self.conn
@@ -60,15 +68,14 @@ class HouseholdConfigurationTests(unittest.TestCase):
         c.commit()
 
     def test_metering_identity_origin_boundaries_and_read_only_projection(self):
-        from application.household_storage import UtilityAgreementSetup
         from core.catalog import ChargeKind, TariffComponentDefinition
         from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
         for identity in ('electricity', 'arbitrary'):
             if identity == 'arbitrary':
-                self.store.create_service_type(ServiceType(identity, 'Custom', 'none'))
-            self.store.create_provider_offering(ProviderOffering('offer-' + identity, self.supplier, identity))
-            self.store.create_utility_plan(TariffPlan('plan-' + identity, 'offer-' + identity, identity, (TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, '', None, ()),), ()))
-            self.store.configure_utility(UtilityAgreementSetup(self.a, identity, 'offer-' + identity,
+                create_service_type(self.store, ServiceType(identity, 'Custom', 'none'))
+            create_provider_offering(self.store, ProviderOffering('offer-' + identity, self.supplier, identity))
+            create_offered_plan(self.store, TariffPlan('plan-' + identity, 'offer-' + identity, identity, (TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, '', None, ()),), ()))
+            create_offered_service(self.store, OfferedService(self.a, identity, 'offer-' + identity,
                 'plan-' + identity, self.aa.account_id, '2030-01', identity, ()))
         self.conn.execute("UPDATE utility_service_types SET archived=1 WHERE service_type_id='arbitrary'")
         self.conn.execute("INSERT INTO utility_measurement_bindings VALUES (?,?, 'future','2031-01','future','single','explicit')", (self.a, self.cold.service_id))
@@ -180,23 +187,8 @@ class HouseholdConfigurationTests(unittest.TestCase):
         self.store.assign_service(self.a, self.cold.service_id, '2026-02', new.account_id, self.plan.plan_id, expected_revision=1)
         self.assertEqual(self.store.resolve_service(self.a, self.cold.service_id, '2026-03').assignment.account_id, new.account_id)
 
-    def test_stream_of_unreviewed_migration_is_refused(self):
-        self.conn.execute("INSERT INTO metering_activations VALUES ('a-stream',?,'2026-01','manual')", (self.a,))
-        self.conn.commit()
-        before = len(self.store.list_services(self.a))
-        with self.assertRaises(HouseholdError):
-            self.service('Legacy source')
-        self.assertEqual(len(self.store.list_services(self.a)), before)
-
-    def test_failed_creation_is_atomic(self):
+    def test_foreign_supplier_account_is_refused_atomically(self):
         before = tuple(self.conn.iterdump())
-        with self.assertRaises(HouseholdError):
-            self.store.create_service(self.a, 'water', 'Incomplete', '2026-01', self.aa.account_id, self.plan.plan_id)
-        self.assertEqual(tuple(self.conn.iterdump()), before)
-        with self.assertRaises(HouseholdError):
-            self.store.create_service(self.a, 'water', 'Foreign meter', '2026-01', self.aa.account_id, self.plan.plan_id,
-                                      bindings=(('supply', 'b-stream', 'main'), ('drainage', 'b-stream', 'main')))
-        self.assertEqual(tuple(self.conn.iterdump()), before)
         with self.assertRaises(HouseholdError):
             self.store.create_account(self.a, 'Foreign', self.sb.supplier_account_id)
         self.assertEqual(tuple(self.conn.iterdump()), before)

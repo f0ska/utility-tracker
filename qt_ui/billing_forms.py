@@ -8,7 +8,6 @@ from application.desktop.contract import (
     SubmitBilled,
     SubmitPayment,
 )
-from core.payments import PaymentAmountChoice
 from presentation.entry_forms import (
     BILLED_TITLE,
     CANCEL_CAPTION,
@@ -64,7 +63,7 @@ class QtPaymentForm(FormPage):
         super().__init__(PAYMENT_TITLE)
         self._form = form
         self._on_submit = on_submit
-        self._options: dict[PaymentAmountChoice, QRadioButton] = {}
+        self._options = {}
         group = QButtonGroup(self)
         choices = self.add_section()
         for option in form.options:

@@ -182,7 +182,7 @@ id = "catalogue-household-policy"
 name = "Global service catalogue is independent of household policy"
 type = "forbidden"
 source_modules = ["core.service_catalogue"]
-forbidden_modules = ["core.households", "core.utility_configuration"]
+forbidden_modules = ["core.households"]
 
 [[tool.importlinter.contracts]]
 id = "shared-screen-rules"
@@ -194,16 +194,17 @@ forbidden_modules = [
     "application.backups",
     "application.catalogue_storage",
     "application.household_storage",
+    "application.onboarding",
     "core.account_ledger",
     "core.catalog",
     "core.household_migration",
     "core.households",
     "core.metering",
     "core.metering_records",
+    "core.payments",
     "core.service_catalogue",
     "core.service_presets",
     "core.tariff_dates",
-    "core.utility_configuration",
 ]
 # Types carried by the typed screen models of application.desktop.contract.
 ignore_imports = [

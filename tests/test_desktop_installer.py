@@ -75,13 +75,12 @@ class DesktopInstallerTests(unittest.TestCase):
         entry = entry_path.read_bytes()
         self.assertEqual(entry, shortcut_path.read_bytes())
         executable = ROOT / ("app_qt.py" if mode == "qt" else "app_gtk.py")
-        suffix = " --local-database" if mode == "qt" else ""
         self.assertEqual(
             {
                 "Type": "Application",
                 "Name": "Комуналка",
                 "Comment": "Track utility readings, bills, payments, and tariffs",
-                "Exec": f'python3 "{executable}"{suffix} %i',
+                "Exec": f'python3 "{executable}" %i',
                 "Icon": str(icon),
                 "Terminal": "false",
                 "Categories": f"Utility;{'Qt' if mode == 'qt' else 'GTK'};",
@@ -159,8 +158,6 @@ class DesktopInstallerTests(unittest.TestCase):
             environment["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={home / 'test-session-bus'}"
         observation.unlink(missing_ok=True)
         probe = [sys.executable, str(probe_file), str(ROOT / f"app_{mode}.py")]
-        if mode == "qt":
-            probe.append("--local-database")
         if desktop_file is None:
             result = subprocess.run(probe, env=environment, cwd=ROOT, capture_output=True, timeout=15)
             self.assertEqual(0, result.returncode, result.stderr.decode())
@@ -239,22 +236,25 @@ if __name__ == "__main__":
         application = create_application(argv, theme)
 
         def observe():
-            actual = application.windowIcon().pixmap(64, 64).toImage()
-            observed = "unknown"
-            for name, path in {
-                "light": ROOT / "assets/icon-light.svg",
-                "dark": ROOT / "assets/icon-dark.svg",
-                "legacy": ROOT / "icon.svg",
-                "custom": Path.home() / "custom.svg",
-            }.items():
-                if actual == QIcon(str(path)).pixmap(64, 64).toImage():
-                    observed = name
-                    break
-            output = Path(os.environ["ICON_OBSERVATION"])
-            temporary = output.with_suffix(".tmp")
-            temporary.write_text(observed)
-            temporary.replace(output)
-            application.quit()
+            try:
+                actual = application.windowIcon().pixmap(64, 64).toImage()
+                observed = "unknown"
+                for name, path in {
+                    "light": ROOT / "assets/icon-light.svg",
+                    "dark": ROOT / "assets/icon-dark.svg",
+                    "legacy": ROOT / "icon.svg",
+                    "custom": Path.home() / "custom.svg",
+                }.items():
+                    if actual == QIcon(str(path)).pixmap(64, 64).toImage():
+                        observed = name
+                        break
+                output = Path(os.environ["ICON_OBSERVATION"])
+                temporary = output.with_suffix(".tmp")
+                temporary.write_text(observed)
+                temporary.replace(output)
+            finally:
+                # A test that timed out has removed the directory of the observation.
+                application.quit()
 
         QTimer.singleShot(0, observe)
         return application
@@ -265,5 +265,7 @@ if __name__ == "__main__":
         with (
             patch.object(app_qt, "working_database_path", return_value=Path(database)),
             patch.object(qt_application, "create_qt_application", observe_application),
+            # Nobody can close the window that explains a failed start.
+            patch.object(app_qt.QMessageBox, "critical"),
         ):
             raise SystemExit(app_qt.main(sys.argv[2:]))

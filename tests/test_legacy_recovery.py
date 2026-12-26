@@ -11,9 +11,9 @@ from adapters.household_metering import HouseholdMetering
 from adapters.household_migration import apply, preview
 from adapters.normalized_periods import NormalizedPeriodReader
 from adapters.sqlite_account_ledger import read_source_account_ledger
-from adapters.sqlite_metering import SQLiteMetering
 from core.metering import ChannelValue
 from core.service_catalogue import ProviderCutoff
+from tests.metering_store import MeterStore
 from tests.test_household_migration import MigrationFixture
 
 
@@ -31,7 +31,7 @@ class LegacyRecoveryTests(MigrationFixture):
         baseline_digests = {name: (len(rows), digest(rows)) for name, (_, rows) in baseline_families.items()}
         baseline_details = NormalizedPeriodReader(self.factory).get_utility_details('2026-06', 'gas')
         baseline_ledger = read_source_account_ledger(self.conn, 'gas')
-        baseline_streams = SQLiteMetering(self.factory).list_streams(self.household)
+        baseline_streams = MeterStore(self.factory).list_streams(self.household)
         manifest = self.manifest()
         apply(self.conn, manifest, preview(self.conn, manifest))
         household_ledger = HouseholdLedger(self.store, self.household)
@@ -63,7 +63,7 @@ class LegacyRecoveryTests(MigrationFixture):
         self.assertEqual(household_after, household_ledger.get('account-gas'))
         restored_factory = db.connection_factory(destination)
         self.assertEqual(baseline_details, NormalizedPeriodReader(restored_factory).get_utility_details('2026-06', 'gas'))
-        self.assertEqual(baseline_streams, SQLiteMetering(restored_factory).list_streams(self.household))
+        self.assertEqual(baseline_streams, MeterStore(restored_factory).list_streams(self.household))
         self.assertEqual(original_dump, tuple(self.conn.iterdump()))
         with restored_factory() as conn:
             self.assertEqual(baseline_ledger, read_source_account_ledger(conn, 'gas'))
@@ -228,7 +228,7 @@ class LegacyRecoveryTests(MigrationFixture):
         self.conn.execute("INSERT INTO metering_episode_values VALUES ('old','real-gas','monthly','2026-05','main','100')")
         self.conn.execute("UPDATE metering_streams SET revision=revision+1 WHERE stream_id='real-gas'")
         self.conn.commit()
-        stream = SQLiteMetering(self.factory).load_stream('real-gas')
+        stream = MeterStore(self.factory).load_stream('real-gas')
         component, channel, title, unit = self.conn.execute("""
             SELECT t.id, c.id, c.title, c.unit
             FROM tariff_components t JOIN meter_channels c ON t.channel_id=c.id
@@ -275,7 +275,7 @@ class LegacyRecoveryTests(MigrationFixture):
             conn.execute("DELETE FROM metering_write_scope")
             self.assertEqual((), tuple(conn.execute('PRAGMA foreign_key_check')))
             conn.commit()
-        episode = SQLiteMetering(factory).load_stream('real-gas').episodes[-1]
+        episode = MeterStore(factory).load_stream('real-gas').episodes[-1]
         self.assertEqual('2026-07', episode.readings[-1].month)
         self.assertEqual((ChannelValue('main', Decimal('8')),), episode.readings[-1].values)
 

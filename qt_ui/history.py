@@ -1,7 +1,7 @@
 from html import escape
 from typing import Protocol
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -59,13 +59,12 @@ class _Summary(TextLabel):
     def __init__(self, summary: HistoryServiceSummary):
         super().__init__(role="history-summary")
         self._summary = summary
-        self.setTextFormat(Qt.TextFormat.RichText)
         self.setAccessibleName(f"{summary.title}: {summary.status_text}")
         self._render()
 
     def _render(self) -> None:
         ink = palette_for(is_dark())[summary_ink(self._summary)]
-        self.setText(
+        self.show_markup(
             f'<span style="font-weight:600">{escape(self._summary.title)}:</span> '
             f'<span style="color:{ink}">{escape(self._summary.status_text)}</span>'
         )

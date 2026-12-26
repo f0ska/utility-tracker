@@ -50,7 +50,22 @@ from core.service_catalogue import (
     TariffMeasurementRole,
 )
 from core.service_presets import BUILT_IN_PRESETS
-from tests.household_records import add_stream, adjustments, payments, streams
+from tests.household_records import (
+    add_stream,
+    adjustments,
+    create_stream,
+    payments,
+    streams,
+)
+from tests.legacy_services import (
+    OfferedService,
+    create_offered_plan,
+    create_offered_service,
+    create_preset_service,
+    create_provider_offering,
+    create_service_type,
+)
+from tests.metering_store import MeterStore
 from tests.test_household_periods import HouseholdFixture, reporting_day
 
 
@@ -58,18 +73,17 @@ def history_fixture(case, workflow):
     """Independent synthetic identities for archived, shared-account and Unknown facts."""
     from unittest.mock import patch
 
-    from application.household_storage import UtilityAgreementSetup
     from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
     from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
     account = case.accounts[case.a].account_id
     provider = case.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
         (case.accounts[case.a].supplier_account_id,)).fetchone()[0]
-    case.store.create_service_type(ServiceType('history-type', 'Archived history type', 'none'))
-    case.store.create_provider_offering(ProviderOffering('history-offer', provider, 'history-type'))
-    case.store.create_utility_plan(TariffPlan('history-plan', 'history-offer', 'History fixed',
+    create_service_type(case.store, ServiceType('history-type', 'Archived history type', 'none'))
+    create_provider_offering(case.store, ProviderOffering('history-offer', provider, 'history-type'))
+    create_offered_plan(case.store, TariffPlan('history-plan', 'history-offer', 'History fixed',
         (TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, '', None, (TariffRateDefinition('2026-02-01', Decimal('5')),)),), ()))
     case.map_utility_plan('history-plan', provider)
-    service = case.store.configure_utility(UtilityAgreementSetup(case.a, 'history-type', 'history-offer',
+    service = create_offered_service(case.store, OfferedService(case.a, 'history-type', 'history-offer',
         'history-plan', account, '2026-02', 'History agreement', ()))
     case.save(case.a, '2026-02', '115')
     case.conn.execute("UPDATE utility_service_types SET archived=1 WHERE service_type_id='history-type'")
@@ -185,9 +199,9 @@ class HouseholdDesktopTests(HouseholdFixture):
         for key in ('gas', 'electricity'):
             preset = BUILT_IN_PRESETS.get(key)
             channels = tuple(MeasurementChannel(c.key, c.key, c.unit) for c in preset.channels)
-            self.meters.create_stream(MeasurementStream(key, self.a, channels))
+            create_stream(self.meters, MeasurementStream(key, self.a, channels))
             plan = self.store.create_plan(key, key, supplier)
-            service = self.store.create_service(
+            service = create_preset_service(self.store,
                 self.a, key, key, '2026-01', self.accounts[self.a].account_id, plan.plan_id,
                 bindings=tuple((c.key, key, c.channel_key) for c in preset.components if c.channel_key is not None),
             )
@@ -217,8 +231,8 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertTrue(progress.meters_required)
         self.assertTrue(progress.meters)
 
-        self.meters.create_stream(MeasurementStream('unrelated', self.a, (MeasurementChannel('main', 'main', 'м³'),)))
-        self.meters.meters.install('unrelated', 'unrelated-install', '2026-02', self.values('0'), expected_revision=0)
+        create_stream(self.meters, MeasurementStream('unrelated', self.a, (MeasurementChannel('main', 'main', 'м³'),)))
+        MeterStore(self.store.connection_factory).install('unrelated', 'unrelated-install', '2026-02', self.values('0'), expected_revision=0)
         workflow.remove_meter_installation(context, installations['gas'], '2026-02', (Decimal(0),), None)
         self.assertFalse(workflow.getting_started(workflow.dashboard()).meters)
         workflow.add_meter_installation(context, '2026-03', services[1][1].plan_id + '-catalog', 1,
@@ -490,7 +504,6 @@ class HouseholdDesktopTests(HouseholdFixture):
                     self.assertEqual(saved, self.periods.read(home, '2026-04'))
 
     def test_provider_cutoffs_keep_scope_effective_month_and_frozen_bill(self):
-        from application.household_storage import UtilityAgreementSetup
         from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 
         workflow = self.build()
@@ -522,14 +535,14 @@ class HouseholdDesktopTests(HouseholdFixture):
             workflow.prepare_service(ServiceSetup(home, provider, account, 'monthly_amount', '2026-02', 'catalogue'))
         personal = self.store.create_supplier_account(home, provider, 'Compatibility')
         compatibility_account = self.store.create_account(home, 'Compatibility', personal.supplier_account_id)
-        self.store.create_service_type(ServiceType('compatibility', 'Compatibility service', 'none'))
-        self.store.create_provider_offering(ProviderOffering('compatibility-offer', provider, 'compatibility'))
-        self.store.create_utility_plan(TariffPlan(
+        create_service_type(self.store, ServiceType('compatibility', 'Compatibility service', 'none'))
+        create_provider_offering(self.store, ProviderOffering('compatibility-offer', provider, 'compatibility'))
+        create_offered_plan(self.store, TariffPlan(
             'compatibility-plan', 'compatibility-offer', 'Compatibility tariff',
             (TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, '', None,
                                        (TariffRateDefinition('2026-03-01', Decimal('9')),)),), (),
         ))
-        compatible = self.store.configure_utility(UtilityAgreementSetup(
+        compatible = create_offered_service(self.store, OfferedService(
             home, 'compatibility', 'compatibility-offer', 'compatibility-plan',
             compatibility_account.account_id, '2026-03', 'Compatibility subscription', (),
         ))
@@ -585,11 +598,6 @@ class HouseholdDesktopTests(HouseholdFixture):
         cutoff = ProviderCutoff(provider, None, '2026-02')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
         before, = streams(workflow)
-        with self.assertRaisesRegex(ValueError, 'household meter or period'):
-            self.save_reading(
-                stream, before.episodes[0].episode_id, MonthlyReading('2026-02', self.values('999')),
-                expected_revision=before.revision,
-            )
         january = workflow.period_form('2026-01')
         workflow.submit_period(january.submission({f.key: '110' for g in january.groups for f in g.fields}))
         dormant, = streams(workflow)
@@ -823,7 +831,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             preset_plan = self.store.create_plan('garbage', 'Preset tariff', provider, {
                 'monthly': (TariffRateDefinition('2026-01-01', Decimal('9')),),
             })
-            other = self.store.create_service(
+            other = create_preset_service(self.store,
                 home, 'garbage', 'Billed preset', '2026-01', account, preset_plan.plan_id,
             )
         now[0] = datetime(2026, 4, 21)
@@ -840,22 +848,12 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual('2026-01', closing.month if closing else None)
         self.assertNotIn(other.service_id, {charge.service_id for charge in self.periods.read(home, '2026-01').charges})
 
-    def test_scheduled_cutoff_gap_blocks_standalone_remove(self):
-        self.scheduled_assignment_cutoff_gap('remove')
-
-    def test_scheduled_cutoff_gap_blocks_standalone_monthly_endpoint(self):
-        self.scheduled_assignment_cutoff_gap('monthly')
-
     def test_scheduled_cutoff_gap_blocks_successor_period_using_prior_episode(self):
-        self.scheduled_assignment_cutoff_gap('period')
-
-    def scheduled_assignment_cutoff_gap(self, writer):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
         import db
         from adapters.household_periods import HouseholdPeriods
-        from adapters.sqlite_metering import SQLiteMetering
         from core.period_workflow import UtilityPeriodInput
 
         now = [datetime(2026, 1, 21)]
@@ -891,27 +889,17 @@ class HouseholdDesktopTests(HouseholdFixture):
         cutoff = ProviderCutoff(ended, None, '2026-02')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
         now[0] = datetime(2026, 7, 21)
-        meter = SQLiteMetering(factory)
+        meter = MeterStore(factory)
         original = meter.load_stream(stream)
         episode, = original.episodes
         values = self.values('120')
-        attempts = {
-            'remove': lambda: meter.remove(stream, episode.episode_id, '2026-06', values,
-                                           expected_revision=original.revision),
-            'monthly': lambda: meter.save_monthly_reading(stream, episode.episode_id, MonthlyReading('2026-06', values),
-                                                          expected_revision=original.revision),
-        }
         before = tuple(conn.iterdump())
-        if writer == 'period':
-            periods = HouseholdPeriods(self.store)
-            june = periods.editor(home, '2026-06')
-            with self.assertRaisesRegex(HouseholdError, '2026-03'):
-                periods.save(june, (UtilityPeriodInput(service),), (
-                    HouseholdStreamInput(stream, episode.episode_id, self.values('130'), '2026-06'),
-                ))
-        else:
-            with self.assertRaisesRegex(ValueError, '2026-03'):
-                attempts[writer]()
+        periods = HouseholdPeriods(self.store)
+        june = periods.editor(home, '2026-06')
+        with self.assertRaisesRegex(HouseholdError, '2026-03'):
+            periods.save(june, (UtilityPeriodInput(service),), (
+                HouseholdStreamInput(stream, episode.episode_id, self.values('130'), '2026-06'),
+            ))
         self.assertEqual(before, tuple(conn.iterdump()))
         terminal = workflow.terminal_form(service, date(2026, 3, 31), resource_stop=False)
         workflow.submit_terminal(terminal, (HouseholdStreamInput(stream, episode.episode_id, self.values('110')),))
@@ -932,7 +920,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         home, _, service, stream = self.connect_catalogue_service(workflow, provider, 'metered', '2026-01', 'Replaced')
         assert stream is not None
         workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
-        meter = self.meters.meters
+        meter = MeterStore(self.store.connection_factory)
         original = meter.load_stream(stream)
         self.save_reading(stream, original.episodes[0].episode_id,
                           MonthlyReading('2026-01', self.values('110')), expected_revision=original.revision)
@@ -1019,7 +1007,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         snapshot, = streams(workflow)
         self.assertEqual((stream, ()), (snapshot.stream.stream_id, snapshot.episodes))
 
-    def test_archive_pending_endpoint_identifies_exact_late_month_and_guards_retained_writes(self):
+    def test_archive_pending_endpoint_identifies_exact_late_month(self):
         now = [datetime(2026, 2, 21)]
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
         provider = self.catalogue_service_fixture(workflow, 'metered')
@@ -1033,20 +1021,8 @@ class HouseholdDesktopTests(HouseholdFixture):
         cutoff = ProviderCutoff(provider, None, '2026-02')
         workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
         workflow.submit_activity(workflow.activity_form(service, '2026-02', active=False))
-        meter = self.meters.meters
-        pending = meter.load_stream(stream)
-        episode, = pending.episodes
+        episode, = MeterStore(self.store.connection_factory).load_stream(stream).episodes
         self.assertIsNone(episode.closing)
-        for operation in (
-            lambda: meter.save_monthly_reading(stream, episode.episode_id,
-                                               MonthlyReading('2026-02', self.values('120')),
-                                               expected_revision=pending.revision),
-            lambda: meter.remove(stream, episode.episode_id, '2026-02', self.values('120'),
-                                 expected_revision=pending.revision),
-        ):
-            with self.assertRaisesRegex(ValueError, 'household meter or period'):
-                operation()
-            self.assertEqual(pending, meter.load_stream(stream))
         now[0] = datetime(2026, 4, 21)
         management = workflow.enter_household_management()
         with self.assertRaises(HouseholdArchiveError) as failure:
@@ -1224,7 +1200,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             home, old, old_account, 'metered', '2026-02', 'catalogue', title='Shared service',
             plan_id='catalogue-plan', bindings=(MeasurementBinding('new', 'charge', role_key, '2026-02', (source,)),),
         )))
-        self.meters.meters.install(stream, 'handoff-episode', '2026-02', self.values('100'), expected_revision=0)
+        MeterStore(self.store.connection_factory).install(stream, 'handoff-episode', '2026-02', self.values('100'), expected_revision=0)
         command = ServiceChange(
             home, retiring, new, account.account_id, 'metered', '2026-02', 'successor-plan',
             bindings=(MeasurementBinding(retiring, 'charge', role_key, '2026-02', (source,)),),
@@ -1691,10 +1667,10 @@ class HouseholdDesktopTests(HouseholdFixture):
         for stream, channels in (('power', (MeasurementChannel('night', 'night', 'кВт·год'), MeasurementChannel('day', 'day', 'кВт·год'))),
                                  ('gas', (MeasurementChannel('main', 'main', 'м³'),)),
                                  ('water', (MeasurementChannel('main', 'main', 'м³'),))):
-            self.meters.create_stream(MeasurementStream(stream, household, channels))
+            create_stream(self.meters, MeasurementStream(stream, household, channels))
         for order, (preset, title, bindings) in enumerate(specs):
             plan = self.store.create_plan(preset, title)
-            self.store.create_service(household, preset, title, '2026-01', account, plan.plan_id, bindings=bindings, sort_order=order)
+            create_preset_service(self.store, household, preset, title, '2026-01', account, plan.plan_id, bindings=bindings, sort_order=order)
         for stream in ('power', 'gas', 'water'):
             snapshot = self.meters.owned(self.conn, household, stream)
             self.meters.commit(self.meters.prepare(household, stream, 'install'), tuple(ChannelValue(c.channel_id, Decimal('100')) for c in snapshot.stream.channels))
@@ -1729,7 +1705,6 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual((Decimal('100'), Decimal('250')), (reading.previous, reading.value))
 
     def test_explicit_utility_shared_source_quantity_and_charges(self):
-        from application.household_storage import UtilityAgreementSetup
         from core.catalog import (
             ChargeKind,
             TariffComponentDefinition,
@@ -1746,15 +1721,15 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.install(self.a, 'a')
         provider = self.conn.execute('SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
             (self.accounts[self.a].supplier_account_id,)).fetchone()[0]
-        self.store.create_service_type(ServiceType('custom-water', 'Custom', 'volume'))
-        self.store.create_provider_offering(ProviderOffering('custom-offer', provider, 'custom-water'))
+        create_service_type(self.store, ServiceType('custom-water', 'Custom', 'volume'))
+        create_provider_offering(self.store, ProviderOffering('custom-offer', provider, 'custom-water'))
         rate = (TariffRateDefinition('2026-01-01', Decimal('2')),)
         components = (TariffComponentDefinition('usage', 'Usage', ChargeKind.METERED, 'м³', 'main', rate),
                       TariffComponentDefinition('extra', 'Extra', ChargeKind.FIXED, '', None, rate))
-        self.store.create_utility_plan(TariffPlan('custom-plan', 'custom-offer', 'Custom', components,
+        create_offered_plan(self.store, TariffPlan('custom-plan', 'custom-offer', 'Custom', components,
             (TariffMeasurementRole('main', 'Main', 'м³'),)))
         binding = MeasurementBinding('prepared', 'usage', 'main', '2026-01', (MeterCapability('a', 'main', 'м³'),), 'single')
-        service = self.store.configure_utility(UtilityAgreementSetup(self.a, 'custom-water', 'custom-offer', 'custom-plan',
+        service = create_offered_service(self.store, OfferedService(self.a, 'custom-water', 'custom-offer', 'custom-plan',
             self.accounts[self.a].account_id, '2026-01', 'Custom title', (binding,)))
         self.conn.execute('UPDATE household_services SET sort_order=1 WHERE service_id=?', (self.services[self.a].service_id,))
         self.conn.commit()
@@ -1971,7 +1946,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         household = self.store.create_household('Waste').household_id
         account = self.store.create_account(household, 'Waste account')
         plan = self.store.create_plan('garbage', 'Waste rate', rates={'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
-        service = self.store.create_service(household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
+        service = create_preset_service(self.store, household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
         self.save_period(self.periods.editor(household, '2026-02'), (UtilityPeriodInput(service.service_id),))
         workflow = self.build()
         workflow.select_household(household)
@@ -2583,7 +2558,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(Decimal('0'), workflow.account_settlement(self.accounts[self.a].account_id).balance)
         from core.metering import ChannelValue, MeasurementChannel
         stream = add_stream(workflow, (MeasurementChannel('main', 'main', 'м³'),))
-        self.store.create_service(self.a, 'water', 'Manual meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', stream.stream.stream_id, 'main'), ('drainage', stream.stream.stream_id, 'main')))
+        create_preset_service(self.store, self.a, 'water', 'Manual meter', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', stream.stream.stream_id, 'main'), ('drainage', stream.stream.stream_id, 'main')))
         opened = workflow.submit_meter(workflow.meter_form(stream.stream.stream_id, 'install'), (ChannelValue('main', Decimal('100')),))
         self.assertEqual('2026-02', opened.episodes[0].opening.month)
         self.assertEqual(Decimal('100'), opened.episodes[0].opening_values[0].value)

@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from qt_delivery import build_linux_layout, build_windows
 from qt_delivery.appimage_process import (
-    find_application_child,
     resolve_reported_gui_pid,
 )
 from qt_packaging import distribution_files, resource_path
@@ -479,41 +478,6 @@ class AppImageProcessTests(unittest.TestCase):
         process.mkdir()
         (process / "status").write_text(f"Name:\ttest\nPPid:\t{parent}\n")
         (process / "exe").symlink_to(executable)
-
-    def test_selects_real_application_child_not_xvfb_wrapper(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            proc, appdir = root / "proc", root / "squashfs-root"
-            proc.mkdir()
-            executable = appdir / "usr/bin/UtilityTracker/UtilityTracker"
-            executable.parent.mkdir(parents=True)
-            executable.touch()
-            self._process(proc, 20, 1, "/bin/sh")
-            self._process(proc, 21, 20, str(executable))
-            self.assertEqual(21, find_application_child(20, appdir, proc))
-
-    def test_rejects_wrapper_pid_when_no_real_application_child_exists(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            proc, appdir = root / "proc", root / "squashfs-root"
-            proc.mkdir()
-            self._process(proc, 20, 1, "/bin/sh")
-            with self.assertRaisesRegex(RuntimeError, "actual AppImage child"):
-                find_application_child(20, appdir, proc)
-
-    def test_rejects_ambiguous_executable_descendants_before_maps_are_inspected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            proc, appdir = root / "proc", root / "squashfs-root"
-            proc.mkdir()
-            executable = appdir / "usr/bin/UtilityTracker/UtilityTracker"
-            executable.parent.mkdir(parents=True)
-            executable.touch()
-            self._process(proc, 20, 1, "/bin/sh")
-            self._process(proc, 21, 20, str(executable))
-            self._process(proc, 22, 20, str(executable))
-            with self.assertRaisesRegex(RuntimeError, "exactly one actual AppImage child"):
-                find_application_child(20, appdir, proc)
 
     def test_reported_pid_accepts_wrapper_exec_case(self):
         with tempfile.TemporaryDirectory() as directory:

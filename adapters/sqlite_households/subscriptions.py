@@ -1,6 +1,5 @@
 """Household service creation, subscription configuration and lifecycle."""
 from datetime import date
-from uuid import uuid4
 
 import db_utility_configuration as configuration
 from adapters.provider_availability import (
@@ -13,7 +12,6 @@ from application.household_storage import (
     ServiceSetup,
 )
 from core.households import (
-    HouseholdComponentBinding,
     HouseholdError,
     HouseholdService,
     ResolvedService,
@@ -23,7 +21,6 @@ from core.households import (
     validate_month,
 )
 from core.service_catalogue import ServiceType
-from core.service_presets import BUILT_IN_PRESETS
 
 from .collection import (
     assert_outstanding_service_intervals,
@@ -36,16 +33,13 @@ from .records import (
     read_service,
     require_household_status,
     require_revision,
-    required_name,
     retain_displaced_account,
     retired_provider_interval,
 )
 from .reporting_month import earliest_desktop_month
 from .resolution import (
-    reject_removed_meter_sources,
     resolve_subscription,
     validate_assignment,
-    validate_bindings,
 )
 from .saved_state import (
     assert_reactivation_preserves_saved_periods,
@@ -96,28 +90,6 @@ class SubscriptionOperations(HouseholdTransactions):
                     raise HouseholdError('Foreign measurement ownership')
                 result.append(HouseholdMeterServiceConfiguration(service, agreement[2], service_type, bool(boundaries)))
             return tuple(result)
-
-    def create_service(self, household_id: str, preset_key: str, title: str, effective_month: str,
-                       account_id: str, plan_id: str, *, submission_supplier_account_id: str | None = None,
-                       bindings: tuple[tuple[str, str, str], ...] = (), sort_order: int = 0) -> HouseholdService:
-        validate_month(effective_month)
-        preset = BUILT_IN_PRESETS.get(preset_key)
-        service = HouseholdService(uuid4().hex, household_id, preset_key, preset.version, required_name(title), sort_order)
-        records = tuple(HouseholdComponentBinding(household_id, service.service_id, *b) for b in bindings)
-        with self.transaction(write=True) as conn:
-            require_household_status(conn, household_id, archived=False)
-            from db_household_migration import assert_cutover
-            assert_cutover(conn, household_id, effective_month)
-            validate_assignment(conn, service, account_id, plan_id, submission_supplier_account_id, writable=True)
-            validate_bindings(conn, service, records)
-            reject_removed_meter_sources(conn, household_id, records)
-            conn.execute('INSERT INTO household_services(service_id,household_id,preset_key,preset_version,title,sort_order,revision) VALUES (?,?,?,?,?,?,?)', (service.service_id, household_id, preset_key, preset.version, service.title, sort_order, 0))
-            conn.execute('INSERT INTO household_assignments(household_id,service_id,effective_month,account_id,submission_supplier_account_id,plan_id,revision) VALUES (?,?,?,?,?,?,0)', (household_id, service.service_id, effective_month, account_id, submission_supplier_account_id, plan_id))
-            conn.execute('INSERT INTO household_activity VALUES (?,?,?,?,0)', (household_id, service.service_id, effective_month, 1))
-            for b in records:
-                conn.execute('INSERT INTO household_component_bindings VALUES (?,?,?,?,?)', (household_id, service.service_id, b.component_key, b.stream_id, b.channel_id))
-            configuration.sync_service(conn, household_id, service.service_id)
-        return service
 
     def histories(self, household_id: str, service_id: str) -> tuple[tuple[ServiceAssignment, ...], tuple[ServiceActivity, ...]]:
         with self.transaction() as conn:

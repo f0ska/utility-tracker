@@ -5,13 +5,12 @@ from io import BytesIO
 import openpyxl
 
 from adapters.excel_export import build_periods_workbook
+from application.household_storage import HouseholdBillDetails, HouseholdPeriodDetails
 from core.catalog import ChargeKind
 from core.period_workflow import (
     CalculationDetailsStatus,
     ChargeLineSnapshot,
     MeterReadingSnapshot,
-    PeriodBillDetails,
-    UtilityBillDetails,
 )
 from core.services import BillingMode
 from core.settlement import AccountPeriodSettlementView, SettlementStatus
@@ -20,7 +19,7 @@ from tests.test_household_periods import HouseholdFixture
 
 class ExcelExportTests(unittest.TestCase):
     def test_exports_arbitrary_utility_readings_and_snapshot_lines(self):
-        utility = UtilityBillDetails(
+        utility = HouseholdBillDetails(
             period="2026-06", service_key="hot_water", title="Гаряча вода",
             account_number="HW-1", billing_mode=BillingMode.METERED,
             readings=(MeterReadingSnapshot(
@@ -35,9 +34,10 @@ class ExcelExportTests(unittest.TestCase):
             calculation_details=CalculationDetailsStatus.SNAPSHOT,
             calculated=Decimal("221.15"), billed=Decimal("220"),
         )
-        period = PeriodBillDetails(
+        period = HouseholdPeriodDetails(
             period="2026-06", utilities=(utility,),
             calculated_total=Decimal("221.15"), billed_total=Decimal("220"),
+            household_id="", household_name="",
         )
 
         settlements = (AccountPeriodSettlementView(
@@ -80,7 +80,7 @@ class ExcelExportTests(unittest.TestCase):
         self.assertEqual(105.5, reopened["Показники"]["F5"].value)
 
     def test_escapes_formula_like_text_after_whitespace_prefixes(self):
-        utility = UtilityBillDetails(
+        utility = HouseholdBillDetails(
             period="2026-06", service_key="custom",
             title="\t=HYPERLINK(\"x\")", account_number="  +123",
             billing_mode=BillingMode.BILLED_ONLY,
@@ -88,8 +88,8 @@ class ExcelExportTests(unittest.TestCase):
             calculation_details=CalculationDetailsStatus.NOT_APPLICABLE,
             calculated=None, billed=Decimal("10"),
         )
-        period = PeriodBillDetails(
-            "2026-06", (utility,), Decimal("0"), Decimal("10")
+        period = HouseholdPeriodDetails(
+            "2026-06", (utility,), Decimal("0"), Decimal("10"), "", "",
         )
 
         workbook = build_periods_workbook((period,), (), "2026-06", "2026-06")
@@ -102,7 +102,7 @@ class ExcelExportTests(unittest.TestCase):
         self.assertEqual("'  +123", reopened["Нарахування"]["D5"].value)
 
     def test_preserves_high_precision_decimal_as_exact_text(self):
-        utility = UtilityBillDetails(
+        utility = HouseholdBillDetails(
             period="2026-06", service_key="meter", title="Лічильник",
             account_number="", billing_mode=BillingMode.METERED,
             readings=(MeterReadingSnapshot(
@@ -112,8 +112,8 @@ class ExcelExportTests(unittest.TestCase):
             calculation_details=CalculationDetailsStatus.UNAVAILABLE_LEGACY,
             calculated=None, billed=None,
         )
-        period = PeriodBillDetails(
-            "2026-06", (utility,), Decimal("0"), None
+        period = HouseholdPeriodDetails(
+            "2026-06", (utility,), Decimal("0"), None, "", "",
         )
 
         workbook = build_periods_workbook((period,), (), "2026-06", "2026-06")

@@ -2,14 +2,10 @@
 import os
 from pathlib import Path
 
-from db_backup_registry import (
-    DEFAULT_CONTEXT,
-    backup_registry_path,
-    read_backup_registry,
-)
 from paths import (
     database_path,
     default_database_path,
+    is_packaged,
     old_database_paths,
     project_path,
 )
@@ -32,36 +28,25 @@ def occupied_target_message(source: str | Path, target: str | Path) -> str:
     )
 
 
-def relocation_command() -> str:
-    return f'python3 "{project_path("relocate_database.py")}"'
-
-
 def working_database_path() -> Path:
-    """Return the default location unless another file may hold the user's data.
+    """Return the default location unless an old one may hold the user's data.
 
-    Call it under the backup launch guard, which excludes a running relocation.
+    Call it under the backup launch guard, which excludes a running relocation, and only while
+    the backup registry records no selection.
     """
     default = default_database_path()
-    context = read_backup_registry(backup_registry_path()).get(DEFAULT_CONTEXT)
-    if context is not None and str(default) in context["pending"]:
-        raise DatabaseLocationError(
-            "Перенесення бази даних було перервано.\n"
-            f"База з даними: {context['selected']}\n"
-            f"Незавершена копія: {default}\n"
-            "Якщо файл незавершеної копії існує, приберіть його в інше місце. "
-            f"Потім повторіть перенесення командою:\n{relocation_command()}"
-        )
-    old = existing_old_database()
+    # Only a source launch could use the old locations, and the relocation needs its source tree.
+    old = None if is_packaged() else existing_old_database()
     if old is not None:
         if not os.path.exists(default):
             raise DatabaseLocationError(
                 f"База даних досі у старому розташуванні: {old}\n"
-                f"Закрийте застосунок і перенесіть її командою:\n{relocation_command()}"
+                "Закрийте застосунок і перенесіть її командою:\n"
+                f'python3 "{project_path("relocate_database.py")}"'
             )
-        if context is None or str(default) not in context["members"]:
-            raise DatabaseLocationError(
-                "Знайдено дві бази даних, і невідомо, яка з них робоча:\n"
-                f"{default}\n{old}\n"
-                "Приберіть непотрібний файл в інше місце та запустіть застосунок знову."
-            )
+        raise DatabaseLocationError(
+            "Знайдено дві бази даних, і невідомо, яка з них робоча:\n"
+            f"{default}\n{old}\n"
+            "Приберіть непотрібний файл в інше місце та запустіть застосунок знову."
+        )
     return Path(database_path())

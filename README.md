@@ -100,7 +100,13 @@ Both desktops follow the [form design and shared look](docs/form-design.md).
 
 ```bash
 python3 app_gtk.py
+python3 app_qt.py
 ```
+
+Both desktops open the same [working database](#working-database), settings, backups and
+Google Drive connection. Close a running GTK or Qt window before opening the same database
+in the other one: the second window only says that the database is already open. The
+[Qt desktop](#qt) has its own dependencies.
 
 ### Working database
 
@@ -152,9 +158,6 @@ clear the demo after a reboot.
 
 ### Backups and recovery
 
-This section describes GTK and Qt with `--local-database`. Both use the same working
-database, settings, backups and Google Drive connection.
-
 Open «Налаштування» to create a backup or restore from a local file, even
 before selecting a household. A backup is a single SQLite file. Choose a new
 destination for a manual copy. The app copies committed data in the background
@@ -176,11 +179,14 @@ database fails to open, the startup recovery screen offers retained databases
 that you can select for a return.
 
 Launch `python3 app_gtk.py --database /absolute/path/database.sqlite3`, or
-`python3 app_qt.py --local-database --database /absolute/path/database.sqlite3`,
+`python3 app_qt.py --database /absolute/path/database.sqlite3`,
 to explicitly open a standalone database. It has its own history and monthly
 schedule, shared with its restored successors. For a later explicit launch,
 pass the path of the database you want to open. Ordinary launches remember
 the selected database of the default workspace.
+
+To try something without touching your data, create a copy with «Створити копію…» in
+«Налаштування» and open that copy with `--database`.
 
 The app stores the theme and per-workspace backup preferences in
 `utilitytracker/settings.json` under `$XDG_CONFIG_HOME` (default `~/.config`)
@@ -255,11 +261,7 @@ and must be entered separately into household accounting later.
 
 ### Qt
 
-The Qt app has a separate dependency set. With no arguments it uses its
-own durable packaged-runtime database (Linux: `$XDG_DATA_HOME/utilitytracker-qt`
-or `~/.local/share/utilitytracker-qt`; Windows: `%LOCALAPPDATA%/utilitytracker-qt`).
-It never imports GTK data automatically. An explicit `--database` opens an
-isolated preview copy, which `--prepare-preview-from` can create.
+The Qt desktop has a separate dependency set.
 
 On Linux Mint/Ubuntu, install the native XCB cursor dependency used by Qt:
 
@@ -267,63 +269,27 @@ On Linux Mint/Ubuntu, install the native XCB cursor dependency used by Qt:
 sudo apt install libxcb-cursor0
 ```
 
-Install the dependencies and choose one of the launch modes:
+Install the dependencies and start it:
 
 ```bash
 pip install -r requirements-qt.txt
-python3 app_qt.py \
-  --database /path/to/new-preview.sqlite3 \
-  --prepare-preview-from /path/to/source.sqlite3
 python3 app_qt.py
-python3 app_qt.py --local-database
-python3 app_qt.py --database /path/to/preview.sqlite3
 ```
 
-Preparation refuses to overwrite an existing destination and conservatively
-rejects the packaged location plus every possible GTK legacy location before it
-creates backup files. Packaged Qt holds an adjacent, pathname-keyed writer lock
-for its complete event loop; hardlink aliases are unsupported. Storage errors
-are shown at startup and the process exits nonzero.
+Packaged builds use the same working database as a launch from source. They do not search
+the old locations described in [Working database](#working-database). A database that an
+earlier packaged build kept in `utilitytracker-qt` under `$XDG_DATA_HOME` (default
+`~/.local/share`), or under `%LOCALAPPDATA%` on Windows, is never opened or changed: the app
+logs a warning that names it. Open its data with «Відновити з файлу…» in «Налаштування».
 
 For a new working database both desktops open the catalogue and let you create a
-household. First-run setup of the packaged Qt database creates a selected household with its name, address, named
-services, optional account numbers, tariff rates and meter openings. Neither
-creates a period, charge, payment or opening balance.
+household. This creates no period, charge, payment or opening balance.
 
 Both desktops restore the saved household when it is active. Otherwise they ask you
 to select or create one before accounting is available. Reports and Excel files
 contain only the selected household. See the
 [household accounting rules](docs/household-integration-spec.md) and the
 [meter accounting rules](docs/meter-replacement-spec.md).
-
-`--local-database` opens the same [working database](#working-database) as an ordinary
-GTK launch, with the same first run, backups, restart after a restore and recovery. Close
-a running GTK or Qt window before opening the same database in the other one: the second
-window only says that the database is already open. With `--local-database`, `--database`
-has the [GTK meaning](#backups-and-recovery). Packaged Qt storage is outside backup
-management.
-Without `--local-database`, Qt `--database` opens an isolated preview and refuses packaged and local
-production paths, including restored databases.
-
-Qt provides:
-
-- «Панель» with amount selection and copying, «Історія» by pages of 12 months with
-  payment of unpaid charges, bill details, the quick report and Excel export;
-- entry of readings for a new month, correction of saved readings, provider amounts,
-  payments, skips and their cancellation;
-- «Послуги оселі»: connecting catalogue services, switching their provider, their account,
-  tariff and meters by month, stopping with final readings, and resuming;
-- «Лічильники»: meters, their readings, adding, editing, removal and pending final readings;
-- «Послуги й тарифи»: the catalogue of providers, services and tariffs, provider cutoffs,
-  and shared tariff plans with a preview of a rate change and optional correction of the
-  previous month's charges;
-- the accounts of a household: new providers and accounts, corrections, payments, balance
-  adjustments and their reversal;
-- «Керування оселями»: creating, archiving, restoring and deleting households;
-- «Початок роботи»: what the selected household still needs, with a way to each step;
-- with `--local-database`, «Налаштування»: the theme, backups and Google Drive, and the
-  startup recovery;
-- selecting a household and new log warnings above the page.
 
 Ideas without a decision are listed in [product ideas](docs/product-ideas.md).
 
@@ -336,8 +302,7 @@ Ideas without a decision are listed in [product ideas](docs/product-ideas.md).
 ./install_desktop_entry.sh qt --icon auto
 ```
 
-The default (or explicit `gtk`) installs GTK. `qt` installs source Qt in
-`--local-database` mode.
+The default (or explicit `gtk`) installs GTK. `qt` installs Qt from source.
 
 The installer defaults to the light icon. Use `--icon light` or `--icon dark`
 to choose it explicitly. With `--icon auto`, the installer reads the current

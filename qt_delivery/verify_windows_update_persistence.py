@@ -68,7 +68,7 @@ def _windows_suffix_matches(path: PureWindowsPath, root: PureWindowsPath) -> tup
     path_parts = tuple(part.casefold() for part in path.parts)
     root_parts = tuple(part.casefold() for part in root.parts)
     inside = path.drive.casefold() == root.drive.casefold() and path_parts[:len(root_parts)] == root_parts
-    suffix = path_parts[len(root_parts):] == ("utilitytracker-qt", "utility_tracker.db") if inside else False
+    suffix = path_parts[len(root_parts):] == ("utilitytracker", "utility_tracker.db") if inside else False
     return inside, suffix
 
 
@@ -122,10 +122,10 @@ def _require_marker(database: Path, marker: str) -> None:
 def _reject_artifact_database_paths(*roots: Path) -> None:
     names = {
         DATABASE_NAME, f"{DATABASE_NAME}-journal", f"{DATABASE_NAME}-wal", f"{DATABASE_NAME}-shm",
-        f".{DATABASE_NAME}.lock",
     }
     for root in roots:
-        leaked = [path for path in root.rglob("*") if path.is_file() and path.name in names]
+        leaked = [path for path in root.rglob("*")
+                  if path.is_file() and (path.name in names or path.match("database-*.lock"))]
         if leaked:
             raise ArtifactDatabasePathError("portable artifact tree contains database-derived files")
 
@@ -137,8 +137,10 @@ def main() -> None:
         first, replacement = root / "first", root / "replacement"
         exe_a = extract_portable_zip(archive, first)
         exe_b = extract_portable_zip(archive, replacement)
-        environment = os.environ | {"LOCALAPPDATA": str(root / "external-data")}
         controlled_root = root / "external-data"
+        environment = os.environ | {
+            "APPDATA": str(controlled_root), "LOCALAPPDATA": str(root / "external-local"),
+        }
         database_a = _require_expected_database(_run(exe_a, environment), controlled_root)
         marker = f"qt-delivery-{uuid.uuid4()}"
         _write_marker(database_a, marker)

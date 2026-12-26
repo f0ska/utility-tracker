@@ -1,49 +1,23 @@
 import os
-import sqlite3
 import tempfile
 import threading
 import unittest
 import warnings
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import db
 from adapters.onboarding_sqlite import (
     OnboardingCleanupWarning,
     OnboardingPersistenceError,
-    SQLiteHouseholdInitialConfiguration,
-)
-from application.onboarding import (
-    CompleteHouseholdConfiguration,
-    HouseholdInitialService,
-    HouseholdOnboardingWorkflow,
+    SQLiteCatalogueInitialConfiguration,
 )
 
 
 class InitialConfigurationTests(unittest.TestCase):
     @staticmethod
-    def command(name='Home'):
-        return CompleteHouseholdConfiguration(name, '', '2026-01', (
-            HouseholdInitialService('gas', 'Gas', rates=(('usage', '4'),)),
-        ))
-
-    def provision(self, target):
-        return HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(target)).complete(
-            self.command()
-        )
-
-    def test_default_now_preserves_one_argument_initializer_injection(self):
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "utility.sqlite"
-            calls = []
-
-            def initialize(staging):
-                calls.append(Path(staging))
-                db.init_db(staging, desktop=True)
-
-            HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(
-                target, init_database=initialize,
-            )).complete(self.command())
-        self.assertEqual(1, len(calls))
+    def provision(target):
+        return SQLiteCatalogueInitialConfiguration(target).complete()
 
     def test_existing_entry_is_never_replaced(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -79,10 +53,9 @@ class InitialConfigurationTests(unittest.TestCase):
                 calls.append(Path(path))
                 raise OSError("injected cleanup failure")
 
-            workflow = HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(target, unlink=unlink))
-            with warnings.catch_warnings(record=True) as captured:
+            with patch("adapters.onboarding_sqlite.os.unlink", unlink), warnings.catch_warnings(record=True) as captured:
                 warnings.simplefilter("always")
-                self.assertEqual(target, workflow.complete(self.command()))
+                self.assertEqual(target, self.provision(target))
             self.assertTrue(target.is_file())
             self.assertEqual(1, len(calls))
             self.assertTrue(any(item.category is OnboardingCleanupWarning for item in captured))
@@ -95,28 +68,23 @@ class InitialConfigurationTests(unittest.TestCase):
             def fail_link(source, destination):
                 raise OSError("injected publication failure")
 
-            workflow = HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(target, link=fail_link))
             with self.assertRaises(OnboardingPersistenceError):
-                workflow.complete(self.command())
+                SQLiteCatalogueInitialConfiguration(target, link=fail_link).complete()
             self.assertFalse(os.path.lexists(target))
             self.assertEqual([], list(Path(directory).iterdir()))
 
     def test_chmod_and_cleanup_failures_are_typed_and_preserve_target(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "utility.sqlite"
-            with self.assertRaises(OnboardingPersistenceError):
-                HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(
-                    target, chmod=lambda path, mode: (_ for _ in ()).throw(OSError("chmod")),
-                )).complete(self.command())
+            with patch("adapters.onboarding_sqlite.os.chmod", side_effect=OSError("chmod")), \
+                    self.assertRaises(OnboardingPersistenceError):
+                self.provision(target)
             self.assertFalse(os.path.lexists(target))
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "utility.sqlite"
-            with self.assertRaisesRegex(OnboardingPersistenceError, "прибрати"):
-                HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(
-                    target,
-                    link=lambda source, destination: (_ for _ in ()).throw(OSError("link")),
-                    unlink=lambda path: (_ for _ in ()).throw(OSError("unlink")),
-                )).complete(self.command())
+            with patch("adapters.onboarding_sqlite.os.unlink", side_effect=OSError("unlink")), \
+                    self.assertRaisesRegex(OnboardingPersistenceError, "прибрати"):
+                SQLiteCatalogueInitialConfiguration(target, link=Mock(side_effect=OSError("link"))).complete()
             self.assertFalse(os.path.lexists(target))
 
     def test_competing_publication_has_one_winner_without_replacement(self):
@@ -129,24 +97,19 @@ class InitialConfigurationTests(unittest.TestCase):
                 barrier.wait(timeout=5)
                 os.link(source, destination)
 
-            def provision(key):
+            def provision():
                 try:
-                    result = HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(
-                        target, link=racing_link,
-                    )).complete(self.command(key))
+                    result = SQLiteCatalogueInitialConfiguration(target, link=racing_link).complete()
                     results.append(("success", result))
                 except OnboardingPersistenceError:
                     results.append(("existing", None))
 
-            first = threading.Thread(target=provision, args=("gas",))
-            second = threading.Thread(target=provision, args=("water",))
+            first = threading.Thread(target=provision)
+            second = threading.Thread(target=provision)
             first.start()
             second.start()
             first.join()
             second.join()
             self.assertEqual(["existing", "success"], sorted(item[0] for item in results))
-            with sqlite3.connect(target) as conn:
-                self.assertEqual(1, conn.execute(
-                    "SELECT count(*) FROM household_services"
-                ).fetchone()[0])
+            self.assertEqual(db.CATALOGUE_DATABASE_ORIGIN, db.database_origin(target))
             self.assertEqual([target], list(Path(directory).iterdir()))

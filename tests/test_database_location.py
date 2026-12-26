@@ -82,6 +82,8 @@ class DatabaseSelectionTests(DatabaseLocationFixture):
                     working_database_path()
                 self.assertIn(str(old), str(missing.exception))
                 self.assertIn(project_path("relocate_database.py"), str(missing.exception))
+                with patch("paths.sys.frozen", True, create=True):
+                    self.assertEqual(self.default, working_database_path())
                 self.assertFalse(self.default.exists())
 
                 self.default.parent.mkdir(parents=True, exist_ok=True)
@@ -91,6 +93,8 @@ class DatabaseSelectionTests(DatabaseLocationFixture):
                 self.assertIn(str(old), str(conflict.exception))
                 self.assertIn(str(self.default), str(conflict.exception))
 
+                with patch("paths.sys.frozen", True, create=True):
+                    self.assertEqual(self.default, working_database_path())
                 old.unlink()
                 self.assertEqual(self.default, working_database_path())
                 self.default.unlink()
@@ -117,7 +121,7 @@ class DatabaseRelocationTests(DatabaseLocationFixture):
         self.assertEqual({str(self.project), str(self.default)}, set(context["members"]))
         self.assertEqual((outgoing["monthly"], outgoing["last_month"]), (context["monthly"], context["last_month"]))
         self.assertEqual((True, 5), SettingsStore().schedule("default"))
-        self.assertEqual(self.default, working_database_path())
+        self.assertEqual(self.default, SQLiteBackups().select(None, self.fail).path)
 
         self.relocate(0)
         self.assertEqual(context, self.registry()["default"])
@@ -182,12 +186,9 @@ class DatabaseRelocationTests(DatabaseLocationFixture):
         ):
             relocate_database.main([])
         self.assertIn(str(self.default), self.registry()["default"]["pending"])
-        self.project.rename(self.project.with_suffix(".moved"))
-        with self.assertRaisesRegex(DatabaseLocationError, "перервано"):
-            working_database_path()
-        self.project.with_suffix(".moved").rename(self.project)
+        self.assertEqual(self.project, SQLiteBackups().select(None, self.fail).path)
         self.relocate(0)
-        self.assertEqual(self.default, working_database_path())
+        self.assertEqual(self.default, SQLiteBackups().select(None, self.fail).path)
 
     def test_interruption_before_the_switch_keeps_the_published_copy_unused(self):
         self.create(self.project)
@@ -197,11 +198,9 @@ class DatabaseRelocationTests(DatabaseLocationFixture):
         ):
             relocate_database.main([])
         published = self.default.read_bytes()
-        self.assertEqual(self.project, SQLiteBackups().select(None, lambda: self.default).path)
-        with self.assertRaisesRegex(DatabaseLocationError, "перервано"):
-            working_database_path()
+        self.assertEqual(self.project, SQLiteBackups().select(None, self.fail).path)
         self.assertIn(str(self.default), self.relocate(1))
         self.assertEqual(published, self.default.read_bytes())
         self.default.rename(self.root / "aside.db")
         self.relocate(0)
-        self.assertEqual(self.default, working_database_path())
+        self.assertEqual(self.default, SQLiteBackups().select(None, self.fail).path)

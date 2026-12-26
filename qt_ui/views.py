@@ -1,6 +1,5 @@
 """The view contract of shared screens built from Qt widgets."""
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +46,7 @@ from qt_ui.controls import (
     PageTabWidget,
     Tabs,
     TextLabel,
+    breaking_markup,
 )
 from qt_ui.dialogs import ModalWindow, choose_file, confirm_action
 from qt_ui.form_style import (
@@ -195,15 +195,16 @@ class _LinkLabel(TextLabel):
 
     def show_text(self, text: str) -> None:
         linked = self._link in text
-        self.setTextFormat(Qt.TextFormat.RichText if linked else Qt.TextFormat.PlainText)
         self.setTextInteractionFlags(
             Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
             if linked else Qt.TextInteractionFlag.NoTextInteraction
         )
         self.setAccessibleName(text)
-        self.setText(escape(text).replace("\n", "<br>").replace(
-            self._link, f'<a href="{self._link}">{self._link}</a>',
-        ) if linked else text)
+        if not linked:
+            self.setText(text)
+            return
+        around = (breaking_markup(part) for part in text.split(self._link))
+        self.show_markup(f'<a href="{self._link}">{breaking_markup(self._link)}</a>'.join(around), text)
 
 
 def _status_text() -> QtText:

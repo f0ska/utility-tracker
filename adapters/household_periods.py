@@ -1188,7 +1188,7 @@ class HouseholdPeriods:
                         or any(supplied[key] != value for key, value in saved.items() if key in supplied)
                         or (saved.keys() | supplied.keys()) != channels):
                     raise HouseholdError('Supply missing endpoint values and preserve saved readings')
-                self.metering.meters._save_monthly_reading(conn, endpoint.stream_id, endpoint.episode_id, MonthlyReading(reading_month, values), snapshot.revision)
+                SQLiteMetering._save_monthly_reading(conn, endpoint.stream_id, endpoint.episode_id, MonthlyReading(reading_month, values), snapshot.revision)
             snapshots = {key: self.metering.owned(conn, household, key) for key in streams}
             consumptions = {}
             billing_snapshots = {}

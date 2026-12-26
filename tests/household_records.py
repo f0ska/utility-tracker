@@ -7,9 +7,11 @@ from uuid import uuid4
 from adapters.household_ledger import HouseholdLedger
 from adapters.household_metering import HouseholdMetering
 from adapters.sqlite_households import SQLiteHouseholds
+from adapters.sqlite_metering import SQLiteMetering
 from core.households import HouseholdService, next_month
 from core.metering import MeasurementChannel, MeasurementStream
 from core.metering_records import StreamSnapshot
+from tests.metering_store import MeterStore
 
 
 @dataclass(frozen=True)
@@ -28,13 +30,17 @@ def list_streams(meters: HouseholdMetering, household_id: str) -> tuple[StreamSn
         return meters._streams(conn, household_id)
 
 
+def create_stream(meters: HouseholdMetering, stream: MeasurementStream) -> StreamSnapshot:
+    return MeterStore(meters.households.connection_factory).create_stream(stream)
+
+
 def add_named_meter(
     meters: HouseholdMetering, stream: MeasurementStream, name: str, catalog_service_id: str | None = None,
 ) -> StreamSnapshot:
     """Add a named meter without a preset, under a chosen identity."""
     identity = stream.stream_id
     with meters.households.transaction(write=True) as conn:
-        snapshot = meters.meters._create_stream(conn, stream, sync_legacy=False)
+        snapshot = SQLiteMetering._create_stream(conn, stream)
         if catalog_service_id is not None:
             conn.execute('INSERT INTO utility_catalogue_meters VALUES (?,?)', (identity, catalog_service_id))
         conn.execute("INSERT INTO utility_meter_metadata VALUES (?,?,NULL,?,'explicit',0)",
@@ -63,7 +69,7 @@ def streams(workflow: Any):
 
 
 def add_stream(workflow: Any, channels: tuple[MeasurementChannel, ...]):
-    return HouseholdMetering(workflow.household.storage).create_stream(
+    return MeterStore(workflow.household.storage.connection_factory).create_stream(
         MeasurementStream(uuid4().hex, workflow.context.household_id, channels))
 
 

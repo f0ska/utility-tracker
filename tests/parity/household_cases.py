@@ -15,7 +15,14 @@ from composition import build_desktop_workflow
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
 from core.metering import ChannelValue, MeasurementChannel
 from core.service_catalogue import CatalogService, ServiceTariffPlan
-from tests.household_records import add_stream, adjustments, payments, streams
+from tests.household_records import (
+    add_stream,
+    adjustments,
+    create_stream,
+    payments,
+    streams,
+)
+from tests.legacy_services import create_preset_service
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -235,7 +242,7 @@ class HouseholdCases(HouseholdFixture):
 
     def prepare_native_recovery(self):
         from core.metering import MeasurementStream
-        self.meters.create_stream(MeasurementStream('c', self.a, (MeasurementChannel('main', 'main', 'м³'),)))
+        create_stream(self.meters, MeasurementStream('c', self.a, (MeasurementChannel('main', 'main', 'м³'),)))
         self.add_service(self.a, 'c', 'Fresh meter')
         self.install(self.a, 'c')
 
@@ -316,7 +323,7 @@ class HouseholdCases(HouseholdFixture):
         history = self.open(page, (service_id, 'history'))
         self.assertIn('2026-04', self.rendered(history.window))
         # Shared active consumer means no independent gap episode is needed.
-        shared = self.store.create_service(self.a, 'water', 'Shared consumer', '2026-04', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
+        shared = create_preset_service(self.store, self.a, 'water', 'Shared consumer', '2026-04', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
         self.refresh(page)
         self.now = datetime(2026, 5, 21)
         self.end_service(page, shared.service_id, '2026-04', shared=True)
@@ -378,7 +385,7 @@ class HouseholdCases(HouseholdFixture):
             self.assertNotIn(identity, preview_text)
         self.click(self.find_button(editor.window, 'Лише зберегти ставки'))
         self.assertEqual(Decimal('123'), self.periods.read(self.a, '2026-01').charges[0].calculated)
-        self.store.create_service(
+        create_preset_service(self.store,
             self.a, 'water', title, '2026-03', self.accounts[self.a].account_id, self.plan.plan_id,
             bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')),
         )
@@ -400,8 +407,8 @@ class HouseholdCases(HouseholdFixture):
         for name, role in [('night', 'night'), ('dormant', 'day'), ('continuous', 'day')]:
             meters[name] = add_stream(self.workflow, (MeasurementChannel('main', role, 'кВт·год'),)).stream.stream_id
         plan = self.workflow.create_plan(context, 'electricity', 'Two channel plan', rates={key: (TariffRateDefinition('2026-02-01', Decimal('1')),) for key in ('night', 'day')})
-        mixed = self.store.create_service(self.a, 'electricity', 'Mixed', '2026-02', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', meters['night'], 'main'), ('day', meters['dormant'], 'main')))
-        self.store.create_service(self.a, 'electricity', 'Continuous', '2026-02', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', meters['night'], 'main'), ('day', meters['continuous'], 'main')))
+        mixed = create_preset_service(self.store, self.a, 'electricity', 'Mixed', '2026-02', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', meters['night'], 'main'), ('day', meters['dormant'], 'main')))
+        create_preset_service(self.store, self.a, 'electricity', 'Continuous', '2026-02', self.accounts[self.a].account_id, plan.plan_id, bindings=(('night', meters['night'], 'main'), ('day', meters['continuous'], 'main')))
         for stream in meters.values():
             self.workflow.submit_meter(self.workflow.meter_form(stream, 'install'), (ChannelValue('main', Decimal('100')),))
         services = self.make_page('services')
@@ -424,59 +431,8 @@ class HouseholdCases(HouseholdFixture):
     def find_button(self, widget, caption):
         raise NotImplementedError
 
-    def test_onboarding_real_controls_duplicates_cancel_validation_and_restart(self):
-        import sqlite3
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
-
-        import db
-        from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
-        from application.onboarding import HouseholdOnboardingWorkflow
-
-        with TemporaryDirectory() as directory:
-            target = Path(directory) / 'onboarding.sqlite'
-            workflow = HouseholdOnboardingWorkflow(SQLiteHouseholdInitialConfiguration(target, now=datetime(2026, 2, 21)))
-            completed, cancelled = [], []
-            page = self.make_onboarding(workflow, lambda: completed.append(True), lambda: cancelled.append(True))
-            self.click(page.cancel)
-            self.assertEqual([True], cancelled)
-            self.assertFalse(target.exists())
-            self.click(page.complete)
-            self.assertTrue(self.rendered(page.error))
-            self.assertFalse(target.exists())
-            self.fill(page.name, 'Native home')
-            self.fill(page.address, 'Synthetic')
-            self.fill(page.month, '2026-01')
-            for title, present in [('Cold water', True), ('Hot water', False)]:
-                self.click(page.add_buttons['water'])
-                _key, title_entry, account, rates, openings, toggle, _box = page.rows[-1]
-                self.fill(title_entry, title)
-                self.fill(account, '123' if present else '')
-                for key, value in [('supply', '10'), ('drainage', '2'), ('subscription', '3')]:
-                    self.fill(rates[key], value)
-                if present:
-                    self.set_checked(toggle)
-                    self.fill(openings['main'], '100')
-            self.click(page.complete)
-            self.assertEqual('', self.rendered(page.error))
-            self.assertEqual([True], completed)
-            restarted = build_desktop_workflow(db.connection_factory(target), clock=lambda: datetime(2026, 2, 21))
-            assert restarted.context is not None
-            self.assertEqual('household', restarted.context.workspace_kind)
-            self.assertEqual({'Cold water', 'Hot water'}, {s.title for s in restarted.list_services()})
-            self.assertEqual([0, 1], sorted(len(s.episodes) for s in streams(restarted)))
-            with sqlite3.connect(target) as conn:
-                for table in ('household_periods', 'household_charges', 'household_payments', 'household_adjustments'):
-                    self.assertEqual(0, conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0], table)
-
-    def make_onboarding(self, workflow, on_complete, on_cancel):
-        raise NotImplementedError
-
-    def set_checked(self, control):
-        raise NotImplementedError
-
     def test_duplicate_instances_render_outputs_after_restart(self):
-        self.store.create_service(self.a, 'water', 'Hot water', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
+        create_preset_service(self.store, self.a, 'water', 'Hot water', '2026-02', self.accounts[self.a].account_id, self.plan.plan_id, bindings=(('supply', 'a', 'main'), ('drainage', 'a', 'main')))
         self.save(self.a, '2026-02', '120')
         self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 3, 21))
         observation = self.observe_native_outputs('2026-02')

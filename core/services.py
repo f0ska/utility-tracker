@@ -1,18 +1,12 @@
 from dataclasses import dataclass
 from decimal import Decimal
-from enum import Enum, IntEnum
+from enum import Enum
 
 
 class BillingMode(Enum):
     METERED = "metered"
     FIXED = "fixed"
     BILLED_ONLY = "billed_only"
-
-
-class PaymentStatus(IntEnum):
-    UNPAID = 0
-    PAID = 1
-    PREPAID = 2
 
 
 @dataclass(frozen=True)

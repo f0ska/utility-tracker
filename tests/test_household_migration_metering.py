@@ -13,9 +13,9 @@ from adapters.sqlite_metering import SQLiteMetering
 from application.household_storage import HouseholdStreamInput
 from core.household_migration import MigrationError, historical_import, parse_manifest
 from core.households import HouseholdError
-from core.metering import ChannelValue, MonthlyReading, calculate_monthly_consumption
-from core.metering_records import MeteringStorageError
+from core.metering import ChannelValue, calculate_monthly_consumption
 from core.period_workflow import UtilityPeriodInput
+from tests.metering_store import MeterStore
 from tests.test_household_migration import MigrationFixture
 
 
@@ -139,7 +139,7 @@ class MigrationMeteringTests(MigrationFixture):
                 self.assertEqual(expected[stream.stream_id],{k:Decimal(v) for k,v in resolved.openings})
         result=apply(self.conn,manifest,preview(self.conn,manifest))
         self.assertTrue(result.completed)
-        self.assertEqual(Decimal(20),SQLiteMetering(self.factory).calculate_monthly_consumption('stream-water','2026-06').channels[0].quantity)
+        self.assertEqual(Decimal(20),MeterStore(self.factory).calculate_monthly_consumption('stream-water','2026-06').channels[0].quantity)
 
     def test_derived_rejects_missing_conflicting_invalid_and_ordinary_evidence(self):
         self.history()
@@ -242,7 +242,7 @@ class MigrationMeteringTests(MigrationFixture):
         apply(self.conn,manifest,prepared)
         # The new physical baseline makes consumption 20 readable; the legacy
         # financial correction still has no prior saved cumulative endpoint.
-        self.assertEqual(Decimal(20),SQLiteMetering(self.factory).calculate_monthly_consumption('stream-water','2026-06').channels[0].quantity)
+        self.assertEqual(Decimal(20),MeterStore(self.factory).calculate_monthly_consumption('stream-water','2026-06').channels[0].quantity)
         tariffs=HouseholdTariffs(self.store,lambda:date(2026,7,15))
         context=HouseholdContext('household',self.household,1)
         proposed=tariffs.preview(context,'plan-water',0,(SharedRateEdit('supply','2026-06-01',Decimal(20)),))
@@ -255,7 +255,7 @@ class MigrationMeteringTests(MigrationFixture):
         self.assertEqual(Decimal(180),charge.billed)
         self.assertEqual(prepared.source_digest,apply(self.conn,manifest,prepared).source_digest)
 
-    def test_continuation_cutover_foreign_and_legacy_writer_rejection(self):
+    def test_continuation_cutover_and_foreign_stream_rejection(self):
         self.history('manual')
         self.history('manual',service='electricity')
         # Keep original gaps; add only actual saved endpoints at the boundary.
@@ -263,7 +263,6 @@ class MigrationMeteringTests(MigrationFixture):
             value='125.5' if channel['service_key']=='water' else ('140' if channel['key']=='night' else '290')
             self.conn.execute('INSERT INTO meter_readings VALUES (?,?,?)',('2026-08',channel['id'],value))
         self.conn.commit()
-        meter=SQLiteMetering(self.factory)
         # Real persisted state can also continue across its missing source months.
         with self.store.transaction(write=True) as conn:
             conn.execute("INSERT INTO metering_reading_months VALUES ('new','2026-08')")
@@ -277,10 +276,6 @@ class MigrationMeteringTests(MigrationFixture):
                 periods.editor(household,'2026-08')
         with self.assertRaises(HouseholdError):
             HouseholdMetering(self.store).owned(self.conn,'empty','stream-water')
-        for stream_id in ('stream-water','real-gas'):
-            snap=meter.load_stream(stream_id)
-            with self.assertRaisesRegex(MeteringStorageError,'household'):
-                meter.save_monthly_reading(stream_id,snap.episodes[-1].episode_id,MonthlyReading('2026-09',(ChannelValue('main',Decimal(150)),)),expected_revision=snap.revision)
         with self.assertRaisesRegex(HouseholdError,'cutover'):
             assert_stream_mutable(self.conn,self.household,'stream-water','2026-08')
         transitions=HouseholdMetering(self.store,lambda:date(2026,9,15))

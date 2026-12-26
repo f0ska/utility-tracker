@@ -26,13 +26,22 @@ This checklist records engineering release gates, not legal advice.
 
 ## Durable packaged storage
 
-The packaged Qt entry point stores its independent SQLite database outside the
-artifact: `$XDG_DATA_HOME/utilitytracker-qt/utility_tracker.db` (or
-`~/.local/share/utilitytracker-qt/utility_tracker.db`) on Linux, and
-`%LOCALAPPDATA%/utilitytracker-qt/utility_tracker.db` on Windows. It has no temp,
-artifact, `APPDATA`, or home-root fallback. The adjacent lock is retained for
-the complete Qt event loop and is keyed by canonical pathname; hardlinks are
-unsupported. Native Windows lock lifecycle and portable ZIP re-extraction
+A packaged Qt build opens the [working database](../README.md#working-database) of an ordinary
+launch, outside the artifact: `$XDG_DATA_HOME/utilitytracker/utility_tracker.db` (default
+`~/.local/share/utilitytracker/utility_tracker.db`) on Linux and
+`%APPDATA%/utilitytracker/utility_tracker.db` on Windows. There is no temp, artifact or
+home-root fallback: with a missing or relative `APPDATA` the packaged launch stops with a
+message. The writer lock is kept in the application state directory, on Windows under
+`%LOCALAPPDATA%/utilitytracker/locks`, for the complete Qt event loop.
+
+A packaged build does not search the old locations of the working database, because only
+source launches used them. A file at the path of the former separate Qt database
+(`utilitytracker-qt/utility_tracker.db` under the data directory, on Windows under
+`%LOCALAPPDATA%`) is named in one log warning and is not opened, moved or changed.
+
+`--lock-probe SECONDS` selects, creates when absent and locks the same database without a
+window, prints `LOCK_READY <path>` and keeps the lock for the given time. It does not record
+the selection. Native Windows lock lifecycle and portable ZIP re-extraction
 persistence checks are implemented in the delivery workflow described below.
 These checks cover the portable delivery model; they do not establish acceptance
 of an installer or a successful release run.
@@ -71,7 +80,7 @@ in place to prevent future incomplete distributions.
 The GitHub Actions workflow verifies the Windows executable from an unrelated
 working directory: concurrent processes contend for the real external writer
 lock, then reacquire it after forced and normal shutdown. It also extracts the
-portable ZIP twice and confirms both copies reuse the same `%LOCALAPPDATA%`
+portable ZIP twice and confirms both copies reuse the same `%APPDATA%`
 database by committing and rereading an isolated test-only marker, with no
 database, journal, WAL/SHM, or application lock in either artifact tree. The
 Linux gate removes the host cursor library, starts the actual XCB plugin under

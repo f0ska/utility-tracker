@@ -1,35 +1,45 @@
-import ntpath
 import os
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 APP_ID = "io.github.f0ska.utilitytracker"
 APP_DIR_NAME = "utilitytracker"
-PACKAGED_QT_DIR_NAME = "utilitytracker-qt"
 
 
 def project_path(*parts):
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
 
 
-def _user_data_dir(environment, platform, home):
-    if platform == "win32":
-        base = environment.get("APPDATA") or home
+def is_packaged() -> bool:
+    """Whether this process runs from a built package instead of the source tree."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def _windows_app_data() -> str:
+    base = os.environ.get("APPDATA", "")
+    if is_packaged() and not PureWindowsPath(base).is_absolute():
+        raise OSError("Не знайдено папку даних користувача Windows: змінна APPDATA відсутня або неповна.")
+    return base or os.path.expanduser("~")
+
+
+def _local_app_data() -> str:
+    return os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
+
+
+def user_data_dir() -> str:
+    if sys.platform == "win32":
+        base = _windows_app_data()
     else:
-        base = environment.get("XDG_DATA_HOME", "")
+        base = os.environ.get("XDG_DATA_HOME", "")
         if not Path(base).is_absolute():
-            base = os.path.join(home, ".local", "share")
+            base = os.path.join(os.path.expanduser("~"), ".local", "share")
     return os.path.join(base, APP_DIR_NAME)
-
-
-def user_data_dir():
-    return _user_data_dir(os.environ, sys.platform, os.path.expanduser("~"))
 
 
 def user_config_dir() -> Path:
     if sys.platform == "win32":
-        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        base = _windows_app_data()
     else:
         base = os.environ.get("XDG_CONFIG_HOME", "")
         if not Path(base).is_absolute():
@@ -39,7 +49,7 @@ def user_config_dir() -> Path:
 
 def user_state_dir():
     if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
+        base = _local_app_data()
     else:
         base = os.environ.get("XDG_STATE_HOME") or os.path.join(
             os.path.expanduser("~"), ".local", "state"
@@ -87,52 +97,15 @@ def database_path() -> str:
     return str(database)
 
 
-class PackagedDataPathError(OSError):
-    """The packaged Qt runtime has no safe durable data location."""
+def former_packaged_qt_database_path() -> Path:
+    """Locate the separate database that packaged Qt builds used before the shared one."""
+    base = _local_app_data() if sys.platform == "win32" else os.path.dirname(user_data_dir())
+    return Path(base) / "utilitytracker-qt" / "utility_tracker.db"
 
 
-def packaged_qt_database_path(*, environ=None, platform=None, home=None) -> Path:
-    """Return the sole supported durable database path for packaged Qt."""
-    environment = os.environ if environ is None else environ
-    current_platform = sys.platform if platform is None else platform
-    if current_platform == "win32":
-        base = environment.get("LOCALAPPDATA")
-        if not base:
-            raise PackagedDataPathError(
-                "LOCALAPPDATA is required for packaged Qt data storage"
-            )
-    elif current_platform.startswith("linux"):
-        base = environment.get("XDG_DATA_HOME")
-        if not base:
-            base = home if home is not None else environment.get("HOME")
-            if not base:
-                raise PackagedDataPathError(
-                    "HOME is required when XDG_DATA_HOME is not set"
-                )
-            base = os.path.join(base, ".local", "share")
-    else:
-        raise PackagedDataPathError("Packaged Qt storage is supported only on Linux and Windows")
-    is_absolute = ntpath.isabs(base) if current_platform == "win32" else Path(base).is_absolute()
-    if not is_absolute:
-        raise PackagedDataPathError("Packaged Qt data location must be absolute")
-    return Path(base) / PACKAGED_QT_DIR_NAME / "utility_tracker.db"
-
-
-def legacy_database_candidates(
-    *, environ=None, platform=None, expanded_home=None
-) -> tuple[Path, ...]:
-    """Enumerate possible GTK database locations without creating or probing them."""
-    environment = os.environ if environ is None else environ
-    current_platform = sys.platform if platform is None else platform
-    expanded = expanded_home if expanded_home is not None else os.path.expanduser("~")
-    # Earlier versions could also place the database in the project directory
-    # or the system temp directory, and those files can still hold user data.
-    candidates = (
-        Path(_user_data_dir(environment, current_platform, expanded)) / "utility_tracker.db",
-        Path(project_path("utility_tracker.db")),
-        Path(tempfile.gettempdir()) / APP_DIR_NAME / "utility_tracker.db",
-    )
-    return tuple(dict.fromkeys(path.expanduser().resolve() for path in candidates))
+def legacy_database_candidates() -> tuple[Path, ...]:
+    """Enumerate possible working database locations without creating or probing them."""
+    return (default_database_path(), *old_database_paths())
 
 
 def log_path():

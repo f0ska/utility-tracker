@@ -16,18 +16,14 @@ from database_safety import (
     create_verified_database_backup_canonical,
     validate_preview_database_paths,
 )
-from paths import legacy_database_candidates, packaged_qt_database_path
-
-
-def protected_database_paths() -> tuple[Path, ...]:
-    return (*legacy_database_candidates(), packaged_qt_database_path())
+from paths import legacy_database_candidates
 
 
 @contextmanager
 def prepare_copy(source: Path, destination: Path, *, rebuild_household_target: bool = False) -> Iterator[sqlite3.Connection]:
     """Own the isolated copy's writer lock and connection for the entire operation."""
     source, destination = validate_preview_database_paths(
-        source, destination, protected_database_paths()
+        source, destination, legacy_database_candidates()
     )
     with DatabaseWriterLock(destination) as lock:
         create_verified_database_backup_canonical(source, destination)

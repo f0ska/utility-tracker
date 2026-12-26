@@ -29,16 +29,6 @@ from .records import required_name
 from .transactions import HouseholdTransactions
 
 
-def create_utility_plan(conn, record):
-    offering = conn.execute('SELECT provider_id,service_type_id,active FROM utility_provider_offerings WHERE offering_id=?', (record.offering_id,)).fetchone()
-    if offering is None or not offering[2]:
-        raise HouseholdError('Unknown or inactive provider offering')
-    plan = HouseholdPlan(record.plan_id, record.name, 'utility:' + offering[1], record.components, offering[0], record.revision)
-    insert_plan(conn, plan, {r.role_key: r.unit for r in record.measurement_roles})
-    conn.execute("INSERT INTO utility_plan_metadata(plan_id,provider_id,service_type_id,offering_id,origin,revision) VALUES (?,?,?,?,'explicit',?)", (record.plan_id, offering[0], offering[1], record.offering_id, record.revision))
-    conn.executemany('INSERT INTO utility_plan_roles VALUES (?,?,?,?)', [(record.plan_id, r.role_key, r.title, r.unit) for r in record.measurement_roles])
-
-
 def service_tariff_plan(conn, identity):
     plan = requirement_plan(conn, identity)
     row = conn.execute('SELECT provider_id,catalog_service_id FROM utility_plan_metadata WHERE plan_id=?', (identity,)).fetchone()
@@ -72,10 +62,6 @@ def insert_plan(conn: sqlite3.Connection, plan: HouseholdPlan, measurement_units
 
 
 class PlanOperations(HouseholdTransactions):
-    def create_utility_plan(self, record: TariffPlan) -> None:
-        with self.transaction(write=True) as conn:
-            create_utility_plan(conn, record)
-
     def create_service_tariff_plan(self, record: ServiceTariffPlan) -> None:
         validate_tariff_zones(record.measurement_roles)
         with self.transaction(write=True) as conn:

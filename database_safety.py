@@ -172,18 +172,6 @@ class DatabaseWriterLock:
         self.release()
 
 
-def create_verified_database_backup(
-    source: str | os.PathLike[str],
-    destination: str | os.PathLike[str],
-) -> Path:
-    """Create an atomic SQLite backup and prove it can be restored."""
-    if Path(destination).expanduser().is_symlink():
-        raise ValueError("Preview database destination already exists")
-    source_path = Path(source).expanduser().resolve()
-    destination_path = Path(destination).expanduser().resolve()
-    return create_verified_database_backup_canonical(source_path, destination_path)
-
-
 def create_verified_database_backup_canonical(
     source_path: Path,
     destination_path: Path,
@@ -233,7 +221,7 @@ def validate_preview_database_paths(
     destination: str | os.PathLike[str],
     protected_paths: tuple[Path, ...],
 ) -> tuple[Path, Path]:
-    """Reject preview backup paths that could alter packaged or GTK data."""
+    """Reject preview backup paths that could alter the working database or a restored one."""
     if Path(destination).expanduser().is_symlink():
         raise ValueError("Preview destination aliases another path")
     source_path = Path(source).expanduser().resolve()
@@ -249,17 +237,6 @@ def validate_preview_database_paths(
     ):
         raise ValueError("Preview source and destination must be distinct")
     return source_path, destination_path
-
-
-def validate_preview_database_path(
-    path: str | os.PathLike[str], protected_paths: tuple[Path, ...]
-) -> Path:
-    """Canonicalize and validate one preview path exactly once."""
-    canonical = Path(path).expanduser().resolve()
-    protected = {candidate.expanduser().resolve() for candidate in (*protected_paths, *registered_production_paths())}
-    if canonical in protected:
-        raise ValueError("Preview paths cannot use a production database location")
-    return canonical
 
 
 def verify_database(connection: sqlite3.Connection) -> None:

@@ -123,14 +123,6 @@ class UtilityBillDetails:
 
 
 @dataclass(frozen=True)
-class PeriodBillDetails:
-    period: str
-    utilities: tuple[UtilityBillDetails, ...]
-    calculated_total: Decimal
-    billed_total: Decimal | None
-
-
-@dataclass(frozen=True)
 class BilledUpdate:
     service_key: str
     amount: Decimal | None

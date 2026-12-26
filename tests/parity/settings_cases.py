@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
 
+from adapters.linux_menu import LinuxMenuEntry
 from adapters.onboarding_sqlite import SQLiteCatalogueInitialConfiguration
 from adapters.settings import SettingsStore
 from adapters.sqlite_backups import SQLiteBackups
@@ -57,12 +58,12 @@ class SettingsCases:
         self.backups = self.registry.bind(self.selection)
         return candidate
 
-    def open_settings(self: Any, drive=None, updates=None):
+    def open_settings(self: Any, drive=None, updates=None, menu=None):
         desktop = self.show(WorkspaceLaunch(
             desktop=build_desktop_application(database=self.selection.path), settings=self.stored,
             commit=lambda: self.backups, restart_with=self.restarts.append,
             drive_workflow=None if drive is None else DriveWorkflow(drive, lambda: NOW),
-            **({} if updates is None else {'updates': updates}),
+            menu=menu, **({} if updates is None else {'updates': updates}),
         ))
         self.switch_to_settings(desktop)
         self.idle(desktop)
@@ -278,6 +279,25 @@ class SettingsCases:
                 self.assertIn('Створити копію…', shown)
                 self.assertTrue({'Перевірити', 'Завантажити'}.isdisjoint(shown))
         self.assertEqual([], updates.requests)
+
+    def test_program_is_added_to_the_menu_until_its_file_moves(self: Any):
+        desktop, _, view = self.open_settings()
+        self.assertNotIn('Меню програм', self.rendered(view.widget))
+        added = 'Програму додано в меню програм.'
+        for path in ('Програми/UtilityTracker.AppImage', 'Архів/UtilityTracker.AppImage'):
+            entry = LinuxMenuEntry([str(self.root / path)])
+            desktop, _, view = self.open_settings(menu=entry)
+            self.assertNotIn(added, self.rendered(view.widget))
+            with patch('adapters.linux_menu.os.replace', side_effect=OSError('No space left')):
+                self.click(self.find_button(view.widget, 'Додати в меню програм'))
+            self.assertIn(str(self.root / 'data'), self.text(desktop.settings.menu.alert))
+            self.assertNotIn(added, self.rendered(view.widget))
+            self.assertFalse(entry.is_current())
+            self.click(self.find_button(view.widget, 'Додати в меню програм'))
+            self.assertEqual('', self.text(desktop.settings.menu.alert))
+            for shown in (view, self.open_settings(menu=LinuxMenuEntry([str(self.root / path)]))[2]):
+                self.assertIn(added, self.rendered(shown.widget))
+                self.assertNotIn('Додати в меню програм', self.commands(shown.widget))
 
     def test_recovery_offers_previous_databases_and_the_current_one(self: Any):
         candidate = self.switch_to_a_restored_database()

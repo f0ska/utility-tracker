@@ -129,7 +129,7 @@ class QtDesktop:
             desktop.workflows, catalogue_only=self.launch.catalogue_only,
             settings=SettingsServices(
                 theme=self._theme, apply_theme=apply_theme, backups=self.backup_session,
-                restart=self._restart_with, updates=self.update_session,
+                restart=self._restart_with, updates=self.update_session, menu=self.launch.menu,
             ),
         )
         self._show(shell)

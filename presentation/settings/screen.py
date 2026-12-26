@@ -7,6 +7,7 @@ from presentation.appearance import THEME_CHOICES, AppearancePreference, ThemeMo
 from presentation.views import PageForm
 
 from .backups import BackupService, BackupSettings
+from .menu import MenuEntry, MenuSettings
 from .updates import UpdateService, UpdateSettings
 
 
@@ -18,6 +19,8 @@ class SettingsServices:
     # Start the application again with another database; raises BackupError or OSError.
     restart: Callable[[BackupEntry], object]
     updates: UpdateService
+    # Only a program file that the user can move has one.
+    menu: MenuEntry | None = None
 
 
 class SettingsScreen:
@@ -26,9 +29,13 @@ class SettingsScreen:
         view.start('Налаштування')
         _add_appearance(services, view)
         self.updates = UpdateSettings(services.updates, view, is_shown=is_shown)
+        self.menu = None if services.menu is None else MenuSettings(services.menu, view)
         self.backups = BackupSettings(services.backups, view, restart=services.restart, is_shown=is_shown)
 
     def open(self) -> None:
+        if self.menu is not None:
+            # Another window or copy of the program may have changed the entry.
+            self.menu.sync()
         self.backups.open()
 
     def close(self) -> None:

@@ -147,11 +147,13 @@ def light_icon_path() -> Path:
     return Path(project_path("assets", "icon-light.svg"))
 
 
-def linux_icon_dir() -> Path:
+def linux_data_home() -> Path:
     data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
-    if not data_home.is_absolute():
-        data_home = Path.home() / ".local/share"
-    return data_home / "icons/hicolor/scalable/apps"
+    return data_home if data_home.is_absolute() else Path.home() / ".local/share"
+
+
+def linux_icon_dir() -> Path:
+    return linux_data_home() / "icons/hicolor/scalable/apps"
 
 
 def installed_linux_icon_path() -> Path:

@@ -322,6 +322,11 @@ launch from source and a package without a version number never look for updates
   new package yourself. The app replaces an AppImage only when it is your own file in a directory
   you can write to, and no other account can change it or the directories above it.
 
+In an AppImage «Меню програм» in «Налаштування» has «Додати в меню програм». It adds «Комуналка» to
+the application menu of your Linux account and replaces an entry of that name, also one that
+[install_desktop_entry.sh](#install-desktop-shortcut) made. The icon you have installed stays. After
+moving the AppImage add it again.
+
 The Windows and Linux packages are built with the Python packages of
 `qt_delivery/build-requirements.txt`, one lock file with versions and hashes for both
 platforms. After changing `requirements.txt`, `requirements-qt.txt` or

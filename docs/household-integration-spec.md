@@ -590,6 +590,8 @@ updates them in the same change.
 | `application/updates.py` | generic-non-target | Compares program versions, decides when a check is due and what it offers, and names the stages and failures of an installation. | `UpdateStatus` |
 | `presentation/updates.py` | generic-non-target | Ukrainian text and the commands for the program version and its updates. | `update_commands` |
 | `presentation/settings/updates.py` | generic-non-target | The program version, the check for a newer one and its installation on the settings page | presentation/settings/updates.py:UpdateSettings; tests/parity/settings_cases.py |
+| `adapters/linux_menu.py` | generic-non-target | Writes the entry of the running AppImage in the application menu of Linux, and installs the default icon for it and for GTK. | adapters/linux_menu.py:LinuxMenuEntry,install_light_icon; tests/test_linux_menu.py |
+| `presentation/settings/menu.py` | generic-non-target | The program in the application menu of the system on the settings page | presentation/settings/menu.py:MenuSettings; tests/parity/settings_cases.py |
 | `adapters/updates/__init__.py` | generic-non-target | Describes the running build and assembles what its checks and installation need. | `build_update_services` |
 | `adapters/updates/appimage.py` | generic-non-target | Decides whether the running AppImage may be replaced, and replaces it by a verified download. | adapters/updates/appimage.py:is_replaceable,AppImageInstaller; tests/test_appimage_update.py |
 | `adapters/updates/downloads.py` | generic-non-target | Downloads a file of a release and accepts it only with its size and SHA-256. | adapters/updates/downloads.py:download; tests/test_appimage_update.py |

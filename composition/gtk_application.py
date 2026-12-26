@@ -1,8 +1,6 @@
 """GTK application and window lifecycle."""
 import logging
-import os
 import sys
-from tempfile import NamedTemporaryFile
 
 import gi
 
@@ -10,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
+from adapters.linux_menu import install_light_icon
 from app_logging import APP_LOGGER_NAME
 from gtk_ui.appearance import apply_theme, load_scaled_texture
 from gtk_ui.navigation import GtkShellNavigation
@@ -18,7 +17,6 @@ from gtk_ui.styles import install_application_styles
 from gtk_ui.views import GtkPageForm
 from paths import (
     APP_ID,
-    installed_linux_icon_path,
     light_icon_path,
     linux_icon_dir,
     project_path,
@@ -123,19 +121,8 @@ class UtilityTrackerApp(Gtk.Application):
         return -1
 
     def install_system_icon(self):
-        target = installed_linux_icon_path()
-        if os.path.lexists(target):
-            return
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(dir=target.parent) as temporary:
-                temporary.write(light_icon_path().read_bytes())
-                temporary.flush()
-                os.fchmod(temporary.fileno(), 0o644)
-                # Publish a complete file only if the installer has not won the race.
-                os.link(temporary.name, target)
-        except FileExistsError:
-            pass
+            install_light_icon()
         except OSError:
             LOGGER.warning("Could not install system icon", exc_info=True)
 
@@ -225,7 +212,7 @@ class UtilityTrackerApp(Gtk.Application):
         services = SettingsServices(
             theme=self._appearance, apply_theme=lambda mode: apply_theme(display, mode),
             backups=self.backup_session, restart=self.launch.restart_with,
-            updates=self.update_session,
+            updates=self.update_session, menu=self.launch.menu,
         )
         build_shell(self._shell, services, catalogue_only=self.launch.catalogue_only)
         self._shell._start_shell_navigation()

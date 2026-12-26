@@ -144,6 +144,20 @@ package opens the release page in the browser.
 The time and the result of the last check are in `updates.json` in the application state
 directory. An unreadable file counts as absent.
 
+### Linux menu entry
+
+Only an AppImage offers «Додати в меню програм» in the settings, and only this command writes the
+entry: `applications/io.github.f0ska.utilitytracker.desktop` under `$XDG_DATA_HOME`, the file that
+`install_desktop_entry.sh` writes too. `adapters/linux_menu.py` owns its content.
+
+- The entry starts the file in `$APPIMAGE`, with `--appimage-extract-and-run` when the program ran
+  without a mount.
+- A path with `%` is started through `/bin/sh`. GLib looks for the program of an entry before it
+  reads `%%` as `%`, so it would not show the entry.
+- The settings compare the entry with the command of the running program. After a move, or a start
+  in the other mode, they offer the command again.
+- An installed icon stays; without one the light icon is installed.
+
 ### Notices and file manifest
 
 The notices are in `UtilityTracker/licenses` of the ZIP and in

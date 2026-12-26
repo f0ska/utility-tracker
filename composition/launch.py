@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 import db
 from adapters.google_drive import build_drive_workflow
+from adapters.linux_menu import appimage_menu_entry
 from adapters.onboarding_sqlite import (
     OnboardingPersistenceError,
     SQLiteCatalogueInitialConfiguration,
@@ -30,6 +31,7 @@ from composition.update_session import UpdateSession
 from database_safety import DatabaseWriterLock, DatabaseWriterLockError
 from paths import former_packaged_qt_database_path
 from presentation.command_errors import opening_error_message, storage_error_message
+from presentation.settings.menu import MenuEntry
 from presentation.startup import Recovery
 
 LOGGER = logging.getLogger("utilitytracker.launch")
@@ -83,6 +85,7 @@ class WorkspaceLaunch:
     cancellation: Event = field(default_factory=Event)
     drive_workflow: DriveWorkflow | None = None
     updates: UpdateServices = field(default_factory=build_update_services)
+    menu: MenuEntry | None = field(default_factory=appimage_menu_entry)
 
     def __post_init__(self) -> None:
         self._absent = self.database is not None and not os.path.lexists(self.database)

@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import subprocess
 import tempfile
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
+
+from .windows_probe import run_lock_probe
 
 EXPECTED_EXECUTABLE = "UtilityTracker/UtilityTracker.exe"
 DATABASE_NAME = "utility_tracker.db"
@@ -53,17 +54,6 @@ def extract_portable_zip(archive: Path, destination: Path) -> Path:
     return executable
 
 
-def _parse_lock_ready(output: str) -> str:
-    reported = [line.removeprefix("LOCK_READY ") for line in output.splitlines() if line.startswith("LOCK_READY ")]
-    if not reported:
-        raise ReportedDatabasePathError("packaged executable did not report a storage path")
-    if len(reported) != 1:
-        raise ReportedDatabasePathError("packaged executable reported multiple storage paths")
-    if not reported[0]:
-        raise ReportedDatabasePathError("packaged executable reported an empty storage path")
-    return reported[0]
-
-
 def _windows_suffix_matches(path: PureWindowsPath, root: PureWindowsPath) -> tuple[bool, bool]:
     path_parts = tuple(part.casefold() for part in path.parts)
     root_parts = tuple(part.casefold() for part in root.parts)
@@ -72,17 +62,9 @@ def _windows_suffix_matches(path: PureWindowsPath, root: PureWindowsPath) -> tup
     return inside, suffix
 
 
-def _run(executable: Path, environment: dict[str, str]) -> str:
-    completed = subprocess.run(
-        [str(executable), "--lock-probe", "0"], cwd=Path(tempfile.gettempdir()), env=environment,
-        text=True, capture_output=True, timeout=20, check=True,
-    )
-    return _parse_lock_ready(completed.stdout)
-
-
-def _require_expected_database(reported: str, controlled_root: Path) -> Path:
+def _require_expected_database(reported: Path, controlled_root: Path) -> Path:
     try:
-        database = Path(reported).resolve(strict=True)
+        database = reported.resolve(strict=True)
         root = controlled_root.resolve(strict=True)
     except OSError as error:
         raise ReportedDatabasePathError("packaged executable reported a missing database") from error
@@ -141,11 +123,11 @@ def main() -> None:
         environment = os.environ | {
             "APPDATA": str(controlled_root), "LOCALAPPDATA": str(root / "external-local"),
         }
-        database_a = _require_expected_database(_run(exe_a, environment), controlled_root)
+        database_a = _require_expected_database(run_lock_probe(exe_a, environment), controlled_root)
         marker = f"qt-delivery-{uuid.uuid4()}"
         _write_marker(database_a, marker)
         _reject_artifact_database_paths(first, replacement)
-        database_b = _require_expected_database(_run(exe_b, environment), controlled_root)
+        database_b = _require_expected_database(run_lock_probe(exe_b, environment), controlled_root)
         _require_marker(database_b, marker)
         _reject_artifact_database_paths(first, replacement)
 

@@ -1,0 +1,222 @@
+"""What both packaged builds contain: program resources, notices and the file manifest."""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+from hashlib import sha256
+from importlib.metadata import distributions
+from pathlib import Path
+from unittest.mock import patch
+
+from qt_delivery import build_linux_layout, build_windows, package_common
+from qt_delivery.verify_notices import notice_problems
+
+ROOT = Path(__file__).resolve().parents[1]
+RESOURCES = ("assets", "icon.svg", "LICENSE", "THIRD_PARTY_NOTICES.md", "app_qt.py")
+
+
+class PackageContentTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.site_packages = self.root / "site-packages"
+        self.notices = self.root / "notices"
+        self.interpreter = self.root / "LICENSE.txt"
+        self.interpreter.write_text("interpreter terms")
+
+    def install(self, name: str, files: dict[str, str], declared: tuple[str, ...] = ()) -> None:
+        metadata = f"{name}-1.dist-info/METADATA"
+        content = {metadata: self.metadata(name, declared), **files}
+        record = f"{name}-1.dist-info/RECORD"
+        for path, text in (content | {record: "".join(f"{path},,\n" for path in (*content, record))}).items():
+            target = self.site_packages / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+
+    @staticmethod
+    def metadata(name: str, declared: tuple[str, ...]) -> str:
+        return "\n".join([
+            "Metadata-Version: 2.4", f"Name: {name}", "Version: 1", *(f"License-File: {text}" for text in declared), "",
+        ])
+
+    def installed(self):
+        return distributions(path=[str(self.site_packages)])
+
+    def collect(self) -> None:
+        package_common.copy_notices(self.notices, self.installed(), self.interpreter)
+
+    def collected(self) -> set[str]:
+        root = self.notices / "distributions"
+        return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+    def test_every_licence_form_is_collected_and_confirmed_by_the_file_check(self):
+        self.install("current", {
+            "current/LICENSES.py": "code", "current/licenses/data.txt": "not a licence",
+            "current-1.dist-info/licenses/deep/AUTHORS": "authors",
+        }, ("deep/AUTHORS",))
+        self.install("older", {
+            "older-1.dist-info/LICENCE.rst": "terms", "older-1.dist-info/AUTHORS.txt": "authors",
+        }, ("LICENCE.rst", "AUTHORS.txt"))
+        self.install("vendoring", {
+            "vendoring/config/NOTICE": "notice", "vendoring/_vendor/plain/COPYING": "terms",
+            "vendoring/_vendor/inner-2.dist-info/METADATA": self.metadata("inner", ("CREDITS",)),
+            "vendoring/_vendor/inner-2.dist-info/CREDITS": "credits",
+        })
+        self.install("PySide6_Essentials", {"PySide6/__init__.py": "", "../../bin/tool": ""})
+        self.collect()
+        self.assertEqual({
+            "current/current-1.dist-info/METADATA",
+            "current/current-1.dist-info/licenses/deep/AUTHORS",
+            "older/older-1.dist-info/METADATA",
+            "older/older-1.dist-info/LICENCE.rst",
+            "older/older-1.dist-info/AUTHORS.txt",
+            "vendoring/vendoring-1.dist-info/METADATA",
+            "vendoring/vendoring/config/NOTICE",
+            "vendoring/vendoring/_vendor/plain/COPYING",
+            "vendoring/vendoring/_vendor/inner-2.dist-info/METADATA",
+            "vendoring/vendoring/_vendor/inner-2.dist-info/CREDITS",
+            "PySide6_Essentials/PySide6_Essentials-1.dist-info/METADATA",
+        }, self.collected())
+        self.assertEqual("interpreter terms", (self.notices / "python/LICENSE.txt").read_text())
+        for name in ("LGPL-3.0.txt", "GPL-3.0.txt"):
+            self.assertEqual(
+                (ROOT / "qt_delivery/licenses/qt" / name).read_bytes(), (self.notices / "qt" / name).read_bytes(),
+            )
+        self.assertEqual((11, []), notice_problems(self.site_packages, self.notices))
+
+    def test_file_check_names_every_difference(self):
+        self.install("sample", {"sample/LICENSE": "terms", "sample/NOTICE": "notice", "sample/COPYING": "terms"})
+        self.collect()
+        directory = self.notices / "distributions/sample"
+        (directory / "sample/LICENSE").unlink()
+        (directory / "sample/COPYING").unlink()
+        (directory / "sample/NOTICE").write_text("changed")
+        (directory / "sample/EXTRA").write_text("extra")
+        (directory / "sample/OTHER").write_text("other")
+        (self.notices / "python/LICENSE.txt").unlink()
+        self.assertEqual((4, [
+            "different: sample/sample/NOTICE",
+            "missing: licence of the Python interpreter",
+            "missing: sample/COPYING", "missing: sample/LICENSE",
+            "surplus: sample/sample/EXTRA", "surplus: sample/sample/OTHER",
+        ]), notice_problems(self.site_packages, self.notices))
+
+    def test_incomplete_notices_stop_the_build(self):
+        cases = (
+            ("no licence text", {}, ()),
+            ("declared License-File", {"sample/LICENSE": "terms"}, ("ABSENT",)),
+            ("unsafe licence path", {"../LICENSE": "terms"}, ()),
+        )
+        for number, (expected, files, declared) in enumerate(cases):
+            with self.subTest(expected=expected):
+                self.site_packages = self.root / f"case-{number}/site-packages"
+                self.notices = self.root / f"case-{number}/notices"
+                self.install("sample", files, declared)
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    self.collect()
+        self.site_packages = self.root / "complete"
+        self.install("complete", {"complete/LICENSE": "terms"})
+        self.interpreter.unlink()
+        with self.assertRaisesRegex(RuntimeError, "interpreter"):
+            self.collect()
+
+    def test_tracked_licence_texts_must_match_their_index(self):
+        for name in ("qt", "appimage-runtime"):
+            package_common.copy_tracked_licenses(name, self.notices)
+        tracked = self.root / "licenses"
+        for change in (Path.unlink, lambda path: path.write_text("changed")):
+            shutil.copytree(ROOT / "qt_delivery/licenses", tracked, dirs_exist_ok=True)
+            change(tracked / "appimage-runtime/libfuse-LGPL2.txt")
+            with (
+                patch.object(package_common, "TRACKED_LICENSES", tracked),
+                self.assertRaisesRegex(RuntimeError, "libfuse-LGPL2.txt"),
+            ):
+                package_common.copy_tracked_licenses("appimage-runtime", self.notices)
+
+    def build(self, module) -> tuple[Path, list[str]]:
+        """Run a builder in a copy of the tracked material, with PyInstaller and ELF tools replaced."""
+        root = self.root / module.__name__
+        root.mkdir()
+        for name in RESOURCES:
+            source = ROOT / name
+            shutil.copytree(source, root / name) if source.is_dir() else shutil.copy2(source, root / name)
+        commands = []
+        qt = "_internal/PySide6/Qt"
+
+        def run(command, **_options):
+            commands.append(command)
+            if command[2] == "PyInstaller":
+                program = root / "dist/UtilityTracker"
+                for path in (
+                    "UtilityTracker", f"{qt}/lib/libQt6Gui.so.6", f"{qt}/plugins/platforms/libqxcb.so",
+                    f"{qt}/plugins/platformthemes/libqgtk3.so",
+                    f"{qt}/plugins/platformthemes/libqxdgdesktopportal.so",
+                ):
+                    (program / path).parent.mkdir(parents=True, exist_ok=True)
+                    (program / path).write_text(path)
+            else:
+                self.assertEqual([sys.executable, "-m", "qt_delivery.bundle_linux_dependencies"], command)
+                library = root / "AppDir/usr/bin/UtilityTracker" / qt / "lib/libQt6Gui.so.6"
+                library.write_text("patched")
+                library.with_name("libxcb-cursor.so.0").write_text("bundled")
+
+        with (
+            patch.object(module, "ROOT", root), patch("subprocess.run", side_effect=run),
+            patch.object(package_common, "distributions", self.installed),
+            patch.object(package_common, "_interpreter_license", return_value=self.interpreter),
+        ):
+            module.main()
+        return root, commands[0]
+
+    def assert_manifest(self, program: Path, notices: Path) -> set[str]:
+        lines = (notices / "FILES.sha256").read_text(encoding="utf-8").splitlines()
+        manifest = {name: digest for digest, name in (line.split("  ", 1) for line in lines)}
+        self.assertEqual(len(lines), len(manifest))
+        self.assertEqual({
+            path.relative_to(program).as_posix(): sha256(path.read_bytes()).hexdigest()
+            for path in program.rglob("*") if path.is_file() and notices not in path.parents
+        }, manifest)
+        return set(manifest)
+
+    def test_both_builds_carry_the_same_content_and_list_their_final_files(self):
+        self.install("sample", {"sample/LICENSE": "terms"})
+        contents, notice_sets = [], []
+        for module in (build_windows, build_linux_layout):
+            with self.subTest(module=module.__name__):
+                root, command = self.build(module)
+                self.assertEqual([sys.executable, "-m", "PyInstaller"], command[:3])
+                self.assertEqual(str(root / "app_qt.py"), command[-1])
+                self.assertEqual(module is build_windows, "--windowed" in command)
+                contents.append([
+                    option.replace(str(root), "") for option in command if option != "--windowed"
+                ])
+                if module is build_windows:
+                    unpacked = self.root / "unpacked"
+                    with zipfile.ZipFile(root / "dist/UtilityTracker-windows-portable.zip") as archive:
+                        archive.extractall(unpacked)
+                    program = unpacked / "UtilityTracker"
+                    notices = program / "licenses"
+                else:
+                    program = root / "AppDir/usr/bin/UtilityTracker"
+                    notices = root / "AppDir/usr/share/licenses/UtilityTracker"
+                files = self.assert_manifest(program, notices)
+                self.assertEqual(module is build_windows, any("libqgtk3" in name for name in files))
+                self.assertEqual((2, []), notice_problems(self.site_packages, notices))
+                notice_sets.append({path.name for path in notices.iterdir()})
+        self.assertEqual(contents[0], contents[1])
+        separator = os.pathsep
+        for option in (
+            "tzdata", f"/assets/icons/lucide{separator}assets/icons/lucide",
+            f"/assets/icons/adwaita{separator}assets/icons/adwaita", f"/assets/logo-light.svg{separator}assets",
+            f"/assets/logo-dark.svg{separator}assets", f"/icon.svg{separator}.", f"/LICENSE{separator}.",
+            f"/THIRD_PARTY_NOTICES.md{separator}.",
+        ):
+            self.assertIn(option, contents[0])
+        self.assertEqual({"appimage-runtime"}, notice_sets[1] - notice_sets[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

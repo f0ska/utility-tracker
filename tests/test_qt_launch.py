@@ -8,6 +8,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any
 from unittest.mock import patch
+from zoneinfo import ZoneInfoNotFoundError
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -289,6 +290,38 @@ class QtLaunchTests(unittest.TestCase):
         self.assertEqual(2, refusal.exception.code)
         self.assertIn("already open", errors.getvalue())
         self.assertEqual([], self.messages)
+
+    def test_probes_report_through_a_file_without_standard_streams(self):
+        result = self.root / "result.txt"
+
+        def probe(*arguments: str) -> tuple[int, str]:
+            result.unlink(missing_ok=True)
+            # A windowed build has no standard streams.
+            with patch("sys.stdout", None), patch("sys.stderr", None):
+                try:
+                    code = app_qt.main([*arguments, "--probe-result", str(result)])
+                except SystemExit as stopped:
+                    self.assertIsInstance(stopped.code, int)
+                    code = int(stopped.code or 0)
+            return code, result.read_text(encoding="utf-8")
+
+        def held(_seconds):
+            self.assert_locked(self.database)
+            self.assertEqual(f"LOCK_READY {self.database}\n", result.read_text(encoding="utf-8"))
+
+        with patch("app_qt.time.sleep", side_effect=held) as sleep:
+            self.assertEqual((0, f"LOCK_READY {self.database}\n"), probe("--lock-probe", "0"))
+        sleep.assert_called_once()
+        with DatabaseWriterLock(self.database):
+            code, text = probe("--lock-probe", "0")
+        self.assertEqual(2, code)
+        self.assertIn("already open", text)
+
+        self.assertEqual((0, "TIMEZONE_READY\n"), probe("--timezone-probe"))
+        with patch("app_qt.kyiv_clock", side_effect=ZoneInfoNotFoundError("No time zone found")):
+            code, text = probe("--timezone-probe")
+        self.assertEqual(2, code)
+        self.assertIn("No time zone found", text)
 
     def test_database_of_earlier_packaged_versions_is_only_named(self):
         former = self.root / "data/utilitytracker-qt/utility_tracker.db"

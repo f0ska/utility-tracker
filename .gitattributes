@@ -1,0 +1,5 @@
+# Bash reads this file also in a Windows checkout, where a carriage return would stay in the values.
+/qt_delivery/tool-pins.env text eol=lf
+# Third-party texts keep the exact bytes their index records.
+/qt_delivery/licenses/** -text -whitespace
+/qt_delivery/licenses/**/PROVENANCE.md text eol=lf whitespace

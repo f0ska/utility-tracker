@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from qt_delivery import build_linux_layout, build_windows
 from qt_delivery.appimage_process import (
     resolve_reported_gui_pid,
 )
@@ -16,22 +15,6 @@ from qt_packaging import distribution_files, resource_path
 
 ROOT = Path(__file__).resolve().parents[1]
 QUALITY_DIFF = ROOT / "qt_delivery/verify_quality_diff.sh"
-
-
-def _pyinstaller_positionals(command: list[str]) -> list[str]:
-    """Extract positional operands after parsing the builder's known CLI options."""
-    flags = {"--noconfirm", "--clean", "--onedir"}
-    options = {"--name", "--add-data", "--collect-data"}
-    positionals = []
-    arguments = iter(command[3:])
-    for argument in arguments:
-        if argument in flags:
-            continue
-        if argument in options:
-            next(arguments)
-            continue
-        positionals.append(argument)
-    return positionals
 
 
 class QualityDiffScriptTests(unittest.TestCase):
@@ -164,15 +147,6 @@ class QualityDiffScriptTests(unittest.TestCase):
 
 
 class QtPackagingInventoryTests(unittest.TestCase):
-    def test_windows_build_declares_and_collects_tzdata(self):
-        requirements = (ROOT / "requirements-qt.txt").read_text(encoding="utf-8")
-        build = (ROOT / "qt_delivery/build_windows.py").read_text(encoding="utf-8")
-        self.assertIn("tzdata==2026.3", requirements)
-        self.assertIn('"--collect-data", "tzdata"', build)
-        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
-        self.assertIn("tzdata", notices)
-        self.assertIn("timezone data", notices)
-
     def test_source_inventory_names_only_tracked_delivery_material(self):
         inventory = distribution_files(ROOT)
         self.assertEqual(ROOT / "icon.svg", inventory.icon)
@@ -235,15 +209,18 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
         quality = workflow.split("  quality:", 1)[1].split("\n  build:", 1)[0]
         self.assertIn("runs-on: ubuntu-24.04", quality)
-        self.assertNotIn("actions/setup-python", quality)
+        self.assertNotIn("actions/setup-python", workflow)
         quality_checkout = quality.split(
             "uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8", 1
         )[1].split("      - name: Install system GUI requirements", 1)[0]
         self.assertRegex(quality_checkout, r"with:\n\s+fetch-depth: 0")
         self.assertIn("python3-venv python3-packaging python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libegl1 libgtk-4-1 ", quality)
         self.assertIn("python3 -m venv --system-site-packages .venv", quality)
-        self.assertIn("requirements-dev.txt", quality)
-        self.assertIn("requirements-qt.txt", quality)
+        install = quality.split("      - name: Create test environment", 1)[1].split("      - name:", 1)[0]
+        self.assertLess(
+            install.index("pip install --require-hashes -r qt_delivery/build-requirements.txt"),
+            install.index("pip install -r requirements-dev.txt"),
+        )
         self.assertIn("import gi", quality)
         self.assertIn("gi.require_version('Gtk', '4.0')", quality)
         self.assertIn("from PySide6 import QtCore", quality)
@@ -291,9 +268,15 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertIn("test ! -e dist/UtilityTracker-x86_64.AppImage", build_section)
         self.assertIn('"$UBUNTU_2204_IMAGE" bash -lc', build_section)
         self.assertIn("-e APPIMAGETOOL_URL -e APPIMAGETOOL_SHA256", build_section)
+        for name in ("APPIMAGETOOL", "APPIMAGE_RUNTIME", "LINUX_PYTHON"):
+            self.assertIn(f'download "${name}_URL" "${name}_SHA256"', build_section)
+            self.assertRegex(pins, rf"(?m)^{name}_URL=https://\S+\n{name}_SHA256=[0-9a-f]{{64}}$")
+        self.assertRegex(pins, r"(?m)^WINDOWS_PYTHON_URL=https://\S+\nWINDOWS_PYTHON_SHA256=[0-9a-f]{64}$")
+        self.assertEqual(3, workflow.count("--require-hashes -r qt_delivery/build-requirements.txt"))
+        self.assertEqual(2, workflow.count("-m qt_delivery.verify_notices"))
         self.assertIn('"$PWD:/work:rw"', build_section)
         self.assertIn("apt-get update", build_section)
-        self.assertIn("python3-dev", build_section)
+        self.assertNotIn("python3-dev", build_section)
         self.assertIn("libxcb-cursor0", build_section)
         self.assertIn("curl --fail --location --silent --show-error", build_section)
         self.assertIn("sha256sum -c -", build_section)
@@ -304,12 +287,13 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertIn("xvfb xauth binutils python3", smoke_section)
         self.assertIn("dpkg-query -W libxcb-cursor0", smoke_section)
         self.assertIn("/work/dist/UtilityTracker-x86_64.AppImage", smoke_section)
+        self.assertIn("test ! -e /usr/share/zoneinfo", smoke_section)
+        self.assertIn("--timezone-probe", smoke_section)
         self.assertNotIn("docker build", build_section + smoke_section)
         self.assertNotIn("--target", build_section + smoke_section)
         self.assertNotIn("utilitytracker-qt-", build_section + smoke_section)
         expected_action_pins = {
             "actions/checkout": ("v5.0.0", "08c6903cd8c0fde910a37f88322edcfb5dd907a8"),
-            "actions/setup-python": ("v6.2.0", "a309ff8b426b58ec0e2a45f0f869d46889d02405"),
             "actions/upload-artifact": ("v6.0.0", "b7c566a772e6b6bfb58ed0dc250532a479d7789f"),
             "actions/download-artifact": ("v7.0.0", "37930b1c2abaa49bbe596cd826c3c89aef350131"),
         }
@@ -358,54 +342,6 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         for name in ("app.py", "qt_app.py"):
             with self.subTest(name=name):
                 self.assertFalse((ROOT / name).exists())
-
-    def test_native_builds_feed_exactly_one_qt_entrypoint_to_pyinstaller(self):
-        cases = (
-            (build_linux_layout, True),
-            (build_windows, False),
-        )
-        for module, has_followup in cases:
-            with self.subTest(module=module.__name__):
-                commands = []
-
-                def run(command, **kwargs):
-                    commands.append(command)
-
-                with tempfile.TemporaryDirectory() as directory:
-                    temporary = Path(directory)
-                    appdir = temporary / "AppDir"
-                    appdir.mkdir()
-                    with (
-                        patch.object(module, "APPDIR", appdir, create=True),
-                        patch.object(module, "DIST", temporary / "dist"),
-                        patch.object(module, "require_delivery_material"),
-                        patch.object(module, "distribution_files", return_value=distribution_files(ROOT)),
-                        patch.object(module.subprocess, "run", side_effect=run),
-                        patch.object(module.shutil, "rmtree"),
-                        patch.object(module.shutil, "copytree"),
-                        patch.object(module.shutil, "copy2"),
-                        patch.object(module.shutil, "make_archive", create=True),
-                        patch.object(module, "copy_pyside_licenses"),
-                        patch.object(module, "remove_optional_gtk3_platformtheme", create=True),
-                    ):
-                        module.main()
-                self.assertEqual(
-                    [sys.executable, "-m", "PyInstaller"], commands[0][:3]
-                )
-                self.assertEqual(
-                    [str(module.ROOT / "app_qt.py")],
-                    _pyinstaller_positionals(commands[0]),
-                )
-                self.assertIn(f"{ROOT / 'assets/icons/lucide'}{os.pathsep}assets/icons/lucide", commands[0])
-                self.assertIn(f"{ROOT / 'assets/icons/adwaita'}{os.pathsep}assets/icons/adwaita", commands[0])
-                for logo in ("logo-light.svg", "logo-dark.svg"):
-                    self.assertIn(f"{ROOT / 'assets' / logo}{os.pathsep}assets", commands[0])
-                self.assertEqual(2 if has_followup else 1, len(commands))
-                if has_followup:
-                    self.assertEqual(
-                        [sys.executable, "-m", "qt_delivery.bundle_linux_dependencies"],
-                        commands[1],
-                    )
 
     def test_gui_probe_uses_qapplication_and_timer_readiness_not_lock_probe(self):
         source = (ROOT / "app_qt.py").read_text(encoding="utf-8")
@@ -457,11 +393,10 @@ assert root in delivery.parents
         self.assertIn('"--timezone-probe"', windows_verifier)
         self.assertLess(
             windows_verifier.index("_verify_timezone(executable, environment)"),
-            windows_verifier.index("holder = _start(executable, environment, 30)"),
+            windows_verifier.index("holder.wait_database()"),
         )
         app = (ROOT / "app_qt.py").read_text(encoding="utf-8")
         self.assertIn('"--timezone-probe"', app)
-        self.assertIn("if parsed.timezone_probe:\n        kyiv_clock()\n        return 0", app)
         self.assertIn("qt_delivery/build_linux_appimage.sh", workflow)
         self.assertIn("qt_delivery/verify_appimage_xcb.sh", workflow)
         owned_sources = [

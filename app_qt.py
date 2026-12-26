@@ -4,7 +4,9 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from functools import partial
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
@@ -69,16 +71,33 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="start Qt, report event-loop readiness, and exit after SECONDS",
     )
+    parser.add_argument(
+        "--probe-result",
+        type=Path,
+        metavar="PATH",
+        help="write the result of --lock-probe or --timezone-probe to this file; "
+        "a windowed build has no standard streams",
+    )
     if _uses_source_linux_icon():
         parser.add_argument("--icon", metavar="PATH", help="use the desktop launcher's icon")
     return parser
 
 
+def _report_probe(result: Path | None, text: str) -> None:
+    """Publish the complete text at once: another process waits for the file."""
+    if result is None:
+        return
+    partial_result = result.with_name(f"{result.name}.part")
+    partial_result.write_text(f"{text}\n", encoding="utf-8")
+    os.replace(partial_result, result)
+
+
 class _LockProbe:
     """Hold the database of a launch without a window, a recorded selection or backups."""
 
-    def __init__(self, seconds: float, launch: WorkspaceLaunch):
+    def __init__(self, seconds: float, result: Path | None, launch: WorkspaceLaunch):
         self._seconds = seconds
+        self._result = result
         self._launch = launch
 
     def run(self, argv: list[str], /) -> int:
@@ -86,19 +105,41 @@ class _LockProbe:
         if self._launch.issue is not None:
             raise BackupError(self._launch.issue)
         self._launch.open()
-        print(f"LOCK_READY {self._launch.database}", flush=True)
+        ready = f"LOCK_READY {self._launch.database}"
+        print(ready, flush=True)
+        _report_probe(self._result, ready)
         time.sleep(self._seconds)
         return 0
 
 
-def _hold_lock(arguments: list[str], seconds: float) -> int:
+def _hold_lock(arguments: list[str], seconds: float, result: Path | None) -> int:
     def restart(_arguments: list[str]) -> None:
         raise RuntimeError("The lock probe does not restart")
 
     return run_desktop(
-        [sys.argv[0], *arguments], working_database_path, partial(_LockProbe, seconds),
+        [sys.argv[0], *arguments], working_database_path, partial(_LockProbe, seconds, result),
         settings=SettingsStore(), restart=restart,
     )
+
+
+def _probe_timezone(result: Path | None) -> int:
+    kyiv_clock()
+    _report_probe(result, "TIMEZONE_READY")
+    return 0
+
+
+def _run_probe(probe: Callable[[], int], result: Path | None, parser: argparse.ArgumentParser) -> int:
+    """Report a failure here: a windowed build shows an unhandled one in a dialog and waits."""
+    try:
+        return probe()
+    except Exception as error:
+        LOGGER.exception("The probe failed")
+        message = str(error) or repr(error)
+        try:
+            _report_probe(result, message)
+        except OSError:
+            LOGGER.exception("Could not write the probe result")
+        parser.error(message)
 
 
 def _probe_interface(seconds: float) -> int:
@@ -117,8 +158,7 @@ def main(arguments: list[str] | None = None) -> int:
     parsed = parser.parse_args(arguments)
     arguments = sys.argv[1:] if arguments is None else arguments
     if parsed.timezone_probe:
-        kyiv_clock()
-        return 0
+        return _run_probe(partial(_probe_timezone, parsed.probe_result), parsed.probe_result, parser)
     if parsed.gui_probe is not None:
         if parsed.gui_probe < 0:
             parser.error("--gui-probe must be non-negative")
@@ -126,11 +166,9 @@ def main(arguments: list[str] | None = None) -> int:
     if parsed.lock_probe is not None:
         if parsed.lock_probe < 0:
             parser.error("--lock-probe must be non-negative")
-        try:
-            return _hold_lock(arguments, parsed.lock_probe)
-        except Exception as error:
-            LOGGER.exception("Could not hold the database")
-            parser.error(str(error))
+        return _run_probe(
+            partial(_hold_lock, arguments, parsed.lock_probe, parsed.probe_result), parsed.probe_result, parser,
+        )
     return _run_application(arguments, getattr(parsed, "icon", None))
 
 

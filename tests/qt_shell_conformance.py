@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QVariantAnimation
 from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -167,6 +167,12 @@ class QtShellConformanceTests(unittest.TestCase):
             if page.isVisibleTo(self.shell)
         ]
 
+    def finish_page_change(self):
+        """End the transition at once: its own clock also counts the time events take."""
+        transition = self.shell._stack._transition
+        self.assertIs(QVariantAnimation.State.Running, transition.state())
+        transition.setCurrentTime(transition.duration())
+
     def test_window_opens_on_a_filled_dashboard(self):
         self.assertEqual("dashboard", self.shell.active_tab)
         self.assertEqual(["dashboard"], self.visible_pages())
@@ -181,7 +187,7 @@ class QtShellConformanceTests(unittest.TestCase):
         failure = DesktopWorkflowError("fixture history failure")
         with patch.object(self.workflow, "history", side_effect=failure):
             self.shell.switch_tab("history")
-        self.shell._stack._transition.setCurrentTime(250)
+        self.finish_page_change()
         self.assertEqual(("danger", "Помилка", "fixture history failure"), self.acknowledged[-1])
         self.assertEqual("history", self.shell.active_tab)
         self.assertEqual(["history"], self.visible_pages())
@@ -446,15 +452,18 @@ class QtShellConformanceTests(unittest.TestCase):
         self.assertEqual(history.x() - stack.width(), dashboard.x())
         self.shell.switch_tab("dashboard")
         stack._transition.setCurrentTime(100)
+        self.assertEqual(["dashboard", "history"], sorted(self.visible_pages()))
         self.assertLess(dashboard.x(), 0)
-        QTest.qWait(300)
+        self.assertEqual(dashboard.x() + stack.width(), history.x())
+        self.finish_page_change()
         self.assertEqual(["dashboard"], self.visible_pages())
         self.assertEqual(0, dashboard.x())
 
     def test_refreshed_page_keeps_its_scroll_position(self):
         self.shell.resize(1024, 700)
         self.shell.switch_tab("history")
-        QTest.qWait(300)
+        self.finish_page_change()
+        self.application.processEvents()
         bar = self.shell.history.widget.verticalScrollBar()
         bar.setValue(400)
         self.assertEqual(400, bar.value())

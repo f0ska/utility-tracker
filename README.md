@@ -301,6 +301,22 @@ contain only the selected household. See the
 
 Ideas without a decision are listed in [product ideas](docs/product-ideas.md).
 
+### Packaged builds
+
+The Windows and Linux packages are built with the Python packages of
+`qt_delivery/build-requirements.txt`, one lock file with versions and hashes for both
+platforms. After changing `requirements.txt`, `requirements-qt.txt` or
+`qt_delivery/build-requirements.in`, generate it again with [uv](https://docs.astral.sh/uv/)
+in the repository root:
+
+```bash
+uv pip compile --universal --python-version 3.12 --generate-hashes \
+  qt_delivery/build-requirements.in -o qt_delivery/build-requirements.txt
+```
+
+uv keeps the locked versions that still fit; add `--upgrade` to take newer ones. Notices of new
+packages are collected by the build. See the [distribution checklist](docs/qt-distribution.md).
+
 ## Install Desktop Shortcut
 
 ```bash

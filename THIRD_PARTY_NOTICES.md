@@ -1,11 +1,19 @@
 # Third-party notices for the Qt distribution
 
-The packaged application includes PySide6-Essentials, Shiboken6, and tzdata.
-Their installed metadata and declared licence material are copied from the
-exact installed wheels into the distribution's `licenses/` directory during
-packaging. tzdata supplies timezone data for the packaged runtime. Qt
-libraries and plugins are dynamically linked and remain replaceable in the
-portable layout.
+The packaged application contains Python packages, the Python interpreter and Qt. The
+notices directory of the package is `licenses/` in the Windows ZIP and
+`usr/share/licenses/UtilityTracker/` in the AppImage:
+
+- `distributions/`: metadata and licence files of every Python distribution installed for the
+  build, copied from its wheel. They include PySide6-Essentials and Shiboken6, tzdata with the
+  time-zone data, openpyxl, keyring and their dependencies, and the build tools.
+- `qt/`: the LGPL-3.0 and GPL-3.0 texts for PySide6-Essentials and Shiboken6.
+- `python/`: the licence of the Python interpreter.
+- `appimage-runtime/`, only in the AppImage: the texts of its runtime and of the libraries
+  linked into it, with their versions and sources.
+
+Qt libraries and plugins are dynamically linked and remain replaceable in both packages.
+`FILES.sha256` lists the files of the program as they were built.
 
 This file is an index, not a substitute for those shipped upstream notices.
 

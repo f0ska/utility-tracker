@@ -1,12 +1,27 @@
-"""Shared packaging checks and selected installed-wheel licence collection."""
+"""Content of every packaged build: the frozen program, its notices and its file manifest."""
 from __future__ import annotations
 
-from importlib.metadata import Distribution, distribution
+import os
+import re
+import subprocess
+import sys
+import sysconfig
+from collections.abc import Iterable
+from hashlib import sha256
+from importlib.metadata import Distribution, distributions
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copy2
 
 from presentation.sidebar_icons import CONTROL_ICONS, SIDEBAR_ICONS
 from qt_packaging import distribution_files
+
+NAME = "UtilityTracker"
+MANIFEST_NAME = "FILES.sha256"
+TRACKED_LICENSES = Path(__file__).resolve().parent / "licenses"
+# Their wheels carry no LGPL or GPL text; licenses/qt supplies it.
+_TEXTS_TRACKED = frozenset({"pyside6-essentials", "shiboken6"})
+_LICENSE_NAME = re.compile(r"licen[sc]e|copying|notice|copyright", re.IGNORECASE)
+_TRACKED_TEXT = re.compile(r"^\| `([^`/\\]+)` \|.*\| `([0-9a-f]{64})` \|$", re.MULTILINE)
 
 
 def require_delivery_material(root: Path) -> None:
@@ -21,79 +36,117 @@ def require_delivery_material(root: Path) -> None:
             raise RuntimeError(f"Required delivery material is missing: {path.name}")
 
 
-def _strict_relative(value: str | Path) -> PurePosixPath:
-    text = str(value)
-    windows = PureWindowsPath(text)
-    relative = PurePosixPath(text)
-    if (not text or "\x00" in text or "\\" in text or windows.is_absolute() or windows.drive
+def build_program(root: Path, *platform_options: str) -> Path:
+    """Freeze the Qt desktop with its resources and return the program directory."""
+    require_delivery_material(root)
+    files = distribution_files(root)
+    resources = (
+        (files.sidebar_icons, "assets/icons/lucide"),
+        (files.control_icons, "assets/icons/adwaita"),
+        *((logo, "assets") for logo in files.logos),
+        (files.icon, "."), (files.license, "."), (files.third_party_notices, "."),
+    )
+    subprocess.run([
+        sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", NAME,
+        *(option for source, target in resources for option in ("--add-data", f"{source}{os.pathsep}{target}")),
+        # The system may have no time-zone data of its own.
+        "--collect-data", "tzdata",
+        *platform_options, str(root / "app_qt.py"),
+    ], cwd=root, check=True)
+    return root / "dist" / NAME
+
+
+def _strict_relative(value: str) -> PurePosixPath:
+    windows = PureWindowsPath(value)
+    relative = PurePosixPath(value)
+    if (not value or "\x00" in value or "\\" in value or windows.is_absolute() or windows.drive
             or relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts)):
-        raise RuntimeError("Installed wheel contains an unsafe licence-material path")
+        raise RuntimeError(f"Installed distribution names an unsafe licence path: {value!r}")
     return relative
 
 
-def _metadata_record(files: tuple[object, ...]) -> tuple[PurePosixPath, object]:
-    candidates = []
-    for item in files:
-        text = str(item).replace("\\", "/")
-        if text.endswith(".dist-info/METADATA"):
-            candidates.append((_strict_relative(text), item))
-    if len(candidates) != 1:
-        raise RuntimeError("Installed wheel must provide exactly one METADATA file")
-    return candidates[0]
+def _is_license(relative: PurePosixPath) -> bool:
+    if relative.suffix in {".py", ".pyc"}:
+        return False
+    in_licenses = any(
+        parent.name == "licenses" and parent.parent.name.endswith(".dist-info") for parent in relative.parents
+    )
+    return in_licenses or _LICENSE_NAME.search(relative.name) is not None
 
 
-def _copy(source: Path, destination: Path, relative: PurePosixPath, root: Path) -> None:
-    resolved = source.resolve(strict=True)
-    if root not in resolved.parents:
-        raise RuntimeError("Installed wheel licence material escapes its distribution root")
-    target = destination.joinpath(*relative.parts)
-    if destination.resolve() not in target.resolve().parents:
-        raise RuntimeError("Installed wheel licence target escapes its destination")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    copy2(resolved, target)
-
-
-def _license_files(metadata: Distribution) -> tuple[tuple[PurePosixPath, Path], ...]:
-    files = tuple(metadata.files or ())
-    meta_path, meta_item = _metadata_record(files)
-    meta_source = Path(metadata.locate_file(meta_item)).resolve(strict=True)
-    install_root = meta_source.parents[len(meta_path.parts) - 1]
-    selected: list[tuple[PurePosixPath, Path]] = [(meta_path, meta_source)]
-    file_map: dict[PurePosixPath, Path] = {meta_path: meta_source}
-    dist_info = meta_path.parent
-    for item in files:
-        text = str(item).replace("\\", "/")
-        if text == str(meta_path):
-            continue
-        pep_prefix = f"{dist_info}/licenses/"
-        other_dist = ".dist-info/" in text and not text.startswith(f"{dist_info}/")
-        relevant = text.startswith(pep_prefix) or (
-            ".dist-info/" not in text and any(token in Path(text).name.lower() for token in
-            ("license", "copying", "notice", "copyright"))
-        )
-        if other_dist or not relevant:
-            continue
-        relative = _strict_relative(text)
-        source = Path(metadata.locate_file(item))
-        if relative in file_map and file_map[relative] != source:
-            raise RuntimeError("Installed wheel licence material target collision")
-        file_map[relative] = source
-        selected.append((relative, source))
-    for value in tuple(metadata.metadata.get_all("License-File") or ()):
+def _declared_licenses(metadata: PurePosixPath, source: Path, recorded: set[PurePosixPath]) -> Iterable[PurePosixPath]:
+    # Vendored packages have their own METADATA, which importlib.metadata does not list.
+    vendored = Distribution.at(source.parent)
+    for value in vendored.metadata.get_all("License-File") or ():
         declared = _strict_relative(value)
-        relative = dist_info / "licenses" / declared
-        source = file_map.get(relative)
-        if source is None:
-            raise RuntimeError("Installed wheel is missing a declared License-File")
-    return tuple(dict.fromkeys(selected)), install_root
+        found = [path for path in (metadata.parent / "licenses" / declared, metadata.parent / declared) if path in recorded]
+        if not found:
+            raise RuntimeError(f"Installed distribution lacks its declared License-File: {metadata.parent / declared}")
+        yield from found
 
 
-def copy_pyside_licenses(destination: Path) -> None:
-    """Copy exact selected wheel material; METADATA-only distributions are valid."""
-    destination.mkdir(parents=True, exist_ok=True)
-    for package in ("PySide6-Essentials", "shiboken6", "tzdata"):
-        metadata = distribution(package)
-        copied, install_root = _license_files(metadata)
-        package_destination = destination / package
-        for relative, source in copied:
-            _copy(source, package_destination, relative, install_root)
+def _notice_files(installed: Distribution) -> set[PurePosixPath]:
+    """Select the metadata and licence files of a distribution, those of vendored packages included."""
+    name = installed.metadata["Name"]
+    recorded = {str(item).replace("\\", "/") for item in installed.files or ()}
+    metadata = {_strict_relative(item) for item in recorded if item.endswith(".dist-info/METADATA")}
+    if not any(len(path.parts) == 2 for path in metadata):
+        raise RuntimeError(f"Installed distribution has no METADATA: {name}")
+    licenses = {_strict_relative(item) for item in recorded if _is_license(PurePosixPath(item))}
+    paths = {PurePosixPath(item) for item in recorded}
+    for path in metadata:
+        licenses.update(_declared_licenses(path, Path(str(installed.locate_file(path))), paths))
+    if not licenses and name.lower().replace("_", "-") not in _TEXTS_TRACKED:
+        raise RuntimeError(f"Installed distribution has no licence text: {name}")
+    return metadata | licenses
+
+
+def _copy(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copy2(source, target)
+
+
+def _interpreter_license() -> Path:
+    root = Path(sys.base_prefix) if sys.platform == "win32" else Path(sysconfig.get_path("stdlib"))
+    return root / "LICENSE.txt"
+
+
+def copy_tracked_licenses(name: str, destination: Path) -> None:
+    """Copy the licence texts under licenses/NAME after checking them against their index."""
+    source = TRACKED_LICENSES / name
+    index = source / "PROVENANCE.md"
+    expected = dict(_TRACKED_TEXT.findall(index.read_text(encoding="utf-8")))
+    found = {
+        path.name: sha256(path.read_bytes()).hexdigest() for path in source.iterdir() if path != index
+    }
+    if not expected or found != expected:
+        names = sorted(text for text in expected.keys() | found.keys() if expected.get(text) != found.get(text))
+        raise RuntimeError(f"Licence texts of {name} do not match their index: {', '.join(names)}")
+    for text in (index.name, *expected):
+        _copy(source / text, destination / name / text)
+
+
+def copy_notices(
+    destination: Path, installed: Iterable[Distribution] | None = None, interpreter_license: Path | None = None,
+) -> None:
+    """Collect the notices of a build environment, by default of the running one."""
+    for distribution in distributions() if installed is None else installed:
+        directory = destination / "distributions" / distribution.metadata["Name"]
+        if directory.exists():
+            raise RuntimeError(f"Distribution is installed twice: {directory.name}")
+        for path in _notice_files(distribution):
+            _copy(Path(str(distribution.locate_file(path))), directory / path)
+    license_text = _interpreter_license() if interpreter_license is None else interpreter_license
+    if not license_text.is_file():
+        raise RuntimeError("The Python interpreter has no LICENSE.txt")
+    _copy(license_text, destination / "python" / license_text.name)
+    copy_tracked_licenses("qt", destination)
+
+
+def write_file_manifest(program: Path, notices: Path) -> None:
+    """Record the SHA-256 of every program file; nothing may change the program afterwards."""
+    lines = [
+        f"{sha256(path.read_bytes()).hexdigest()}  {path.relative_to(program).as_posix()}\n"
+        for path in sorted(program.rglob("*")) if path.is_file() and not path.is_relative_to(notices)
+    ]
+    (notices / MANIFEST_NAME).write_text("".join(lines), encoding="utf-8", newline="\n")

@@ -405,7 +405,7 @@ updates them in the same change.
 | `adapters/sqlite_households/workspace.py` | integrated | Stored workspace selection and household archive, restore and deletion | adapters/sqlite_households/workspace.py:1; tests/test_household_transition.py; tests/test_household_desktop.py |
 | `adapters/sqlite_metering.py` | integrated | Stream and episode storage serves household operations, source import and recovery | adapters/sqlite_metering.py; tests/test_metering_storage.py |
 | `app_gtk.py` | generic-non-target | GTK entrypoint configures logging, toolkit versions and the process runner | app_gtk.py:1 |
-| `app_qt.py` | integrated | Runs the working database through the shared launch and holds it for delivery checks | app_qt.py:_run_application,_hold_lock; tests/test_qt_launch.py |
+| `app_qt.py` | integrated | Runs the working database through the shared launch, holds it for delivery checks and reports their result | app_qt.py:_run_application,_hold_lock,_run_probe; tests/test_qt_launch.py |
 | `application/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | application/__init__.py:1 |
 | `composition/__init__.py` | integrated | Desktop composition, contracts and policy use explicit household context | composition/__init__.py:1; tests/test_household_desktop.py:HouseholdDesktopTests.test_stale_forms_and_all_retained_command_families_reject_without_facts |
 | `application/desktop/__init__.py` | generic-non-target | Desktop namespace declaration owns no workflow policy or selection state | application/desktop/__init__.py:1 |

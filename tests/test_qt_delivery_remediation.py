@@ -8,17 +8,21 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
-from qt_delivery import bundle_linux_dependencies, package_common
+from qt_delivery import bundle_linux_dependencies
 from qt_delivery.appimage_maps import CursorLibraryMapError, require_bundled_cursor_maps
 from qt_delivery.build_linux_layout import remove_optional_gtk3_platformtheme
 from qt_delivery.verify_windows_update_persistence import (
-    ReportedDatabasePathError,
     ZipLayoutError,
-    _parse_lock_ready,
     _require_marker,
     _windows_suffix_matches,
     _write_marker,
     extract_portable_zip,
+)
+from qt_delivery.windows_probe import (
+    PackagedProbe,
+    ProbeError,
+    parse_lock_ready,
+    run_lock_probe,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,10 +52,46 @@ class WindowsPortableZipTests(unittest.TestCase):
                         extract_portable_zip(self._archive(root, names), root / "extract")
 
     def test_lock_ready_parser_rejects_zero_duplicate_and_empty_reports(self):
-        for output, expected in (("", "did not report"), ("LOCK_READY a\nLOCK_READY b\n", "multiple"), ("LOCK_READY \n", "empty")):
+        for output, expected in (
+            ("", "did not report one"), ("LOCK_READY a\nLOCK_READY b\n", "did not report one"),
+            ("LOCK_READY \n", "empty"),
+        ):
             with self.subTest(output=output):
-                with self.assertRaisesRegex(ReportedDatabasePathError, expected):
-                    _parse_lock_ready(output)
+                with self.assertRaisesRegex(ProbeError, expected):
+                    parse_lock_ready(output)
+
+    @unittest.skipUnless(os.name == "posix", "the stand-in program is a shell script")
+    def test_probe_decides_by_result_file_and_exit_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "working.db"
+            database.touch()
+            program = root / "program"
+
+            def install(body: str) -> None:
+                # The arguments are --lock-probe SECONDS --probe-result PATH.
+                program.write_text(f"#!/bin/sh\n{body}\n")
+                program.chmod(0o755)
+
+            install(f'echo "LOCK_READY {database}" > "$4"')
+            self.assertEqual(database, run_lock_probe(program, os.environ))
+            for body, expected in (
+                (f'echo "LOCK_READY {database}" > "$4"; exit 3', "exit status 3.*LOCK_READY"),
+                (f'echo "LOCK_READY {root / "absent.db"}" > "$4"', "does not exist"),
+                ('echo "Database is already open" > "$4"; exit 2', "result file has: Database is already open"),
+                (f'echo "LOCK_READY {database}"', "exit status 0.*wrote no result file"),
+            ):
+                with self.subTest(body=body):
+                    install(body)
+                    with self.assertRaisesRegex(ProbeError, expected):
+                        run_lock_probe(program, os.environ)
+            install("exec sleep 30")
+            with patch("qt_delivery.windows_probe.TIMEOUT", 0.2), PackagedProbe(
+                program, os.environ, "--lock-probe", "0",
+            ) as probe:
+                for wait in (probe.wait_database, probe.wait_exit):
+                    with self.assertRaisesRegex(ProbeError, "in time.*wrote no result file"):
+                        wait()
 
     def test_windows_suffix_model_is_case_and_separator_insensitive_but_not_outside(self):
         root = Path("C:/Data/External")
@@ -82,106 +122,6 @@ class WindowsPortableZipTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "probe failure"):
                         helper(database, "marker")
                 connection.close.assert_called_once_with()
-
-
-class PySideLicenseCopyTests(unittest.TestCase):
-    def test_copies_tzdata_metadata_and_declared_license_material(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-
-            class Metadata:
-                def get_all(self, name):
-                    return ["LICENSE"] if name == "License-File" else None
-
-            class Distribution:
-                metadata = Metadata()
-
-                def __init__(self, package):
-                    self._package = package
-                    dist = root / f"{package}-1.dist-info"
-                    licenses = dist / "licenses"
-                    licenses.mkdir(parents=True)
-                    (dist / "METADATA").write_text("Metadata-Version: 2.4\nLicense-File: LICENSE\n")
-                    (licenses / "LICENSE").write_text(f"{package} license")
-                    self.files = (
-                        Path(f"{package}-1.dist-info/METADATA"),
-                        Path(f"{package}-1.dist-info/licenses/LICENSE"),
-                    )
-
-                def locate_file(self, item):
-                    return root / item
-
-            with patch.object(
-                package_common, "distribution", side_effect=Distribution,
-            ):
-                package_common.copy_pyside_licenses(root / "out")
-            self.assertTrue((root / "out/tzdata/tzdata-1.dist-info/METADATA").is_file())
-            self.assertTrue((root / "out/tzdata/tzdata-1.dist-info/licenses/LICENSE").is_file())
-
-    def test_copies_metadata_declared_and_pep639_license_layout(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            dist = root / "sample-1.dist-info"
-            licenses = dist / "licenses"
-            licenses.mkdir(parents=True)
-            (dist / "METADATA").write_text("Metadata-Version: 2.4\nLicense-File: COPYING\n")
-            (licenses / "COPYING").write_text("notice")
-
-            class Metadata:
-                def get_all(self, name):
-                    return ["COPYING"] if name == "License-File" else None
-
-            class Distribution:
-                files = (Path("sample-1.dist-info/METADATA"), Path("sample-1.dist-info/licenses/COPYING"))
-                metadata = Metadata()
-
-                def locate_file(self, item):
-                    return root / item
-
-            with patch.object(package_common, "distribution", return_value=Distribution()):
-                package_common.copy_pyside_licenses(root / "out")
-            self.assertTrue((root / "out/PySide6-Essentials/sample-1.dist-info/METADATA").is_file())
-            self.assertTrue((root / "out/PySide6-Essentials/sample-1.dist-info/licenses/COPYING").is_file())
-
-    def test_declared_missing_license_file_fails_closed(self):
-        class Metadata:
-            def get_all(self, name):
-                return ["MISSING"] if name == "License-File" else None
-
-        class Distribution:
-            files = (Path("sample-1.dist-info/METADATA"),)
-            metadata = Metadata()
-
-            def locate_file(self, item):
-                return Path(__file__)
-
-        with tempfile.TemporaryDirectory() as directory, patch.object(
-            package_common, "distribution", return_value=Distribution()
-        ):
-            with self.assertRaisesRegex(RuntimeError, "declared License-File"):
-                package_common.copy_pyside_licenses(Path(directory) / "out")
-
-    def test_metadata_only_distribution_and_unrelated_scripts_entry_pass(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            dist = root / "sample-1.dist-info"
-            dist.mkdir()
-            (dist / "METADATA").write_text("Metadata-Version: 2.4\n")
-
-            class Metadata:
-                def get_all(self, name):
-                    return None
-
-            class Distribution:
-                files = (Path("sample-1.dist-info/METADATA"), Path("../../Scripts/tool"))
-                metadata = Metadata()
-
-                def locate_file(self, item):
-                    return root / item
-
-            with patch.object(package_common, "distribution", return_value=Distribution()):
-                package_common.copy_pyside_licenses(root / "out")
-            self.assertTrue((root / "out/PySide6-Essentials/sample-1.dist-info/METADATA").is_file())
 
 
 class LinuxLayoutTests(unittest.TestCase):
@@ -649,7 +589,7 @@ class AppImageVerifierDiagnosticsTests(unittest.TestCase):
         self.assertIn("docker run --rm --volume \"$PWD:/work:ro\"", smoke_section)
         self.assertIn('"$UBUNTU_2204_IMAGE" bash -lc', smoke_section)
         self.assertIn("apt-get install -y --no-install-recommends xvfb xauth binutils python3", smoke_section)
-        self.assertIn("! dpkg-query -W libxcb-cursor0", smoke_section)
+        self.assertIn("if dpkg-query -W libxcb-cursor0; then", smoke_section)
         self.assertNotIn("docker build", smoke_section)
         self.assertNotIn("--target", smoke_section)
         self.assertNotIn("utilitytracker-qt-", smoke_section)

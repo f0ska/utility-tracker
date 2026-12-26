@@ -101,6 +101,15 @@ def bounds(node, relative):
     return (rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height())
 
 
+def start_inset(node):
+    """Border and padding before the content of a widget, whose coordinates start at the content."""
+    return -round(bounds(node, node)[0])
+
+
+def image_colors(image):
+    return {color for _count, color in image.getcolors(image.width * image.height)}
+
+
 class GtkLayoutPolishConformanceTests(unittest.TestCase):
     def setUp(self):
         Gtk.init()

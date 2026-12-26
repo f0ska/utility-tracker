@@ -115,7 +115,7 @@ class GtkShellEffectsConformanceTests(unittest.TestCase):
         self.clipboard = RecordingClipboard()
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.directory = Path(self.temporary_directory.name)
-        self.parent = Gtk.Window()
+        self.parent = Gtk.Window(default_width=1024, default_height=700)
 
     def tearDown(self):
         self.parent.destroy()

@@ -50,7 +50,12 @@ def presentation_observations(case, window):
     """Observe real modal headings and native surface topology across schemes."""
     from gi.repository import Gdk
 
-    from tests.gtk_layout_polish_conformance import bounds, capture, settle
+    from tests.gtk_layout_polish_conformance import (
+        bounds,
+        capture,
+        image_colors,
+        settle,
+    )
 
     manager = Adw.StyleManager.get_for_display(Gdk.Display.get_default())
     original_scheme = manager.get_color_scheme()
@@ -75,7 +80,7 @@ def presentation_observations(case, window):
                     case.assertGreater(w, 0)
                     case.assertLessEqual(x + w, window.get_width())
                     if 0 <= y and y + h <= image.height:
-                        colors = set(image.crop((x, y, x + w, y + h)).getdata())
+                        colors = image_colors(image.crop((x, y, x + w, y + h)))
                         case.assertTrue({(41, 53, 67), (225, 230, 237)} & colors)
                 cards = [node for node in nodes if node.has_css_class('main-content-card')]
                 for card in cards:
@@ -245,7 +250,7 @@ class GtkFormStandardizationConformanceTests(unittest.TestCase):
                                 self.assertTrue(ok, family)
                                 self.assertGreater(rect.get_height(), 0, family)
                                 record['action_rectangles'].append([button.get_label(), rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()])
-                                record['semantic_colors'].append([button.get_label(), button.get_style_context().get_color().to_string()])
+                                record['semantic_colors'].append([button.get_label(), button.get_color().to_string()])
                                 self.assertGreaterEqual(rect.get_x(), -1, family)
                                 self.assertLessEqual(rect.get_x() + rect.get_width(), node.get_width() + 1, family)
                         if not getattr(node, 'inline', False):

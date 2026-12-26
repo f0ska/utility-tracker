@@ -62,9 +62,24 @@ class KeyDropDown(Gtk.DropDown):
 
     def __init__(self):
         super().__init__()
+        # The open list keeps the native rows; only the selected caption gives way.
+        self.set_list_factory(self.get_factory())
+        factory = Gtk.SignalListItemFactory()
+        factory.connect('setup', self._set_up_selected)
+        factory.connect('bind', self._bind_selected)
+        self.set_factory(factory)
         self._keys = []
         self._model = Gtk.StringList.new([])
         self.set_model(self._model)
+
+    @staticmethod
+    def _set_up_selected(_factory, item):
+        # Both ends stay visible: the end of a path tells two databases apart.
+        item.set_child(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE))
+
+    @staticmethod
+    def _bind_selected(_factory, item):
+        item.get_child().set_label(item.get_item().get_string())
 
     def get_selected_key(self):
         position = self.get_selected()

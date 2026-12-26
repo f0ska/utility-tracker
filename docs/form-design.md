@@ -51,7 +51,9 @@ GTK app and the catalogue differ, Qt follows the GTK app.
   Other controls retain native focus reveal and notebook keyboard navigation.
   Avoid fixed field minimum widths and horizontal scrolling.
   Choices retain stable opaque keys, duplicate captions, optional blank identities and
-  visible empty-state explanations. Dynamic fields use the same standard as static fields.
+  visible empty-state explanations. In a tight space GTK cuts the middle of a long
+  selected caption, such as a file path; its open list shows the complete one.
+  Dynamic fields use the same standard as static fields.
 - Native composition helpers (`gtk_ui.form_style`, `qt_ui.form_style`) never parse
   values, construct commands, save data or navigate. Workflows own validation and
   stale-state checks; the screen definition owns confirmations and error placement.

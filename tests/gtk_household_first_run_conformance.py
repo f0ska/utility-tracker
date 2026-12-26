@@ -210,7 +210,9 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
         from tests.gtk_layout_polish_conformance import capture
 
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            # The path of the offered database is wider than the window.
+            root = Path(directory) / ("household-archive-" * 7)
+            root.mkdir()
             self.enterContext(patch.dict(environ, {
                 "XDG_CONFIG_HOME": str(root / "config"),
                 "XDG_STATE_HOME": str(root / "state"),
@@ -512,7 +514,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
 
     def test_missing_database_opens_catalogue_before_first_household(self):
         from tests.gtk_form_style_conformance import settle
-        from tests.gtk_layout_polish_conformance import bounds, capture
+        from tests.gtk_layout_polish_conformance import bounds, capture, image_colors
 
         with TemporaryDirectory() as directory:
             database = Path(directory) / 'first.sqlite'
@@ -556,7 +558,7 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             def assert_brand_ink(expected, previous):
                 settle()
                 x, y, w, h = map(round, bounds(brand, app.win))
-                pixels = set(capture(app.win, 'sidebar-brand').crop((x, y, x + w, y + h)).getdata())
+                pixels = image_colors(capture(app.win, 'sidebar-brand').crop((x, y, x + w, y + h)))
                 self.assertIn(expected, pixels)
                 self.assertNotIn(previous, pixels)
 
@@ -564,17 +566,17 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             dark_ink = (248, 249, 251)
             assert_brand_ink(dark_ink, light_ink)
             self.assertTrue(manager.get_dark())
-            self.assertEqual('rgb(225,230,237)', heading.get_style_context().get_color().to_string())
+            self.assertEqual('rgb(225,230,237)', heading.get_color().to_string())
             selector.set_selected(1)
             self.assertEqual(Adw.ColorScheme.FORCE_LIGHT, manager.get_color_scheme())
             self.assertFalse(manager.get_dark())
             assert_brand_ink(light_ink, dark_ink)
-            self.assertEqual('rgb(41,53,67)', heading.get_style_context().get_color().to_string())
+            self.assertEqual('rgb(41,53,67)', heading.get_color().to_string())
             selector.set_selected(2)
             self.assertEqual(Adw.ColorScheme.FORCE_DARK, manager.get_color_scheme())
             self.assertTrue(manager.get_dark())
             assert_brand_ink(dark_ink, light_ink)
-            self.assertEqual('rgb(225,230,237)', heading.get_style_context().get_color().to_string())
+            self.assertEqual('rgb(225,230,237)', heading.get_color().to_string())
 
             # Reject publication after the replacement contents have been written.
             with patch('adapters.settings.replace', side_effect=PermissionError):
@@ -606,10 +608,10 @@ class GtkHouseholdFirstRunTests(GtkHouseholdControls):
             reopened_heading = next(widget for widget in descendants(reopened.stack.get_visible_child())
                                     if isinstance(widget, Gtk.Label) and widget.get_text() == 'Налаштування')
             self.assertFalse(manager.get_dark())
-            self.assertEqual('rgb(41,53,67)', reopened_heading.get_style_context().get_color().to_string())
+            self.assertEqual('rgb(41,53,67)', reopened_heading.get_color().to_string())
             parent_manager.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
             self.assertTrue(manager.get_dark())
-            self.assertEqual('rgb(225,230,237)', reopened_heading.get_style_context().get_color().to_string())
+            self.assertEqual('rgb(225,230,237)', reopened_heading.get_color().to_string())
             reopened.win.destroy()
             self.click(app.sidebar['catalogue'])
             catalogue = app.catalogue

@@ -43,6 +43,27 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
     def setUpClass(cls):
         Gtk.init()
 
+    def test_choice_cuts_a_long_path_without_widening_the_window(self):
+        from tests.gtk_layout_polish_conformance import capture
+
+        folder = '/home/' + 'household-archive/' * 7
+        page = FormPage('Форма', modal=True)
+        control = KeyDropDown()
+        control.replace_choices([(name, f'{folder}{name}.sqlite3') for name in ('first', 'other')])
+        choice_row(page.add_section('Поля'), 'База даних', control)
+        window = Gtk.Window(default_width=450, default_height=400, child=page.widget)
+        self.addCleanup(window.destroy)
+        window.present()
+        settle()
+        self.assertEqual(450, window.get_width())
+        first = capture(window, 'choice-long-first')
+        control.set_selected_key('other')
+        settle()
+        self.assertNotEqual(first.tobytes(), capture(window, 'choice-long-other').tobytes())
+
+        caption = control.create_pango_layout(f'{folder}other.sqlite3')
+        self.assertGreater(control.measure(Gtk.Orientation.HORIZONTAL, -1)[1], caption.get_pixel_size()[0])
+
     def test_native_fields_choices_and_responsive_actions_at_both_widths(self):
         for width in (450, 760):
             with self.subTest(width=width):
@@ -407,12 +428,12 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                                 expected = (237, 240, 243) if scheme == Adw.ColorScheme.FORCE_LIGHT else (48, 57, 68)
                                 self.assertEqual(expected, interior)
                             self.assertNotEqual(interior, corner)
-                            foreground = button.get_style_context().get_color().to_string()
+                            foreground = button.get_color().to_string()
                             samples.append((height, button.get_child().get_height(), interior, corner, foreground))
                         self.assertEqual(samples[0], samples[1])
-                    color = error.get_style_context().get_color()
+                    color = error.get_color()
                     self.assertEqual(expected_error, tuple(round(channel * 255) for channel in (color.red, color.green, color.blue)))
-                    amber = warning.get_style_context().get_color()
+                    amber = warning.get_color()
                     self.assertGreater(amber.red, amber.blue)
                     artifact = os.environ.get('GTK_FORM_RENDER_DIR')
                     if artifact:
@@ -498,7 +519,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                         _, rect = control.compute_bounds(window)
                         x, y, width, height = map(round, (rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()))
                         fill = image.getpixel((x + width // 2, y + 6))
-                        color = control.get_style_context().get_color()
+                        color = control.get_color()
                         text = tuple(round(channel * 255) for channel in (color.red, color.green, color.blue))
                         self.assertEqual(secondary_fill if role == 'secondary' else input_fill, fill, (role, state))
                         self.assertEqual(secondary_ink if role == 'secondary' else ink, text, (role, state))
@@ -696,6 +717,7 @@ class GtkSharedHeadingRegressionTests(unittest.TestCase):
         from PIL import Image
 
         from gtk_ui.styles import install_application_styles
+        from tests.gtk_layout_polish_conformance import image_colors
 
         display = Gdk.Display.get_default()
         install_application_styles(display)
@@ -731,7 +753,7 @@ class GtkSharedHeadingRegressionTests(unittest.TestCase):
                         left = round(layout.index_to_pos(start).x / Pango.SCALE)
                         right = round(layout.index_to_pos(end).x / Pango.SCALE)
                         pixels = image.crop((x + left, y, x + right, y + layout.get_pixel_size()[1]))
-                        return max(sum(abs(a - b) for a, b in zip(pixel, backdrop)) for pixel in pixels.getdata())
+                        return max(sum(abs(a - b) for a, b in zip(pixel, backdrop)) for pixel in image_colors(pixels))
 
                     separator = len(f'{parent} '.encode())
                     active = contrast(tail, len(heading.get_text().encode()))

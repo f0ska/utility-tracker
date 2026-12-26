@@ -8,6 +8,16 @@ from constants import APP_LOGGER_NAME
 from paths import log_path
 
 _STATUS_HANDLER = None
+# PyGObject warns from these modules about its own code, not about the application.
+_PYGOBJECT_MODULES = ("gi.overrides", "gi.events")
+
+
+def _concerns_application(record):
+    if record.name != "py.warnings":
+        return True
+    # A captured warning starts with the file that raised it.
+    files = (getattr(sys.modules.get(name), "__file__", None) for name in _PYGOBJECT_MODULES)
+    return not record.getMessage().startswith(tuple(f"{file}:" for file in files if file))
 
 
 class LogStatusHandler(logging.Handler):
@@ -75,10 +85,12 @@ def setup_logging():
     logger.addHandler(console_handler)
 
     _STATUS_HANDLER = LogStatusHandler()
+    _STATUS_HANDLER.addFilter(_concerns_application)
     logger.addHandler(_STATUS_HANDLER)
 
     logging.captureWarnings(True)
-    warnings.simplefilter("default", DeprecationWarning)
+    if not sys.warnoptions:
+        warnings.simplefilter("default", DeprecationWarning)
     logging.getLogger("py.warnings").handlers = logger.handlers
     logging.getLogger("py.warnings").setLevel(logging.WARNING)
     logging.getLogger("py.warnings").propagate = False

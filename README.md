@@ -28,11 +28,15 @@ pip install -r requirements.txt
 ```
 
 On Linux, GTK/PyGObject is usually installed through the system package manager.
-The GTK conformance suite also requires Xvfb, a D-Bus session and
-`xwininfo` from `x11-utils` to identify windows during native UI checks.
+The GTK conformance suite also requires Xvfb, a D-Bus session, `xwininfo` from
+`x11-utils` to identify windows and ImageMagick with Pillow to inspect rendered
+windows during native UI checks. The remaining packages supply the icons, the font
+and the desktop commands it uses.
 
 ```bash
-sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-daemon x11-utils
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 \
+  xvfb dbus-daemon x11-utils libgtk-4-bin librsvg2-common adwaita-icon-theme \
+  fonts-ubuntu imagemagick python3-pil libglib2.0-bin
 ```
 
 For development tools:
@@ -45,7 +49,7 @@ Run the test suite and static type checker:
 
 ```bash
 python -m unittest discover -s tests
-dbus-run-session -- xvfb-run -a env GTK_A11Y=test G_DEBUG=fatal-warnings PYTHONWARNINGS=error python -m unittest discover -s tests -p 'gtk_*_conformance.py' -q
+dbus-run-session -- xvfb-run -a env GTK_A11Y=test G_DEBUG=fatal-warnings PYTHONWARNINGS=error,ignore:::gi.overrides,ignore::DeprecationWarning:gi.events python -m unittest discover -s tests -p 'gtk_*_conformance.py' -q
 QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -p 'qt_*_conformance.py' -q
 basedpyright
 ruff check .
@@ -93,7 +97,8 @@ The GTK conformance suite is a separate required gate because GTK widgets need
 a virtual display and must not be silently skipped. The suite uses GTK's test
 accessibility backend. Native GTK and GLib warnings and critical messages fail
 the run. Python starts with warnings treated as errors in both the test runner
-and its child processes.
+and its child processes. Only warnings that PyGObject raises about its own modules
+`gi.overrides` and `gi.events` are ignored.
 The Qt conformance suite is a separate required gate too. It needs PySide6 from
 `requirements-qt.txt` and no display.
 

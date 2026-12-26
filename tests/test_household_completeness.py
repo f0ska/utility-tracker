@@ -1,5 +1,6 @@
 """Exact public-population accounting plus independent observable-output falsifiers."""
 import ast
+import sys
 import unittest
 from datetime import datetime
 from decimal import Decimal
@@ -23,6 +24,13 @@ def runtime_paths(root=ROOT):
     return sorted({path.relative_to(root).as_posix() for directory in RUNTIME_DIRECTORIES for path in (root / directory).rglob('*.py')} | {path.relative_to(root).as_posix() for path in root.glob('*.py')})
 
 
+def syntax_text(node):
+    """The same text on every supported Python; since 3.13 empty lists are left out by default."""
+    if sys.version_info >= (3, 13):
+        return ast.dump(node, show_empty=True)
+    return ast.dump(node)
+
+
 def residual_candidates(path, source):
     """Five settled syntactic classes; IDs survive line-only formatting changes."""
     import hashlib
@@ -40,7 +48,7 @@ def residual_candidates(path, source):
         return has_identifier(node, {'service_key', 'preset_key'}) or any(isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in {'service_key', 'preset_key'} for n in ast.walk(node))
 
     def add(kind, node, owner):
-        expression = ast.dump(node, annotate_fields=True, include_attributes=False)
+        expression = syntax_text(node)
         key = (kind, path, owner, expression)
         counts[key] += 1
         identity = repr((*key, counts[key])).encode()

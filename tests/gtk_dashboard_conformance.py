@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import gi
 
+gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
@@ -276,7 +277,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
             while GLib.MainContext.default().iteration(False):
                 pass
             self.dashboard.widget.allocate(824, 700, -1, None)
-            return tuple(w.get_style_context().get_color().to_string() for w in (value, icon, plain))
+            return tuple(w.get_color().to_string() for w in (value, icon, plain))
 
         try:
             idle = state()
@@ -337,7 +338,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
                     reminders = [w for w in descendants(window) if w.has_css_class(css_class)]
                     self.assertTrue(reminders)
                     for banner in reminders:
-                        self.assertEqual(expected, banner.get_style_context().get_color().to_string())
+                        self.assertEqual(expected, banner.get_color().to_string())
         finally:
             window.destroy()
             manager.set_color_scheme(original)
@@ -718,7 +719,7 @@ class GtkDashboardConformanceTests(unittest.TestCase):
                 for tone, color in (('unpaid', danger), ('paid', success), ('prepaid', warning),
                                     ('warning', warning), ('neutral', neutral)):
                     badge = next(w for w in badges if w.has_css_class(f'status-badge-{tone}'))
-                    self.assertEqual(f'rgb({color})', badge.get_style_context().get_color().to_string())
+                    self.assertEqual(f'rgb({color})', badge.get_color().to_string())
         finally:
             window.destroy()
             manager.set_color_scheme(original)

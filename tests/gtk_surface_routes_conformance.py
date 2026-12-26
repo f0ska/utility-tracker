@@ -34,6 +34,8 @@ from tests.gtk_layout_polish_conformance import (
     capture,
     descendants,
     exact_stack_host,
+    image_colors,
+    start_inset,
 )
 from tests.gtk_x11 import window_xid
 from tests.parity.dashboard_cases import maximal_dashboard_screen
@@ -163,7 +165,7 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
         for row in [n for n in nodes if hasattr(n, 'commands') and n.get_mapped()]:
             x, y, w, h = map(round, bounds(row.title, app.win))
             if 0 <= y and y + h <= image.height:
-                colors = set(image.crop((x, y, x + w, y + h)).getdata())
+                colors = image_colors(image.crop((x, y, x + w, y + h)))
                 self.assertTrue({(41, 53, 67), (225, 230, 237)} & colors, (variant, route, row.title.get_text()))
         if details:
             tables = [node for node in nodes if node.get_mapped() and node.has_css_class('details-grid')]
@@ -176,15 +178,13 @@ class GtkSurfaceRoutesConformanceTests(unittest.TestCase):
                     left = min(bounds(cell, app.win)[0] for cell in cells)
                     self.assertEqual(0, round(left - bounds(table, app.win)[0]), (variant, route))
                     self.assertTrue(all(bounds(cell, app.win)[1] >= y for cell in cells))
-                context = table.get_style_context()
-                self.assertEqual(0, context.get_border().left)
-                self.assertEqual(0, context.get_padding().left)
+                self.assertEqual(0, start_inset(table))
                 tab = table.get_parent()
                 self.assertTrue(tab.has_css_class('details-tab-content'))
-                self.assertEqual(16, tab.get_style_context().get_padding().left)
+                self.assertEqual(16, start_inset(tab))
                 notebook = next(n for n in nodes if isinstance(n, Gtk.Notebook))
                 self.assertTrue(notebook.has_css_class('details-notebook'))
-                self.assertEqual(1, notebook.get_style_context().get_border().left)
+                self.assertEqual(1, start_inset(notebook))
         geometry = []
         edges = []
         standard_edges = []

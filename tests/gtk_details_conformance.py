@@ -216,6 +216,7 @@ class GtkDetailsConformanceTests(unittest.TestCase):
     def test_scoped_notebook_insets_and_distinct_section_titles(self):
         from gtk_ui.styles import install_application_styles
         from tests.gtk_form_style_conformance import settle
+        from tests.gtk_layout_polish_conformance import start_inset
         install_application_styles(self.window.get_display())
         notebook = next(n for n in descendants(self.details.widget) if isinstance(n, Gtk.Notebook))
         for width in (450, 1200):
@@ -224,12 +225,12 @@ class GtkDetailsConformanceTests(unittest.TestCase):
             self._present_in_shell(width + 200)
             settle()
             self.assertTrue(notebook.has_css_class('details-notebook'))
-            self.assertEqual(1, notebook.get_style_context().get_border().left)
+            self.assertEqual(1, start_inset(notebook))
             for index in range(notebook.get_n_pages()):
                 notebook.set_current_page(index)
                 settle()
                 page = notebook.get_nth_page(index)
-                self.assertEqual(16, page.get_style_context().get_padding().left)
+                self.assertEqual(16, start_inset(page))
                 title = page.get_first_child()
                 table = title.get_next_sibling()
                 a, b = title.compute_bounds(self.window)[1], table.compute_bounds(self.window)[1]
@@ -239,8 +240,7 @@ class GtkDetailsConformanceTests(unittest.TestCase):
                 self.assertEqual(16, round(b.get_y() - a.get_y() - a.get_height()))
                 self.assertTrue(title.has_css_class('details-tab-title'))
                 for grid in [n for n in descendants(page) if n.has_css_class('details-grid')]:
-                    self.assertEqual(0, grid.get_style_context().get_border().left)
-                    self.assertEqual(0, grid.get_style_context().get_padding().left)
+                    self.assertEqual(0, start_inset(grid))
 
     def test_production_shaped_details_tables_fit_the_minimum_desktop_main_pane(self):
         """Five summary and six settlement columns remain reachable in an 824px pane."""

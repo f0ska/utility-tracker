@@ -19,6 +19,17 @@ from core.household_migration import (
 from core.household_migration.families import OPTIONAL_TARGET_FAMILIES
 from tests.test_household_migration import MigrationFixture
 
+
+def database_content(connection):
+    """The schema and every row; since Python 3.14 iterdump refuses a foreign key without a matching parent key."""
+    schema = connection.execute('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name').fetchall()
+    # Text of the values keeps an integer apart from an equal real number.
+    return [tuple(entry) for entry in schema], {
+        name: [repr(tuple(row)) for row in connection.execute(f'SELECT * FROM "{name}"')]
+        for kind, name, *_ in schema if kind == 'table'
+    }
+
+
 PREDECESSOR = """CREATE TABLE utility_services (
             key TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -137,10 +148,10 @@ class SchemaCompatibilityTests(MigrationFixture):
         self.assertEqual((), preview(self.conn, self.manifest()).diagnostics)
 
     def assert_rejected(self, connection):
-        before = tuple(connection.iterdump())
+        before = database_content(connection)
         _, prepared = self.prepared(connection)
         self.assertIn(('schema-mismatch', 'utility_services'), {(d.code, d.location) for d in prepared.diagnostics})
-        self.assertEqual(before, tuple(connection.iterdump()))
+        self.assertEqual(before, database_content(connection))
         self.assertEqual(0, connection.execute('SELECT count(*) FROM household_migration_runs').fetchone()[0])
 
     def test_independent_negative_schema_matrix(self):

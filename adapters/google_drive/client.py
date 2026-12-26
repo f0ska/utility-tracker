@@ -24,7 +24,7 @@ def read_client(path: Path) -> OAuthClient:
         installed = json.loads(path.read_text(encoding="utf-8"))["installed"]
         client = installed["client_id"]
         secret = installed.get("client_secret")
-        if client and isinstance(client, str) and (secret is None or isinstance(secret, str)):
+        if isinstance(client, str) and client.strip() and (secret is None or isinstance(secret, str)):
             return OAuthClient(client, secret or None)
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
         pass

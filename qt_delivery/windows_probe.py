@@ -52,14 +52,20 @@ class PackagedProbe:
         self._directory.cleanup()
 
     def result(self) -> str | None:
+        """Return the text of the result file, or None while it cannot be read yet."""
         try:
             return self._result.read_text(encoding="utf-8")
-        except FileNotFoundError:
+        except (FileNotFoundError, PermissionError):
+            # Windows can refuse to open a file while it gets its final name.
             return None
 
     def failure(self, problem: str) -> ProbeError:
-        text = self.result()
-        found = "it wrote no result file" if text is None else f"its result file has: {text.strip()}"
+        try:
+            found = f"its result file has: {self._result.read_text(encoding='utf-8').strip()}"
+        except FileNotFoundError:
+            found = "it wrote no result file"
+        except PermissionError as error:
+            found = f"its result file could not be read: {error}"
         return ProbeError(
             f"{self._description}: {problem} (exit status {self._process.poll()}); {found}"
         )

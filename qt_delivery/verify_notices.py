@@ -1,15 +1,18 @@
-"""Compare the notices of a finished package with the site-packages directory it was built from.
+"""Compare the notices of a finished package with their sources.
 
-This check walks the installed files itself. It shares no code with the collector in
+These are the site-packages directory it was built from and the texts tracked in licenses.
+This check walks the files itself. It shares no code with the collector in
 package_common and does not read RECORD, so that a file the collector misses is found here.
 """
 from __future__ import annotations
 
+import argparse
 import sys
 from email.parser import BytesParser
 from pathlib import Path
 
 NAME_PARTS = ("license", "licence", "copying", "notice", "copyright")
+TRACKED_LICENSES = Path(__file__).resolve().parent / "licenses"
 
 
 def expected_files(site_packages: Path) -> tuple[dict[str, Path], list[str]]:
@@ -35,7 +38,25 @@ def expected_files(site_packages: Path) -> tuple[dict[str, Path], list[str]]:
     return expected, absent
 
 
-def notice_problems(site_packages: Path, notices: Path) -> tuple[int, list[str]]:
+def _files(directory: Path) -> dict[str, Path]:
+    return {
+        path.relative_to(directory).as_posix(): path for path in directory.rglob("*") if path.is_file()
+    }
+
+
+def _tracked_problems(name: str, expected: dict[str, Path], notices: Path) -> list[str]:
+    found = _files(notices / name)
+    return [
+        *(f"missing: {name}/{text}" for text in expected.keys() - found.keys()),
+        *(f"surplus: {name}/{text}" for text in found.keys() - expected.keys()),
+        *(
+            f"different: {name}/{text}" for text in expected.keys() & found.keys()
+            if expected[text].read_bytes() != found[text].read_bytes()
+        ),
+    ]
+
+
+def notice_problems(site_packages: Path, notices: Path, *, appimage: bool) -> tuple[int, list[str]]:
     """Return the number of expected files and every difference between them and the notices."""
     expected, absent = expected_files(site_packages)
     problems = [f"missing from the environment: {name}" for name in absent]
@@ -56,14 +77,20 @@ def notice_problems(site_packages: Path, notices: Path) -> tuple[int, list[str]]
         problems.append("missing: licence of the Python interpreter")
     if not expected:
         problems.append("no distribution is installed in the given site-packages directory")
-    return len(expected), sorted(problems)
+    # Only the AppImage has the runtime these texts belong to.
+    qt, runtime = _files(TRACKED_LICENSES / "qt"), _files(TRACKED_LICENSES / "appimage-runtime") if appimage else {}
+    problems.extend(_tracked_problems("qt", qt, notices))
+    problems.extend(_tracked_problems("appimage-runtime", runtime, notices))
+    return len(expected) + len(qt) + len(runtime), sorted(problems)
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print("usage: python -m qt_delivery.verify_notices SITE_PACKAGES NOTICES", file=sys.stderr)
-        return 2
-    count, problems = notice_problems(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(prog="python -m qt_delivery.verify_notices", description=__doc__)
+    parser.add_argument("--appimage", action="store_true", help="the package is the AppImage, not the ZIP")
+    parser.add_argument("site_packages", type=Path)
+    parser.add_argument("notices", type=Path)
+    arguments = parser.parse_args()
+    count, problems = notice_problems(arguments.site_packages, arguments.notices, appimage=arguments.appimage)
     for problem in problems:
         print(problem, file=sys.stderr)
     print(f"{count} expected notice files, {len(problems)} problems")

@@ -342,6 +342,33 @@ class QtLaunchTests(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("No time zone found", text)
 
+    def test_probe_result_never_replaces_a_file(self):
+        def refused(*arguments: str, result: Path) -> None:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as refusal:
+                    app_qt.main([*arguments, "--probe-result", str(result)])
+            self.assertEqual(2, refusal.exception.code)
+
+        # The probe creates this database itself before it reports.
+        refused("--lock-probe", "0", result=self.database)
+        self.assertEqual(db.CATALOGUE_DATABASE_ORIGIN, db.database_origin(self.database))
+        content = self.database.read_bytes()
+        with DatabaseWriterLock(self.database):
+            refused("--lock-probe", "0", result=self.database)
+        self.assertEqual(content, self.database.read_bytes())
+        self.assertEqual([], list(self.database.parent.glob("*.part")))
+
+        result, partial_result = self.root / "result.txt", self.root / "result.txt.part"
+        for existing, absent in ((result, partial_result), (partial_result, result)):
+            for failure in (None, ZoneInfoNotFoundError("No time zone found")):
+                with self.subTest(existing=existing.name, failure=failure):
+                    existing.write_bytes(b"other content")
+                    with patch("app_qt.kyiv_clock", side_effect=failure):
+                        refused("--timezone-probe", result=result)
+                    self.assertEqual(b"other content", existing.read_bytes())
+                    self.assertFalse(absent.exists())
+                    existing.unlink()
+
     def test_database_of_earlier_packaged_versions_is_only_named(self):
         former = self.root / "data/utilitytracker-qt/utility_tracker.db"
         former.parent.mkdir(parents=True)

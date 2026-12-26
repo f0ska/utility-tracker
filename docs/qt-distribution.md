@@ -43,7 +43,8 @@ source launches used them. A file at the path of the former separate Qt database
 `--lock-probe SECONDS` selects, creates when absent and locks the same database without a
 window, prints `LOCK_READY <path>` and keeps the lock for the given time. It does not record
 the selection. `--timezone-probe` resolves the Kyiv time zone. With `--probe-result PATH` both
-also write their result, or the error text, to that file. The Windows program is windowed and
+also write their result, or the error text, to that new file. An existing file there, or a
+leftover `PATH.part`, stays unchanged and the probe ends with an error status. The Windows program is windowed and
 may have no standard streams, so its checks read only this file, the exit status and the
 database. Native Windows lock lifecycle and portable ZIP re-extraction
 persistence checks are implemented in the delivery workflow described below.
@@ -65,8 +66,12 @@ time-zone data, so a system without its own resolves `Europe/Kyiv` too.
 
 The Windows program is built with `--windowed`: Windows opens no console for it.
 
-On Linux PyInstaller points `LD_LIBRARY_PATH` at the bundle. `app_qt.py` restores the user's value
-at process start, so the browser and other programs opened from the app load the system libraries.
+On Linux PyInstaller points `LD_LIBRARY_PATH`, `QT_PLUGIN_PATH` and `QML2_IMPORT_PATH` at the
+bundle. `app_qt.py` restores the user's `LD_LIBRARY_PATH` at process start. `qt_ui/bootstrap.py`
+removes the other two once the Qt application exists, because Qt reads the plugin path while it is
+created and keeps it. So the browser and other programs opened from the app load the system libraries
+and plugins. PyInstaller does not keep the user's values of these two, so they are not restored. A
+source launch changes none of the three.
 
 ### Google client
 
@@ -107,8 +112,10 @@ The notices are in `UtilityTracker/licenses` of the ZIP and in
 The texts of `qt/` and `appimage-runtime/` are tracked in `qt_delivery/licenses` with their
 sources and hashes. A missing or changed text stops the build.
 
-`python -m qt_delivery.verify_notices SITE_PACKAGES NOTICES` searches the installed files on its
-own and lists every missing, different and surplus notice file. The workflow runs it against the
+`python -m qt_delivery.verify_notices [--appimage] SITE_PACKAGES NOTICES` searches the installed
+files and the tracked texts on its own and lists every missing, different and surplus file of
+`distributions/`, `qt/` and `appimage-runtime/`, and a missing `python/` licence. With `--appimage` the
+runtime texts are required; without it any of them is surplus. The workflow runs it against the
 unpacked final ZIP and AppImage.
 
 Notices of the native libraries copied from Ubuntu into the AppImage and of the libraries inside

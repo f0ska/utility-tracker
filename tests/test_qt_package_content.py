@@ -92,7 +92,7 @@ class PackageContentTests(unittest.TestCase):
             self.assertEqual(
                 (ROOT / "qt_delivery/licenses/qt" / name).read_bytes(), (self.notices / "qt" / name).read_bytes(),
             )
-        self.assertEqual((11, []), notice_problems(self.site_packages, self.notices))
+        self.assertEqual((14, []), notice_problems(self.site_packages, self.notices, appimage=False))
 
     def test_file_check_names_every_difference(self):
         self.install("sample", {"sample/LICENSE": "terms", "sample/NOTICE": "notice", "sample/COPYING": "terms"})
@@ -104,12 +104,28 @@ class PackageContentTests(unittest.TestCase):
         (directory / "sample/EXTRA").write_text("extra")
         (directory / "sample/OTHER").write_text("other")
         (self.notices / "python/LICENSE.txt").unlink()
-        self.assertEqual((4, [
-            "different: sample/sample/NOTICE",
-            "missing: licence of the Python interpreter",
+        (self.notices / "qt/GPL-3.0.txt").unlink()
+        (self.notices / "qt/LGPL-3.0.txt").write_text("changed")
+        (self.notices / "qt/deep").mkdir()
+        (self.notices / "qt/deep/EXTRA").write_text("extra")
+        package_common.copy_tracked_licenses("appimage-runtime", self.notices)
+        runtime = self.notices / "appimage-runtime"
+        for path in runtime.iterdir():
+            if path.name not in ("PROVENANCE.md", "musl-COPYRIGHT.txt"):
+                path.unlink()
+        problems = [
+            "different: qt/LGPL-3.0.txt", "different: sample/sample/NOTICE",
+            "missing: licence of the Python interpreter", "missing: qt/GPL-3.0.txt",
             "missing: sample/COPYING", "missing: sample/LICENSE",
-            "surplus: sample/sample/EXTRA", "surplus: sample/sample/OTHER",
-        ]), notice_problems(self.site_packages, self.notices))
+            "surplus: qt/deep/EXTRA", "surplus: sample/sample/EXTRA", "surplus: sample/sample/OTHER",
+        ]
+        self.assertEqual((7, sorted([
+            *problems, "surplus: appimage-runtime/PROVENANCE.md", "surplus: appimage-runtime/musl-COPYRIGHT.txt",
+        ])), notice_problems(self.site_packages, self.notices, appimage=False))
+        self.assertEqual((17, sorted([*problems, *(f"missing: appimage-runtime/{name}" for name in (
+            "libfuse-LGPL2.txt", "libfuse-LICENSE.txt", "mimalloc-LICENSE.txt", "squashfuse-LICENSE.txt",
+            "type2-runtime-LICENSE.txt", "type2-runtime-header.txt", "zlib-LICENSE.txt", "zstd-LICENSE.txt",
+        ))])), notice_problems(self.site_packages, self.notices, appimage=True))
 
     def test_incomplete_notices_stop_the_build(self):
         cases = (
@@ -211,7 +227,10 @@ class PackageContentTests(unittest.TestCase):
                     notices = root / "AppDir/usr/share/licenses/UtilityTracker"
                 files = self.assert_manifest(program, notices)
                 self.assertEqual(module is build_windows, any("libqgtk3" in name for name in files))
-                self.assertEqual((2, []), notice_problems(self.site_packages, notices))
+                appimage = module is build_linux_layout
+                self.assertEqual(
+                    (15 if appimage else 5, []), notice_problems(self.site_packages, notices, appimage=appimage),
+                )
                 notice_sets.append({path.name for path in notices.iterdir()})
         self.assertEqual(contents[0], contents[1])
         separator = os.pathsep
@@ -237,6 +256,7 @@ class PackageContentTests(unittest.TestCase):
             (client, False, None), (client, True, None), (client, True, "PyInstaller failed"),
             *((content, required, invalid) for required in (False, True) for content in (
                 "SENTINEL", '{"web": {"client_id": "SENTINEL"}}', '{"installed": {"client_secret": "SENTINEL"}}',
+                '{"installed": {"client_id": " \\t\\n", "client_secret": "SENTINEL"}}',
                 "SENTINEL\udcff", " ",
             )),
         )

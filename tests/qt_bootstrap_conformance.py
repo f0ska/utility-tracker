@@ -1,5 +1,10 @@
+import json
 import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -9,6 +14,21 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from paths import APP_ID
 from qt_ui.bootstrap import create_qt_application
+
+ROOT = Path(__file__).resolve().parents[1]
+# Stand-in for a launch: the runtime hook of a package has set both variables before it.
+LAUNCH = '''
+import json, subprocess, sys
+from qt_ui.bootstrap import create_qt_application
+sys.platform, sys.frozen = sys.argv[1], sys.argv[2] == "packaged"
+application = create_qt_application(["launch"])
+sys.platform = "linux"
+started = subprocess.run(
+    [sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))"],
+    capture_output=True, check=True,
+)
+print(json.dumps([application.libraryPaths(), json.loads(started.stdout)]))
+'''
 
 
 class QtBootstrapConformanceTests(unittest.TestCase):
@@ -28,3 +48,19 @@ class QtBootstrapConformanceTests(unittest.TestCase):
         widget.close()
         widget.deleteLater()
         self.application.processEvents()
+
+    def test_packaged_linux_process_keeps_its_qt_paths_from_other_programs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plugins = str(Path(directory).resolve())
+            paths = {"QT_PLUGIN_PATH": plugins, "QML2_IMPORT_PATH": plugins}
+            for platform, origin, expected in (
+                ("linux", "packaged", {}), ("linux", "source", paths), ("win32", "packaged", paths),
+            ):
+                with self.subTest(platform=platform, origin=origin):
+                    launched = subprocess.run(
+                        [sys.executable, "-c", LAUNCH, platform, origin], cwd=ROOT, env=os.environ | paths,
+                        capture_output=True, text=True, check=True, timeout=60,
+                    )
+                    library_paths, environment = json.loads(launched.stdout)
+                    self.assertIn(plugins, library_paths)
+                    self.assertEqual(expected, {name: environment[name] for name in paths if name in environment})

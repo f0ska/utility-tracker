@@ -309,6 +309,8 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         self.assertRegex(pins, r"(?m)^WINDOWS_PYTHON_URL=https://\S+\nWINDOWS_PYTHON_SHA256=[0-9a-f]{64}$")
         self.assertEqual(3, workflow.count("--require-hashes -r qt_delivery/build-requirements.txt"))
         self.assertEqual(2, workflow.count("-m qt_delivery.verify_notices"))
+        self.assertIn("-m qt_delivery.verify_notices --appimage", build_section)
+        self.assertEqual(1, workflow.count("--appimage "))
         self.assertIn('"$PWD:/work:rw"', build_section)
         self.assertIn("apt-get update", build_section)
         self.assertNotIn("python3-dev", build_section)

@@ -160,7 +160,7 @@ jobs:
               APPIMAGE_RUNTIME_FILE=/tmp/runtime-x86_64 qt_delivery/build_linux_appimage.sh
               mkdir /tmp/package
               (cd /tmp/package && /work/dist/UtilityTracker-x86_64.AppImage --appimage-extract >/dev/null)
-              python3 -m qt_delivery.verify_notices \
+              python3 -m qt_delivery.verify_notices --appimage \
                 "$(python3 -c "import sysconfig; print(sysconfig.get_path(\"purelib\"))")" \
                 /tmp/package/squashfs-root/usr/share/licenses/UtilityTracker
             '

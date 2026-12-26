@@ -93,6 +93,31 @@ class WindowsPortableZipTests(unittest.TestCase):
                     with self.assertRaisesRegex(ProbeError, "in time.*wrote no result file"):
                         wait()
 
+            # Windows can refuse to open a file while it is renamed.
+            read_text = Path.read_text
+            refusals = 0
+
+            def refuse(path: Path, *arguments: Any, **options: Any) -> str:
+                nonlocal refusals
+                if path.name == "result.txt" and path.exists() and refusals:
+                    refusals -= 1
+                    raise PermissionError(13, "Permission denied", str(path))
+                return read_text(path, *arguments, **options)
+
+            with patch.object(Path, "read_text", refuse):
+                install(f'echo "LOCK_READY {database}" > "$4"; exec sleep 30')
+                refusals = 2
+                with PackagedProbe(program, os.environ, "--lock-probe", "0") as probe:
+                    self.assertEqual(database, probe.wait_database())
+                refusals = 1000
+                with patch("qt_delivery.windows_probe.TIMEOUT", 0.5), PackagedProbe(
+                    program, os.environ, "--lock-probe", "0",
+                ) as probe, self.assertRaisesRegex(ProbeError, "in time.*could not be read"):
+                    probe.wait_database()
+                install(f'echo "LOCK_READY {database}" > "$4"')
+                with self.assertRaisesRegex(ProbeError, "exit status 0.*could not be read"):
+                    run_lock_probe(program, os.environ)
+
     def test_windows_suffix_model_is_case_and_separator_insensitive_but_not_outside(self):
         root = Path("C:/Data/External")
         cases = (

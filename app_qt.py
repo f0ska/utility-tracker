@@ -18,6 +18,7 @@ from application.backups import BackupError
 from application.desktop.household_workflow import kyiv_clock
 from composition.launch import WorkspaceLaunch, run_desktop
 from composition.qt_application import QtDesktop
+from database_safety import publish_new_file
 from db_location import working_database_path
 from paths import is_packaged, light_icon_path, resolve_linux_icon
 from presentation.command_errors import is_user_text, storage_error_message
@@ -89,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--probe-result",
         type=Path,
         metavar="PATH",
-        help="write the result of --lock-probe or --timezone-probe to this file; "
+        help="write the result of --lock-probe or --timezone-probe to this new file; "
         "a windowed build has no standard streams",
     )
     if _uses_source_linux_icon():
@@ -98,12 +99,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _report_probe(result: Path | None, text: str) -> None:
-    """Publish the complete text at once: another process waits for the file."""
+    """Publish the complete text at once, never over a file: another process waits for it."""
     if result is None:
         return
     partial_result = result.with_name(f"{result.name}.part")
-    partial_result.write_text(f"{text}\n", encoding="utf-8")
-    os.replace(partial_result, result)
+    output = partial_result.open("x", encoding="utf-8")
+    try:
+        with output:
+            output.write(f"{text}\n")
+        publish_new_file(partial_result, result)
+    finally:
+        partial_result.unlink(missing_ok=True)
 
 
 class _LockProbe:

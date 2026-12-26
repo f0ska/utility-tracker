@@ -46,7 +46,7 @@ from tests.parity.details_cases import maximal_details_screen
 from tests.parity.history_cases import paged_history_screen
 from tests.parity.period_form_cases import period_form
 from tests.parity.reporting_cases import export_form, quick_report_screen
-from tests.qt_dialog_helpers import open_windows
+from tests.qt_dialog_helpers import WindowWatch, open_windows
 
 
 class StubReadWorkflow(StubDashboardWorkflow):
@@ -155,6 +155,7 @@ class QtShellConformanceTests(unittest.TestCase):
         cls.application = create_qt_application(["qt-shell-test"])
 
     def setUp(self):
+        WindowWatch(self)
         self.workflow = StubReadWorkflow()
         self.shell = QtShell(cast(DesktopWorkflows, self.workflow))
         self.acknowledged = record_acknowledgements(self.shell)

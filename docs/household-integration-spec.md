@@ -451,7 +451,7 @@ updates them in the same change.
 | `presentation/quick_report.py` | integrated | Workbook and quick-report project explicit saved household/service records | presentation/quick_report.py:4; tests/test_household_completeness.py:DestinationFalsifierTests.test_restart_all_read_destinations_and_saved_workbook_literal_cells |
 | `qt_ui/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | qt_ui/__init__.py:1 |
 | `qt_ui/billing_forms.py` | integrated | Qt destinations consume shared scoped DTOs/forms and household controls | qt_ui/billing_forms.py:1; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |
-| `qt_ui/bootstrap.py` | generic-non-target | Creates the Qt application; a packaged Linux process then keeps the bundle's Qt paths from the programs it starts | qt_ui/bootstrap.py:create_qt_application,_release_bundle_paths; tests/qt_bootstrap_conformance.py |
+| `qt_ui/bootstrap.py` | generic-non-target | Creates the Qt application with the Ukrainian texts of Qt; a packaged Linux process then keeps the bundle's Qt paths from the programs it starts | qt_ui/bootstrap.py:create_qt_application,_use_ukrainian_qt_texts,_release_bundle_paths; tests/qt_bootstrap_conformance.py |
 | `qt_ui/dashboard.py` | integrated | Qt retained navigation, clipboard and period controls validate captured authority | qt_ui/dashboard.py:1; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
 | `qt_ui/details.py` | integrated | Qt destinations consume shared scoped DTOs/forms and household controls | qt_ui/details.py:1; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |
 | `qt_ui/effects.py` | generic-non-target | Delivers an already built artifact; ownership was checked before delivery | qt_ui/effects.py:1 |
@@ -459,7 +459,7 @@ updates them in the same change.
 | `qt_ui/period_form.py` | integrated | Qt destinations consume shared scoped DTOs/forms and household controls | qt_ui/period_form.py:1; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_real_shell_navigation_destinations_scoped_reports_and_locked_month |
 | `qt_ui/reporting_forms.py` | integrated | Qt retained navigation, clipboard and period controls validate captured authority | qt_ui/reporting_forms.py:1; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
 | `qt_ui/shell.py` | integrated | Renders the shared window state with Qt pages and opens Qt forms on the selected household | qt_ui/shell.py:QtShell; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
-| `qt_ui/styles.py` | generic-non-target | Native styling, widget construction or formatting; no financial/data dispatch | qt_ui/styles.py:1 |
+| `qt_ui/styles.py` | generic-non-target | Style sheet of the Qt widgets, their corner radii and the property of a visible keyboard focus; no financial/data dispatch | qt_ui/styles.py:application_stylesheet,button_corner,FOCUS_VISIBLE |
 | `gtk_ui/__init__.py` | generic-non-target | Package export/initialization only; no household selection or financial ownership | gtk_ui/__init__.py:1 |
 | `gtk_ui/actions.py` | integrated | Builds the GTK windows and views of the shared entry forms and delivers copies and exports | gtk_ui/actions.py:GtkEntryForms; tests/gtk_household_conformance.py:GtkHouseholdConformanceTests.test_native_retained_navigation_and_clipboard |
 | `gtk_ui/appearance.py` | generic-non-target | GTK theme application without household or financial ownership | gtk_ui/appearance.py:1 |
@@ -509,10 +509,11 @@ updates them in the same change.
 | `presentation/appearance.py` | generic-non-target | Theme choices and the saved theme preference | presentation/appearance.py:AppearancePreference |
 | `presentation/palette.py` | generic-non-target | Light and dark application colours | presentation/palette.py:palette_for |
 | `qt_ui/appearance.py` | generic-non-target | Qt theme application without household or financial ownership | qt_ui/appearance.py:QtAppearance |
-| `qt_ui/controls.py` | generic-non-target | Reusable Qt widgets without data dispatch | qt_ui/controls.py:1 |
+| `qt_ui/focus_ring.py` | generic-non-target | Shows the keyboard focus of buttons, choices, tabs and drop-downs by the last key or mouse press; no data dispatch | qt_ui/focus_ring.py:FocusRing; tests/qt_control_states_conformance.py |
+| `qt_ui/controls.py` | generic-non-target | Reusable Qt widgets, among them drop-downs whose list is as wide as its captions and number fields with step buttons; no data dispatch | qt_ui/controls.py:DropDown,NumberField; tests/qt_control_states_conformance.py |
 | `qt_ui/dialogs.py` | generic-non-target | Modal windows that hold supplied views, and the acknowledgement of a supplied message | qt_ui/dialogs.py:ModalWindow |
-| `qt_ui/views.py` | generic-non-target | Qt widgets for the elements of shared screens | qt_ui/views.py:QtPage; qt_ui/views.py:QtEditor |
-| `qt_ui/form_style.py` | generic-non-target | Shared Qt page composition without data dispatch | qt_ui/form_style.py:1 |
+| `qt_ui/views.py` | generic-non-target | Qt widgets for the elements of shared screens; marks the row of a choice as the area of its focus ring | qt_ui/views.py:QtPage,QtEditor,_QtForm |
+| `qt_ui/form_style.py` | generic-non-target | Shared Qt page composition without data dispatch; the holder of a spaced widget follows its visibility and is never shown as a window | qt_ui/form_style.py:_SpacedHolder |
 | `qt_ui/entry_forms.py` | integrated | Builds the Qt windows and views of the shared entry forms and delivers copies and exports | qt_ui/entry_forms.py:QtEntryForms; tests/qt_household_conformance.py:QtHouseholdConformanceTests.test_saved_reading_is_corrected_and_rendered |
 | `qt_ui/layouts.py` | generic-non-target | Height-for-width widget layouts | qt_ui/layouts.py:MeasuredLayout |
 | `qt_ui/scrolling.py` | generic-non-target | Scroll area and animated page stack | qt_ui/scrolling.py:PageStack |
@@ -575,7 +576,7 @@ updates them in the same change.
 | `presentation/drive_copies.py` | generic-non-target | Ukrainian text for Google Drive statuses and failures. | `drive_status_message` |
 | `adapters/google_drive/__init__.py` | generic-non-target | Assembles the Google Drive service for whole-database copies with the client file that `paths` locates. | `build_drive_workflow` |
 | `adapters/google_drive/authorization.py` | generic-non-target | Obtains, renews and revokes Google access. | `GoogleAuthorization` |
-| `adapters/google_drive/client.py` | generic-non-target | Reads the OAuth client file. | `read_client` |
+| `adapters/google_drive/client.py` | generic-non-target | Reads the OAuth client file; one without a client ID, or with only white space there, is unavailable. | `read_client` |
 | `adapters/google_drive/files.py` | generic-non-target | Lists, stores and trashes whole-database copies on Google Drive. | `DriveFiles` |
 | `adapters/google_drive/redirect.py` | generic-non-target | Receives the browser redirect on the loopback address. | `RedirectListener` |
 | `adapters/google_drive/retained.py` | generic-non-target | Reads retained monthly backup files. | `read_retained` |

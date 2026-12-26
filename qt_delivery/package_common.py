@@ -18,7 +18,7 @@ from adapters.google_drive.client import read_client
 from application.drive_copies import DriveError
 from paths import GOOGLE_CLIENT_NAME
 from presentation.sidebar_icons import CONTROL_ICONS, SIDEBAR_ICONS
-from qt_packaging import distribution_files
+from qt_packaging import QT_TRANSLATION, distribution_files
 
 NAME = "UtilityTracker"
 MANIFEST_NAME = "FILES.sha256"
@@ -35,7 +35,7 @@ def require_delivery_material(root: Path) -> None:
     for path in (
         *(files.sidebar_icons / name for name in (*(Path(icon).name for icon in SIDEBAR_ICONS.values()), *notices)),
         *(files.control_icons / name for name in (*(Path(icon).name for icon in CONTROL_ICONS), *notices)),
-        *files.logos, files.icon, files.license, files.third_party_notices,
+        *files.logos, files.icon, files.windows_icon, files.license, files.third_party_notices,
     ):
         if not path.is_file():
             raise RuntimeError(f"Required delivery material is missing: {path.name}")
@@ -70,7 +70,7 @@ def build_program(root: Path, *platform_options: str) -> Path:
         (files.sidebar_icons, "assets/icons/lucide"),
         (files.control_icons, "assets/icons/adwaita"),
         *((logo, "assets") for logo in files.logos),
-        (files.icon, "."), (files.license, "."), (files.third_party_notices, "."),
+        (files.icon, "assets"), (files.license, "."), (files.third_party_notices, "."),
     )
     with _google_client() as client:
         subprocess.run([
@@ -83,7 +83,10 @@ def build_program(root: Path, *platform_options: str) -> Path:
             "--collect-data", "tzdata",
             *platform_options, str(root / "app_qt.py"),
         ], cwd=root, check=True)
-    return root / "dist" / NAME
+    program = root / "dist" / NAME
+    if next(program.rglob(f"translations/{QT_TRANSLATION}.qm"), None) is None:
+        raise RuntimeError(f"PyInstaller layout lacks the Qt translation {QT_TRANSLATION}.qm")
+    return program
 
 
 def _strict_relative(value: str) -> PurePosixPath:

@@ -355,7 +355,9 @@ class _SpacedHolder(QWidget):
         hidden = child.isHidden() and child.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide)
         layout.addWidget(child)
         child.installEventFilter(self)
-        self.setVisible(not hidden)
+        # Without a parent yet, a shown holder would be a window of its own.
+        if hidden:
+            self.hide()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):

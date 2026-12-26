@@ -4,6 +4,8 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from qt_packaging import distribution_files
+
 from .package_common import NAME, build_program, copy_notices, write_file_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> None:
     # A windowed program gets no console, also when it is opened from the file manager.
-    program = build_program(ROOT, "--windowed")
+    program = build_program(ROOT, "--windowed", "--icon", str(distribution_files(ROOT).windows_icon))
     notices = program / "licenses"
     copy_notices(notices)
     write_file_manifest(program, notices)

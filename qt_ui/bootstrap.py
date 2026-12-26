@@ -2,12 +2,14 @@ import os
 import sys
 from collections.abc import Sequence
 
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QLibraryInfo, QTranslator
 from PySide6.QtWidgets import QApplication
 
 from paths import APP_ID, is_packaged
 from presentation.appearance import ThemeMode
+from qt_packaging import QT_TRANSLATION
 from qt_ui.appearance import QtAppearance
+from qt_ui.focus_ring import FocusRing
 
 
 def _release_bundle_paths() -> None:
@@ -19,6 +21,16 @@ def _release_bundle_paths() -> None:
     if sys.platform == "linux" and is_packaged():
         for name in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
             os.environ.pop(name, None)
+
+
+def _use_ukrainian_qt_texts(application: QApplication) -> None:
+    """Translate what Qt supplies, such as the menu of a field, in every system language.
+
+    The locale stays, so numbers and dates keep their format. A Qt without the file stays English.
+    """
+    translator = QTranslator(application)
+    if translator.load(QT_TRANSLATION, QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        application.installTranslator(translator)
 
 
 def create_qt_application(arguments: Sequence[str], theme: str = ThemeMode.AUTO) -> QApplication:
@@ -34,5 +46,7 @@ def create_qt_application(arguments: Sequence[str], theme: str = ThemeMode.AUTO)
     application = QApplication(list(arguments))
     _release_bundle_paths()
     application.setDesktopFileName(APP_ID)
+    _use_ukrainian_qt_texts(application)
     QtAppearance(application, ThemeMode(theme))
+    FocusRing(application)
     return application

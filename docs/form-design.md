@@ -192,6 +192,7 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Status of an operation | `role` `form-status` |
 | Muted caption | `role` `value-label` |
 | Choice, check box | `qt_ui.controls.KeyDropDown`, `CheckBox`; a choice is as wide as its selected caption |
+| Keyboard focus of a button, choice, tab or drop-down | `qt_ui.focus_ring.FocusRing`; `set_focus_area` draws the ring around a row |
 | Heading or command that folds content away | `qt_ui.controls.FoldButton`, `DisclosureButton` |
 | Count of active filters, progress text | `role` `filter-count`, `progress` |
 | Notice inside a form | `role` `prompt` |
@@ -199,10 +200,33 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 
 `qt_ui.scrolling.PageStack` slides a new page in for 250 ms and the sidebar highlight
 fades for 200 ms, as in GTK. `ScrollArea` draws its bar over the content and never
-scrolls sideways. In a modal window Enter runs only the focused command and Escape
+scrolls sideways. The list of a drop-down opens below its field, as wide as its longest
+caption, and scrolls after ten rows.
+
+A button, choice or tab shows its focus ring, and a drop-down its focus border, by the rules of
+GTK. Text and number fields show their border for every focus.
+
+- The last key or mouse press before a control took the focus decides: a key shows it, a mouse
+  press does not. So a window opened by a click shows none until a key moves the focus. One
+  opened by a key shows it on its first command; GTK does not.
+- The same decides when a menu or list closes and the focus returns: Escape shows it, a mouse
+  press does not.
+- A key that only acts on the focused control, such as Space or an arrow on the tabs, changes
+  nothing. A key together with Shift, Ctrl, Alt or Super shows it.
+- A focus that returns with its window keeps the earlier state.
+
+The ring follows the edge and corners of the control, white on a primary action.
+
+Texts that Qt itself supplies, such as the context menu of a field and standard dialog buttons,
+are Ukrainian in every system language. Numbers, dates and shortcuts keep their form.
+
+A widget without a parent is never made visible: Qt would show it as a window of its own.
+In a modal window Enter runs only the focused command and Escape
 closes the window.
 
 The layout margins of a card lie inside its 1 px border. Qt screens differ from GTK only
-in the window frame, system file and message dialogs, scroll bars, the open list of a
-drop-down, text rendering and the focus ring. Escape closes a Qt confirmation without an
+in the window frame, system file and message dialogs, scroll bars, the frame and marks of
+the open list of a drop-down, the look of the context menu of a field, text rendering, the
+focus ring in a window opened by a key and its duration: GTK removes a ring about three seconds
+after the last key. Escape closes a Qt confirmation without an
 answer; the GTK one is closed with its command.

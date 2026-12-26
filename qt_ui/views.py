@@ -49,6 +49,7 @@ from qt_ui.controls import (
     breaking_markup,
 )
 from qt_ui.dialogs import ModalWindow, choose_file, confirm_action
+from qt_ui.focus_ring import set_focus_area
 from qt_ui.form_style import (
     SECTION_SPACING,
     FormFeedback,
@@ -395,6 +396,7 @@ class _QtForm(Form):
     def check(self, key: Hashable, caption: str, checked: bool, *, area: FormArea | None = None) -> None:
         control = self.checks[key] = CheckBox()
         control.setChecked(checked)
+        control.setProperty("role", "field")
         field_row(self._section(area), caption, control)
         self._fields_changed()
 
@@ -408,6 +410,7 @@ class _QtForm(Form):
         layout.setSpacing(0)
         layout.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(CheckCaption(caption, control), 1)
+        set_focus_area(row)
         self._section(area).add(row)
         self._fields_changed()
 

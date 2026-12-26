@@ -4,6 +4,9 @@ from pathlib import Path
 
 from paths import bundle_root
 
+# Ukrainian texts of Qt itself; PyInstaller collects the file with the Qt modules.
+QT_TRANSLATION = "qtbase_uk"
+
 
 @dataclass(frozen=True)
 class QtDistributionFiles:
@@ -11,6 +14,7 @@ class QtDistributionFiles:
     control_icons: Path
     logos: tuple[Path, ...]
     icon: Path
+    windows_icon: Path
     license: Path
     third_party_notices: Path
     runtime_sources: tuple[Path, ...]
@@ -33,7 +37,8 @@ def distribution_files(root: Path | None = None) -> QtDistributionFiles:
         sidebar_icons=root / "assets/icons/lucide",
         control_icons=root / "assets/icons/adwaita",
         logos=(root / "assets/logo-light.svg", root / "assets/logo-dark.svg"),
-        icon=root / "icon.svg",
+        icon=root / "assets/icon-light.svg",
+        windows_icon=root / "assets/icon-light.ico",
         license=root / "LICENSE",
         third_party_notices=root / "THIRD_PARTY_NOTICES.md",
         runtime_sources=(root / "app_qt.py", root / "db_migrations.py"),

@@ -34,7 +34,7 @@ def _uses_source_linux_icon() -> bool:
 
 def _application_icon(launcher_icon: str | None = None) -> QIcon:
     if not _uses_source_linux_icon():
-        return QIcon(str(resource_path("icon.svg")))
+        return QIcon(str(resource_path("assets/icon-light.svg")))
     selected = resolve_linux_icon(launcher_icon)
     icon = QIcon(str(selected))
     if selected != light_icon_path() and icon.pixmap(64, 64).isNull():

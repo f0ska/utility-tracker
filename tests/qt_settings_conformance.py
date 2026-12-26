@@ -20,7 +20,7 @@ from qt_ui.bootstrap import create_qt_application
 from qt_ui.shell import QtShell
 from qt_ui.views import QtPageForm
 from tests.parity.settings_cases import SettingsCases
-from tests.qt_dialog_helpers import open_windows
+from tests.qt_dialog_helpers import WindowWatch, open_windows
 
 
 class ShownDesktop:
@@ -53,6 +53,7 @@ class QtSettingsTests(SettingsCases, TestCase):
 
     def setUp(self):
         super().setUp()
+        self.windows = WindowWatch(self)
         self.enterContext(patch.object(QtPageForm, "open_address", return_value=True))
         self.addCleanup(apply_theme, ThemeMode.AUTO)
 
@@ -153,6 +154,7 @@ class QtSettingsTests(SettingsCases, TestCase):
         area.add_text("", link=address).set_text(f"Відкличте дозвіл на сторінці {address}")
         area.add_text("Відкличте дозвіл")
         form.widget.resize(1000, 400)
+        self.windows.expected.append(form.widget)
         form.widget.show()
         self.app.processEvents()
         link, plain = form.widget.findChildren(QLabel)[-2:]

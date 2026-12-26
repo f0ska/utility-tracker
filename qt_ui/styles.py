@@ -17,8 +17,22 @@ UNAVAILABLE_AMOUNT_OPACITY = 0.45
 # Surface and text of the libadwaita popover, by dark theme.
 MENU_COLORS = {False: ("#FFFFFF", "#333338"), True: ("#36363A", "#FFFFFF")}
 
+# Set on the control that shows its keyboard focus; qt_ui.focus_ring draws the ring.
+FOCUS_VISIBLE = "focus-visible"
+
+# Space after each tab, a part of its rectangle.
+TAB_GAP = 8
+
+_BUTTON_CORNER = 8
+_ROLE_CORNERS = {"copy-amount": 6, "menu-item": 9, "fold": 6, "log": 7}
+
 # The colour libadwaita gives to a link, by dark theme.
 LINK_COLORS = {False: "#646464", True: "#CCCCCC"}
+
+
+def button_corner(role: str | None) -> int:
+    """Corner radius of a button by its role."""
+    return _ROLE_CORNERS.get(role or "", _BUTTON_CORNER)
 
 
 def _channels(color: str) -> list[float]:
@@ -138,7 +152,7 @@ QLabel[role="form-error"] { padding: 13px 15px; border-radius: 8px; }
 QWidget#sidebar { background: @sidebar; border-right: 1px solid @line; }
 QFrame#sidebar-separator { background: @separator; border: none; }
 QPushButton[role="sidebar"] {
-    background: transparent; color: @ink; border: none; border-radius: 8px;
+    background: transparent; color: @ink; border: none; border-radius: @button_cornerpx;
     padding: 0 18px; min-height: 46px; text-align: left; font-weight: 500;
 }
 QPushButton[role="sidebar"]:hover, QPushButton[role="sidebar"]:pressed { background: transparent; }
@@ -152,18 +166,19 @@ QLineEdit, QComboBox, QSpinBox {
 }
 QLineEdit { padding: 9px 10px; }
 QSpinBox { max-height: 18px; padding: 8px 78px 8px 10px; }
-QComboBox { font-weight: 600; }
+/* Without it Fusion opens the list as a menu over the field, with rows of its own height. */
+QComboBox { font-weight: 600; combobox-popup: 0; }
 QComboBox[role="compact-choice"] { padding-left: 16px; }
 QComboBox[role="workspace-selector"] { padding-left: 14px; padding-right: 14px; }
 QComboBox:hover { border-color: @accent; }
 QLineEdit:disabled, QComboBox:disabled {
     color: @field_disabled; border-color: @field_line_disabled;
 }
-QLineEdit:focus, QComboBox:focus { border: 2px solid @accent; padding: 8px 11px; }
-QLineEdit:focus { padding: 8px 9px; }
+QLineEdit:focus { border: 2px solid @accent; padding: 8px 9px; }
+QComboBox[@focus_visible="true"]:focus { border: 2px solid @accent; padding: 8px 11px; }
 QSpinBox:focus { border: 2px solid @accent; padding: 7px 77px 7px 9px; }
-QComboBox[role="compact-choice"]:focus { padding-left: 15px; }
-QComboBox[role="workspace-selector"]:focus { padding-left: 13px; padding-right: 13px; }
+QComboBox[role="compact-choice"][@focus_visible="true"]:focus { padding-left: 15px; }
+QComboBox[role="workspace-selector"][@focus_visible="true"]:focus { padding-left: 13px; padding-right: 13px; }
 QComboBox::drop-down { border: none; width: 21px; }
 QComboBox::down-arrow { image: none; }
 QComboBox QAbstractItemView {
@@ -174,6 +189,7 @@ QComboBox QAbstractItemView::item { min-height: 32px; padding: 0 8px; }
 
 QCheckBox, QRadioButton { spacing: 4px; }
 QRadioButton[role="choice"] { padding: 4px; }
+QCheckBox[role="field"] { padding: 3px; }
 QCheckBox[role="amount"] { color: @muted; font-size: 12px; padding: 3px; }
 QCheckBox[role="amount"]:disabled { color: @amount_disabled; }
 QCheckBox[role="amount"][unavailable="true"]:disabled { color: @amount_unavailable; }
@@ -198,7 +214,7 @@ QTabWidget::tab-bar { left: 8px; }
 QTabBar { background: transparent; }
 QTabBar::tab {
     background: transparent; color: @muted; border: none; border-bottom: 2px solid transparent;
-    padding: 10px 4px; margin-right: 8px; min-width: 30px;
+    padding: 10px 4px; margin-right: @tab_gappx; min-width: 30px;
 }
 QTabBar::tab:hover { background: @primary_soft; }
 QTabBar::tab:selected { color: @primary_ink; border-bottom-color: @accent; }
@@ -227,9 +243,9 @@ QFrame#log-banner {
 QFrame#log-banner QLabel { color: @warning_ink; font-size: 12px; }
 
 QPushButton {
-    border: none; border-radius: 8px; min-height: 20px; padding: 9px 14px; font-weight: 600;
+    border: none; border-radius: @button_cornerpx; min-height: 20px; padding: 9px 14px; font-weight: 600;
 }
-QPushButton:focus { outline: 2px solid @accent; outline-offset: -3px; }
+QPushButton, QCheckBox, QRadioButton, QTabBar { outline: none; }
 """
 
 
@@ -255,7 +271,6 @@ def _button_rules(dark: bool) -> str:
     card_menu = colors["primary_soft" if dark else "secondary_soft"]
     menu_surface, menu_ink = MENU_COLORS[dark]
     return rules + f"""
-QPushButton[role="primary"]:focus {{ outline-color: #FFFFFF; }}
 QWidget#sidebar QPushButton[role="primary"]:disabled {{
     background: {blend(primary, sidebar, DISABLED_BUTTON_OPACITY)};
     color: {blend("#FFFFFF", sidebar, DISABLED_BUTTON_OPACITY)};
@@ -268,7 +283,7 @@ QPushButton[role="overflow"]:hover, QPushButton[role="overflow"][open="true"] {{
     background: {colors["primary_soft"]};
 }}
 QPushButton[role="menu-item"] {{
-    background: transparent; color: {menu_ink}; border-radius: 9px;
+    background: transparent; color: {menu_ink}; border-radius: {button_corner("menu-item")}px;
     min-height: 24px; padding: 5px 17px; text-align: left;
 }}
 QPushButton[role="menu-item"]:disabled {{
@@ -281,8 +296,8 @@ QPushButton[role="menu-item"]:pressed {{ background: {blend(menu_ink, menu_surfa
 QPushButton[role="copy-amount"] {{
     background: transparent; color: {colors["muted"]}; min-height: 16px; padding: 2px 24px 2px 4px; text-align: left;
 }}
-QPushButton[role="copy-amount"]:hover, QPushButton[role="copy-amount"]:focus {{
-    background: transparent; color: {colors["ink"]}; border-radius: 6px;
+QPushButton[role="copy-amount"]:hover, QPushButton[role="copy-amount"][{FOCUS_VISIBLE}="true"]:focus {{
+    background: transparent; color: {colors["ink"]}; border-radius: {button_corner("copy-amount")}px;
 }}
 QPushButton[role="copy-amount"][copied="true"] {{ color: {colors["success_ink"]}; }}
 QPushButton[role="menu-item"][tone="danger"] {{
@@ -293,17 +308,18 @@ QPushButton[role="menu-item"][tone="danger"]:hover {{ background: {_shade(colors
 QPushButton[role="menu-item"][tone="danger"]:pressed {{ background: {_shade(colors["danger_soft"], 0.88)}; }}
 QPushButton[role="fold"] {{
     background: transparent; color: {colors["ink"]}; font-weight: normal;
-    min-height: 0; padding: 0 0 0 16px; text-align: left; border-radius: 6px;
+    min-height: 0; padding: 0 6px 0 16px; text-align: left; border-radius: {button_corner("fold")}px;
 }}
 QPushButton[role="step"] {{
     background: transparent; border: none; border-left: 1px solid {colors["line"]}; border-radius: 0; padding: 0;
 }}
+QPushButton[role="step"][last="true"] {{ border-top-right-radius: 4px; border-bottom-right-radius: 4px; }}
 QPushButton[role="step"]:disabled {{
     background: transparent; border-left-color: {blend(colors["line"], colors["input"], DISABLED_STEP_OPACITY)};
 }}
 QPushButton[role="step"]:hover:enabled, QPushButton[role="step"]:pressed {{ background: {colors["primary_soft"]}; }}
 QPushButton[role="log"] {{
-    min-height: 24px; padding: 2px 9px; border-radius: 7px; font-size: 12px;
+    min-height: 24px; padding: 2px 9px; border-radius: {button_corner("log")}px; font-size: 12px;
 }}
 """
 
@@ -312,6 +328,9 @@ def application_stylesheet(dark: bool) -> str:
     colors = palette_for(dark)
     named = {
         **colors,
+        "focus_visible": FOCUS_VISIBLE,
+        "tab_gap": str(TAB_GAP),
+        "button_corner": str(_BUTTON_CORNER),
         "sidebar_disabled": blend(colors["ink"], colors["sidebar"], DISABLED_SIDEBAR_OPACITY),
         "separator": blend(colors["ink"], colors["sidebar"], 0.15),
         "progress_text": blend(colors["ink"], colors["canvas"], 0.55),

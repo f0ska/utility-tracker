@@ -60,11 +60,20 @@ archived as a portable ZIP; the Linux delivery is built inside an Ubuntu 22.04 c
 an AppImage. `qt_delivery/package_common.py` owns what both contain: the PyInstaller
 command, the Google client, the notices and the file manifest. The two builders own only their
 platform layout.
-Both layouts carry the icon, the sidebar and control icons with their licence and provenance
-files, the two logos, the project licence, the notice index `THIRD_PARTY_NOTICES.md` and
-time-zone data, so a system without its own resolves `Europe/Kyiv` too.
+Both layouts carry the light application icon, which is also the default of the desktop
+installer, the sidebar and control icons with their licence and provenance files, the two
+logos, the project licence, the notice index `THIRD_PARTY_NOTICES.md` and time-zone data, so a
+system without its own resolves `Europe/Kyiv` too. The AppImage file and `UtilityTracker.exe`
+show the same icon.
+
+Both layouts also carry the translation files of Qt, which PyInstaller collects with the Qt
+modules. `qt_ui/bootstrap.py` loads `qtbase_uk.qm`, the Ukrainian texts of Qt's own menus and
+buttons, whatever the system language is. Without this file the build stops.
 
 The Windows program is built with `--windowed`: Windows opens no console for it.
+Start it from a local disk. On a virtio-fs folder shared with a virtual machine it stops with
+`Module object for pyimod02_importers is NULL!`: the PyInstaller loader resolves its own path
+first, and Python [cannot do that there](https://gitlab.com/virtio-fs/virtiofsd/-/issues/32).
 
 On Linux PyInstaller points `LD_LIBRARY_PATH`, `QT_PLUGIN_PATH` and `QML2_IMPORT_PATH` at the
 bundle. `app_qt.py` restores the user's `LD_LIBRARY_PATH` at process start. `qt_ui/bootstrap.py`

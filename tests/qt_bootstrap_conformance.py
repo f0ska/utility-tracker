@@ -10,7 +10,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialogButtonBox,
+    QLineEdit,
+    QWidget,
+)
 
 from paths import APP_ID
 from qt_ui.bootstrap import create_qt_application
@@ -48,6 +53,15 @@ class QtBootstrapConformanceTests(unittest.TestCase):
         widget.close()
         widget.deleteLater()
         self.application.processEvents()
+
+    def test_texts_of_qt_are_ukrainian_and_keep_their_shortcuts(self):
+        field = QLineEdit("текст")
+        captions = [action.text().replace("&", "") for action in field.createStandardContextMenu().actions()]
+        self.assertIn("Копіювати\tCtrl+C", captions)
+        self.assertIn("Вставити\tCtrl+V", captions)
+        cancel = QDialogButtonBox.StandardButton.Cancel
+        buttons = QDialogButtonBox(cancel)
+        self.assertEqual("Скасувати", buttons.button(cancel).text())
 
     def test_packaged_linux_process_keeps_its_qt_paths_from_other_programs(self):
         with tempfile.TemporaryDirectory() as directory:

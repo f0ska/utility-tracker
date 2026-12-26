@@ -31,7 +31,7 @@ from tests.household_records import (
 )
 from tests.legacy_services import create_preset_service
 from tests.parity import catalogue_cases, household_cases, household_screen_cases
-from tests.qt_dialog_helpers import open_windows, rendered_labels
+from tests.qt_dialog_helpers import WindowWatch, open_windows, rendered_labels
 
 
 class QtHouseholdConformanceTests(
@@ -40,6 +40,10 @@ class QtHouseholdConformanceTests(
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        super().setUp()
+        self.windows = WindowWatch(self)
 
     def make_page(self, kind):
         if kind == 'tariffs':
@@ -132,6 +136,7 @@ class QtHouseholdConformanceTests(
 
     def new_view(self):
         view = QtPage()
+        self.windows.expected.append(view.widget)
         view.widget.show()
         return view
 

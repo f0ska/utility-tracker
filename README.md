@@ -28,7 +28,7 @@ pip install -r requirements.txt
 ```
 
 On Linux, GTK/PyGObject is usually installed through the system package manager.
-The GTK conformance suite also requires Xvfb, a D-Bus session, `xwininfo` from
+The GTK conformance suite needs GTK 4.10 or later. It also requires Xvfb, a D-Bus session, `xwininfo` from
 `x11-utils` to identify windows and ImageMagick with Pillow to inspect rendered
 windows during native UI checks. The remaining packages supply the icons, the font
 and the desktop commands it uses.

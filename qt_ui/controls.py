@@ -8,6 +8,7 @@ from typing import Any
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QFocusEvent,
     QFontMetricsF,
     QHideEvent,
     QIcon,
@@ -60,6 +61,7 @@ from qt_ui.styles import (
     DISABLED_BUTTON_OPACITY,
     DISABLED_OPACITY,
     DISABLED_STEP_OPACITY,
+    FOCUS_VISIBLE,
     MENU_COLORS,
     blend,
 )
@@ -184,6 +186,19 @@ class DropDown(QComboBox):
         size = self.sizeHint()
         return QSize(min(size.width(), _NARROW_CHOICE), size.height())
 
+    def showPopup(self) -> None:
+        """Open a list as wide as its longest caption, inside the screen."""
+        view, screen = self.view(), self.screen().availableGeometry()
+        needed = view.sizeHintForColumn(0) + 2
+        if self.count() > self.maxVisibleItems():
+            needed += view.verticalScrollBar().sizeHint().width()
+        view.setMinimumWidth(min(needed, screen.width()) if needed > self.width() else 0)
+        super().showPopup()
+        popup = view.window()
+        beyond = popup.geometry().right() - screen.right()
+        if beyond > 0:
+            popup.move(popup.x() - beyond, popup.y())
+
     def wheelEvent(self, event: QWheelEvent) -> None:
         # The page below the pointer scrolls; the choice stays.
         event.ignore()
@@ -244,6 +259,7 @@ class NumberField(QSpinBox):
         self._steps = (
             _StepButton(DECREASE_ICON, self, self.stepDown), _StepButton(INCREASE_ICON, self, self.stepUp),
         )
+        self._steps[1].setProperty("last", True)
         self.valueChanged.connect(lambda _value: self._apply_limits())
         self._apply_limits()
 
@@ -265,10 +281,25 @@ class NumberField(QSpinBox):
     def fixup(self, text: str) -> str:
         return str(max(self.minimum(), min(self.maximum(), int(text)))) if text.isdecimal() else super().fixup(text)
 
+    def _place_steps(self) -> None:
+        # The border of a focused field is wider.
+        border = 2 if self.hasFocus() else 1
+        for index, step in enumerate(self._steps):
+            left = self.width() - 1 - _StepButton.WIDTH * (2 - index)
+            right = self.width() - border if index == 1 else left + _StepButton.WIDTH
+            step.setGeometry(left, border, right - left, self.height() - 2 * border)
+
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        for index, step in enumerate(self._steps):
-            step.setGeometry(self.width() - 1 - _StepButton.WIDTH * (2 - index), 1, _StepButton.WIDTH, self.height() - 2)
+        self._place_steps()
+
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        super().focusInEvent(event)
+        self._place_steps()
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        super().focusOutEvent(event)
+        self._place_steps()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         # Neither the number nor the page moves, as in GTK.
@@ -292,7 +323,7 @@ class _StepButton(QPushButton):
         color = colors["ink"] if self.isEnabled() else blend(colors["ink"], colors["input"], DISABLED_STEP_OPACITY)
         glyph = tinted_pixmap(self._glyph, color, 16, self.devicePixelRatioF())
         with QPainter(self) as painter:
-            painter.drawPixmap((self.width() - 15) // 2, (self.height() - 16) // 2, glyph)
+            painter.drawPixmap((self.WIDTH - 15) // 2, (self.height() - 16) // 2, glyph)
 
 
 class _TabBar(QTabBar):
@@ -533,7 +564,7 @@ class CopyAmountButton(QPushButton):
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
-        name = "success_ink" if self._copied else "ink" if self.underMouse() or self.hasFocus() else "muted"
+        name = "success_ink" if self._copied else "ink" if self.underMouse() or (self.hasFocus() and self.property(FOCUS_VISIBLE)) else "muted"
         glyph = tinted_pixmap(
             CHECK_ICON if self._copied else COPY_ICON, palette_for(is_dark())[name], 16, self.devicePixelRatioF(),
         )

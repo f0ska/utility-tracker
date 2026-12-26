@@ -18,7 +18,7 @@ from qt_delivery import build_linux_layout, build_windows, package_common
 from qt_delivery.verify_notices import notice_problems
 
 ROOT = Path(__file__).resolve().parents[1]
-RESOURCES = ("assets", "icon.svg", "LICENSE", "THIRD_PARTY_NOTICES.md", "app_qt.py")
+RESOURCES = ("assets", "LICENSE", "THIRD_PARTY_NOTICES.md", "app_qt.py")
 
 
 class PackageContentTests(unittest.TestCase):
@@ -159,7 +159,9 @@ class PackageContentTests(unittest.TestCase):
             ):
                 package_common.copy_tracked_licenses("appimage-runtime", self.notices)
 
-    def build(self, module, freeze=lambda _command: None) -> tuple[Path, list[str]]:
+    def build(
+        self, module, freeze=lambda _command: None, translation: str = "qtbase_uk.qm",
+    ) -> tuple[Path, list[str]]:
         """Run a builder in a copy of the tracked material, with PyInstaller and ELF tools replaced."""
         root = Path(tempfile.mkdtemp(dir=self.root))
         for name in RESOURCES:
@@ -176,7 +178,7 @@ class PackageContentTests(unittest.TestCase):
                 for path in (
                     "UtilityTracker", f"{qt}/lib/libQt6Gui.so.6", f"{qt}/plugins/platforms/libqxcb.so",
                     f"{qt}/plugins/platformthemes/libqgtk3.so",
-                    f"{qt}/plugins/platformthemes/libqxdgdesktopportal.so",
+                    f"{qt}/plugins/platformthemes/libqxdgdesktopportal.so", f"{qt}/translations/{translation}",
                 ):
                     (program / path).parent.mkdir(parents=True, exist_ok=True)
                     (program / path).write_text(path)
@@ -213,9 +215,12 @@ class PackageContentTests(unittest.TestCase):
                 self.assertEqual([sys.executable, "-m", "PyInstaller"], command[:3])
                 self.assertEqual(str(root / "app_qt.py"), command[-1])
                 self.assertEqual(module is build_windows, "--windowed" in command)
-                contents.append([
-                    option.replace(str(root), "") for option in command if option != "--windowed"
-                ])
+                platform_options = ["--windowed", "--icon", str(root / "assets/icon-light.ico")]
+                if module is build_windows:
+                    start = command.index("--windowed")
+                    self.assertEqual(platform_options, command[start:start + 3])
+                    del command[start:start + 3]
+                contents.append([option.replace(str(root), "") for option in command])
                 if module is build_windows:
                     unpacked = self.root / "unpacked"
                     with zipfile.ZipFile(root / "dist/UtilityTracker-windows-portable.zip") as archive:
@@ -225,6 +230,9 @@ class PackageContentTests(unittest.TestCase):
                 else:
                     program = root / "AppDir/usr/bin/UtilityTracker"
                     notices = root / "AppDir/usr/share/licenses/UtilityTracker"
+                    self.assertEqual(
+                        (ROOT / "assets/icon-light.svg").read_bytes(), (root / "AppDir/utilitytracker.svg").read_bytes(),
+                    )
                 files = self.assert_manifest(program, notices)
                 self.assertEqual(module is build_windows, any("libqgtk3" in name for name in files))
                 appimage = module is build_linux_layout
@@ -237,11 +245,16 @@ class PackageContentTests(unittest.TestCase):
         for option in (
             "tzdata", f"/assets/icons/lucide{separator}assets/icons/lucide",
             f"/assets/icons/adwaita{separator}assets/icons/adwaita", f"/assets/logo-light.svg{separator}assets",
-            f"/assets/logo-dark.svg{separator}assets", f"/icon.svg{separator}.", f"/LICENSE{separator}.",
+            f"/assets/logo-dark.svg{separator}assets", f"/assets/icon-light.svg{separator}assets", f"/LICENSE{separator}.",
             f"/THIRD_PARTY_NOTICES.md{separator}.",
         ):
             self.assertIn(option, contents[0])
         self.assertEqual({"appimage-runtime"}, notice_sets[1] - notice_sets[0])
+
+    def test_package_without_the_ukrainian_texts_of_qt_stops_the_build(self):
+        for module in (build_windows, build_linux_layout):
+            with self.subTest(module=module.__name__), self.assertRaisesRegex(RuntimeError, "qtbase_uk.qm"):
+                self.build(module, translation="qtbase_de.qm")
 
     def test_google_client_of_the_build_is_validated_bundled_and_never_shown(self):
         self.install("sample", {"sample/LICENSE": "terms"})

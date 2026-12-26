@@ -150,7 +150,8 @@ class QualityDiffScriptTests(unittest.TestCase):
 class QtPackagingInventoryTests(unittest.TestCase):
     def test_source_inventory_names_only_tracked_delivery_material(self):
         inventory = distribution_files(ROOT)
-        self.assertEqual(ROOT / "icon.svg", inventory.icon)
+        self.assertEqual(ROOT / "assets/icon-light.svg", inventory.icon)
+        self.assertEqual(ROOT / "assets/icon-light.ico", inventory.windows_icon)
         self.assertEqual(ROOT / "LICENSE", inventory.license)
         self.assertTrue(inventory.license.is_file())
         self.assertEqual(ROOT / "THIRD_PARTY_NOTICES.md", inventory.third_party_notices)
@@ -163,7 +164,7 @@ class QtPackagingInventoryTests(unittest.TestCase):
         with patch.object(sys, "frozen", True, create=True), patch.object(
             sys, "_MEIPASS", "/bundle", create=True
         ):
-            self.assertEqual(Path("/bundle/icon.svg"), resource_path("icon.svg"))
+            self.assertEqual(Path("/bundle/assets/icon-light.svg"), resource_path("assets/icon-light.svg"))
 
     def test_copied_frozen_bundle_retains_every_icon_and_notice(self):
         import shutil
@@ -174,7 +175,7 @@ class QtPackagingInventoryTests(unittest.TestCase):
         from qt_delivery.package_common import require_delivery_material
         with tempfile.TemporaryDirectory() as directory:
             bundle = Path(directory)
-            for name in ("icon.svg", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+            for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
                 shutil.copy2(ROOT / name, bundle / name)
             shutil.copytree(ROOT / "assets", bundle / "assets")
             require_delivery_material(bundle)
@@ -185,7 +186,7 @@ class QtPackagingInventoryTests(unittest.TestCase):
             for relative in [
                 *SIDEBAR_ICONS.values(), "assets/icons/lucide/LICENSE", "assets/icons/lucide/PROVENANCE.md",
                 *CONTROL_ICONS, "assets/icons/adwaita/LICENSE", "assets/icons/adwaita/PROVENANCE.md",
-                "assets/logo-light.svg", "assets/logo-dark.svg",
+                "assets/logo-light.svg", "assets/logo-dark.svg", "assets/icon-light.svg", "assets/icon-light.ico",
             ]:
                 target = bundle / relative
                 data = target.read_bytes()

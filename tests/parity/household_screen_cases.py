@@ -63,6 +63,14 @@ class HouseholdScreenCases:
         screen.refresh()
         return view
 
+    def open_in_kyiv_month(self: Any, page, key, month: str):
+        """Open a form while it is this month in Kyiv, whatever the clock of the computer says."""
+        with patch('application.desktop.household_workflow.datetime') as clock:
+            clock.now.side_effect = lambda _zone: datetime.fromisoformat(month + '-01')
+            editor = self.open(page, key)
+        self.assertEqual(month, editor.text('month'))
+        return editor
+
     def refresh(self: Any, page):
         """Reload a page of make_shared_page after a change made behind it."""
         self.screens[page].refresh()
@@ -285,7 +293,7 @@ class HouseholdScreenCases:
         workflow = self.workflow
         old, new, accounts = self.water_providers()
         shell, page = self.open_services()
-        connection = self.open(page, 'new')
+        connection = self.open_in_kyiv_month(page, 'new', '2026-03')
         self.choose(connection.choices['service'], 'water-2')
         self.choose(connection.choices['provider'], old)
         self.fill(connection.entries['month'], '2026-13')
@@ -518,8 +526,8 @@ class HouseholdScreenCases:
         self.assertEqual({spare.stream.stream_id}, {source.stream_id for row in bound for source in row.sources})
 
         self.now = datetime(2026, 3, 21)
-        assignment = self.open(page, (service.service_id, 'assignment'))
-        self.submit(assignment, month='2026-03')
+        assignment = self.open_in_kyiv_month(page, (service.service_id, 'assignment'), '2026-03')
+        self.submit(assignment)
         self.choose(assignment.choices['plan'], plan.plan_id)
         self.submit(assignment)
         self.assertEqual(plan.plan_id, workflow.resolve_service(service.service_id, '2026-03').assignment.plan_id)

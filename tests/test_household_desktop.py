@@ -2139,15 +2139,17 @@ class HouseholdDesktopTests(HouseholdFixture):
     def test_dashboard_consolidates_readings_and_keeps_payment_reminder(self):
         from tests.test_household_reminders import multi_stream_fixture
         expected = multi_stream_fixture(self)
-        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 4, 21))
+        now = datetime(2026, 4, 20)
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now)
         workflow.select_household(self.a)
         before = tuple(self.conn.iterdump())
-        for _ in range(2):
+        for day, payment in ((20, 'Наближається термін оплати (до 20 числа)!'), (21, 'Термін оплати минув (до 20 числа)!')):
+            now = datetime(2026, 4, day)
             reminders = workflow.dashboard().reminders
             missing = [r for r in reminders if r.title == 'Потрібні показники']
             self.assertEqual(1, len(missing))
             self.assertCountEqual(expected.split('\n'), missing[0].message.split('\n'))
-            self.assertEqual(1, sum(r.title == 'Наближається термін оплати (до 20 числа)!' for r in reminders))
+            self.assertEqual([payment], [r.title for r in reminders if 'оплати' in r.title])
             self.assertEqual(before, tuple(self.conn.iterdump()))
         workflow.enter_household_management()
         self.conn.commit()

@@ -1,8 +1,9 @@
 """Connection of a catalogue service and its transfer to another provider."""
 from collections.abc import Callable, Iterable
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import timedelta
 
+from application.desktop.household_workflow import kyiv_clock
 from application.desktop.interfaces import DesktopWorkflows
 from application.household_storage import (
     ServiceChange,
@@ -123,7 +124,7 @@ class ServiceConnectionForm:
         editor.choice('method', 'Спосіб нарахування', BILLING_METHODS)
         self._plan_row = body.add_section()
         editor.choice('plan', 'Тариф', [], area=self._plan_row)
-        editor.entry('month', 'Перший місяць РРРР-ММ', month or date.today().strftime('%Y-%m'))
+        editor.entry('month', 'Перший місяць РРРР-ММ', month or kyiv_clock().strftime('%Y-%m'))
         self._switch_day = None
         if self.service is not None:
             self._switch_day = body.add_section()

@@ -68,7 +68,10 @@ class DesktopReadWorkflow:
         if now.day >= 15 and self._account_ledger.has_outstanding_before(current_period):
             reminder_items.append(Reminder(
                 kind=ReminderKind.PAYMENT_DUE,
-                title="Наближається термін оплати (до 20 числа)!",
+                title=(
+                    "Наближається термін оплати (до 20 числа)!" if now.day <= 20
+                    else "Термін оплати минув (до 20 числа)!"
+                ),
                 message=(
                     "У вас є неоплачені комунальні послуги "
                     "за попередні періоди."

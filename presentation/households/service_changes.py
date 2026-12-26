@@ -230,7 +230,7 @@ class ServiceChanges:
     def assignment(self, context: HouseholdContext, service_id: str) -> Editor:
         workflows = self.workflows
         editor = self._open_editor('Призначення з місяця')
-        editor.entry('month', 'Місяць РРРР-ММ', date.today().strftime('%Y-%m'))
+        editor.entry('month', 'Місяць РРРР-ММ', kyiv_clock().strftime('%Y-%m'))
         chosen: dict[str, str] = {}
         loaded = False
 

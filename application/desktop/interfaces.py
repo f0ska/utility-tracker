@@ -4,12 +4,8 @@ from typing import Protocol
 
 from application.catalogue_storage import (
     CatalogServiceCommand,
-    CatalogServicePreparation,
     ProviderAvailabilityNotice,
     ProviderCutoffPreparation,
-    ProviderServiceCommand,
-    ProviderServicePreparation,
-    UtilityCatalogueCommand,
 )
 from application.desktop.contract import (
     BalanceAdjustmentForm,
@@ -42,11 +38,9 @@ from application.desktop.household_contract import (
     HouseholdMeterForm,
     HouseholdResumeForm,
     HouseholdTerminalForm,
-    HouseholdUtilityForm,
     SharedPlanForm,
     SharedPlanPreview,
     SharedRateEdit,
-    UtilityCatalogueForm,
 )
 from application.desktop.metering_contract import HouseholdMeteringScreen
 from application.household_storage import (
@@ -58,8 +52,6 @@ from application.household_storage import (
     ServiceChange,
     ServiceConfigurationPreparation,
     ServiceSetup,
-    UtilityAgreementChange,
-    UtilityAgreementSetup,
 )
 from core.catalog import TariffRateDefinition
 from core.households import (
@@ -87,7 +79,6 @@ from core.service_catalogue import (
     ProviderOffering,
     ProviderService,
     ServiceTariffPlan,
-    ServiceType,
     TariffPlan,
 )
 from core.settlement import AccountSettlement
@@ -152,22 +143,11 @@ class _SharedPlanCopyAndCancelWorkflows(Protocol):
     def copy_plan(self, form: SharedPlanForm, name: str) -> HouseholdPlan: ...
 
 
-class _ProviderOfferingLookups(Protocol):
+class _CatalogueOperations(Protocol):
     def list_suppliers(self) -> tuple[Supplier, ...]: ...
-    def list_service_types(self) -> tuple[ServiceType, ...]:
-        """List service classifications by measurement kind, including services without measurement."""
-        ...
-
+    def create_provider(self, name: str) -> Supplier: ...
     def list_provider_offerings(self, provider_id: str | None = None, service_type_id: str | None = None) -> tuple[ProviderOffering, ...]: ...
 
-
-class _ProviderOfferingEdits(Protocol):
-    def create_provider(self, name: str) -> Supplier: ...
-    def catalogue_form(self, command: UtilityCatalogueCommand) -> UtilityCatalogueForm: ...
-    def submit_catalogue(self, form: UtilityCatalogueForm) -> ServiceType | ProviderOffering | TariffPlan: ...
-
-
-class _CatalogueScreenOperations(Protocol):
     def list_catalog_services(self) -> tuple[CatalogService, ...]:
         """List globally selectable catalogue services used by provider services and service tariffs."""
         ...
@@ -193,20 +173,11 @@ class _HouseholdPlanListing(Protocol):
     def list_plans(self) -> tuple[HouseholdPlan, ...]: ...
 
 
-class DesktopCatalogueEditorWorkflows(
-    _ProviderOfferingLookups,
-    _ProviderOfferingEdits,
+class DesktopCatalogueScreenWorkflows(
+    _CatalogueOperations,
     _SharedPlanRateWorkflows,
     _SharedPlanCopyAndCancelWorkflows,
     _HouseholdPlanCreation,
-    Protocol,
-):
-    """Provider offering and shared household plan editing for the catalogue."""
-
-
-class DesktopCatalogueScreenWorkflows(
-    DesktopCatalogueEditorWorkflows,
-    _CatalogueScreenOperations,
     _HouseholdPlanListing,
     Protocol,
 ):
@@ -221,18 +192,9 @@ class DesktopHouseholdPlanWorkflows(
     """Rate edits and copies of shared household plans."""
 
 
-class DesktopCatalogueWorkflows(
-    _ProviderOfferingLookups,
-    _ProviderOfferingEdits,
-    _CatalogueScreenOperations,
-    Protocol,
-):
-    def prepare_catalog_service(self, command: CatalogServiceCommand) -> CatalogServicePreparation: ...
-    def commit_catalog_service(self, expected: CatalogServicePreparation) -> CatalogService: ...
+class DesktopCatalogueWorkflows(_CatalogueOperations, Protocol):
     def list_available_provider_services(self, catalog_service_id: str, month: str) -> tuple[ProviderService, ...]: ...
     def provider_availability_notices(self, household_id: str) -> tuple[ProviderAvailabilityNotice, ...]: ...
-    def prepare_provider_service(self, command: ProviderServiceCommand) -> ProviderServicePreparation: ...
-    def commit_provider_service(self, expected: ProviderServicePreparation) -> ProviderService: ...
 
 
 class DesktopHouseholdWorkflows(
@@ -244,8 +206,6 @@ class DesktopHouseholdWorkflows(
     def commit_service(
         self, expected: ServiceConfigurationPreparation, *, readings: tuple[HouseholdStreamInput, ...] = (),
     ) -> HouseholdService: ...
-    def utility_form(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> HouseholdUtilityForm: ...
-    def submit_utility(self, form: HouseholdUtilityForm) -> HouseholdService: ...
     def displaced_account_ids(self, context: HouseholdContext, service_id: str) -> tuple[str, ...]: ...
     def account_correction_form(self, context: HouseholdContext, account_id: str) -> AccountCorrectionForm: ...
     def submit_account_correction(self, form: AccountCorrectionForm, *, title: str, account_number: str | None) -> HouseholdAccount: ...

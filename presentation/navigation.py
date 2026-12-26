@@ -13,14 +13,16 @@ from application.desktop.contract import (
     DesktopActionCommand,
     DesktopWorkflowError,
     DetailsScreen,
-    GettingStartedProgress,
     RefreshTarget,
 )
+from application.desktop.household_workflow import kyiv_clock
 from application.desktop.interfaces import DesktopWorkflows
 from constants import APP_LOGGER_NAME
 from core.households import HouseholdContext, PendingFinalReading
+from presentation.catalogue.screen import CatalogueScreen
 from presentation.command_errors import command_error_message
 from presentation.entry_forms import EntryFormFlows
+from presentation.getting_started import GuideState, render_guide
 from presentation.households.accounts import HouseholdAccountScreen
 from presentation.households.management import (
     HouseholdManagementScreen,
@@ -33,7 +35,7 @@ from presentation.households.selection import (
 )
 from presentation.households.services import HouseholdServicesScreen
 from presentation.households.terminal import terminal_editor
-from presentation.views import Page, SelectorView
+from presentation.views import Page, PageTabs, SelectorView
 
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
 
@@ -79,15 +81,6 @@ _WORKSPACE_FREE_ROUTES = frozenset({MANAGEMENT, GETTING_STARTED, CATALOGUE, SETT
 _SIDEBAR_OWNERS = {SERVICE_ACCOUNT: SERVICES, DETAILS: HISTORY}
 
 
-@dataclass(frozen=True)
-class GuideState:
-    """What the getting-started guide shows, bound to the workspace it was read from."""
-
-    context: HouseholdContext | None
-    progress: GettingStartedProgress | None
-    has_active_households: bool
-
-
 class ApplicationLog(Protocol):
     def get_log_status(self) -> Mapping[str, Any]: ...
 
@@ -116,6 +109,8 @@ class ShellNavigation:
     meters: HouseholdMetersScreen
     services: HouseholdServicesScreen
     accounts: HouseholdAccountScreen
+    catalogue: CatalogueScreen
+    guide_page: Page
 
     def _initialize_shell_navigation(self) -> None:
         self._managing_households = False
@@ -133,9 +128,14 @@ class ShellNavigation:
             "show_error": lambda *args, **kwargs: self.show_error_dialog(*args, **kwargs),
         }
 
-    def _create_household_screens(
+    def _create_screens(
         self, selector: SelectorView, *, management: Page, meters: Page, services: Page, account: Page,
+        catalogue: PageTabs, guide: Page, catalogue_only: bool,
     ) -> None:
+        """Create the shared screens on the pages of the current window.
+
+        A catalogue_only database began empty and holds no plans of built-in service types.
+        """
         self.household_selector = HouseholdSelector(
             self.workflows, selector, self._workspace_changed,
             open_management=lambda: self.switch_tab(MANAGEMENT),
@@ -154,6 +154,13 @@ class ShellNavigation:
         self.accounts = HouseholdAccountScreen(
             self.workflows, account, self._household_changed, back=self.close_service_account,
         )
+        self.catalogue = CatalogueScreen(
+            self.workflows, catalogue, today=lambda: kyiv_clock().date(),
+            on_changed=self._household_changed, on_cutoff_changed=self._provider_cutoff_changed,
+            allow_older_provider_actions=not catalogue_only,
+            shared_plans_allowed=lambda: not catalogue_only and self._workspace_actions_allowed(),
+        )
+        self.guide_page = guide
 
     def _start_shell_navigation(self) -> None:
         self._show_route(DASHBOARD)
@@ -232,7 +239,7 @@ class ShellNavigation:
         try:
             screen = self.workflows.details(period)
         except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
+            self.show_error_dialog("Помилка", command_error_message(error))
             self.switch_tab(origin)
             return
         self.show_details(
@@ -268,8 +275,10 @@ class ShellNavigation:
             self.meters.refresh()
         elif route == MANAGEMENT:
             self.household_management.refresh()
-        else:
-            self.refresh_native_page(route, restart=restart)
+        elif route == CATALOGUE:
+            self.catalogue.refresh()
+        elif route == HISTORY:
+            self.refresh_history_page(restart=restart)
 
     def refresh_dashboard(self) -> None:
         active = self._has_active_households
@@ -287,9 +296,9 @@ class ShellNavigation:
         progress = self.workflows.getting_started(screen) if screen is not None else None
         guide = GuideState(self.workflows.context, progress, active)
         if not active or (screen is not None and not screen.has_saved_charge):
-            self.show_dashboard_guide(guide, screen)
+            self._render_guide(self.show_dashboard_guide(screen), guide)
         if help_open:
-            self.show_guide(guide)
+            self._render_guide(self.guide_page, guide)
 
     def refresh_history(self) -> None:
         if self._workspace_actions_allowed():
@@ -398,11 +407,14 @@ class ShellNavigation:
 
     # Getting-started guide
 
+    def _render_guide(self, page: Page, guide: GuideState) -> None:
+        render_guide(page, guide, lambda target: self._navigate_guide(guide, target))
+
     def _navigate_guide(self, guide: GuideState, target: str) -> None:
         try:
             self.workflows.validate_context(guide.context)
         except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
+            self.show_error_dialog("Помилка", command_error_message(error))
             return
         if target == "household":
             if self.workflows.list_households():
@@ -419,7 +431,7 @@ class ShellNavigation:
         }
         if target in categories:
             self.switch_tab(CATALOGUE)
-            self.show_catalogue_category(categories[target])
+            self.catalogue.show_category(categories[target])
         elif target == "period":
             self.show_readings_entry_dialog()
         else:
@@ -433,7 +445,7 @@ class ShellNavigation:
                 raise ConflictError(SELECT_HOUSEHOLD)
             self.workflows.validate_context(context)
         except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
+            self.show_error_dialog("Помилка", command_error_message(error))
             return False
         return True
 
@@ -477,7 +489,7 @@ class ShellNavigation:
                 self._apply_refreshes(result.refresh)
                 return
         except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
+            self.show_error_dialog("Помилка", command_error_message(error))
             return
         if command.action is ActionKey.BILLED:
             self.open_billed_form(command.period, command.service_key)
@@ -544,8 +556,8 @@ class ShellNavigation:
         """Mark active_sidebar_route and apply route_enabled and readings_enabled."""
         raise NotImplementedError
 
-    def refresh_native_page(self, route: str, *, restart: bool = False) -> None:
-        """Reload the history or the catalogue; restart returns it to its first view."""
+    def refresh_history_page(self, *, restart: bool) -> None:
+        """Reload the history; restart returns it to its first view."""
         raise NotImplementedError
 
     def show_dashboard_prompt(self, message: str | None) -> None:
@@ -555,13 +567,8 @@ class ShellNavigation:
     def show_dashboard(self, screen: DashboardScreen) -> None:
         raise NotImplementedError
 
-    def show_dashboard_guide(self, guide: GuideState, screen: DashboardScreen | None) -> None:
-        raise NotImplementedError
-
-    def show_guide(self, guide: GuideState) -> None:
-        raise NotImplementedError
-
-    def show_catalogue_category(self, category: str) -> None:
+    def show_dashboard_guide(self, screen: DashboardScreen | None) -> Page:
+        """Show the reminders of the screen on the dashboard and return the page below them."""
         raise NotImplementedError
 
     def show_details(self, screen: DetailsScreen, *, parent_title: str) -> None:

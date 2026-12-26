@@ -20,8 +20,8 @@ from application.catalogue_storage import CatalogServiceCommand
 from application.desktop.household_contract import SharedRateEdit
 from composition import build_desktop_application
 from core.service_catalogue import CatalogService, ProviderCutoff
-from gtk_ui.catalogue_editors import CatalogueEditors
-from gtk_ui.service_catalogue import GtkCatalogue
+from gtk_ui.views import GtkPageTabs
+from presentation.catalogue.screen import CatalogueScreen
 from tests.gtk_form_style_conformance import assert_muted_breadcrumb, settle
 from tests.gtk_household_controls import (
     catalogue_card,
@@ -39,27 +39,22 @@ def descendants(root):
         child = child.get_next_sibling()
 
 
-class GtkCatalogueWorkflowContractTests(TestCase):
-    def test_constructor_workflow_contracts_match_catalogue_responsibilities(self):
-        editor_members = {
-            'list_suppliers', 'list_service_types', 'list_provider_offerings',
-            'plan_form', 'preview_plan', 'confirm_plan', 'context', 'create_plan',
-            'copy_plan', 'cancel_plan', 'create_provider', 'catalogue_form', 'submit_catalogue',
-        }
-        screen_members = editor_members | {
+class CatalogueWorkflowContractTests(TestCase):
+    def test_constructor_workflow_contract_matches_catalogue_responsibilities(self):
+        expected = {
+            'list_suppliers', 'list_provider_offerings', 'plan_form', 'preview_plan', 'confirm_plan', 'context',
+            'create_plan', 'copy_plan', 'cancel_plan', 'create_provider',
             'list_catalog_services', 'list_provider_services', 'list_service_tariff_plans',
             'list_plans', 'list_provider_cutoffs', 'list_utility_plans', 'rename_provider',
             'prepare_provider_cutoff', 'commit_provider_cutoff',
             'save_catalog_service_with_providers', 'create_service_tariff_plan',
         }
-        for consumer, expected in ((GtkCatalogue, screen_members), (CatalogueEditors, editor_members)):
-            with self.subTest(consumer=consumer.__name__):
-                contract = get_type_hints(consumer.__init__)['workflows']
-                members = {name: value for name, value in getmembers_static(contract) if not name.startswith('_')}
-                self.assertEqual(expected, members.keys())
-                context = members['context']
-                self.assertIsInstance(context, property)
-                self.assertIsNone(context.fset)
+        contract = get_type_hints(CatalogueScreen.__init__)['workflows']
+        members = {name: value for name, value in getmembers_static(contract) if not name.startswith('_')}
+        self.assertEqual(expected, members.keys())
+        context = members['context']
+        self.assertIsInstance(context, property)
+        self.assertIsNone(context.fset)
 
 
 class GtkServiceCatalogueConformanceTests(TestCase):
@@ -69,11 +64,16 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         now = datetime(2026, 12, 7)
         self.workflows = build_desktop_application(database=Path(directory) / 'preview.sqlite',
                                                    clock=lambda: now).workflows
-        self.catalogue = GtkCatalogue(self.workflows, today=now.date)
+        self.tabs = GtkPageTabs()
+        self.shared_plans_allowed = False
+        self.catalogue = CatalogueScreen(
+            self.workflows, self.tabs, today=now.date, on_changed=lambda: None, on_cutoff_changed=lambda: None,
+            allow_older_provider_actions=True, shared_plans_allowed=lambda: self.shared_plans_allowed,
+        )
         self.catalogue.refresh()
         self.window = Gtk.Window()
         self.addCleanup(self.window.destroy)
-        self.window.set_child(self.catalogue.widget)
+        self.window.set_child(self.tabs.widget)
         self.window.present()
         while GLib.MainContext.default().iteration(False):
             pass
@@ -113,9 +113,9 @@ class GtkServiceCatalogueConformanceTests(TestCase):
             self.workflows.save_catalog_service_with_providers(
                 CatalogServiceCommand(CatalogService(key, title)), (provider,), (),
             )
-        self.catalogue.widget.set_current_page(1)
+        self.tabs.widget.set_current_page(1)
         self.catalogue.refresh()
-        page = self.catalogue.pages['providers']
+        page = self.tabs.pages['providers'].widget
         month_caption = 'Перший місяць без послуги (РРРР-ММ)'
         confirm_caption = 'Підтвердити припинення'
 
@@ -169,7 +169,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         provider, = self.workflows.list_suppliers()
         self.assertEqual('Міськводоканал', provider.name)
         self.assertEqual((provider.supplier_id,), tuple(item.provider_id for item in self.workflows.list_provider_services()))
-        services = self.catalogue.pages['services']
+        services = self.tabs.pages['services'].widget
         card = catalogue_card(services, 'Водопостачання')
         self.assertEqual([], [w.get_label() for w in descendants(services) if isinstance(w, Gtk.Button)
                               and ('Назад' in (w.get_label() or '') or w.get_label() == 'Відкрити послугу')])
@@ -202,7 +202,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
 
     def test_provider_card_locks_creation_and_lists_tariffs_without_menu_links(self):
         self.window.set_default_size(450, 500)
-        tariffs = self.catalogue.pages['tariffs']
+        tariffs = self.tabs.pages['tariffs'].widget
         create, = catalogue_inline_buttons(tariffs, 'Новий тариф')
         self.assertFalse(create.get_sensitive())
         self.assertTrue(create.has_css_class('btn-primary'))
@@ -213,8 +213,8 @@ class GtkServiceCatalogueConformanceTests(TestCase):
             CatalogServiceCommand(CatalogService('unrelated', 'Чужа послуга')), (other.supplier_id,), (),
         )
         self.catalogue.refresh()
-        self.catalogue.widget.set_current_page(1)
-        providers = self.catalogue.pages['providers']
+        self.tabs.widget.set_current_page(1)
+        providers = self.tabs.pages['providers'].widget
         card = catalogue_card(providers, provider.name)
         (menu, rename), = catalogue_menu_items(card, 'Редагувати назву')
         settle()
@@ -235,7 +235,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self._find(modal, Gtk.CheckButton, other.name).set_active(True)
         self._add_draft(modal, 'Ще одна мережа')
         self._click(modal, 'Створити послугу')
-        self.assertEqual(1, self.catalogue.widget.get_current_page())
+        self.assertEqual(1, self.tabs.widget.get_current_page())
         card = catalogue_card(providers, provider.name)
         self._find(card, Gtk.Label, 'Послуга: Підключена послуга')
         created = next(record for record in self.workflows.list_catalog_services()
@@ -258,14 +258,14 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self._click(modal, 'Створити тариф')
         plan, = self.workflows.list_service_tariff_plans()
         self.assertEqual((provider.supplier_id, created.catalog_service_id), (plan.provider_id, plan.catalog_service_id))
-        tariffs = self.catalogue.pages['tariffs']
+        tariffs = self.tabs.pages['tariffs'].widget
         heading = 'Тарифи > Мережевий тариф'
         title = self._find(tariffs, Gtk.Label, heading)
         assert_muted_breadcrumb(self, title, 'Тарифи')
         back, = catalogue_inline_buttons(tariffs, '← Назад')
         self.assertIs(title.get_parent(), back.get_parent().get_parent())
         self._click(tariffs, '← Назад')
-        self.catalogue.widget.set_current_page(1)
+        self.tabs.widget.set_current_page(1)
         card = catalogue_card(providers, provider.name)
         self._find(card, Gtk.Label, 'Тариф: Мережевий тариф')
         self.assertFalse(list(catalogue_menu_items(card, 'Мережевий тариф')))
@@ -279,7 +279,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         )
         self.catalogue.refresh()
         # Select the service card that offers the initial tariff context.
-        services = self.catalogue.pages['services']
+        services = self.tabs.pages['services'].widget
         card = catalogue_card(services, service.title)
         self._click(card, 'Додати тариф', in_menu=True)
         modal = self._modal('Новий тариф')
@@ -319,7 +319,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         ))
         self.workflows.confirm_plan(preview, False)
         self.catalogue.refresh()
-        self._click(self.catalogue.pages['tariffs'], 'Змінити тариф', in_menu=True)
+        self._click(self.tabs.pages['tariffs'].widget, 'Змінити тариф', in_menu=True)
         modal = self._modal('Змінити тариф')
         day = self._field(modal, 'Денна, грн/кВт·год')
         night = self._field(modal, 'Нічна, грн/кВт·год')
@@ -331,7 +331,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         plan, = self.workflows.list_service_tariff_plans()
         self.assertEqual(((Decimal('4'), Decimal('6')), (Decimal('2'), Decimal('3'))),
                          tuple(tuple(rate.value for rate in component.rates) for component in plan.components))
-        grid_day, grid_night = [node for node in descendants(self.catalogue.pages['tariffs'])
+        grid_day, grid_night = [node for node in descendants(self.tabs.pages['tariffs'].widget)
                                 if isinstance(node, Gtk.Grid) and node.has_css_class('details-grid')]
         for grid, future, current in ((grid_day, '6', '4'), (grid_night, '3.0000', '2')):
             self.assertEqual(('Діє з', 'Ціна', 'Одиниця'),
@@ -339,7 +339,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
             self.assertEqual(('2027-01-01', future, 'грн/кВт·год'),
                              tuple(grid.get_child_at(column, 1).get_text() for column in range(3)))
             self.assertEqual(current, grid.get_child_at(1, 2).get_text())
-        self._click(self.catalogue.pages['tariffs'], 'Змінити тариф', in_menu=True)
+        self._click(self.tabs.pages['tariffs'].widget, 'Змінити тариф', in_menu=True)
         modal = self._modal('Змінити тариф')
         self._field(modal, 'Нічна, грн/кВт·год').set_text('8')
         self._field(modal, 'Дата застосування (РРРР-ММ-ДД)').set_text('2027-01-01')
@@ -354,9 +354,9 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self._click(modal, 'Закрити')
         gtk_warnings = self.enterContext(warnings.catch_warnings(record=True))
         warnings.filterwarnings('always', message=r"g_value_get_int:.*G_VALUE_HOLDS_INT")
-        self._find(self.catalogue.pages['tariffs'], Gtk.Label, 'Тарифи > Двозонний')
-        self._click(self.catalogue.pages['tariffs'], '← Назад')
-        page = self.catalogue.pages['tariffs']
+        self._find(self.tabs.pages['tariffs'].widget, Gtk.Label, 'Тарифи > Двозонний')
+        self._click(self.tabs.pages['tariffs'].widget, '← Назад')
+        page = self.tabs.pages['tariffs'].widget
         create, = catalogue_inline_buttons(page, 'Новий тариф')
         self.assertTrue(create.get_sensitive())
         toggle = self._find(page, Gtk.Label, 'Розгорнути').get_ancestor(Gtk.ToggleButton)
@@ -401,7 +401,7 @@ class GtkServiceCatalogueConformanceTests(TestCase):
         self.assertEqual(plan.provider_id, self._field(page, 'Постачальник').get_selected_key())
         self.assertEqual(service.catalog_service_id, self._field(page, 'Послуга').get_selected_key())
 
-        self.catalogue.shared_plans_allowed = lambda: True
+        self.shared_plans_allowed = True
         self.catalogue.refresh()
         shared, = catalogue_inline_buttons(page, 'Спільні тарифні плани')
         shared.emit('clicked')

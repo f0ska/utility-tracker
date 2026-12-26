@@ -9,6 +9,7 @@ _BUTTON_ROLES = ("primary", "primary-soft", "secondary", "success", "warning", "
 
 # GTK fades a disabled control itself, and the application style fades buttons once more.
 DISABLED_OPACITY = 0.5
+DISABLED_STEP_OPACITY = 0.3
 DISABLED_BUTTON_OPACITY = 0.45 * DISABLED_OPACITY
 DISABLED_SIDEBAR_OPACITY = 0.3
 UNAVAILABLE_AMOUNT_OPACITY = 0.45
@@ -99,6 +100,13 @@ QLabel[role="history-summary"] { font-size: 12px; }
 QLabel[role="status-badge"] {
     padding: 4px 9px; border-radius: 6px; font-size: 12px; font-weight: 600;
 }
+QLabel[role="filter-count"] {
+    background: @primary_soft; color: @primary_ink;
+    padding: 4px 9px; border-radius: 6px; font-size: 12px; font-weight: 600;
+}
+QLabel[role="progress"] { color: @progress_text; font-size: 11.7px; }
+QProgressBar { background: @trough; border: none; border-radius: 4px; min-height: 8px; max-height: 8px; }
+QProgressBar::chunk { background: #9D9D9D; border-radius: 4px; }
 QLabel[role="status-badge"][tone="unpaid"] { background: @danger_soft; color: @danger_ink; }
 QLabel[role="status-badge"][tone="paid"] { background: @success_soft; color: @success_ink; }
 QLabel[role="status-badge"][tone="prepaid"],
@@ -247,6 +255,11 @@ QPushButton[role="menu-item"] {{
     background: transparent; color: {menu_ink}; border-radius: 9px;
     min-height: 24px; padding: 5px 17px; text-align: left;
 }}
+QPushButton[role="menu-item"]:disabled {{
+    background: transparent; color: {blend(menu_ink, menu_surface, DISABLED_BUTTON_OPACITY)};
+}}
+QFrame[role="menu-separator"] {{ background: {blend(menu_ink, menu_surface, 0.15)}; border: none; }}
+QPushButton[disclosure="true"] {{ padding-right: 38px; }}
 QPushButton[role="menu-item"]:hover {{ background: {blend(menu_ink, menu_surface, 0.07)}; }}
 QPushButton[role="menu-item"]:pressed {{ background: {blend(menu_ink, menu_surface, 0.16)}; }}
 QPushButton[role="copy-amount"] {{
@@ -266,8 +279,11 @@ QPushButton[role="fold"] {{
     background: transparent; color: {colors["ink"]}; font-weight: normal;
     min-height: 0; padding: 0 0 0 16px; text-align: left; border-radius: 6px;
 }}
-QPushButton[role="step"], QPushButton[role="step"]:disabled {{
+QPushButton[role="step"] {{
     background: transparent; border: none; border-left: 1px solid {colors["line"]}; border-radius: 0; padding: 0;
+}}
+QPushButton[role="step"]:disabled {{
+    background: transparent; border-left-color: {blend(colors["line"], colors["input"], DISABLED_STEP_OPACITY)};
 }}
 QPushButton[role="step"]:hover:enabled, QPushButton[role="step"]:pressed {{ background: {colors["primary_soft"]}; }}
 QPushButton[role="log"] {{
@@ -282,6 +298,8 @@ def application_stylesheet(dark: bool) -> str:
         **colors,
         "sidebar_disabled": blend(colors["ink"], colors["sidebar"], DISABLED_SIDEBAR_OPACITY),
         "separator": blend(colors["ink"], colors["sidebar"], 0.15),
+        "progress_text": blend(colors["ink"], colors["canvas"], 0.55),
+        "trough": blend(colors["ink"], colors["canvas"], 0.15),
         "field_disabled": blend(colors["muted"], colors["input"], DISABLED_OPACITY),
         "field_line_disabled": blend(colors["input_line"], colors["surface"], DISABLED_OPACITY),
         "choice_disabled": blend(colors["ink"], colors["surface"], DISABLED_OPACITY),

@@ -6,18 +6,18 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, GLib, Gtk, Pango
 
-from application.desktop.household_workflow import kyiv_clock
 from gtk_ui.appearance import GtkAppearanceSettings, load_scaled_texture
 from gtk_ui.backup_settings import GtkBackupSettings
 from gtk_ui.dashboard import GtkDashboard
 from gtk_ui.details import GtkDetails
 from gtk_ui.form_style import FormPage
 from gtk_ui.history import GtkHistory
-from gtk_ui.service_catalogue import GtkCatalogue
 from gtk_ui.sidebar_icons import sidebar_image
-from gtk_ui.views import GtkPage, GtkSelectorView
+from gtk_ui.views import GtkPage, GtkPageTabs, GtkSelectorView
 from paths import project_path
 from presentation.navigation import (
+    CATALOGUE,
+    GETTING_STARTED,
     HIDE_LOG_BANNER_CAPTION,
     MANAGEMENT,
     METERS,
@@ -65,8 +65,9 @@ def build_shell(shell, appearance, *, catalogue_only):
             sidebar_box.append(shell.sidebar[entry.route])
 
     selector = GtkSelectorView()
-    shell._create_household_screens(
+    shell._create_screens(
         selector, management=GtkPage(), meters=GtkPage(), services=GtkPage(), account=GtkPage(),
+        catalogue=GtkPageTabs(), guide=GtkPage(), catalogue_only=catalogue_only,
     )
     sidebar_box.append(selector.widget)
 
@@ -120,13 +121,7 @@ def build_shell(shell, appearance, *, catalogue_only):
     shell.stack.add_named(shell.meters.view.widget, METERS)
     _build_details_view(shell)
     shell.stack.add_named(shell.services.view.widget, SERVICES)
-    shell.catalogue = GtkCatalogue(
-        shell.workflows, today=lambda: kyiv_clock().date(), on_cutoff_changed=shell._provider_cutoff_changed,
-        allow_older_provider_actions=not catalogue_only,
-        shared_plans_allowed=lambda: not catalogue_only and shell._workspace_actions_allowed(),
-        on_shared_plan_changed=shell._household_changed,
-    )
-    shell.stack.add_named(shell.catalogue.widget, "catalogue")
+    shell.stack.add_named(shell.catalogue.view.widget, CATALOGUE)
     settings = FormPage("Налаштування")
     GtkAppearanceSettings(appearance, shell.win.get_display(), settings)
     shell.backup_settings = GtkBackupSettings(shell, settings)
@@ -191,8 +186,7 @@ def _build_dashboard_view(shell):
     dashboard_page.append(shell.dashboard.widget)
     shell.dashboard.widget.set_vexpand(True)
     shell.stack.add_named(dashboard_page, "dashboard")
-    shell.guide = GtkDashboard(shell.workflows, shell)
-    shell.stack.add_named(shell.guide.widget, "getting-started")
+    shell.stack.add_named(shell.guide_page.widget, GETTING_STARTED)
 
 
 def _build_history_view(shell):

@@ -20,8 +20,10 @@ from application.desktop.contract import (
 from application.desktop.interfaces import DesktopWorkflows
 from presentation.command_errors import command_error_message
 from presentation.navigation import (
+    CATALOGUE,
     DASHBOARD,
     DETAILS,
+    GETTING_STARTED,
     HIDE_LOG_BANNER_CAPTION,
     HISTORY,
     LOG_BANNER_REFRESH_SECONDS,
@@ -32,9 +34,7 @@ from presentation.navigation import (
     SERVICE_ACCOUNT,
     SERVICES,
     SIDEBAR_ROUTES,
-    GuideState,
     ShellNavigation,
-    SidebarRoute,
 )
 from presentation.sidebar_icons import ADD_ICON, WARNING_ICON
 from qt_ui.controls import ElidedLabel, GlyphLabel, IconButton, LogoLabel
@@ -45,14 +45,9 @@ from qt_ui.effects import QtShellEffects
 from qt_ui.entry_forms import QtEntryForms, ShellEffects
 from qt_ui.form_style import PAGE_MARGIN
 from qt_ui.history import QtHistory
-from qt_ui.households.tariffs import QtHouseholdTariffs
 from qt_ui.scrolling import PageStack
 from qt_ui.sidebar_icons import SidebarButton
-from qt_ui.views import QtPage, QtSelectorView
-
-# The catalogue replaces this page; it has no route of its own there.
-_TARIFFS = "tariffs"
-_INTERIM_ROUTES = (SidebarRoute(_TARIFFS, "Тарифи", "tariffs"),)
+from qt_ui.views import QtPage, QtPageTabs, QtSelectorView
 
 
 class QtShell(ShellNavigation, QMainWindow):
@@ -60,7 +55,9 @@ class QtShell(ShellNavigation, QMainWindow):
 
     application_log = app_logging
 
-    def __init__(self, workflows: DesktopWorkflows, effects: ShellEffects | None = None):
+    def __init__(
+        self, workflows: DesktopWorkflows, effects: ShellEffects | None = None, *, catalogue_only: bool = False,
+    ):
         super().__init__()
         self.workflows = workflows
         self.effects = effects or QtShellEffects(self.show_success_dialog, self.show_error_dialog)
@@ -72,7 +69,7 @@ class QtShell(ShellNavigation, QMainWindow):
 
         self._stack = PageStack()
         self._pages: dict[str, QWidget] = {}
-        self._build_pages()
+        self._build_pages(catalogue_only=catalogue_only)
 
         content = QVBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
@@ -96,16 +93,17 @@ class QtShell(ShellNavigation, QMainWindow):
 
     # Assembly
 
-    def _build_pages(self) -> None:
+    def _build_pages(self, *, catalogue_only: bool) -> None:
         self.dashboard = QtDashboard(self.workflows, self)
         self.history = QtHistory(self.workflows, self)
         self.details = QtDetails(self)
         self._selector_view = QtSelectorView()
-        management, meters, services, account = QtPage(), QtPage(), QtPage(), QtPage()
-        self._create_household_screens(
+        management, meters, services, account, guide = QtPage(), QtPage(), QtPage(), QtPage(), QtPage()
+        catalogue = QtPageTabs()
+        self._create_screens(
             self._selector_view, management=management, meters=meters, services=services, account=account,
+            catalogue=catalogue, guide=guide, catalogue_only=catalogue_only,
         )
-        self.tariffs = QtHouseholdTariffs(self.workflows, self._household_changed)
 
         dashboard_page = QWidget()
         dashboard_layout = QVBoxLayout(dashboard_page)
@@ -129,7 +127,8 @@ class QtShell(ShellNavigation, QMainWindow):
             (DETAILS, self.details.widget),
             (METERS, meters.widget),
             (SERVICES, services.widget),
-            (_TARIFFS, self.tariffs.widget),
+            (CATALOGUE, catalogue.widget),
+            (GETTING_STARTED, guide.widget),
             (SERVICE_ACCOUNT, account.widget),
             (MANAGEMENT, management.widget),
         ):
@@ -150,16 +149,21 @@ class QtShell(ShellNavigation, QMainWindow):
 
         self.sidebar: dict[str, SidebarButton] = {}
         shown = [entry for entry in SIDEBAR_ROUTES if entry.route in self._pages]
-        for entry in (*shown, *_INTERIM_ROUTES):
+        for entry in shown:
             button = SidebarButton(entry.icon, entry.caption)
             button.setObjectName(f"route-{entry.route}")
             button.clicked.connect(lambda _checked=False, route=entry.route: self.switch_tab(route))
             self.sidebar[entry.route] = button
-            layout.addWidget(button)
-            layout.addSpacing(11)
+            if not entry.footer:
+                layout.addWidget(button)
+                layout.addSpacing(11)
 
         layout.addWidget(self._selector_view.widget)
         layout.addStretch(1)
+        for entry in shown:
+            if entry.footer:
+                layout.addWidget(self.sidebar[entry.route])
+                layout.addSpacing(8)
 
         self.btn_readings = IconButton(ADD_ICON, READINGS_CAPTION, "#FFFFFF")
         self.btn_readings.setObjectName("open-period-form")
@@ -213,17 +217,14 @@ class QtShell(ShellNavigation, QMainWindow):
         except (DesktopWorkflowError, ValueError) as error:
             self.show_error_dialog("Помилка", command_error_message(error))
 
-    def refresh_native_page(self, route: str, *, restart: bool = False) -> None:
-        if route == HISTORY:
-            self.history.refresh(restart=restart)
-        elif self._workspace_actions_allowed():
-            self.tariffs.refresh()
+    def refresh_history_page(self, *, restart: bool) -> None:
+        self.history.refresh(restart=restart)
 
     def refresh_dashboard(self) -> None:
         try:
             super().refresh_dashboard()
         except DesktopWorkflowError as error:
-            self.show_error_dialog("Помилка", str(error))
+            self.show_error_dialog("Помилка", command_error_message(error))
 
     def show_dashboard_prompt(self, message: str | None) -> None:
         self._dashboard_prompt_label.setText(message or "")
@@ -233,9 +234,8 @@ class QtShell(ShellNavigation, QMainWindow):
     def show_dashboard(self, screen: DashboardScreen) -> None:
         self.dashboard.refresh(screen)
 
-    def show_dashboard_guide(self, guide: GuideState, screen: DashboardScreen | None) -> None:
-        del guide  # The dashboard states what is missing until Qt has the guide.
-        self.dashboard.refresh(screen)
+    def show_dashboard_guide(self, screen: DashboardScreen | None) -> QtPage:
+        return self.dashboard.show_guide(screen)
 
     def show_details(self, screen: DetailsScreen, *, parent_title: str) -> None:
         self.details.show(screen, parent_title=parent_title)

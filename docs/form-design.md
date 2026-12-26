@@ -62,13 +62,15 @@ definition never sees a toolkit type.
 
 | Element | What a screen does with it |
 | --- | --- |
-| `Page` | Starts with a heading, its parent and its commands, then adds texts, headings, cards, tables, a listing or tabs. Creates form windows, also over another form. |
-| `Card` | Adds texts, commands at its end and rarer commands behind «⋮». |
+| `Page` | Starts with a heading, its parent and its commands, then adds texts, headings, cards, filtered cards, tables, a listing, tabs, progress, steps or a command of its own. Creates form windows, also over another form. |
+| `PageTabs` | Pages behind tabs across the whole window, each with its own heading and scrolling. |
+| `Card` | Adds texts, tables, commands at its end and rarer commands behind «⋮», with separators between groups. A long menu has a fixed width and scrolls. |
+| `FilteredCards` | A card of filters that fold away, with their count and a reset, and the matching cards below it. |
 | `Table` | Rows of texts whose last column holds one command or a «⋮» of each row. |
 | `Listing` | A heading, filters that fold away, and a table or a text below them. |
 | `CardArea` | Content of one tab: texts and cards. |
-| `Editor` | A form window: fields under stable keys, footer commands, feedback and dismissal. |
-| `FormArea` | Order of texts, headings, notices, commands, tables and nested sections; it can be hidden. `clear` makes room for changed fields; `Editor.take` keeps their raw text before that. |
+| `Editor` | A form window: fields under stable keys, footer commands, feedback and dismissal. `check` has its caption above, `option` beside the box. |
+| `FormArea` | Order of texts, headings, notices, commands, tables and nested sections with the rhythm of fields, groups or options; it can be hidden. `clear` makes room for changed fields; `Editor.take` keeps their raw text before that. |
 | `Text` | A text or notice that changes; without a text it takes no space. |
 | `Command` | A command of a form that changes its caption, visibility or availability, or is removed. |
 | `SelectorView` | The household selector of the sidebar, or one command in its place. |
@@ -87,7 +89,8 @@ To add a shared screen:
 3. In both shells add the page to the stack.
 4. Add an element to `presentation.views` only when a screen needs one that is missing,
    and implement it in both `views` modules.
-5. Test the screen in `tests/parity/household_screen_cases.py`. Both desktops run it.
+5. Test the screen in `tests/parity`: household screens in `household_screen_cases.py`, the
+   catalogue and the guide in `catalogue_cases.py`. Both desktops run them.
 
 ## Native GTK implementation
 
@@ -162,7 +165,7 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Scrolling page or form | `qt_ui.scrolling.ScrollArea` |
 | Label that wraps | `qt_ui.controls.TextLabel` |
 | Table and its cells | `qt_ui.form_style.table`, `table_cell`; `total` marks a total |
-| Tabs | `qt_ui.controls.Tabs` |
+| Tabs inside a page, tabs across the window | `qt_ui.controls.Tabs`, `PageTabWidget` |
 | Feedback of a form or page | `qt_ui.form_style.FormFeedback` |
 | Whole number with buttons | `qt_ui.controls.NumberField` |
 | Layout whose height follows its width | `qt_ui.layouts.MeasuredLayout` |
@@ -172,7 +175,8 @@ dynamic properties `role` and `tone`; a page sets no colour or font of its own.
 | Alert | `role` `alert` with `tone` `info`, `success` or `danger`; `role` `form-error` |
 | Muted caption | `role` `value-label` |
 | Choice, check box | `qt_ui.controls.KeyDropDown`, `CheckBox`; a choice is as wide as its selected caption |
-| Heading that folds content away | `qt_ui.controls.FoldButton` |
+| Heading or command that folds content away | `qt_ui.controls.FoldButton`, `DisclosureButton` |
+| Count of active filters, progress text | `role` `filter-count`, `progress` |
 | Notice inside a form | `role` `prompt` |
 | Form content that narrows in a wide window | `qt_ui.layouts.ClampLayout` |
 

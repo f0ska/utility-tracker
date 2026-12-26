@@ -4,7 +4,7 @@ A screen definition in presentation builds its content from these elements and n
 toolkit type. gtk_ui.views and qt_ui.views implement each element once.
 """
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Hashable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -12,9 +12,13 @@ from application.desktop.contract import ValidationError
 from presentation.command_errors import COMMAND_FAILURES, command_error_message
 
 CLOSE_CAPTION = 'Закрити'
+RESET_FILTERS_CAPTION = 'Скинути'
+EXPAND_FILTERS_CAPTION = 'Розгорнути'
+COLLAPSE_FILTERS_CAPTION = 'Згорнути'
 
 CommandRole = Literal['primary', 'secondary', 'warning', 'danger']
 NoticeTone = Literal['warning', 'danger']
+AreaRhythm = Literal['fields', 'groups', 'options']
 
 # These workflow problems say more about the typed amount than their error does.
 _AMOUNT_FIELDS = ('payment.custom_amount', 'balance_adjustment.amount')
@@ -62,10 +66,11 @@ class FormArea(Protocol):
         numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
     ) -> None: ...
 
-    def add_section(self, title: str | None = None, *, groups: bool = False) -> 'FormArea':
+    def add_section(self, title: str | None = None, *, rhythm: AreaRhythm = 'fields') -> 'FormArea':
         """Add a nested area; without a title it marks content that is replaced or hidden later.
 
-        An area of groups keeps its sections as far apart as those of the whole form.
+        An area of groups keeps its sections as far apart as those of the whole form, and an
+        area of options keeps its lines close.
         """
         ...
 
@@ -98,6 +103,7 @@ class Editor(ABC):
     def entry(
         self, key: Hashable, caption: str, initial: object = '', *,
         area: FormArea | None = None, read_only: bool = False, field_key: str | None = None,
+        hint: str | None = None,
     ) -> Any:
         """Add a text field to an area of this form, or to its body.
 
@@ -105,11 +111,22 @@ class Editor(ABC):
         """
 
     @abstractmethod
+    def set_text(self, key: Hashable, text: str) -> None:
+        """Replace the text of a field; watch stays silent."""
+
+    @abstractmethod
+    def set_caption(self, key: Hashable, caption: str) -> None: ...
+
+    @abstractmethod
+    def on_enter(self, key: Hashable, callback: Callable[[], None]) -> None:
+        """Call back when Enter is pressed in a text field."""
+
+    @abstractmethod
     def choice(
         self, key: Hashable, caption: str, items: Iterable[tuple[Hashable, str]], selected: Hashable = None, *,
-        area: FormArea | None = None,
+        area: FormArea | None = None, empty: str | None = None, hint: str | None = None,
     ) -> Any:
-        """Add a drop-down; without items it states that nothing can be chosen."""
+        """Add a drop-down; without items it states that nothing can be chosen, or the given reason."""
 
     @abstractmethod
     def replace_choices(self, key: Hashable, items: Iterable[tuple[Hashable, str]], selected: Hashable) -> None:
@@ -121,7 +138,11 @@ class Editor(ABC):
 
     @abstractmethod
     def check(self, key: Hashable, caption: str, checked: bool, *, area: FormArea | None = None) -> None:
-        """Add a check box."""
+        """Add a check box below its caption."""
+
+    @abstractmethod
+    def option(self, key: Hashable, caption: str, checked: bool = False, *, area: FormArea | None = None) -> None:
+        """Add a check box followed by its caption, for a list of options."""
 
     @abstractmethod
     def number(self, key: Hashable, caption: str, *, lower: int, upper: int) -> None:
@@ -213,7 +234,7 @@ class Editor(ABC):
 
 
 class Card(Protocol):
-    """One record: texts, a row of commands and rarer commands behind its menu."""
+    """One record: texts, tables, a row of commands and rarer commands behind its menu."""
 
     def add_text(self, text: str, *, strong: bool = False) -> None: ...
 
@@ -226,13 +247,43 @@ class Card(Protocol):
 
     def add_menu_command(
         self, key: Hashable, caption: str, callback: Callable[[], Editor | None], *, destructive: bool = False,
+        enabled: bool = True,
+    ) -> None: ...
+
+    def add_menu_separator(self) -> None: ...
+
+    def add_table(
+        self, headers: Sequence[str], rows: Iterable[Sequence[str]], *,
+        numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
     ) -> None: ...
 
 
 class CardArea(Protocol):
     def add_text(self, text: str) -> None: ...
 
-    def add_card(self, title: str) -> Card: ...
+    def add_card(self, title: str, *, compact: bool = False) -> Card: ...
+
+
+@dataclass(frozen=True)
+class Filter:
+    """A drop-down that narrows records; its first item shows all of them."""
+
+    key: str
+    caption: str
+    items: Sequence[tuple[str, str]]
+    selected: str
+
+
+class FilteredCards(CardArea, Protocol):
+    """Cards below a card of filters that fold away."""
+
+    def set_summary(self, count: str, summary: str, *, active: bool) -> None:
+        """State the choice beside the title; an active one can be reset."""
+        ...
+
+    def clear(self) -> None:
+        """Remove the cards and texts below the filters."""
+        ...
 
 
 class Table(Protocol):
@@ -285,8 +336,18 @@ class Page(ABC):
         """Name the table that follows outside a card."""
 
     @abstractmethod
-    def add_card(self, title: str | None = None, *, compact: bool = False) -> Card:
-        """Add a card; a compact one has no space around its title."""
+    def add_card(self, title: str | None = None, *, compact: bool = False, long_menu: bool = False) -> Card:
+        """Add a card; a compact one has no space around its title. A long menu scrolls."""
+
+    @abstractmethod
+    def add_progress(self, completed: int, total: int, caption: str) -> None: ...
+
+    @abstractmethod
+    def add_step(
+        self, key: Hashable, title: str, description: str, *, status: str, done: bool,
+        caption: str, callback: Callable[[], Editor | None],
+    ) -> None:
+        """Add one step of a guide: its status, what it is for and the command that leads to it."""
 
     @abstractmethod
     def add_table(
@@ -298,6 +359,12 @@ class Page(ABC):
         """Add records whose filters are folded away unless expanded."""
 
     @abstractmethod
+    def add_filtered_cards(
+        self, title: str, filters: Sequence[Filter], on_change: Callable[[str, str], None],
+    ) -> FilteredCards:
+        """Add cards whose filters are folded away; the callback receives the key and the choice of a filter."""
+
+    @abstractmethod
     def add_tabs(
         self, titles: Sequence[str], selected: int, on_select: Callable[[int], None],
     ) -> tuple[CardArea, ...]: ...
@@ -305,9 +372,16 @@ class Page(ABC):
     @abstractmethod
     def add_command(
         self, key: Hashable, caption: str, callback: Callable[[], Editor | None], *,
-        role: CommandRole = 'secondary',
+        role: CommandRole = 'secondary', enabled: bool = True,
     ) -> None:
         """Add a command beside the heading."""
+
+    @abstractmethod
+    def add_body_command(
+        self, key: Hashable, caption: str, callback: Callable[[], Editor | None], *,
+        role: CommandRole = 'secondary',
+    ) -> None:
+        """Add a command below the texts of the page."""
 
     @abstractmethod
     def add_menu_command(
@@ -340,6 +414,20 @@ class Page(ABC):
                 editor.present()
         except COMMAND_FAILURES as error:
             self.show_error(command_error_message(error))
+
+
+class PageTabs(ABC):
+    """Pages of one route, each behind its tab. Every start call shows a page from its top."""
+
+    @property
+    @abstractmethod
+    def pages(self) -> Mapping[str, Page]: ...
+
+    @abstractmethod
+    def add_page(self, key: str, title: str) -> Page: ...
+
+    @abstractmethod
+    def show(self, key: str) -> None: ...
 
 
 @dataclass(frozen=True)

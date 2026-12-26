@@ -11,7 +11,6 @@ from core.account_ledger import (
     HouseholdHistoryFact,
     HouseholdHistoryReversal,
     HouseholdHistorySnapshot,
-    HouseholdLedgerFact,
 )
 from core.households import HouseholdError, validate_month
 from core.period_workflow import BilledUpdate
@@ -166,14 +165,6 @@ class HouseholdLedger:
     def _facts(self, conn, kind, account_id):
         self._account(conn, account_id)
         return tuple(conn.execute(f'SELECT f.* FROM household_{kind}s f LEFT JOIN household_{kind}_reversals r USING(fact_id) WHERE f.household_id=? AND f.account_id=? AND r.fact_id IS NULL ORDER BY f.effective_month,f.created_at,f.fact_id', (self.household_id, account_id)))
-
-    def list_payments(self, account_id):
-        with self.households.transaction() as conn:
-            return tuple(HouseholdLedgerFact(r['fact_id'], r['effective_month'], Decimal(r['amount']), r['paid_date'], r['source_month'], r['source_service_id']) for r in self._facts(conn, 'payment', account_id))
-
-    def list_adjustments(self, account_id):
-        with self.households.transaction() as conn:
-            return tuple(HouseholdLedgerFact(r['fact_id'], r['effective_month'], Decimal(r['amount']), reason=r['reason']) for r in self._facts(conn, 'adjustment', account_id))
 
     def _read(self, conn, account_id):
         self._account(conn, account_id)

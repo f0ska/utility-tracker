@@ -63,8 +63,29 @@ def _account_refresh():
     return frozenset({RefreshTarget.ACCOUNTS, RefreshTarget.DASHBOARD, RefreshTarget.HISTORY, RefreshTarget.DETAILS})
 
 
+# Refusals a user can cause by what they type, choose or leave stale. The interface words them.
+USER_FINANCIAL_REFUSALS = frozenset({
+    'A nonempty name is required',
+    'Assignment would change a saved charge',
+    'Choose a different payment account',
+    'Configuration change affects saved month',
+    'Expected a valid calendar month YYYY-MM',
+    'Month precedes migration cutover',
+    'No configuration at requested month',
+    'Payment month must match payment date',
+    'Payment requires today and a month after closure',
+    'Plan and payment supplier disagree',
+    'Provide both supplier and account number',
+    'Provider and household account disagree',
+    'Provider or service selection is inactive',
+    'Quantity configuration requires replacement',
+    'Quantity or unresolved configuration requires replacement',
+})
+_USER_REFUSAL_WITH_MONTH = 'Provider service is unavailable from '
+
+
 def _household_financial_call(operation):
-    """Translate only known household financial rejections at the desktop seam."""
+    """Pass on the reasons a user can act on; every other rejection stays general."""
     try:
         return operation()
     except HouseholdConflictError as error:
@@ -72,6 +93,9 @@ def _household_financial_call(operation):
     except PeriodCalculationError as error:
         raise ConflictError('Обрана сума або розрахунок недоступні; відкрийте форму знову') from error
     except HouseholdError as error:
+        reason = str(error)
+        if reason in USER_FINANCIAL_REFUSALS or reason.startswith(_USER_REFUSAL_WITH_MONTH):
+            raise ValidationError(reason) from error
         raise ValidationError('Некоректні або неповні фінансові дані оселі') from error
 
 

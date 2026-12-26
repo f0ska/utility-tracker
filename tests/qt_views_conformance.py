@@ -9,8 +9,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMainWindow
 
 from qt_ui.bootstrap import create_qt_application
-from qt_ui.controls import NumberField
-from qt_ui.views import QtEditor
+from qt_ui.controls import NumberField, OverflowMenu
+from qt_ui.views import QtEditor, QtPage
 
 
 class QtViewsConformanceTests(unittest.TestCase):
@@ -50,6 +50,32 @@ class QtViewsConformanceTests(unittest.TestCase):
             self.assertLessEqual(top + editor.error.height(), editor.page.viewport().height())
             self.assertEqual("Повторна помилка", editor.error.accessibleName())
         self.assertTrue(editor.is_open)
+
+    def test_long_menu_keeps_its_width_and_shows_the_focused_command(self):
+        page = QtPage()
+        self.addCleanup(page.widget.close)
+        page.start("Постачальники")
+        card = page.add_card("Мережа", long_menu=True)
+        for index in range(12):
+            card.add_menu_command(index, f"Припинити пропозицію «Послуга з довгою назвою {index}»", lambda: None)
+        self.window.setCentralWidget(page.widget)
+        self.app.processEvents()
+        menu = page.widget.findChild(OverflowMenu)
+        assert menu is not None
+        menu.click()
+        self.app.processEvents()
+        popup = menu.popup
+        self.assertLessEqual(popup.height(), 300)
+        last = page.controls[11]
+        first = page.controls[0]
+        first.setFocus()
+        for _ in range(11):
+            QTest.keyClick(popup, Qt.Key.Key_Down)
+        self.app.processEvents()
+        self.assertIs(last, popup.focusWidget())
+        self.assertFalse(last.visibleRegion().isEmpty())
+        self.assertGreater(last.text().count("\n"), 0)
+        popup.close()
 
     def test_typed_number_stays_within_its_limits(self):
         editor = self.editor()

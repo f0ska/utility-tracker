@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -15,20 +16,29 @@ from PySide6.QtWidgets import (
 
 from presentation.views import (
     CLOSE_CAPTION,
+    COLLAPSE_FILTERS_CAPTION,
+    EXPAND_FILTERS_CAPTION,
+    RESET_FILTERS_CAPTION,
+    AreaRhythm,
     CommandRole,
     Editor,
+    Filter,
     FormArea,
     NoticeTone,
     Page,
+    PageTabs,
     SelectorItem,
     SelectorView,
 )
 from qt_ui.controls import (
     CheckBox,
+    CheckCaption,
+    DisclosureButton,
     FoldButton,
     KeyDropDown,
     NumberField,
     OverflowMenu,
+    PageTabWidget,
     Tabs,
     TextLabel,
 )
@@ -58,6 +68,7 @@ from qt_ui.form_style import (
 )
 from qt_ui.scrolling import ScrollArea
 
+_SPACING = {"fields": 16, "groups": SECTION_SPACING, "options": 8}
 _CARD_MENU = ("⋮", "Дії картки")
 _PAGE_MENU = ("⋮", "Дії сторінки")
 
@@ -129,6 +140,16 @@ def _table_cells(row: Sequence[str], *, header: bool, numeric_columns: Sequence[
     return [table_cell(value, header=header, numeric=column in numeric_columns) for column, value in enumerate(row)]
 
 
+def _text_table(
+    headers: Sequence[str], rows: Iterable[Sequence[str]], *,
+    numeric_columns: Sequence[int], expanding_columns: Sequence[int],
+) -> QWidget:
+    return table(len(headers), [
+        cell for index, row in enumerate((headers, *rows))
+        for cell in _table_cells(row, header=index == 0, numeric_columns=numeric_columns)
+    ], expanding=expanding_columns)
+
+
 class QtFormArea:
     """Form content inside a form section."""
 
@@ -160,13 +181,12 @@ class QtFormArea:
         self, headers: Sequence[str], rows: Iterable[Sequence[str]], *,
         numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
     ) -> None:
-        self.section.add(table(len(headers), [
-            cell for index, row in enumerate((headers, *rows))
-            for cell in _table_cells(row, header=index == 0, numeric_columns=numeric_columns)
-        ], expanding=expanding_columns))
+        self.section.add(_text_table(
+            headers, rows, numeric_columns=numeric_columns, expanding_columns=expanding_columns,
+        ))
 
-    def add_section(self, title: str | None = None, *, groups: bool = False) -> "QtFormArea":
-        nested = FormSection(title, spacing=SECTION_SPACING if groups else 16)
+    def add_section(self, title: str | None = None, *, rhythm: AreaRhythm = "fields") -> "QtFormArea":
+        nested = FormSection(title, spacing=_SPACING[rhythm])
         self.section.add(nested.widget)
         return QtFormArea(nested)
 
@@ -219,8 +239,9 @@ class QtEditor(Editor):
     def entry(
         self, key: Hashable, caption: str, initial: object = "", *,
         area: FormArea | None = None, read_only: bool = False, field_key: str | None = None,
+        hint: str | None = None,
     ) -> QLineEdit:
-        entry = entry_row(self._section(area), caption, initial)
+        entry = entry_row(self._section(area), caption, initial, hint=hint)
         entry.setReadOnly(read_only)
         self.entries[key] = entry
         if field_key is not None:
@@ -230,16 +251,18 @@ class QtEditor(Editor):
 
     def choice(
         self, key: Hashable, caption: str, items: Iterable[tuple[Hashable, str]], selected: Hashable = None, *,
-        area: FormArea | None = None,
+        area: FormArea | None = None, empty: str | None = None, hint: str | None = None,
     ) -> KeyDropDown:
         control = self.choices[key] = KeyDropDown()
-        hint = self._empty_hints[key] = TextLabel(f"Немає доступних варіантів: {caption.lower()}", role="value-label")
+        explanation = self._empty_hints[key] = TextLabel(
+            empty or f"Немає доступних варіантів: {caption.lower()}", role="value-label",
+        )
         slot = QWidget()
         layout = QVBoxLayout(slot)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(control)
-        layout.addWidget(hint)
-        field_row(self._section(area), caption, slot, named=control)
+        layout.addWidget(explanation)
+        field_row(self._section(area), caption, slot, hint=hint, named=control)
         self.replace_choices(key, items, selected)
         self._order_controls()
         return control
@@ -249,6 +272,21 @@ class QtEditor(Editor):
         control.replace_choices(items, selected)
         control.setVisible(control.count() > 0)
         self._empty_hints[key].setVisible(control.count() == 0)
+
+    def set_text(self, key: Hashable, text: str) -> None:
+        entry = self.entries[key]
+        entry.blockSignals(True)
+        entry.setText(text)
+        entry.blockSignals(False)
+
+    def set_caption(self, key: Hashable, caption: str) -> None:
+        control = self._control(key)
+        label = next(label for label in self.page.findChildren(TextLabel) if label.buddy() is control)
+        label.setText(caption)
+        control.setAccessibleName(caption)
+
+    def on_enter(self, key: Hashable, callback: Callable[[], None]) -> None:
+        self.entries[key].returnPressed.connect(callback)
 
     def select(self, key: Hashable, selected: Hashable) -> None:
         control = self.choices[key]
@@ -262,6 +300,19 @@ class QtEditor(Editor):
         control = self.checks[key] = CheckBox()
         control.setChecked(checked)
         field_row(self._section(area), caption, control)
+        self._order_controls()
+
+    def option(self, key: Hashable, caption: str, checked: bool = False, *, area: FormArea | None = None) -> None:
+        control = self.checks[key] = CheckBox()
+        control.setChecked(checked)
+        control.setAccessibleName(caption)
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(0)
+        layout.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(CheckCaption(caption, control), 1)
+        self._section(area).add(row)
         self._order_controls()
 
     def number(self, key: Hashable, caption: str, *, lower: int, upper: int) -> None:
@@ -357,8 +408,9 @@ class QtEditor(Editor):
 class QtCard:
     """A record card that shows its menu and its commands once it has any."""
 
-    def __init__(self, page: "QtPage", title: str | None, *, compact: bool = False):
+    def __init__(self, page: "QtPage", title: str | None, *, compact: bool = False, long_menu: bool = False):
         self._page = page
+        self._long_menu = long_menu
         self.widget, self._layout = content_card()
         self._header = card_header(title or "")
         if title is not None:
@@ -390,16 +442,31 @@ class QtCard:
 
     def add_menu_command(
         self, key: Hashable, caption: str, callback: Callable[[], Editor | None], *, destructive: bool = False,
+        enabled: bool = True,
     ) -> None:
+        self._page.controls[key] = self._open_menu().add_action(
+            caption, lambda: self._page.invoke(callback), destructive=destructive, enabled=enabled,
+        )
+
+    def _open_menu(self) -> OverflowMenu:
         if self._menu is None:
-            self._menu = OverflowMenu(*_CARD_MENU)
+            self._menu = OverflowMenu(*_CARD_MENU, scrollable=self._long_menu)
             header = self._header.layout()
             assert header is not None
             header.addWidget(self._menu)
             self._space_header(0, 0)
-        self._page.controls[key] = self._menu.add_action(
-            caption, lambda: self._page.invoke(callback), destructive=destructive,
-        )
+        return self._menu
+
+    def add_menu_separator(self) -> None:
+        self._open_menu().add_separator()
+
+    def add_table(
+        self, headers: Sequence[str], rows: Iterable[Sequence[str]], *,
+        numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
+    ) -> None:
+        self._layout.addWidget(_text_table(
+            headers, rows, numeric_columns=numeric_columns, expanding_columns=expanding_columns,
+        ))
 
 
 class QtTable:
@@ -507,12 +574,12 @@ class QtListing:
         return table
 
 
-class _TabPanel:
-    def __init__(self, page: "QtPage"):
+class _CardPanel:
+    def __init__(self, page: "QtPage", *, top_margin: int = 0):
         self._page = page
         self.widget = QWidget()
         self._layout = QVBoxLayout(self.widget)
-        self._layout.setContentsMargins(0, 24, 0, 0)
+        self._layout.setContentsMargins(0, top_margin, 0, 0)
         self._layout.setSpacing(24)
         self._layout.addStretch(1)
 
@@ -522,17 +589,81 @@ class _TabPanel:
     def add_text(self, text: str) -> None:
         self._add(TextLabel(text))
 
-    def add_card(self, title: str) -> QtCard:
-        card = QtCard(self._page, title)
+    def add_card(self, title: str, *, compact: bool = False) -> QtCard:
+        card = QtCard(self._page, title, compact=compact)
         self._add(card.widget)
         return card
 
 
+class QtFilteredCards(_CardPanel):
+    """Cards below a card of filters; its toggle and reset command are native."""
+
+    def __init__(
+        self, page: "QtPage", title: str, filters: Sequence[Filter], on_change: Callable[[str, str], None],
+    ):
+        super().__init__(page)
+        self.filters, layout = content_card()
+        header = QHBoxLayout()
+        header.setSpacing(16)
+        status = QHBoxLayout()
+        status.setSpacing(8)
+        self._count = TextLabel(role="filter-count")
+        self._summary = TextLabel(role="value-label")
+        for label in (TextLabel(title, role="card-title"), self._count):
+            status.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
+        status.addWidget(self._summary, 1)
+        header.addLayout(status, 1)
+        layout.addLayout(header)
+
+        fields = QWidget()
+        columns = QHBoxLayout(fields)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(16)
+        controls: list[tuple[KeyDropDown, str]] = []
+        for item in filters:
+            column = FormSection()
+            columns.addWidget(column.widget, 1)
+            control = KeyDropDown()
+            control.replace_choices(item.items, item.selected)
+            choice_row(column, item.caption, control)
+            control.currentIndexChanged.connect(
+                lambda _index, key=item.key, control=control: on_change(key, control.get_selected_key()),
+            )
+            controls.append((control, item.items[0][0]))
+            page.filters[item.key] = control
+        fields.hide()
+        layout.addWidget(fields)
+
+        def reset() -> None:
+            for control, everything in controls:
+                control.setCurrentIndex(control.index_of(everything))
+
+        self._reset = action_button(RESET_FILTERS_CAPTION, reset)
+        toggle = DisclosureButton(EXPAND_FILTERS_CAPTION, COLLAPSE_FILTERS_CAPTION)
+        toggle.toggled.connect(fields.setVisible)
+        header.addWidget(action_area((self._reset, toggle)), 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def set_summary(self, count: str, summary: str, *, active: bool) -> None:
+        self._count.setText(count)
+        self._summary.setText(summary)
+        self._reset.setEnabled(active)
+
+    def clear(self) -> None:
+        clear_layout(self._layout)
+        self._layout.addStretch(1)
+
+
 class QtPage(Page):
-    def __init__(self) -> None:
+    """A page that scrolls by itself, or one embedded in a page that does."""
+
+    def __init__(self, *, embedded: bool = False) -> None:
         content = QWidget()
         self._layout = page_layout(content)
-        self.widget = ScrollArea(content)
+        self.widget: QWidget = content
+        if embedded:
+            self._layout.setContentsMargins(0, 0, 0, 0)
+        else:
+            self.widget = ScrollArea(content)
         self.dialogs: list[QtEditor] = []
         self.controls: dict[Hashable, QPushButton] = {}
         self.filters: dict[Hashable, KeyDropDown] = {}
@@ -545,7 +676,8 @@ class QtPage(Page):
         self.tabs = None
         self._menu: OverflowMenu | None = None
         self._heading = HeadingRow(PageTitle(title, parent_title))
-        self._layout.addLayout(self._heading)
+        heading = self._heading_layout()
+        heading.addLayout(self._heading)
         # Feedback and texts about the whole page follow each other without a gap.
         self._open_content = QWidget()
         self._open_texts = QVBoxLayout(self._open_content)
@@ -553,9 +685,13 @@ class QtPage(Page):
         self._open_texts.setSpacing(0)
         self.error = FormFeedback(inset=35)
         self._open_texts.addWidget(self.error)
-        self._layout.addWidget(self._open_content)
+        heading.addWidget(self._open_content)
         self._open_content.hide()
         self._layout.addStretch(1)
+
+    def _heading_layout(self) -> QVBoxLayout:
+        """The layout of the title and the texts about the page."""
+        return self._layout
 
     def _add(self, child: QWidget) -> None:
         self._layout.insertWidget(self._layout.count() - 1, child)
@@ -567,10 +703,52 @@ class QtPage(Page):
     def add_heading(self, text: str) -> None:
         self._add(card_header(text))
 
-    def add_card(self, title: str | None = None, *, compact: bool = False) -> QtCard:
-        card = QtCard(self, title, compact=compact)
+    def add_card(
+        self, title: str | None = None, *, compact: bool = False, long_menu: bool = False,
+    ) -> QtCard:
+        card = QtCard(self, title, compact=compact, long_menu=long_menu)
         self._add(card.widget)
         return card
+
+    def add_progress(self, completed: int, total: int, caption: str) -> None:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        text = TextLabel(caption, role="progress")
+        text.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        bar = QProgressBar()
+        bar.setRange(0, total)
+        bar.setValue(completed)
+        bar.setTextVisible(False)
+        bar.setAccessibleName(caption)
+        layout.addWidget(text)
+        layout.addWidget(bar)
+        self._add(widget)
+
+    def add_step(
+        self, key: Hashable, title: str, description: str, *, status: str, done: bool,
+        caption: str, callback: Callable[[], Editor | None],
+    ) -> None:
+        card, layout = content_card(spacing=8)
+        layout.addWidget(card_header(title, TextLabel(status, role="status-badge", tone="paid" if done else "neutral")))
+        layout.addWidget(TextLabel(description))
+        layout.addWidget(self._command_area(key, caption, callback, "secondary"))
+        self._add(card)
+
+    def _command_area(
+        self, key: Hashable, caption: str, callback: Callable[[], Editor | None], role: CommandRole,
+    ) -> QWidget:
+        button = self.controls[key] = _command_button(caption, lambda: self.invoke(callback), role)
+        area = action_area((button,))
+        area.setContentsMargins(0, 16, 0, 0)
+        return area
+
+    def add_body_command(
+        self, key: Hashable, caption: str, callback: Callable[[], Editor | None], *,
+        role: CommandRole = "secondary",
+    ) -> None:
+        self._add(self._command_area(key, caption, callback, role))
 
     def add_table(
         self, headers: Sequence[str], rows: Iterable[Sequence[str]], *, expanding_columns: Sequence[int] = (),
@@ -584,11 +762,19 @@ class QtPage(Page):
         self._add(listing.widget)
         return listing
 
+    def add_filtered_cards(
+        self, title: str, filters: Sequence[Filter], on_change: Callable[[str, str], None],
+    ) -> QtFilteredCards:
+        cards = QtFilteredCards(self, title, filters, on_change)
+        self._add(cards.filters)
+        self._add(cards.widget)
+        return cards
+
     def add_tabs(
         self, titles: Sequence[str], selected: int, on_select: Callable[[int], None],
-    ) -> tuple[_TabPanel, ...]:
+    ) -> tuple[_CardPanel, ...]:
         tabs = self.tabs = Tabs()
-        panels = tuple(_TabPanel(self) for _title in titles)
+        panels = tuple(_CardPanel(self, top_margin=24) for _title in titles)
         for title, panel in zip(titles, panels):
             tabs.addTab(panel.widget, title)
         tabs.setCurrentIndex(selected)
@@ -598,9 +784,10 @@ class QtPage(Page):
 
     def add_command(
         self, key: Hashable, caption: str, callback: Callable[[], Editor | None], *,
-        role: CommandRole = "secondary",
+        role: CommandRole = "secondary", enabled: bool = True,
     ) -> None:
         button = _command_button(caption, lambda: self.invoke(callback), role)
+        button.setEnabled(enabled)
         self._heading.add_command(button)
         self.controls[key] = button
 
@@ -627,6 +814,39 @@ class QtPage(Page):
     def clear_error(self) -> None:
         self.error.clear_message()
         self._open_content.setVisible(self._open_texts.count() > 1)
+
+
+class _TabbedPage(QtPage):
+    """A page behind a tab: its text follows the heading closely and it always opens at its top."""
+
+    def start(self, title: str, *, parent_title: str | None = None) -> None:
+        super().start(title, parent_title=parent_title)
+        assert isinstance(self.widget, ScrollArea)
+        self.widget.verticalScrollBar().setValue(0)
+
+    def _heading_layout(self) -> QVBoxLayout:
+        layout = QVBoxLayout()
+        layout.setSpacing(8)
+        self._layout.addLayout(layout)
+        return layout
+
+
+class QtPageTabs(PageTabs):
+    def __init__(self) -> None:
+        self.widget = PageTabWidget()
+        self._pages: dict[str, QtPage] = {}
+
+    @property
+    def pages(self) -> Mapping[str, QtPage]:
+        return self._pages
+
+    def add_page(self, key: str, title: str) -> QtPage:
+        page = self._pages[key] = _TabbedPage()
+        self.widget.addTab(page.widget, title)
+        return page
+
+    def show(self, key: str) -> None:
+        self.widget.setCurrentWidget(self._pages[key].widget)
 
 
 class QtSelectorView(SelectorView):

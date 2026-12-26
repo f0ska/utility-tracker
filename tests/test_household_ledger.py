@@ -1,12 +1,18 @@
 """Ledger command population, isolation and historical-account observations."""
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
 from adapters.household_ledger import HouseholdLedger
-from application.desktop.billing_workflow import DesktopHouseholdBillingWorkflow
+from application.desktop.billing_workflow import (
+    USER_FINANCIAL_REFUSALS,
+    DesktopHouseholdBillingWorkflow,
+)
 from application.desktop.contract import SubmitHouseholdFinancial, ValidationError
 from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from core.households import HouseholdError
+from presentation.command_errors import command_error_message, is_user_text
+from tests.household_records import disconnect_service, list_payments
 from tests.test_household_periods import HouseholdFixture
 
 
@@ -86,6 +92,12 @@ class HouseholdLedgerTests(HouseholdFixture):
             self.ledger.reverse_payment(self.account, fact, 'Again')
         self.assertEqual(self.counts(), before)
 
+    def test_every_refusal_passed_to_the_user_is_worded_for_them(self):
+        self.assertEqual([], [
+            reason for reason in sorted(USER_FINANCIAL_REFUSALS)
+            if not is_user_text(command_error_message(ValidationError(reason)))
+        ])
+
     def test_retained_context_revision_and_account_only_commands(self):
         from application.desktop.contract import ConflictError
         selection = DesktopHouseholdWorkflow(self.store)
@@ -102,9 +114,9 @@ class HouseholdLedgerTests(HouseholdFixture):
             workflow.submit_financial(SubmitHouseholdFinancial(form, 'skip'))
         form = workflow.financial_form('2026-02', account_id=self.account)
         fact = workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal(50), '2026-02-10'))
-        self.assertEqual(self.ledger.list_payments(self.account)[0].fact_id, fact)
+        self.assertEqual(list_payments(self.ledger, self.account)[0].fact_id, fact)
         workflow.submit_financial(SubmitHouseholdFinancial(form, 'reverse_payment', fact_id=fact, reason='Undo'))
-        self.assertEqual(self.ledger.list_payments(self.account), ())
+        self.assertEqual(list_payments(self.ledger, self.account), ())
 
 
     def test_closed_account_validates_retained_payments_and_keeps_source_month(self):
@@ -130,13 +142,20 @@ class HouseholdLedgerTests(HouseholdFixture):
         with self.assertRaises(HouseholdError):
             ledger.append_payment('2026-01', self.service, Decimal(1), '2026-01-25')
         today = date(2026, 4, 12)
-        for form, paid_date in (
-            (charge, '2026-01-24'),
-            (old_account, '2026-04-12'),
-            (april_account, '2026-04-11'),
+        closed = 'Облік за рахунком завершено. '
+        for form, paid_date, text in (
+            (charge, '2026-01-24',
+             closed + 'Записати оплату можна з наступного місяця та лише сьогоднішньою датою.'),
+            (old_account, '2026-04-12',
+             closed + 'Вкажіть розрахунковий період, що відповідає місяцю оплати.'),
+            (april_account, '2026-04-11',
+             closed + 'Записати оплату можна з наступного місяця та лише сьогоднішньою датою.'),
+            (replace(charge, service_id='secret'), '2026-04-12', 'Некоректні або неповні фінансові дані оселі'),
         ):
-            with self.subTest(form=form, paid_date=paid_date), self.assertRaises(ValidationError):
-                workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal(1), paid_date))
+            with self.subTest(form=form, paid_date=paid_date):
+                with self.assertRaises(ValidationError) as refused:
+                    workflow.submit_financial(SubmitHouseholdFinancial(form, 'payment', Decimal(1), paid_date))
+                self.assertEqual(text, command_error_message(refused.exception))
 
         payment = workflow.submit_financial(SubmitHouseholdFinancial(charge, 'payment', Decimal(40), '2026-04-12'))
         partial = ledger.get(self.account).periods[0]
@@ -146,7 +165,7 @@ class HouseholdLedgerTests(HouseholdFixture):
         account_payment = ledger.append_account_payment(self.account, '2026-04', Decimal(73), '2026-04-12')
         reloaded = ledger_for(self.a)
         self.assertEqual(reloaded.get(self.account).balance, Decimal(0))
-        facts = {fact.fact_id: fact for fact in reloaded.list_payments(self.account)}
+        facts = {fact.fact_id: fact for fact in list_payments(reloaded, self.account)}
         self.assertEqual(facts[original].month, '2026-01')
         self.assertEqual(facts[payment].month, '2026-04')
         self.assertEqual(facts[payment].source_month, '2026-01')
@@ -178,7 +197,7 @@ class HouseholdLedgerTests(HouseholdFixture):
         with self.assertRaises(HouseholdError):
             ledger.append_payment('2026-02', sibling.service_id, Decimal(10), '2026-02-28')
         fact_id = ledger.append_payment('2026-02', sibling.service_id, Decimal(10), '2026-04-12')
-        fact, = ledger.list_payments(self.account)
+        fact, = list_payments(ledger, self.account)
         self.assertEqual((fact.fact_id, fact.month, fact.source_month, fact.service_id),
                          (fact_id, '2026-04', '2026-02', sibling.service_id))
 
@@ -206,7 +225,7 @@ class HouseholdLedgerTests(HouseholdFixture):
 
     def test_effective_month_closure_survives_contiguous_resumption(self):
         self.store._desktop_clock = lambda: date(2026, 2, 15)
-        disabled = self.store.disconnect_service(self.a, self.service, '2026-01', expected_revision=0)
+        disabled = disconnect_service(self.store, self.a, self.service, '2026-01', expected_revision=0)
         self.meters.resume(self.a, self.service, '2026-02', (), expected_revision=disabled.revision)
         ledger = HouseholdLedger(self.store, self.a, clock=lambda: date(2026, 4, 12))
         with self.assertRaisesRegex(HouseholdError, 'month after closure'):
@@ -214,4 +233,4 @@ class HouseholdLedgerTests(HouseholdFixture):
         with self.assertRaisesRegex(HouseholdError, 'month after closure'):
             ledger.append_account_payment(self.account, '2026-01', Decimal(1), '2026-01-31')
         ledger.append_payment('2026-01', self.service, Decimal(1), '2026-04-12')
-        self.assertEqual(ledger.list_payments(self.account)[0].month, '2026-04')
+        self.assertEqual(list_payments(ledger, self.account)[0].month, '2026-04')

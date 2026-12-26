@@ -187,8 +187,8 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
 
     def confirm_late_water_cutoff(self, app):
         self.click(app.sidebar['catalogue'])
-        app.catalogue.widget.set_current_page(1)
-        provider_tab = app.catalogue.pages['providers']
+        app.catalogue.view.widget.set_current_page(1)
+        provider_tab = app.catalogue.view.pages['providers'].widget
         actions = list(catalogue_menu_items(provider_tab, 'Припинити пропозицію «Вода»'))
         self.assertEqual(2, len(actions))
         _, action = actions[0]

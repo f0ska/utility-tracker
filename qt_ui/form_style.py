@@ -304,12 +304,12 @@ def field_row(
 
 def entry_row(
     section: FormSection, caption: str, initial: object = "", *, editable: bool = True,
-    lock_reason: str | None = None, show_hint: bool = True,
+    lock_reason: str | None = None, show_hint: bool = True, hint: str | None = None,
 ) -> QLineEdit:
     entry = QLineEdit("" if initial is None else str(initial))
     entry.setEnabled(editable)
-    entry.setToolTip(lock_reason or "")
-    field_row(section, caption, entry, hint=lock_reason if show_hint else None)
+    entry.setToolTip(lock_reason or hint or "")
+    field_row(section, caption, entry, hint=lock_reason if lock_reason and show_hint else hint)
     return entry
 
 

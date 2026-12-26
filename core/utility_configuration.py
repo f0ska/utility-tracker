@@ -30,7 +30,6 @@ from core.service_catalogue import (
     ServiceType,
     TariffMeasurementRole,
     TariffPlan,
-    assert_offering_compatible,
     assert_provider_service_available,
     effective_provider_cutoff,
 )
@@ -60,7 +59,6 @@ __all__ = [
     'UtilityConfigurationError',
     'aggregate_measurement',
     'assert_measurement_compatible',
-    'assert_offering_compatible',
     'assert_provider_service_available',
     'assert_service_method_compatible',
     'dataclass',

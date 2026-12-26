@@ -15,28 +15,37 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from application.desktop.contract import ActionKey
+from composition.launch import WorkspaceLaunch
 from core.metering import MeasurementChannel
 from core.payments import PaymentAmountChoice
 from qt_ui.billing_forms import QtBilledForm, QtPaymentForm
 from qt_ui.controls import CopyAmountButton
-from qt_ui.households.tariffs import QtHouseholdTariffs
 from qt_ui.period_form import QtPeriodForm
 from qt_ui.shell import QtShell
 from qt_ui.views import QtPage, QtSelectorView
-from tests.household_records import add_stream, streams
-from tests.parity import household_cases, household_screen_cases
+from tests.household_records import (
+    add_stream,
+    disconnect_service,
+    list_streams,
+    streams,
+)
+from tests.parity import catalogue_cases, household_cases, household_screen_cases
 from tests.qt_dialog_helpers import open_windows, rendered_labels
 
 
-class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, household_cases.HouseholdCases):
+class QtHouseholdConformanceTests(
+    household_screen_cases.HouseholdScreenCases, catalogue_cases.CatalogueCases, household_cases.HouseholdCases,
+):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
     def make_page(self, kind):
         if kind == 'tariffs':
-            page = QtHouseholdTariffs(self.workflow, lambda: None)
-            page.refresh()
+            shell = self.open_shell(self.workflow)
+            shell.switch_tab('catalogue')
+            page: Any = shell.catalogue.view.pages['tariffs']
+            self.click(page.controls['shared'])
         else:
             page = self.make_shared_page(kind, self.workflow, self.new_view())
         self.pages.append(page)
@@ -84,9 +93,9 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
             widget = widget.parentWidget()
         return next(w for w in widget.findChildren(QPushButton) if w.text() == caption)
 
-    def shell(self):
+    def shell(self, *, catalogue_only=False):
         dialogs, effects = Mock(), Mock()
-        shell = QtShell(self.workflow, effects)
+        shell = QtShell(self.workflow, effects, catalogue_only=catalogue_only)
         setattr(shell, 'show_error_dialog', dialogs.show_error)
         setattr(shell, 'show_success_dialog', dialogs.show_info)
         self.addCleanup(shell.close)
@@ -113,9 +122,9 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
 
     # Shared screens
 
-    def open_shell(self, workflow):
+    def open_shell(self, workflow, database=None):
         self.workflow = workflow
-        shell, _, _ = self.shell()
+        shell, _, _ = self.shell(catalogue_only=WorkspaceLaunch(database).catalogue_only)
         shell.show()
         self.app.processEvents()
         return shell
@@ -152,6 +161,9 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
     def toggle(self, check):
         check.click()
         self.app.processEvents()
+
+    def shown_catalogue_page(self, shell):
+        return shell.catalogue.view.widget.currentWidget()
 
     def selected_tab(self, page):
         return page.tabs.currentIndex()
@@ -194,7 +206,7 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
     def test_form_widens_for_a_longer_choice(self):
         plain = self.accounts[self.a].account_id
         self.store.create_account(self.a, 'Рахунок із довгою назвою для оплати всіх послуг двох квартир')
-        page = self.make_page('services')
+        page: Any = self.make_page('services')
         self.click(page.controls[self.services[self.a].service_id, 'open'])
         editor: Any = self.open(page, 'replace-account')
         width, choice = editor.window.width(), editor.choices['target']
@@ -308,10 +320,10 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
         from adapters.household_ledger import HouseholdLedger
         from core.metering import MonthlyReading
 
-        installed, = self.meters.list_streams(self.a)
+        installed, = list_streams(self.meters, self.a)
         retiring = self.services[self.a].service_id
         self.prepare_native_recovery()
-        self.store.disconnect_service(self.a, retiring, '2026-02', expected_revision=0)
+        disconnect_service(self.store, self.a, retiring, '2026-02', expected_revision=0)
         self.save_reading(
             'a', installed.episodes[0].episode_id, MonthlyReading('2026-02', self.values('120')),
             expected_revision=installed.revision,
@@ -422,7 +434,7 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
         self.assertFalse(readings.isEnabled())
         self.choose(self.selector(shell), self.b)
         self.choose(self.selector(shell), self.a)
-        for route in ('tariffs', 'meters', 'services', 'history', 'dashboard'):
+        for route in ('catalogue', 'meters', 'services', 'history', 'dashboard'):
             self.click(shell.findChild(QPushButton, 'route-' + route))
             self.assertEqual(route, shell.active_tab)
             self.assertTrue(shell._pages[route].isVisibleTo(shell))
@@ -430,7 +442,7 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
     def test_real_shell_navigation_destinations_scoped_reports_and_locked_month(self):
         self.now = self.now.replace(month=3)
         shell, dialogs, effects = self.shell()
-        for route in ('tariffs', 'meters', 'services', 'history', 'dashboard'):
+        for route in ('catalogue', 'meters', 'services', 'history', 'dashboard'):
             self.click(shell.findChild(QPushButton, 'route-' + route))
             self.assertEqual(route, shell.active_tab)
         self.assertIn('Water', self.rendered(shell.dashboard.widget))
@@ -469,8 +481,10 @@ class QtHouseholdConformanceTests(household_screen_cases.HouseholdScreenCases, h
         effects.save_export.assert_not_called()
         dialogs.show_error.assert_called()
         self.choose(self.selector(shell), self.a)
-        shell.switch_tab('tariffs')
-        self.assertIn(self.plan.plan_id, self.rendered(shell.tariffs.widget))
+        shell.switch_tab('catalogue')
+        tariffs: Any = shell.catalogue.view.pages['tariffs']
+        self.click(tariffs.controls['shared'])
+        self.assertIn(self.plan.name, self.rendered(tariffs.widget))
 
     def test_stale_retained_dashboard_action(self):
         shell, dialogs, _effects = self.shell()

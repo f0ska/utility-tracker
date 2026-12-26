@@ -177,7 +177,7 @@ class UtilityConfigurationMigrationTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_templates_are_not_global_type_duplicates(self):
-        self.assertEqual({r.service_type_id for r in self.store.list_service_types()}, {'electricity', 'gas', 'cold_water', 'waste'})
+        self.assertEqual({row[0] for row in self.conn.execute('SELECT service_type_id FROM utility_service_types')}, {'electricity', 'gas', 'cold_water', 'waste'})
         self.assertEqual({p.key for p in BUILT_IN_PRESETS.all()}, {'electricity', 'gas', 'gas_dist', 'water', 'garbage'})
 
     def test_restart_preserves_resolved_unassigned_legacy_plans(self):

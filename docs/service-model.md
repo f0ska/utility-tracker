@@ -21,8 +21,9 @@ A plan belongs to both a provider and a catalogue service and can be reused by
 compatible subscriptions across households. A plan for another catalogue
 service is rejected even when its units match. Each new assignment requires an
 active provider-service membership, including monthly-amount assignments.
-Archiving a catalogue service or deactivating membership blocks new selection
-without invalidating existing reads or historical snapshots.
+An archived catalogue service or an inactive membership cannot be newly selected;
+existing reads and historical snapshots stay valid. Neither desktop archives a
+service or deactivates a membership.
 
 For example, two apartments can select the same electricity provider, catalogue
 service and one-zone tariff while retaining separate subscriptions, accounts and
@@ -101,13 +102,11 @@ and reversals. Core defines domain records and rules, application contracts and
 workflows use them, adapters implement persistence, and composition constructs
 the SQLite-backed objects.
 
-Legacy service types, offerings, plans and commands remain compatibility data
-and DTOs for existing screens and historical import. Legacy commands translate
-an offering and type to an explicit catalogue mapping and provider at their
-boundary; missing or ambiguous mappings require configuration; catalogue labels and archive flags
-do not govern canonical service or meter validity. Presets may seed explicit
+Legacy service types, offerings and plans remain compatibility data for existing
+databases and historical import. Missing or ambiguous catalogue mappings require
+configuration; catalogue labels and archive flags do not govern canonical service
+or meter validity. Presets may seed explicit
 plans without permanently owning a service. The normalized catalogue remains readable by offline history migration.
-Canonical commands are available independently of UI controls.
 
 ## Isolated-copy regeneration
 

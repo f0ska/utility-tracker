@@ -64,8 +64,9 @@ injects the shared quick-report formatter from `presentation`. GTK and Qt
 independently consume the shared presentation and application contracts.
 `presentation.navigation` owns the routes, their availability and the refresh order
 of both main windows, `presentation.entry_forms` the entry forms, quick report and
-export they open, and `presentation.palette` their colours. `presentation.households`
-holds the household screens both desktops show, built from the elements of
+export they open, and `presentation.palette` their colours. `presentation.households`,
+`presentation.catalogue` and `presentation.getting_started` hold the household, catalogue and
+guide screens both desktops show, built from the elements of
 `presentation.views`.
 Native adapters own widgets, clipboard and file chooser actions.
 Their export effects share the atomic file writer in `export_delivery.py`.
@@ -307,20 +308,20 @@ Qt provides:
 - «Послуги оселі»: connecting catalogue services, switching their provider, their account,
   tariff and meters by month, stopping with final readings, and resuming;
 - «Лічильники»: meters, their readings, adding, editing, removal and pending final readings;
-- «Тарифи»: preset tariffs, rate changes with a preview, and optional correction of
-  the previous month's charges;
+- «Послуги й тарифи»: the catalogue of providers, services and tariffs, provider cutoffs,
+  and shared tariff plans with a preview of a rate change and optional correction of the
+  previous month's charges;
 - the accounts of a household: new providers and accounts, corrections, payments, balance
   adjustments and their reversal;
 - «Керування оселями»: creating, archiving, restoring and deleting households;
+- «Початок роботи»: what the selected household still needs, with a way to each step;
 - selecting a household, the theme saved by GTK, and new log warnings above
   the page.
 
 These functions are available only in GTK:
 
-- «Послуги й тарифи»: the catalogue of providers, services and tariffs, and provider
-  cutoffs;
 - «Налаштування»: the theme, backups and Google Drive;
-- «Початок роботи» and startup recovery.
+- startup recovery.
 
 Ideas without a decision are listed in [product ideas](docs/product-ideas.md).
 

@@ -10,11 +10,9 @@ from unittest.mock import patch
 from adapters.household_metering import HouseholdMetering
 from adapters.household_periods import HouseholdPeriods
 from adapters.sqlite_households import SQLiteHouseholds
-from application.catalogue_storage import UtilityCatalogueCommand
 from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
     HouseholdStreamInput,
-    ServiceChange,
     UtilityAgreementChange,
     UtilityAgreementSetup,
 )
@@ -27,12 +25,17 @@ from core.households import (
     MeasurementBinding,
     MeterCapability,
 )
-from core.metering import ChannelValue, MeasurementChannel
+from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 from core.metering_records import MeteringStorageError
 from core.period_workflow import AmountUpdate, UtilityPeriodInput
 from core.service_catalogue import ProviderOffering, ServiceType, TariffPlan
 from tests import test_utility_configuration_periods as fixtures
-from tests.household_records import add_stream
+from tests.household_records import (
+    add_named_meter,
+    add_stream,
+    disconnect_service,
+    list_streams,
+)
 
 
 class UtilityConfigurationWorkflowTests(unittest.TestCase):
@@ -127,21 +130,6 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         self.conn.commit()
         self.store.configure_utility(setup)
 
-    def test_offering_pair_collision_and_stale_preparation(self):
-        duplicate = UtilityCatalogueCommand('create_offering', ProviderOffering('duplicate', self.provider, 'water-type'))
-        before = self.rows()
-        with self.assertRaises(HouseholdError):
-            self.store.prepare_catalogue(duplicate)
-        self.assertEqual(before, self.rows())
-        self.store.create_service_type(ServiceType('other', 'Other', 'volume'))
-        first = self.store.prepare_catalogue(UtilityCatalogueCommand('create_offering', ProviderOffering('first', self.provider, 'other')))
-        second = self.store.prepare_catalogue(UtilityCatalogueCommand('create_offering', ProviderOffering('second', self.provider, 'other')))
-        self.store.commit_catalogue(first)
-        before = self.rows()
-        with self.assertRaises(HouseholdError):
-            self.store.commit_catalogue(second)
-        self.assertEqual(before, self.rows())
-
     def test_dated_edit_noop_and_same_month_replacement(self):
         command = self.change()
         first = self.store.commit_utility(self.store.prepare_utility(command))
@@ -200,24 +188,6 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         self.assertEqual(before, self.rows())
         self.assertEqual(1, self.store.commit_utility(expected).revision)
 
-    def test_catalogue_retained_revision_and_immutable_kind(self):
-        command = UtilityCatalogueCommand('create_type', ServiceType('new', 'Duplicate label', 'volume'))
-        before = self.rows()
-        expected = self.store.prepare_catalogue(command)
-        self.assertEqual(before, self.rows())
-        self.store.commit_catalogue(expected)
-        with self.assertRaises(HouseholdError):
-            self.store.commit_catalogue(expected)
-        update = UtilityCatalogueCommand('update_type', ServiceType('new', 'Renamed', 'volume'))
-        expected = self.store.prepare_catalogue(update)
-        result = self.store.commit_catalogue(expected)
-        assert isinstance(result, ServiceType)
-        self.assertEqual(('Renamed', 1), (result.title, result.revision))
-        with self.assertRaises(HouseholdError):
-            self.store.prepare_catalogue(UtilityCatalogueCommand('update_type', ServiceType('new', 'Renamed', 'energy', 1)))
-        self.assertEqual(['water-plan'], [p.plan_id for p in self.store.list_utility_plans('offer')])
-        self.assertEqual((), self.store.list_utility_plans('foreign'))
-
     def desktop(self):
         return build_desktop_workflow(self.store.connection_factory, clock=lambda: datetime(2026, 2, 15))
 
@@ -231,17 +201,14 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(HouseholdError, 'Select a household'):
             desktop.create_supplier(desktop.context, 'Rejected supplier')
         self.assertEqual(suppliers, desktop.list_suppliers())
-        created = desktop.submit_catalogue(desktop.catalogue_form(UtilityCatalogueCommand('create_type', ServiceType('global', 'Duplicate label', 'none'))))
-        assert isinstance(created, ServiceType)
-        self.assertEqual('global', created.service_type_id)
+        self.store.create_service_type(ServiceType('global', 'Duplicate label', 'none'))
         offering = ProviderOffering('global-offer', provider.supplier_id, 'global')
-        desktop.submit_catalogue(desktop.catalogue_form(UtilityCatalogueCommand('create_offering', offering)))
+        self.store.create_provider_offering(offering)
         plan = TariffPlan('global-plan', 'global-offer', 'Duplicate label', (TariffComponentDefinition('fee', 'Fee', ChargeKind.FIXED, rates=(TariffRateDefinition('2026-01-01', Decimal('5')),)),))
-        desktop.submit_catalogue(desktop.catalogue_form(UtilityCatalogueCommand('create_plan', plan)))
+        self.store.create_utility_plan(plan)
         before = self.rows()
         self.assertEqual(['global-offer'], [o.offering_id for o in desktop.list_provider_offerings(provider.supplier_id, 'global')])
         self.assertEqual(['global-plan'], [p.plan_id for p in desktop.list_utility_plans('global-offer')])
-        self.assertTrue(any(t.service_type_id == 'global' for t in desktop.list_service_types()))
         form = desktop.plan_form('global-plan')
         self.assertEqual(before, self.rows())
         preview = desktop.preview_plan(form, (SharedRateEdit('fee', '2026-03-01', Decimal('6')),))
@@ -262,49 +229,6 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
         supplier = desktop.create_supplier(desktop.context, 'Accounts supplier')
         self.assertEqual(supplier, next(record for record in self.desktop().list_suppliers()
                                         if record.supplier_id == supplier.supplier_id))
-
-    def test_public_command_context_and_reopened_literal_boundaries(self):
-        now = [datetime(2026, 2, 15)]
-        desktop = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
-        desktop.select_household(self.h)
-        setup = self.catalogue_water_setup(month='2026-02')
-        before = self.rows()
-        form = desktop.utility_form(setup)
-        self.assertEqual(before, self.rows())
-        desktop.enter_household_management()
-        with self.assertRaises(HouseholdError):
-            desktop.submit_utility(form)
-        desktop.select_household(self.h)
-        service = desktop.submit_utility(desktop.utility_form(setup))
-        self.assertIsNone(self.store.resolve_service(self.h, service.service_id, '2026-02').assignment.submission_supplier_account_id)
-        personal = self.store.create_supplier_account(self.h, self.provider, 'Readings only')
-        self.store.commit_service(self.store.prepare_service(ServiceChange(
-            self.h, service.service_id, self.provider, self.account.account_id, 'metered', '2026-02',
-            setup.plan_id, submission_supplier_account_id=personal.supplier_account_id,
-            bindings=tuple(replace(b, agreement_id=service.service_id) for b in setup.bindings),
-        )))
-        command = UtilityAgreementChange(
-            self.h, service.service_id, '2026-03', self.account.account_id, setup.plan_id, 'offer',
-            tuple(replace(b, agreement_id=service.service_id, effective_month='2026-03',
-                          sources=(MeterCapability('catalogue-hot', '1', 'м³'),)) for b in setup.bindings),
-        )
-        now[0] = datetime(2026, 3, 15)
-        retained = desktop.utility_form(command)
-        now[0] = datetime(2026, 2, 15)
-        with self.assertRaisesRegex(HouseholdError, 'поточний'):
-            desktop.utility_form(command)
-        with self.assertRaisesRegex(HouseholdError, 'поточний'):
-            desktop.submit_utility(retained)
-        now[0] = datetime(2026, 3, 15)
-        desktop.submit_utility(retained)
-        reopened = SQLiteHouseholds(self.store.connection_factory)
-        resolved = reopened.resolve_service(self.h, service.service_id, '2026-03')
-        self.assertEqual(personal.supplier_account_id, resolved.assignment.submission_supplier_account_id)
-        bindings = resolved.measurement_bindings
-        assert bindings is not None
-        self.assertEqual({'catalogue-hot'}, {s.stream_id for b in bindings for s in b.sources})
-        literal = tuple(tuple(r) for r in self.conn.execute('SELECT effective_month,offering_id,account_id,plan_id FROM utility_assignment_metadata WHERE service_id=?', (service.service_id,)))
-        self.assertEqual((('2026-02', None, self.account.account_id, setup.plan_id),), literal)
 
     def test_source_departure_closes_once_and_shared_consumer_keeps_open(self):
         self.plan('shared', [('cold', '1', ('cold',))])
@@ -373,7 +297,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
                     replace(binding, sources=(MeterCapability('catalogue-hot', '1', 'м³'),))
                     for binding in setup.bindings
                 )))
-                self.store.disconnect_service(self.h, self.service.service_id, '2026-01', expected_revision=0)
+                disconnect_service(self.store, self.h, self.service.service_id, '2026-01', expected_revision=0)
                 hot = self.meters.commit(self.meters.prepare(self.h, 'catalogue-hot', 'install'), values('100'))
                 cold_clock = self.meters if closing else HouseholdMetering(self.store, lambda: date(2026, 4, 15))
                 cold = cold_clock.commit(cold_clock.prepare(self.h, 'catalogue-cold', 'install'), values('100'))
@@ -396,7 +320,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
                 self.assertEqual({'supply': None, 'drainage': None}, {
                     quantity['key']: quantity['value'] for quantity in json.loads(charge.provenance)['metered_quantities']
                 })
-                self.assertEqual(cold, next(s for s in self.meters.list_streams(self.h) if s.stream.stream_id == 'catalogue-cold'))
+                self.assertEqual(cold, next(s for s in list_streams(self.meters, self.h) if s.stream.stream_id == 'catalogue-cold'))
 
     def test_legacy_source_only_edit_requires_opening_without_resolving_provider(self):
         self.install()
@@ -442,69 +366,6 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
             self.store.prepare_utility(self.change('2026-02', ('hot',)))
         self.assertEqual(before, self.rows())
 
-class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
-    def command(self, identity='named', count=1, **changes):
-        from application.household_storage import HouseholdMeterCreation
-        from core.metering import MeasurementChannel, MeasurementStream
-        command = HouseholdMeterCreation(MeasurementStream(identity, self.h, tuple(MeasurementChannel(str(i), 'Register ' + str(i), 'м³') for i in range(count))), 'water-type', 'Kitchen')
-        return replace(command, **changes)
-
-    def test_independent_creation_literal_rows_reopen_and_preserved_legacy(self):
-        import db_utility_configuration as configuration
-        from adapters.household_metering import HouseholdMetering
-        for count in (1, 2, 3):
-            command = self.command('named-' + str(count), count)
-            before = self.rows()
-            preparation = self.meters.prepare_creation(command)
-            self.assertEqual(before, self.rows())
-            created = self.meters.commit_creation(preparation)
-            identity = command.stream.stream_id
-            self.assertEqual((identity, self.h, None, 'Kitchen', 'explicit', 0), tuple(self.conn.execute('SELECT * FROM utility_meter_metadata WHERE stream_id=?', (identity,)).fetchone()))
-            self.assertEqual(tuple((identity, str(i), 'Register ' + str(i), 'м³', i) for i in range(count)), tuple(tuple(r) for r in self.conn.execute('SELECT * FROM metering_channels WHERE stream_id=? ORDER BY sort_order', (identity,))))
-            self.assertEqual(tuple((identity, str(i), 'м³') for i in range(count)), tuple(tuple(r) for r in self.conn.execute('SELECT * FROM utility_meter_capabilities WHERE stream_id=? ORDER BY channel_id', (identity,))))
-            for table in ('metering_episodes', 'household_stream_collection', 'utility_source_terms'):
-                self.assertEqual(0, self.conn.execute(f'SELECT count(*) FROM {table} WHERE stream_id=?', (identity,)).fetchone()[0])
-            for table in ('household_charges', 'household_payments', 'utility_agreements', 'utility_connections'):
-                self.assertEqual(before[table], self.rows()[table])
-            self.assertEqual(created, next(m for m in HouseholdMetering(self.store).list_meters(self.h) if m.snapshot.stream.stream_id == identity))
-            stable = self.rows()
-            with self.assertRaises(HouseholdError):
-                self.meters.commit_creation(preparation)
-            self.assertEqual(stable, self.rows())
-            with self.store.transaction(write=True) as conn:
-                configuration.sync_stream(conn, identity)
-            self.assertEqual(stable, self.rows())
-        self.assertEqual(('cold', 'hot', 'unused', 'named-1', 'named-2', 'named-3'), tuple(m.snapshot.stream.stream_id for m in self.meters.list_meters(self.h)))
-
-    def test_creation_authority_validation_freshness_and_rollback(self):
-        from core.metering import MeasurementChannel
-        command = self.command()
-        invalid = (replace(command, name=' '), replace(command, stream=replace(command.stream, household_id='absent')), replace(command, stream=replace(command.stream, channels=())), replace(command, stream=replace(command.stream, channels=(MeasurementChannel('x', '', 'м³'),))), replace(command, stream=replace(command.stream, channels=command.stream.channels * 2)))
-        for candidate in invalid:
-            before = self.rows()
-            with self.assertRaises(ValueError):
-                self.meters.prepare_creation(candidate)
-            self.assertEqual(before, self.rows())
-        retained = self.meters.prepare_creation(command)
-        before = self.rows()
-        with self.assertRaises(HouseholdError):
-            self.meters.commit_creation(replace(retained, command=replace(command, name='Changed')))
-        self.assertEqual(before, self.rows())
-        original = self.meters._meter
-        with patch.object(self.meters, '_meter', side_effect=RuntimeError('after metadata')):
-            with self.assertRaises(RuntimeError):
-                self.meters.commit_creation(retained)
-        self.assertEqual(before, self.rows())
-        with patch.object(self.meters.meters, '_create_stream', side_effect=lambda conn, stream, **kwargs: (self.meters.meters.__class__._create_stream(conn, stream, **kwargs), (_ for _ in ()).throw(RuntimeError('after physical')))):
-            with self.assertRaises(RuntimeError):
-                self.meters.commit_creation(retained)
-        self.assertEqual(before, self.rows())
-        self.assertEqual('Kitchen', original(self.conn, self.meters.commit_creation(retained).snapshot).name)
-        retained = self.meters.prepare_creation(self.command('stale'))
-        self.conn.execute("UPDATE utility_service_types SET title='Renamed' WHERE service_type_id='water-type'")
-        self.conn.commit()
-        self.assertEqual('stale', self.meters.commit_creation(retained).snapshot.stream.stream_id)
-
     def test_added_stream_literal_binding_save(self):
         self.install()
         self.save('2026-01', {'cold': '105', 'hot': '103'})
@@ -514,28 +375,19 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
         channel = MeasurementChannel('main', 'Custom register', 'м³')
         identity = add_stream(workflow, (channel,)).stream.stream_id
         bindings = tuple(MeasurementBinding(self.service.service_id, key, key, '2026-02', (MeterCapability(identity, 'main', 'м³'),), 'single') for key in ('supply', 'drainage'))
-        workflow.submit_utility(workflow.utility_form(UtilityAgreementChange(self.h, self.service.service_id, '2026-02', self.account.account_id, 'water-plan', 'offer', bindings)))
+        self.store.commit_utility(self.store.prepare_utility(UtilityAgreementChange(self.h, self.service.service_id, '2026-02', self.account.account_id, 'water-plan', 'offer', bindings)))
         installed = workflow.submit_meter(workflow.meter_form(identity, 'install'), self.values('10'))
         result = self.save_period(self.periods.editor(self.h, '2026-02'), (UtilityPeriodInput(self.service.service_id),), (HouseholdStreamInput(identity, installed.episodes[0].episode_id, self.values('15')),))
         self.assertEqual(Decimal('29'), result.charges[0].calculated)
         for table, facts in saved_facts.items():
             self.assertEqual(facts, tuple(row for row in self.rows()[table] if row in facts))
 
-    def test_independent_household_type_archive_collisions_and_read_corruption(self):
-        from core.metering import MeasurementChannel
+    def test_named_meters_reject_corrupted_records(self):
         empty = self.store.create_household('Empty').household_id
-        self.store.create_service_type(ServiceType('custom-volume', 'Custom volume', 'volume'))
-        for type_id, count in (('custom-volume', 1), ('electricity', 2), ('custom-volume', 3)):
-            command = self.command('empty-' + str(count), count, service_type_id=type_id)
-            command = replace(command, stream=replace(command.stream, household_id=empty))
-            self.meters.commit_creation(self.meters.prepare_creation(command))
-        self.assertEqual(0, self.conn.execute('SELECT count(*) FROM household_services WHERE household_id=?', (empty,)).fetchone()[0])
-        self.assertEqual(0, self.conn.execute('SELECT count(*) FROM household_accounts WHERE household_id=?', (empty,)).fetchone()[0])
-        self.conn.execute("UPDATE utility_service_types SET archived=1 WHERE service_type_id='custom-volume'")
-        self.conn.commit()
+        for count in (1, 2, 3):
+            channels = tuple(MeasurementChannel(str(index), f'Register {index}', 'м³') for index in range(count))
+            add_named_meter(self.meters, MeasurementStream(f'empty-{count}', empty, channels), 'Kitchen')
         self.assertEqual(3, len(self.meters.list_meters(empty)))
-        self.meters.prepare_creation(self.command(service_type_id='custom-volume'))
-        self.meters.prepare_creation(self.command(service_type_id='waste'))
         mutations = (
             "UPDATE utility_meter_metadata SET household_id='foreign' WHERE stream_id='empty-1'",
             "UPDATE utility_meter_metadata SET service_type_id='missing' WHERE stream_id='empty-1'",
@@ -561,36 +413,3 @@ class NamedMeterCreationTests(UtilityConfigurationWorkflowTests):
             self.conn.execute('INSERT INTO utility_meter_capabilities VALUES (?,?,?)', capability)
             self.conn.commit()
         self.assertEqual('Register 0', self.meters.list_meters(empty)[0].snapshot.stream.channels[0].role)
-        # Duplicate physical register identities and blank units never insert.
-        command = self.command('bad')
-        for channels in ((MeasurementChannel(' ', 'role', 'м³'),), (MeasurementChannel('x', 'role', ' '),)):
-            with self.assertRaises(ValueError):
-                self.meters.prepare_creation(replace(command, stream=replace(command.stream, channels=channels)))
-
-    def test_creation_selected_row_freshness_and_unrelated_writes(self):
-        for mutation in (
-            "UPDATE metering_households SET name=name||'x' WHERE household_id=?",
-        ):
-            command = self.command('pending')
-            retained = self.meters.prepare_creation(command)
-            self.conn.execute('SAVEPOINT selected_mutation')
-            self.conn.execute(mutation, (self.h if 'metering_households' in mutation else 'water-type',))
-            # Commit freshness tests use persisted changes rather than nested transactions.
-            self.conn.execute('RELEASE selected_mutation')
-            before = self.rows()
-            with self.assertRaises(HouseholdError):
-                self.meters.commit_creation(retained)
-            self.assertEqual(before, self.rows())
-            if 'archived' in mutation:
-                self.conn.execute("UPDATE utility_service_types SET archived=0 WHERE service_type_id='water-type'")
-                self.conn.commit()
-        retained = self.meters.prepare_creation(self.command('unrelated'))
-        self.store.create_supplier('Unrelated')
-        self.meters.commit_creation(self.meters.prepare_creation(self.command('other')))
-        self.assertEqual('unrelated', self.meters.commit_creation(retained).snapshot.stream.stream_id)
-        retained = self.meters.prepare_creation(self.command('occupied'))
-        self.meters.create_stream(retained.command.stream)
-        before = self.rows()
-        with self.assertRaises(HouseholdError):
-            self.meters.commit_creation(retained)
-        self.assertEqual(before, self.rows())

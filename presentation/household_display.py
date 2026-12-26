@@ -23,10 +23,6 @@ def channel_labels(stream: MeasurementStream, *, named: bool = False) -> dict[st
     return result
 
 
-def stream_label(stream: MeasurementStream, number: int) -> str:
-    return f'Потік №{number} · ' + ', '.join(channel_labels(stream).values())
-
-
 def household_meter_captions(streams: tuple[StreamSnapshot, ...], names: dict[str, str]) -> dict[str, str]:
     captions = [(snapshot.stream.stream_id, names.get(snapshot.stream.stream_id) or f'Лічильник №{number}')
                 for number, snapshot in enumerate(streams, 1)]
@@ -54,18 +50,6 @@ def tariff_components_with_currency(plan: HouseholdPlan) -> Iterator[tuple[Tarif
         unit = component.unit or units.get(component.channel_key, '')
         currency = 'грн/місяць' if component.kind is ChargeKind.FIXED else f'грн/{unit}' if unit else 'грн'
         yield component, currency
-
-
-def tariff_schedule(plan: HouseholdPlan) -> str:
-    """Show every stored dated rate, preserving Decimal precision and unset values."""
-    lines = []
-    for component, currency in tariff_components_with_currency(plan):
-        schedule = '; '.join(
-            f'{rate.effective_from}: {rate.value if rate.value is not None else "не задано"} {currency}'
-            for rate in component.rates
-        ) or f'не задано ({currency})'
-        lines.append(f'{component.title}: {schedule}')
-    return '\n'.join(lines)
 
 
 def distinct_labels[KeyT: Hashable](items: list[tuple[KeyT, str]]) -> dict[KeyT, str]:

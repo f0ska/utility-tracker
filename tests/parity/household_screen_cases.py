@@ -1,6 +1,6 @@
 """Scenarios of the shared household screens, run through the controls of each desktop.
 
-Beside the controls of HouseholdCases a harness supplies open_shell(workflow),
+Beside the controls of HouseholdCases a harness supplies open_shell(workflow, database=None),
 command(editor, caption), dismiss(editor), error_text(owner), set_number(editor, key, value),
 focused(control), is_open(editor), caption(command) and toggle(check).
 """

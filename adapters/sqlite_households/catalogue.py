@@ -17,10 +17,6 @@ from application.catalogue_storage import (
     ProviderAvailabilityNotice,
     ProviderCutoffImpact,
     ProviderCutoffPreparation,
-    ProviderServiceCommand,
-    ProviderServicePreparation,
-    UtilityCatalogueCommand,
-    UtilityCataloguePreparation,
 )
 from core.households import (
     HouseholdConflictError,
@@ -37,7 +33,6 @@ from core.service_catalogue import (
     ProviderOffering,
     ProviderService,
     ServiceType,
-    TariffPlan,
     effective_provider_cutoff,
 )
 
@@ -47,9 +42,7 @@ from .collection import (
     streams_collection_before,
     subscription_streams,
 )
-from .plans import create_utility_plan
 from .records import (
-    identity_rows,
     read_service,
     require_household_status,
     required_name,
@@ -94,10 +87,6 @@ class CatalogueOperations(HouseholdTransactions):
         with self.transaction(write=True) as conn:
             conn.execute('INSERT INTO utility_service_types VALUES (?,?,?,?,?)', (record.service_type_id, record.title, record.measurement_kind, record.revision, record.archived))
 
-    def list_service_types(self) -> tuple[ServiceType, ...]:
-        with self.transaction() as conn:
-            return tuple(ServiceType(r[0], r[1], r[2], r[3], bool(r[4])) for r in conn.execute('SELECT * FROM utility_service_types ORDER BY title,service_type_id'))
-
     def create_provider_offering(self, record: ProviderOffering) -> None:
         with self.transaction(write=True) as conn:
             conn.execute('INSERT INTO utility_provider_offerings VALUES (?,?,?,?,?)', (record.offering_id, record.provider_id, record.service_type_id, record.revision, record.active))
@@ -116,16 +105,6 @@ class CatalogueOperations(HouseholdTransactions):
         if (row is None) != (command.expected_revision is None) or (row is not None and row[2] != command.expected_revision):
             raise HouseholdConflictError('Catalogue service revision changed')
         return CatalogServicePreparation(command, (('service', tuple(row) if row else None),))
-
-    def prepare_catalog_service(self, command: CatalogServiceCommand):
-        with self.transaction() as conn:
-            return self._catalog_service_state(conn, command)
-
-    def commit_catalog_service(self, expected: CatalogServicePreparation):
-        with self.transaction(write=True) as conn:
-            if self._catalog_service_state(conn, expected.command) != expected:
-                raise HouseholdConflictError('Catalogue service preparation changed')
-            return _write_catalog_service(conn, expected)
 
     def save_catalog_service_with_providers(
         self, command: CatalogServiceCommand, existing_provider_ids: tuple[str, ...],
@@ -328,112 +307,3 @@ class CatalogueOperations(HouseholdTransactions):
                     )
                 notices.extend(by_provider.values())
             return tuple(notices)
-
-    def _provider_service_state(self, conn, command):
-        r = command.record
-        provider = conn.execute('SELECT supplier_id,name FROM metering_suppliers WHERE supplier_id=?', (r.provider_id,)).fetchone()
-        service = conn.execute('SELECT * FROM utility_catalog_services WHERE catalog_service_id=?', (r.catalog_service_id,)).fetchone()
-        row = conn.execute('SELECT * FROM utility_provider_services WHERE provider_id=? AND catalog_service_id=?', (r.provider_id, r.catalog_service_id)).fetchone()
-        if provider is None or service is None:
-            raise HouseholdError('Unknown provider or catalogue service')
-        if (row is None) != (command.expected_revision is None) or (row is not None and row[3] != command.expected_revision):
-            raise HouseholdConflictError('Provider service revision changed')
-        return ProviderServicePreparation(command, (('provider', tuple(provider)), ('service', tuple(service)), ('membership', tuple(row) if row else None)))
-
-    def prepare_provider_service(self, command: ProviderServiceCommand):
-        with self.transaction() as conn:
-            return self._provider_service_state(conn, command)
-
-    def commit_provider_service(self, expected: ProviderServicePreparation):
-        with self.transaction(write=True) as conn:
-            if self._provider_service_state(conn, expected.command) != expected:
-                raise HouseholdConflictError('Provider service preparation changed')
-            r = expected.command.record
-            row = cast(Any, expected.configuration[2][1])
-            if row is None:
-                if r.revision != 0:
-                    raise HouseholdError('New membership revision must be zero')
-                conn.execute('INSERT INTO utility_provider_services VALUES (?,?,?,0)', (r.provider_id, r.catalog_service_id, r.active))
-                return r
-            if bool(row[2]) == r.active:
-                return ProviderService(row[0], row[1], bool(row[2]), row[3])
-            result = replace(r, revision=row[3] + 1)
-            conn.execute('UPDATE utility_provider_services SET active=?,revision=? WHERE provider_id=? AND catalog_service_id=?', (result.active, result.revision, result.provider_id, result.catalog_service_id))
-            return result
-
-    def _catalogue_state(self, conn, command):
-        types = {'create_type': ServiceType, 'update_type': ServiceType,
-                 'create_offering': ProviderOffering, 'update_offering': ProviderOffering,
-                 'create_plan': TariffPlan}
-        if command.operation not in types or type(command.record) is not types[command.operation]:
-            raise HouseholdError('Invalid catalogue operation or record')
-        record = command.record
-        type_ids, offering_ids, provider_ids, plan_ids = set(), set(), set(), set()
-        if isinstance(record, ServiceType):
-            type_ids.add(record.service_type_id)
-            table, key, identity = 'utility_service_types', 'service_type_id', record.service_type_id
-        elif isinstance(record, ProviderOffering):
-            type_ids.add(record.service_type_id)
-            provider_ids.add(record.provider_id)
-            offering_ids.add(record.offering_id)
-            table, key, identity = 'utility_provider_offerings', 'offering_id', record.offering_id
-            if conn.execute('SELECT 1 FROM metering_suppliers WHERE supplier_id=?', (record.provider_id,)).fetchone() is None:
-                raise HouseholdError('Unknown provider')
-            selected = conn.execute('SELECT archived FROM utility_service_types WHERE service_type_id=?', (record.service_type_id,)).fetchone()
-            if selected is None or (command.operation.startswith('create') and selected[0]):
-                raise HouseholdError('Unknown or archived type')
-            pair = conn.execute('SELECT offering_id FROM utility_provider_offerings WHERE provider_id=? AND service_type_id=?', (record.provider_id, record.service_type_id)).fetchone()
-            if command.operation == 'create_offering' and pair is not None:
-                raise HouseholdConflictError('Provider already offers this type')
-        else:
-            plan_ids.add(record.plan_id)
-            offering_ids.add(record.offering_id)
-            table, key, identity = 'household_plans', 'plan_id', record.plan_id
-            offering = conn.execute('SELECT service_type_id,provider_id,active FROM utility_provider_offerings WHERE offering_id=?', (record.offering_id,)).fetchone()
-            if offering is None or not offering[2]:
-                raise HouseholdError('Unknown or inactive offering')
-            type_ids.add(offering[0])
-            provider_ids.add(offering[1])
-            if conn.execute('SELECT archived FROM utility_service_types WHERE service_type_id=?', (offering[0],)).fetchone()[0]:
-                raise HouseholdError('Archived type')
-        existing = conn.execute(f'SELECT * FROM {table} WHERE {key}=?', (identity,)).fetchone()
-        if command.operation.startswith('create'):
-            if existing is not None or record.revision != 0:
-                raise HouseholdConflictError('Catalogue identity exists or revision is not zero')
-        else:
-            if existing is None or record.revision != existing['revision']:
-                raise HouseholdConflictError('Catalogue revision changed')
-            if isinstance(record, ServiceType) and record.measurement_kind != existing['measurement_kind']:
-                raise HouseholdError('Measurement kind is immutable')
-            if isinstance(record, ProviderOffering) and (record.provider_id, record.service_type_id) != (existing['provider_id'], existing['service_type_id']):
-                raise HouseholdError('Offering ownership is immutable')
-        return (("command", command), identity_rows(conn, 'utility_service_types', 'service_type_id', type_ids),
-                identity_rows(conn, 'utility_provider_offerings', 'offering_id', offering_ids),
-                identity_rows(conn, 'metering_suppliers', 'supplier_id', provider_ids),
-                *(identity_rows(conn, t, 'plan_id', plan_ids) for t in ('household_plans', 'household_plan_components', 'household_plan_rates', 'utility_plan_roles', 'utility_plan_metadata')))
-
-    def prepare_catalogue(self, command: UtilityCatalogueCommand) -> UtilityCataloguePreparation:
-        with self.transaction() as conn:
-            return UtilityCataloguePreparation(command, self._catalogue_state(conn, command))
-
-    def commit_catalogue(self, expected: UtilityCataloguePreparation) -> ServiceType | ProviderOffering | TariffPlan:
-        with self.transaction(write=True) as conn:
-            if self._catalogue_state(conn, expected.command) != expected.configuration:
-                raise HouseholdConflictError('Catalogue preparation changed')
-            record = expected.command.record
-            operation = expected.command.operation
-            if operation == 'create_type':
-                assert isinstance(record, ServiceType)
-                conn.execute('INSERT INTO utility_service_types VALUES (?,?,?,?,?)', (record.service_type_id, record.title, record.measurement_kind, record.revision, record.archived))
-            elif operation == 'update_type':
-                assert isinstance(record, ServiceType)
-                conn.execute('UPDATE utility_service_types SET title=?,archived=?,revision=revision+1 WHERE service_type_id=?', (record.title, record.archived, record.service_type_id))
-            elif operation == 'create_offering':
-                assert isinstance(record, ProviderOffering)
-                conn.execute('INSERT INTO utility_provider_offerings VALUES (?,?,?,?,?)', (record.offering_id, record.provider_id, record.service_type_id, record.revision, record.active))
-            elif operation == 'update_offering':
-                assert isinstance(record, ProviderOffering)
-                conn.execute('UPDATE utility_provider_offerings SET active=?,revision=revision+1 WHERE offering_id=?', (record.active, record.offering_id))
-            else:
-                create_utility_plan(conn, record)
-            return replace(record, revision=record.revision + 1) if operation.startswith('update') else record

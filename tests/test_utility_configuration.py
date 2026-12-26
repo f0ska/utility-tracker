@@ -11,14 +11,10 @@ from core.households import (
     aggregate_measurement,
     assert_measurement_compatible,
 )
-from core.metering_records import Supplier
 from core.service_catalogue import (
-    Provider,
-    ProviderOffering,
     ServiceType,
     TariffMeasurementRole,
     TariffPlan,
-    assert_offering_compatible,
 )
 from core.service_presets import built_in_service_type_key
 
@@ -82,23 +78,6 @@ class UtilityConfigurationTests(unittest.TestCase):
             replace(plan, measurement_roles=plan.measurement_roles * 2)
         with self.assertRaises(UtilityConfigurationError):
             replace(plan, components=plan.components * 2)
-
-    def test_provider_identity_and_tariff_selection(self):
-        self.assertIs(Provider, Supplier)
-        provider = Provider('provider', 'Same name')
-        service_type = ServiceType('type', 'Electricity', 'energy')
-        offering = ProviderOffering('offer', 'provider', 'type')
-        plan = self.plan()
-        assert_offering_compatible(service_type, provider, offering, plan)
-        for changed in (replace(offering, provider_id='other'),
-                        replace(offering, service_type_id='other'),
-                        replace(offering, active=False)):
-            with self.assertRaises(UtilityConfigurationError):
-                assert_offering_compatible(service_type, provider, changed, plan)
-        with self.assertRaises(UtilityConfigurationError):
-            assert_offering_compatible(service_type, replace(provider, archived=True), offering, plan)
-        with self.assertRaises(UtilityConfigurationError):
-            assert_offering_compatible(service_type, provider, offering, replace(plan, offering_id='other'))
 
     def test_fixed_quantity_and_dated_decimal_rates_are_preserved(self):
         rates = (TariffRateDefinition('2026-01-01', None), TariffRateDefinition('2026-02-01', Decimal(0)))

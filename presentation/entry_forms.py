@@ -24,6 +24,7 @@ from application.desktop.contract import (
 from application.desktop.interfaces import DesktopWorkflows
 from core.households import HouseholdContext
 from core.payments import PaymentAmountChoice
+from presentation.command_errors import command_error_message
 
 CANCEL_CAPTION = "Скасувати"
 SAVE_CAPTION = "Зберегти"
@@ -290,7 +291,7 @@ class EntryFormFlows:
             try:
                 artifact = self._workflows().build_export(command)
             except DesktopWorkflowError as error:
-                self._show_error("Помилка", str(error), transient_for=window)
+                self._show_error("Помилка", command_error_message(error), transient_for=window)
                 return
             window.close_form()
             self.save_export(artifact)
@@ -299,7 +300,7 @@ class EntryFormFlows:
         window.present()
 
     def _fail(self, error: DesktopWorkflowError) -> None:
-        self._show_error("Помилка", str(error))
+        self._show_error("Помилка", command_error_message(error))
 
     # Hooks of one desktop
 

@@ -96,7 +96,7 @@ class ServiceChanges:
         require_service(workflows, context, service)
         editor = self._open_editor('Прив’язка лічильників', dismiss=CLOSE_CAPTION)
         editor.entry('month', 'Місяць набуття чинності РРРР-ММ', month)
-        fields = editor.body.add_section(groups=True)
+        fields = editor.body.add_section(rhythm='groups')
         drafts: dict[str, dict[tuple[tuple[str, ...], str], bool]] = {}
         shown: list[tuple[tuple[str, ...], str]] = []
 

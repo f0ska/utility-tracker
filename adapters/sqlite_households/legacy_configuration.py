@@ -250,12 +250,6 @@ class LegacyConfigurationOperations(HouseholdTransactions):
         with self.transaction(write=True) as conn:
             return commit_subscription(conn, canonical, check_gains=False, desktop_clock=self._desktop_clock)
 
-    def _legacy_prepare_utility(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> UtilityConfigurationPreparation:
-        with self.transaction() as conn:
-            expected = self._utility_state(conn, command)
-            self._validate_utility_intervals(conn, command)
-            return expected
-
     def _prospective_state(self, conn, command, month, *, proposed):
         """Read-only effective state
         each component retains its own later boundary."""

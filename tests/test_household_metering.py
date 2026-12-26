@@ -20,11 +20,10 @@ from adapters.sqlite_households.collection import (
 )
 from adapters.sqlite_households.installations import insert_owner
 from adapters.sqlite_metering import SQLiteMetering
-from application.catalogue_storage import CatalogServiceCommand, ProviderServiceCommand
+from application.catalogue_storage import CatalogServiceCommand
 from application.household_storage import (
     HouseholdStreamInput,
     MeterMetadata,
-    NamedHouseholdMeterCreation,
     ServiceChange,
     ServiceSetup,
 )
@@ -46,9 +45,14 @@ from core.metering_records import MeteringStorageError
 from core.period_workflow import UtilityPeriodInput
 from core.service_catalogue import (
     CatalogService,
-    ProviderService,
     ServiceTariffPlan,
     TariffMeasurementRole,
+)
+from tests.household_records import (
+    add_named_meter,
+    disconnect_service,
+    list_payments,
+    list_streams,
 )
 from tests.test_household_periods import HouseholdFixture
 
@@ -56,7 +60,7 @@ from tests.test_household_periods import HouseholdFixture
 class HouseholdMeteringTests(HouseholdFixture):
     def disconnect(self, final='2026-01', service=None):
         service = service or self.services[self.a]
-        return self.store.disconnect_service(self.a, service.service_id, final, expected_revision=service.revision)
+        return disconnect_service(self.store, self.a, service.service_id, final, expected_revision=service.revision)
 
     def test_final_D_collection_inactive_empty_and_fresh_equal_or_lower_R(self):
         for opening in ('110', '4'):
@@ -66,7 +70,7 @@ class HouseholdMeteringTests(HouseholdFixture):
                 self.install(self.a, 'a')
                 disabled = self.disconnect()
                 final = self.save(self.a, '2026-01', '110')
-                snapshot = self.meters.list_streams(self.a)[0]
+                snapshot = list_streams(self.meters, self.a)[0]
                 self.assertIsNotNone(snapshot.episodes[0].closing)
                 assert snapshot.episodes[0].closing is not None
                 self.assertEqual(snapshot.episodes[0].closing.month, '2026-01')
@@ -78,7 +82,7 @@ class HouseholdMeteringTests(HouseholdFixture):
                 with self.assertRaisesRegex(HouseholdError, 'opening required'):
                     self.meters.resume(self.a, disabled.service_id, '2026-03', (), expected_revision=disabled.revision)
                 self.meters.resume(self.a, disabled.service_id, '2026-03', (('a', self.values(opening)),), expected_revision=disabled.revision)
-                resumed = self.meters.list_streams(self.a)[0]
+                resumed = list_streams(self.meters, self.a)[0]
                 self.assertEqual(len(resumed.episodes), 2)
                 self.assertNotEqual(resumed.episodes[0].episode_id, resumed.episodes[1].episode_id)
                 self.assertEqual(resumed.episodes[1].opening.month, '2026-03')
@@ -143,9 +147,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         supplier = self.plan.supplier_id
         assert supplier is not None
         command = CatalogServiceCommand(CatalogService('water', 'Вода'))
-        self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
-        membership = ProviderServiceCommand(ProviderService(supplier, 'water'))
-        self.store.commit_provider_service(self.store.prepare_provider_service(membership))
+        self.store.save_catalog_service_with_providers(command, (supplier,), ())
         roles = tuple(TariffMeasurementRole(f'{group}:1', group, 'м³') for group in ('cold', 'hot'))
         rates = (TariffRateDefinition('2026-01-01', Decimal(1)),)
         plan = ServiceTariffPlan('two-water-groups', supplier, 'water', 'Вода', tuple(
@@ -187,8 +189,8 @@ class HouseholdMeteringTests(HouseholdFixture):
 
     def prepare_water_provider_switch(self, context, service, cold, hot, *, month='2026-02', shared_zone=False):
         supplier = self.store.create_supplier('New provider').supplier_id
-        membership = ProviderServiceCommand(ProviderService(supplier, 'water'))
-        self.store.commit_provider_service(self.store.prepare_provider_service(membership))
+        command = CatalogServiceCommand(CatalogService('water', 'Вода'), 0)
+        self.store.save_catalog_service_with_providers(command, (supplier,), ())
         personal = self.store.create_supplier_account(self.a, supplier, 'number')
         account = self.store.create_account(self.a, 'New account', personal.supplier_account_id)
         source_plan = next(plan for plan in self.store.list_service_tariff_plans()
@@ -225,9 +227,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         assert provider is not None
         for service_id in ('opaque-electric', 'opaque-gas'):
             command = CatalogServiceCommand(CatalogService(service_id, service_id))
-            self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
-            membership = ProviderServiceCommand(ProviderService(provider, service_id))
-            self.store.commit_provider_service(self.store.prepare_provider_service(membership))
+            self.store.save_catalog_service_with_providers(command, (provider,), ())
         unit = 'кВт·год'
         roles = (TariffMeasurementRole('meter:2', 'День', unit), TariffMeasurementRole('meter:1', 'Ніч', unit))
         rate = TariffRateDefinition('2026-01-01', Decimal(1))
@@ -276,11 +276,10 @@ class HouseholdMeteringTests(HouseholdFixture):
     def add_unlinked_water_meter(self, month, metadata, opening, *, resource_type="water"):
         stream_id = metadata.name
         definition = MeasurementStream(stream_id, self.a, (MeasurementChannel('main', 'main', 'м³'),))
-        command = NamedHouseholdMeterCreation(definition, metadata.name)
-        stream = self.meters.commit_named_creation(self.meters.prepare_named_creation(command))
+        stream = add_named_meter(self.meters, definition, metadata.name)
         episode = stream_id + '-episode'
         self.meters.meters.install(stream_id, episode, month, self.values(opening),
-                                   expected_revision=stream.snapshot.revision)
+                                   expected_revision=stream.revision)
         with self.store.transaction(write=True) as conn:
             insert_owner(conn, episode, episode, self.a, metadata, resource_type)
         return next(item for item in self.meters.meter_installations(self.a)
@@ -292,7 +291,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         service = self.services[self.a]
         water = self.add_unlinked_water_meter('2026-02', MeterMetadata('Water', '', (), None), Decimal(0))
         catalog = CatalogServiceCommand(CatalogService('gas', 'Gas'))
-        self.store.commit_catalog_service(self.store.prepare_catalog_service(catalog))
+        self.store.save_catalog_service_with_providers(catalog, (), ('Gas provider',))
         gas = self.meters.add_meter_installation(
             self.a, '2026-02', 'gas', 1, MeterMetadata('Gas', '', (), None), (Decimal(0),),
         )
@@ -371,7 +370,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         replacement_month = '2026-02'
         if order == 'switch-backdated':
             replacement_month = '2026-03'
-            for snapshot in self.meters.list_streams(self.a):
+            for snapshot in list_streams(self.meters, self.a):
                 if snapshot.stream.stream_id in ('a', a.stream_id, b.stream_id):
                     values = (ChannelValue(snapshot.stream.channels[0].channel_id, Decimal(4)),)
                     self.save_reading(
@@ -546,7 +545,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         month = '2026-01'
         saved = self.save(self.a, month, '110')
         command = CatalogServiceCommand(CatalogService('water', 'Water'))
-        self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
+        self.store.save_catalog_service_with_providers(command, (), ('Water provider',))
         installed = self.meters.add_meter_installation(
             self.a, month, 'water', 1, MeterMetadata('Spare', '', (), None), (Decimal(20),),
         )
@@ -618,7 +617,7 @@ class HouseholdMeteringTests(HouseholdFixture):
     def test_independent_meter_metadata_retains_history_and_rejects_stale_edits(self):
         metadata = MeterMetadata('Cold', 'same', ('',), None)
         command = CatalogServiceCommand(CatalogService('water', 'Water'))
-        self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
+        self.store.save_catalog_service_with_providers(command, (), ('Water provider',))
         first = self.meters.add_meter_installation(self.a, '2026-01', 'water', 1, metadata, (Decimal(10),))
         with self.assertRaises(HouseholdError):
             self.meters.remove_meter_installation(self.a, first, '2026-01', (Decimal(9),), None)
@@ -637,7 +636,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         with self.assertRaisesRegex(HouseholdError, 'Final active endpoints'):
             self.meters.resume(self.a, disabled.service_id, '2026-03', (('a', self.values('3')),), expected_revision=disabled.revision)
         self.assertFalse(self.store.resolve_service(self.a, disabled.service_id, '2026-03').activity.active)
-        self.assertIsNone(self.meters.list_streams(self.a)[0].episodes[0].closing)
+        self.assertIsNone(list_streams(self.meters, self.a)[0].episodes[0].closing)
         self.save(self.a, '2026-01', '110')
         self.meters.resume(self.a, disabled.service_id, '2026-03', (('a', self.values('3')),), expected_revision=disabled.revision)
         self.assertTrue(self.store.resolve_service(self.a, disabled.service_id, '2026-03').activity.active)
@@ -649,12 +648,12 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.save(self.a, '2026-01', '110')
         february = self.save(self.a, '2026-02', '115')
         self.assertEqual([c.service_id for c in february.charges], [other.service_id])
-        self.assertIsNone(self.meters.list_streams(self.a)[0].episodes[0].closing)
+        self.assertIsNone(list_streams(self.meters, self.a)[0].episodes[0].closing)
         self.assertEqual((), self.meters.prepare_resume(self.a, disabled.service_id, '2026-03').required_opening_stream_ids)
         self.meters.resume(self.a, disabled.service_id, '2026-03', (), expected_revision=disabled.revision)
         march = self.save(self.a, '2026-03', '120')
         self.assertEqual([c.calculated for c in march.charges], [Decimal('63'), Decimal('63')])
-        self.assertEqual(len(self.meters.list_streams(self.a)[0].episodes), 1)
+        self.assertEqual(len(list_streams(self.meters, self.a)[0].episodes), 1)
 
     def test_terminal_preparation_scopes_shared_stop_and_pending_agreements(self):
         snapshot = self.install(self.a, 'a')
@@ -760,7 +759,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.meters.resume(self.a, disabled.service_id, '2026-02', (), expected_revision=disabled.revision)
         self.save(self.a, '2026-01', '110')
         self.assertEqual(self.save(self.a, '2026-02', '115').charges[0].calculated, Decimal('63'))
-        self.assertEqual(len(self.meters.list_streams(self.a)[0].episodes), 1)
+        self.assertEqual(len(list_streams(self.meters, self.a)[0].episodes), 1)
 
     def test_replacement_after_skipped_month_sums_both_episodes(self):
         self.install(self.a, 'a', '90')
@@ -803,19 +802,19 @@ class HouseholdMeteringTests(HouseholdFixture):
             self.save(self.a, '2026-01', '111')
         with self.assertRaisesRegex(HouseholdError, 'Saved measurement months are immutable'):
             self.meters.prepare(self.a, 'a', 'remove')
-        self.assertEqual(snapshot, self.meters.list_streams(self.a)[0])
+        self.assertEqual(snapshot, list_streams(self.meters, self.a)[0])
         self.assertEqual(february, self.periods.read(self.a, '2026-02'))
 
     def test_contiguous_resume_after_saved_D_reopens_same_accounting_episode(self):
         self.install(self.a, 'a')
         final = self.save(self.a, '2026-01', '110')
-        original_id = self.meters.list_streams(self.a)[0].episodes[0].episode_id
+        original_id = list_streams(self.meters, self.a)[0].episodes[0].episode_id
         disabled = self.disconnect()
-        self.assertIsNotNone(self.meters.list_streams(self.a)[0].episodes[0].closing)
+        self.assertIsNotNone(list_streams(self.meters, self.a)[0].episodes[0].closing)
         self.assertEqual((), self.meters.prepare_resume(self.a, disabled.service_id, '2026-02').required_opening_stream_ids)
         self.meters.resume(self.a, disabled.service_id, '2026-02', (), expected_revision=disabled.revision)
         self.assertEqual(self.save(self.a, '2026-02', '115').charges[0].calculated, Decimal('63'))
-        snapshot = self.meters.list_streams(self.a)[0]
+        snapshot = list_streams(self.meters, self.a)[0]
         self.assertEqual(len(snapshot.episodes), 1)
         self.assertEqual(snapshot.episodes[0].episode_id, original_id)
         self.assertEqual(self.periods.read(self.a, '2026-01'), final)
@@ -863,7 +862,7 @@ class HouseholdMeteringTests(HouseholdFixture):
                     ledger.append_account_payment(account, '2026-02', Decimal(1), '2026-02-28')
                 ledger.append_payment('2026-02', service.service_id, Decimal(1), '2026-04-12')
                 ledger.append_account_payment(account, '2026-04', Decimal(1), '2026-04-12')
-                facts = {fact.fact_id: fact for fact in ledger.list_payments(account)}
+                facts = {fact.fact_id: fact for fact in list_payments(ledger, account)}
                 self.assertEqual(facts[original].month, '2026-01')
                 self.assertEqual(facts[original].paid_date, '2026-02-24')
                 self.assertEqual(HouseholdPeriods(restarted).read(self.a, '2026-02'), final)
@@ -893,7 +892,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         ledger = HouseholdLedger(self._reopen_on_disk(), self.a, clock=lambda: date(2026, 4, 12))
         ledger.append_payment('2026-02', service.service_id, Decimal(1), '2026-02-28')
         ledger.append_account_payment(account, '2026-02', Decimal(1), '2026-02-28')
-        self.assertEqual({fact.month for fact in ledger.list_payments(account)}, {'2026-02'})
+        self.assertEqual({fact.month for fact in list_payments(ledger, account)}, {'2026-02'})
 
     def test_retained_resume_stream_revision_and_workspace_reject(self):
         from application.desktop.household_workflow import DesktopHouseholdWorkflow
@@ -972,7 +971,7 @@ class HouseholdMeteringTests(HouseholdFixture):
             self.assertEqual(before, tuple(self.conn.iterdump()))
         continuous = next(s for s in prepared.streams if s.stream.stream_id == 'n')
         self.meters.commit_resume(prepared, (('c', self.values('1')),))
-        after = {s.stream.stream_id: s for s in self.meters.list_streams(self.a)}
+        after = {s.stream.stream_id: s for s in list_streams(self.meters, self.a)}
         self.assertEqual(continuous, after['n'])
         self.assertEqual(2, len(after['c'].episodes))
         self.assertEqual(self.values('1'), after['c'].episodes[-1].opening_values)
@@ -987,7 +986,7 @@ class HouseholdMeteringTests(HouseholdFixture):
             self.meters.commit_resume(prepared, (('c', self.values('1')),))
         self.assertEqual(before, tuple(self.conn.iterdump()))
         prepared = self.meters.prepare_resume(self.a, disabled.service_id, '2026-03')
-        self.store.disconnect_service(self.a, other.service_id, '2026-03', expected_revision=other.revision)
+        disconnect_service(self.store, self.a, other.service_id, '2026-03', expected_revision=other.revision)
         self.assertEqual(('c',), self.meters.prepare_resume(self.a, disabled.service_id, '2026-03').required_opening_stream_ids)
         before = tuple(self.conn.iterdump())
         with self.assertRaises(HouseholdConflictError):
@@ -998,11 +997,11 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.install(self.a, 'a')
         other = self.add_service(self.a, 'a', 'Other dormant')
         disabled = self.disconnect()
-        other = self.store.disconnect_service(self.a, other.service_id, '2026-01', expected_revision=other.revision)
+        other = disconnect_service(self.store, self.a, other.service_id, '2026-01', expected_revision=other.revision)
         self.save(self.a, '2026-01', '110')
         self.meters.resume(self.a, disabled.service_id, '2026-03', (('a', self.values('4')),), expected_revision=disabled.revision)
         prepared = self.meters.prepare_resume(self.a, other.service_id, '2026-03')
         self.assertEqual(('a',), tuple(s.stream.stream_id for s in prepared.streams))
         self.assertEqual((), prepared.required_opening_stream_ids)
         self.meters.commit_resume(prepared, ())
-        self.assertEqual(2, len(self.meters.list_streams(self.a)[0].episodes))
+        self.assertEqual(2, len(list_streams(self.meters, self.a)[0].episodes))

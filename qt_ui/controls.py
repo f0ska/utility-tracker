@@ -9,6 +9,7 @@ from PySide6.QtGui import (
     QHideEvent,
     QIcon,
     QKeyEvent,
+    QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
     QComboBox,
+    QFrame,
     QLabel,
     QPushButton,
     QSpinBox,
@@ -48,10 +50,12 @@ from presentation.sidebar_icons import (
 )
 from qt_ui.appearance import is_dark
 from qt_ui.icons import logo_pixmap, tinted_pixmap
+from qt_ui.scrolling import ScrollArea
 from qt_ui.sidebar_icons import REPAINT_EVENTS
 from qt_ui.styles import (
     DISABLED_BUTTON_OPACITY,
     DISABLED_OPACITY,
+    DISABLED_STEP_OPACITY,
     MENU_COLORS,
     blend,
 )
@@ -212,10 +216,20 @@ class _StepButton(QPushButton):
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
         colors = palette_for(is_dark())
-        color = colors["ink"] if self.isEnabled() else blend(colors["ink"], colors["input"], DISABLED_OPACITY)
+        color = colors["ink"] if self.isEnabled() else blend(colors["ink"], colors["input"], DISABLED_STEP_OPACITY)
         glyph = tinted_pixmap(self._glyph, color, 16, self.devicePixelRatioF())
         with QPainter(self) as painter:
             painter.drawPixmap((self.width() - 15) // 2, (self.height() - 16) // 2, glyph)
+
+
+class PageTabWidget(QTabWidget):
+    """Tabs across a whole page, each with its own scrolling content."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setProperty("role", "page-tabs")
+        self.setDocumentMode(False)
+        self.tabBar().setExpanding(False)
 
 
 class Tabs(QTabWidget):
@@ -241,6 +255,19 @@ class CheckBox(QCheckBox):
             painter.drawPixmap(box.x() + (box.width() - 14) // 2, box.y() + (box.height() - 14) // 2, mark)
 
 
+class CheckCaption(TextLabel):
+    """The wrapping caption of a check box, which also switches it."""
+
+    def __init__(self, text: str, box: QCheckBox):
+        super().__init__(text)
+        self._box = box
+        self.setBuddy(box)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self._box.click()
+
+
 def _fold_color() -> str:
     colors = palette_for(is_dark())
     return blend(colors["ink"], colors["canvas"], 0.7)
@@ -264,6 +291,32 @@ class FoldButton(QPushButton):
             painter.translate(8, self.height() / 2)
             if not self.isChecked():
                 painter.rotate(-90)
+            painter.drawPixmap(-8, -8, arrow)
+
+
+class DisclosureButton(QPushButton):
+    """A soft command that shows and hides the content below it, with an arrow after its caption."""
+
+    def __init__(self, show_caption: str, hide_caption: str):
+        super().__init__()
+        self._captions = (show_caption, hide_caption)
+        self.setProperty("role", "primary-soft")
+        self.setProperty("disclosure", True)
+        self.setCheckable(True)
+        self.setAutoDefault(True)
+        self.toggled.connect(self._update_caption)
+        self._update_caption(False)
+
+    def _update_caption(self, expanded: bool) -> None:
+        self.setText(self._captions[expanded])
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        arrow = tinted_pixmap(ARROW_ICON, palette_for(is_dark())["primary_ink"], 16, self.devicePixelRatioF())
+        with QPainter(self) as painter:
+            painter.translate(self.width() - 22, self.height() / 2)
+            if self.isChecked():
+                painter.rotate(180)
             painter.drawPixmap(-8, -8, arrow)
 
 
@@ -413,17 +466,33 @@ class _MenuPopup(QWidget):
     closed = Signal()
     ARROW, RADIUS, PADDING, SHADOW = 12, 15, 8, 14
 
-    def __init__(self, parent: QWidget):
+    LIST_WIDTH, LIST_HEIGHT = 240, 240
+
+    def __init__(self, parent: QWidget, *, scrollable: bool):
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.items = QVBoxLayout(self)
-        side = self.SHADOW + self.PADDING
-        self.items.setContentsMargins(side, side + self.ARROW, side, side)
+        self.items = QVBoxLayout()
         self.items.setSpacing(4)
+        self._scroll = ScrollArea() if scrollable else None
+        layout = QVBoxLayout(self)
+        side = self.SHADOW + self.PADDING
+        layout.setContentsMargins(side, side + self.ARROW, side, side)
+        if self._scroll is None:
+            layout.addLayout(self.items)
+        else:
+            content = QWidget()
+            self.items.setContentsMargins(0, 0, 0, 0)
+            content.setLayout(self.items)
+            self._scroll.setWidget(content)
+            self._scroll.setFixedWidth(self.LIST_WIDTH)
+            self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            layout.addWidget(self._scroll)
         self._arrow_center = 0
 
     def show_below(self, button: QWidget) -> None:
+        if self._scroll is not None:
+            self._scroll.setFixedHeight(min(self.LIST_HEIGHT, self.items.sizeHint().height()))
         self.adjustSize()
         anchor = button.mapToGlobal(QPoint(button.width(), button.height()))
         screen = button.screen().availableGeometry()
@@ -460,19 +529,44 @@ class _MenuPopup(QWidget):
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
             self.focusNextPrevChild(event.key() == Qt.Key.Key_Down)
+            focused = self.focusWidget()
+            if self._scroll is not None and focused is not None:
+                self._scroll.ensureWidgetVisible(focused, 0, 0)
             return
         super().keyPressEvent(event)
 
 
-class OverflowMenu(QPushButton):
-    """Commands anchored to their record or page heading."""
+class _MenuItem(QPushButton):
+    """A command whose caption wraps at the width of the menu."""
 
-    def __init__(self, glyph: str, caption: str):
+    TEXT_WIDTH = _MenuPopup.LIST_WIDTH - 28
+
+    def __init__(self, caption: str, parent: QWidget):
+        super().__init__(caption, parent)
+        self._caption = caption
+        self.setAccessibleName(caption)
+
+    def wrap(self) -> None:
+        self.ensurePolished()
+        lines: list[str] = []
+        for word in self._caption.split(" "):
+            if lines and self.fontMetrics().horizontalAdvance(f"{lines[-1]} {word}") <= self.TEXT_WIDTH:
+                lines[-1] += f" {word}"
+            else:
+                lines.append(word)
+        self.setText("\n".join(lines))
+
+
+class OverflowMenu(QPushButton):
+    """Commands anchored to their record or page heading; a scrollable one has a fixed width and a limited height."""
+
+    def __init__(self, glyph: str, caption: str, *, scrollable: bool = False):
         super().__init__(glyph)
         self.setProperty("role", "overflow")
         self.setToolTip(caption)
         self.setAccessibleName(caption)
-        self.popup = _MenuPopup(self)
+        self.popup = _MenuPopup(self, scrollable=scrollable)
+        self._scrollable = scrollable
         self.popup.closed.connect(lambda: self._mark(is_open=False))
         self.setAutoDefault(True)
         self.clicked.connect(self._open)
@@ -486,9 +580,12 @@ class OverflowMenu(QPushButton):
         self.style().unpolish(self)
         self.style().polish(self)
 
-    def add_action(self, caption: str, callback: Callable[[], None], *, destructive: bool = False) -> QPushButton:
-        button = QPushButton(caption, self.popup)
+    def add_action(
+        self, caption: str, callback: Callable[[], None], *, destructive: bool = False, enabled: bool = True,
+    ) -> QPushButton:
+        button = _MenuItem(caption, self.popup)
         button.setProperty("role", "menu-item")
+        button.setEnabled(enabled)
         if destructive:
             button.setProperty("tone", "danger")
         button.setAutoDefault(True)
@@ -499,4 +596,12 @@ class OverflowMenu(QPushButton):
 
         button.clicked.connect(activate)
         self.popup.items.addWidget(button)
+        if self._scrollable:
+            button.wrap()
         return button
+
+    def add_separator(self) -> None:
+        line = QFrame()
+        line.setProperty("role", "menu-separator")
+        line.setFixedHeight(1)
+        self.popup.items.addWidget(line)

@@ -16,7 +16,6 @@ from application.desktop.household_contract import (
     HouseholdMonthForm,
     HouseholdResumeForm,
     HouseholdTerminalForm,
-    HouseholdUtilityForm,
 )
 from application.desktop.support import previous_period
 from application.household_storage import (
@@ -33,8 +32,6 @@ from application.household_storage import (
     ServiceChange,
     ServiceConfigurationPreparation,
     ServiceSetup,
-    UtilityAgreementChange,
-    UtilityAgreementSetup,
 )
 from core.households import (
     HouseholdAccount,
@@ -121,18 +118,6 @@ class DesktopHouseholdWorkflow:
             self._require_editable_month(command.effective_month)
         elif command.installation_context is None:
             raise HouseholdError('Відкрийте форму послуги знову')
-
-    def utility_form(self, command: UtilityAgreementSetup | UtilityAgreementChange) -> HouseholdUtilityForm:
-        if command.household_id != self.require_context(self.context):
-            raise HouseholdError('Foreign utility command')
-        self._require_editable_month(command.effective_month)
-        return HouseholdUtilityForm(self.context, self.storage.prepare_utility(command))
-
-    def submit_utility(self, form: HouseholdUtilityForm) -> HouseholdService:
-        if form.preparation.command.household_id != self.require_context(form.context):
-            raise HouseholdError('Foreign utility preparation')
-        self._require_editable_month(form.preparation.command.effective_month)
-        return self.storage.commit_utility(form.preparation)
 
     def assignment_form(self, service_id: str, month: str) -> HouseholdAssignmentForm:
         household_id = self.require_context(self.context)

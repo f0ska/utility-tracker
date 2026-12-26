@@ -2,7 +2,6 @@
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from application.catalogue_storage import UtilityCataloguePreparation
 from application.household_storage import (
     AccountReplacementState,
     HouseholdMeterPreparation,
@@ -10,7 +9,6 @@ from application.household_storage import (
     HouseholdResumePreparation,
     HouseholdTerminalPreparation,
     NewPaymentAccount,
-    UtilityConfigurationPreparation,
 )
 from application.household_storage import (
     AccountServiceUse as AccountServiceUse,
@@ -111,14 +109,3 @@ class SharedPlanPreview:
     trusted_month: str
     attached: tuple[tuple[str, str, str, str], ...]
     eligible: tuple[tuple[str, str, str], ...]
-
-
-@dataclass(frozen=True)
-class HouseholdUtilityForm:
-    context: HouseholdContext
-    preparation: UtilityConfigurationPreparation
-
-
-@dataclass(frozen=True)
-class UtilityCatalogueForm:
-    preparation: UtilityCataloguePreparation

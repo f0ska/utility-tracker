@@ -35,9 +35,19 @@ _MESSAGES = {
     'Quantity configuration requires replacement': _QUANTITY_TARIFF,
     'Plan and payment supplier disagree': 'Тариф і платіжний рахунок належать різним постачальникам.',
     'Plan measurement structure is incompatible with preset': 'Тариф не підходить для цієї послуги. Оберіть інший тариф.',
-    'Provider or service selection is inactive': 'Пропозицію вимкнено в каталозі. Оберіть іншого постачальника або послугу.',
     'Provider and household account disagree':
         'Особовий рахунок належить іншому постачальнику. Оберіть інший рахунок.',
+    # Catalogue
+    'Provider or service selection is inactive': 'Пропозицію вимкнено в каталозі. Оберіть іншого постачальника або послугу.',
+    'Provider availability cutoff already exists': 'Припинення вже збережено. Відкрийте форму знову.',
+    # Payment accounts
+    'Provide both supplier and account number': 'Вкажіть і постачальника, і номер особового рахунку або залиште обидва поля порожніми.',
+    'Choose a different payment account': 'Послуга вже використовує цей рахунок. Оберіть інший.',
+    'Quantity or unresolved configuration requires replacement': _QUANTITY_TARIFF,
+    'Payment requires today and a month after closure':
+        'Облік за рахунком завершено. Записати оплату можна з наступного місяця та лише сьогоднішньою датою.',
+    'Payment month must match payment date':
+        'Облік за рахунком завершено. Вкажіть розрахунковий період, що відповідає місяцю оплати.',
     # Meters and readings
     'Foreign stream': 'Лічильник недоступний у цій оселі.',
     'Meter preparation changed': _METER_CHANGED,
@@ -68,7 +78,14 @@ _DETAILED = {
     'No eligible meter opening':
         'Для цього джерела неможливо додати початкові показники. Оберіть інше джерело або місяць.',
 }
+_CUTOFF_AFFECTS_CHARGE = 'Provider cutoff affects a saved charge for '
 _UNAVAILABLE_FROM = 'Provider service is unavailable from '
+
+
+def is_user_text(message: str) -> bool:
+    """Whether a message is worded for the user; other messages are English."""
+    letter = next((character for character in message if character.isalpha()), '')
+    return '\u0400' <= letter <= '\u04ff'
 
 
 def command_error_message(error: Exception) -> str:
@@ -78,6 +95,9 @@ def command_error_message(error: Exception) -> str:
     if message.startswith(_UNAVAILABLE_FROM):
         return (f'Пропозиція постачальника недоступна з {message.removeprefix(_UNAVAILABLE_FROM)}. '
                 'Оберіть іншого постачальника.')
+    if message.startswith(_CUTOFF_AFFECTS_CHARGE):
+        return (f'Для послуги «{message.removeprefix(_CUTOFF_AFFECTS_CHARGE)}» вже збережено нарахування '
+                'з цього місяця. Оберіть пізніший місяць.')
     for prefix, text in _DETAILED.items():
         if message == prefix or message.startswith(prefix + ' '):
             return text

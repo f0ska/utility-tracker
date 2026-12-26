@@ -274,7 +274,8 @@ class GtkPresentationConsistencyPixels(unittest.TestCase):
         from application.catalogue_storage import CatalogServiceCommand
         from composition import build_desktop_application
         from core.service_catalogue import CatalogService
-        from gtk_ui.service_catalogue import GtkCatalogue
+        from gtk_ui.views import GtkPageTabs
+        from presentation.catalogue.screen import CatalogueScreen
 
         Gtk.init()
         display = Gdk.Display.get_default()
@@ -287,13 +288,17 @@ class GtkPresentationConsistencyPixels(unittest.TestCase):
         workflows.save_catalog_service_with_providers(
             CatalogServiceCommand(CatalogService('water', 'Вода')), (provider,), (),
         )
-        catalogue = GtkCatalogue(workflows, today=lambda: date(2026, 12, 7))
+        tabs = GtkPageTabs()
+        catalogue = CatalogueScreen(
+            workflows, tabs, today=lambda: date(2026, 12, 7), on_changed=lambda: None,
+            on_cutoff_changed=lambda: None, allow_older_provider_actions=False, shared_plans_allowed=lambda: False,
+        )
         catalogue.refresh()
-        window = Gtk.Window(default_width=1200, default_height=650, child=catalogue.widget)
+        window = Gtk.Window(default_width=1200, default_height=650, child=tabs.widget)
         self.addCleanup(window.destroy)
         window.present()
 
-        page = catalogue.pages['services']
+        page = tabs.pages['services'].widget
         title = next(node for node in descendants(page) if node.has_css_class('page-title'))
         command = next(node for node in descendants(page)
                        if isinstance(node, Gtk.Button) and node.get_label() == 'Додати послугу')

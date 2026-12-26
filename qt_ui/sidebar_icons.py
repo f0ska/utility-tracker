@@ -4,12 +4,18 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPaintEvent
 from PySide6.QtWidgets import QPushButton
 
 from presentation.palette import palette_for
-from presentation.sidebar_icons import SIDEBAR_ICON_SIZE, SIDEBAR_ICONS
+from presentation.sidebar_icons import (
+    GUIDE_ICON,
+    SIDEBAR_ICON_SIZE,
+    SIDEBAR_ICONS,
+)
 from qt_ui.appearance import is_dark
 from qt_ui.icons import tinted_pixmap
 from qt_ui.styles import DISABLED_SIDEBAR_OPACITY, blend
 
 HIGHLIGHT_FADE_MS = 200
+# GTK takes the other entries' icons from its icon theme.
+_ICONS = {**SIDEBAR_ICONS, "getting-started": GUIDE_ICON}
 _CAPTION_GAP = 6  # Added to the 4 px that QPushButton leaves after its icon.
 REPAINT_EVENTS = (
     QEvent.Type.PaletteChange, QEvent.Type.StyleChange, QEvent.Type.DevicePixelRatioChange,
@@ -19,7 +25,7 @@ REPAINT_EVENTS = (
 class SidebarButton(QPushButton):
     def __init__(self, icon: str, text: str):
         super().__init__(text)
-        self._glyph = SIDEBAR_ICONS[icon]
+        self._glyph = _ICONS[icon]
         self._active = False
         self.setProperty("role", "sidebar")
         self.setIconSize(QSize(SIDEBAR_ICON_SIZE + _CAPTION_GAP, SIDEBAR_ICON_SIZE))

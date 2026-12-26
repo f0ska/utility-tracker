@@ -6,14 +6,8 @@ from gi.repository import Gio, GLib
 
 import app_logging
 from gtk_ui.actions import GtkEntryForms, show_acknowledgement
-from gtk_ui.dashboard import getting_started_guide
 from gtk_ui.shell_effects import GtkShellEffects
-from presentation.navigation import (
-    CATALOGUE,
-    HISTORY,
-    LOG_BANNER_REFRESH_SECONDS,
-    ShellNavigation,
-)
+from presentation.navigation import LOG_BANNER_REFRESH_SECONDS, ShellNavigation
 
 
 class GtkShellNavigation(ShellNavigation):
@@ -51,11 +45,8 @@ class GtkShellNavigation(ShellNavigation):
                 button.remove_css_class("sidebar-button-active")
         self.btn_readings.set_sensitive(self.readings_enabled)
 
-    def refresh_native_page(self, route, *, restart=False):
-        if route == HISTORY:
-            self.history.refresh(restart=restart)
-        elif route == CATALOGUE:
-            self.catalogue.refresh()
+    def refresh_history_page(self, *, restart):
+        self.history.refresh(restart=restart)
 
     def show_dashboard_prompt(self, message):
         self.dashboard_warning.set_label(message or "")
@@ -65,20 +56,8 @@ class GtkShellNavigation(ShellNavigation):
     def show_dashboard(self, screen):
         self.dashboard.refresh(screen)
 
-    def _guide(self, state):
-        return getting_started_guide(
-            state.progress, lambda target: self._navigate_guide(state, target),
-            has_active_households=state.has_active_households,
-        )
-
-    def show_dashboard_guide(self, guide, screen):
-        self.dashboard.show_guide(self._guide(guide), screen)
-
-    def show_guide(self, guide):
-        self.guide.show_guide(self._guide(guide))
-
-    def show_catalogue_category(self, category):
-        self.catalogue.show_category(category)
+    def show_dashboard_guide(self, screen):
+        return self.dashboard.show_guide(screen)
 
     def show_details(self, screen, *, parent_title):
         self.details.show(screen, parent_title=parent_title)

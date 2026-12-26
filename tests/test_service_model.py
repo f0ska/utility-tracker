@@ -15,11 +15,9 @@ from adapters.household_periods import HouseholdPeriods
 from adapters.sqlite_households import SQLiteHouseholds
 from application.catalogue_storage import (
     CatalogServiceCommand,
-    ProviderServiceCommand,
 )
 from application.household_storage import (
     HouseholdStreamInput,
-    NamedHouseholdMeterCreation,
     ServiceChange,
     ServiceSetup,
 )
@@ -34,11 +32,11 @@ from core.metering import ChannelValue, MeasurementChannel, MeasurementStream
 from core.period_workflow import UtilityPeriodInput
 from core.service_catalogue import (
     CatalogService,
-    ProviderService,
     ServiceTariffPlan,
     TariffMeasurementRole,
 )
 from db_migrations import _create_schema
+from tests.household_records import add_named_meter
 
 
 class SharedServices(unittest.TestCase):
@@ -59,10 +57,7 @@ class SharedServices(unittest.TestCase):
         self.other = self.store.create_supplier('Other').supplier_id
         for catalog in ('electric', 'water'):
             command = CatalogServiceCommand(CatalogService(catalog, catalog))
-            self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
-            for provider in (self.provider, self.other):
-                command = ProviderServiceCommand(ProviderService(provider, catalog))
-                self.store.commit_provider_service(self.store.prepare_provider_service(command))
+            self.store.save_catalog_service_with_providers(command, (self.provider, self.other), ())
         component = TariffComponentDefinition('fixed', 'Fixed', ChargeKind.FIXED, '', None, (TariffRateDefinition('2026-01-01', Decimal('20')),))
         self.store.create_service_tariff_plan(ServiceTariffPlan('one', self.provider, 'electric', 'One', (component,)))
         self.store.create_service_tariff_plan(ServiceTariffPlan('wrong', self.provider, 'water', 'Wrong', (component,)))
@@ -156,8 +151,7 @@ class SharedServices(unittest.TestCase):
         for index, (household, account) in enumerate(self.homes):
             stream_id = f'electric-meter-{index}'
             stream = MeasurementStream(stream_id, household, (MeasurementChannel('1', '1', '—'),))
-            command = NamedHouseholdMeterCreation(stream, stream_id, 'electric')
-            meters.commit_named_creation(meters.prepare_named_creation(command))
+            add_named_meter(meters, stream, stream_id, 'electric')
             binding = MeasurementBinding('new', 'energy', 'meter:1', '2026-01', (MeterCapability(stream_id, '1', 'kWh'),))
             bindings.append(binding)
             setup = ServiceSetup(household, self.provider, account, 'metered', '2026-01', 'electric', plan_id='one-zone', bindings=(binding,))
@@ -197,8 +191,9 @@ class SharedServices(unittest.TestCase):
 
     def test_membership_required(self):
         h, account = self.homes[0]
-        command = ProviderServiceCommand(ProviderService(self.provider, 'electric', False), 0)
-        self.store.commit_provider_service(self.store.prepare_provider_service(command))
+        self.conn.execute("UPDATE utility_provider_services SET active=0,revision=1 "
+                          "WHERE provider_id=? AND catalog_service_id='electric'", (self.provider,))
+        self.conn.commit()
         with self.assertRaises(HouseholdError):
             self.store.prepare_service(ServiceSetup(h, self.provider, account, 'monthly_amount', '2026-01', 'electric'))
 
@@ -206,9 +201,9 @@ class SharedServices(unittest.TestCase):
         h, account = self.homes[0]
         meters = HouseholdMetering(self.store)
         stream = MeasurementStream('meter', h, (MeasurementChannel('1', '1', '—'),))
-        named = NamedHouseholdMeterCreation(stream, 'Meter', 'electric')
-        result = meters.commit_named_creation(meters.prepare_named_creation(named))
-        self.assertIsNone(result.service_type)
+        add_named_meter(meters, stream, 'Meter', 'electric')
+        created, = meters.list_meters(h)
+        self.assertIsNone(created.service_type)
         component = TariffComponentDefinition('energy', 'Energy', ChargeKind.METERED, 'kWh', 'meter:1', (TariffRateDefinition('2026-01-01', Decimal('2')),))
         self.store.create_service_tariff_plan(ServiceTariffPlan('metered', self.provider, 'electric', 'Metered', (component,), (TariffMeasurementRole('meter:1', 'Energy', 'kWh'),)))
         binding = MeasurementBinding('new', 'energy', 'meter:1', '2026-01', (MeterCapability('meter', '1', 'kWh'),))

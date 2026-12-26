@@ -3,7 +3,6 @@
 # ruff: noqa: E402
 from typing import Any
 from unittest import TestCase
-from unittest.mock import patch
 
 import gi
 
@@ -66,17 +65,12 @@ class GtkHouseholdControls(TestCase):
         return catalogue_control(root, caption)
 
     def open_catalogue_editor(self, catalogue, root, caption):
-        editors = []
-        create_editor = catalogue._editor
+        def editors():
+            return [editor for page in catalogue.view.pages.values() for editor in page.dialogs]
 
-        def capture(*args):
-            editor = create_editor(*args)
-            editors.append(editor)
-            return editor
-
-        with patch.object(catalogue, '_editor', side_effect=capture):
-            self.click(self.catalogue_button(root, caption))
-        editor, = editors
+        before = editors()
+        self.click(self.catalogue_button(root, caption))
+        editor, = (editor for editor in editors() if editor not in before)
         self.addCleanup(editor.window.destroy)
         return editor
 

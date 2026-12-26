@@ -59,12 +59,19 @@ from tests.gtk_household_controls import (
     catalogue_menu_items,
     descendants,
 )
-from tests.household_records import add_stream, payments, streams
-from tests.parity import household_cases, household_screen_cases
+from tests.household_records import (
+    add_stream,
+    disconnect_service,
+    list_streams,
+    payments,
+    streams,
+)
+from tests.parity import catalogue_cases, household_cases, household_screen_cases
 
 
 class GtkHouseholdConformanceTests(
-    GtkHouseholdControls, household_screen_cases.HouseholdScreenCases, household_cases.HouseholdCases,
+    GtkHouseholdControls, household_screen_cases.HouseholdScreenCases, catalogue_cases.CatalogueCases,
+    household_cases.HouseholdCases,
 ):
 
     def catalogue_meter_service(self, identity):
@@ -80,8 +87,8 @@ class GtkHouseholdConformanceTests(
         self.pages.append(page)
         return page
 
-    def build_test_shell(self):
-        app = UtilityTrackerApp(WorkspaceLaunch(desktop=DesktopApplication(self.workflow)))
+    def build_test_shell(self, database=None):
+        app = UtilityTrackerApp(WorkspaceLaunch(database, DesktopApplication(self.workflow)))
         app.win = Gtk.Window()
         self.addCleanup(app.win.destroy)
         app.build_ui()
@@ -89,9 +96,9 @@ class GtkHouseholdConformanceTests(
 
     # Shared screens
 
-    def open_shell(self, workflow):
+    def open_shell(self, workflow, database=None):
         self.workflow = workflow
-        return self.build_test_shell()
+        return self.build_test_shell(database)
 
     def new_view(self):
         return GtkPage()
@@ -125,13 +132,17 @@ class GtkHouseholdConformanceTests(
         check.set_active(not check.get_active())
         self.drain()
 
+    def shown_catalogue_page(self, shell):
+        tabs = shell.catalogue.view.widget
+        return tabs.get_nth_page(tabs.get_current_page())
+
     def selected_tab(self, page):
         return page.tabs.get_current_page()
 
     def open_shared_plans(self, app):
         self.click(app.sidebar['catalogue'])
-        app.catalogue.widget.set_current_page(2)
-        host = app.catalogue.pages['tariffs']
+        app.catalogue.view.widget.set_current_page(2)
+        host = app.catalogue.view.pages['tariffs'].widget
         shared, = catalogue_inline_buttons(host, 'Спільні тарифні плани')
         self.assertFalse(list(catalogue_menu_items(host, 'Спільні тарифні плани')))
         self.click(shared)
@@ -146,7 +157,7 @@ class GtkHouseholdConformanceTests(
         if key == 'new':
             root, caption = page.widget, 'Новий план'
         else:
-            plan = next(item for item in self.workflow.list_plans() if item.plan_id == key)
+            plan = next(item for item in self.workflow.list_plans() if (item.plan_id, 'plan') == key)
             root = catalogue_card(page.widget, plan.name)
             caption = 'Редагувати / копіювати'
         editor = self.open_catalogue_editor(getattr(page, 'catalogue'), root, caption)
@@ -371,7 +382,7 @@ class GtkHouseholdConformanceTests(
             self.assertEqual('household-management', app.stack.get_visible_child_name())
 
             self.click(app.sidebar['getting-started'])
-            self.assertIn('Оберіть оселю', self.rendered(app.guide.widget))
+            self.assertIn('Оберіть оселю', self.rendered(app.guide_page.widget))
             self.assertFalse(app.btn_readings.get_sensitive())
             self.assertEqual('Оберіть оселю', self.shell_selector(app).get_selected_item().get_string())
             self.choose(app.household_selector.view.selector, MANAGEMENT_CHOICE)
@@ -471,8 +482,8 @@ class GtkHouseholdConformanceTests(
         )
         app = self.open_services_from_shell()
         self.click(app.sidebar['catalogue'])
-        app.catalogue.widget.set_current_page(1)
-        self.click(self.catalogue_button(app.catalogue.pages['providers'], 'Припинити пропозицію «Canonical service»'))
+        app.catalogue.view.widget.set_current_page(1)
+        self.click(self.catalogue_button(app.catalogue.view.pages['providers'].widget, 'Припинити пропозицію «Canonical service»'))
         dialog = next(w for w in getattr(Gtk.Window, 'list_toplevels')() if w.get_title() == 'Припинити пропозицію')
         self.addCleanup(dialog.destroy)
         caption = next(w for w in descendants(dialog) if isinstance(w, Gtk.Label)
@@ -1910,10 +1921,10 @@ class GtkHouseholdConformanceTests(
         from adapters.household_ledger import HouseholdLedger
         from core.metering import MonthlyReading
 
-        installed, = self.meters.list_streams(self.a)
+        installed, = list_streams(self.meters, self.a)
         retiring = self.services[self.a].service_id
         self.prepare_native_recovery()
-        self.store.disconnect_service(self.a, retiring, '2026-02', expected_revision=0)
+        disconnect_service(self.store, self.a, retiring, '2026-02', expected_revision=0)
         self.save_reading(
             'a', installed.episodes[0].episode_id, MonthlyReading('2026-02', self.values('120')),
             expected_revision=installed.revision,
@@ -2454,7 +2465,7 @@ class GtkHouseholdConformanceTests(
 
         check_schedule(card)
         self.assertEqual([], page.dialogs)
-        editor = self.open(page, plan.plan_id)
+        editor = self.open(page, (plan.plan_id, 'plan'))
         check_schedule(editor.window)
         editor.window.close()
 
@@ -2488,13 +2499,12 @@ class GtkHouseholdConformanceTests(
                     allocate_stack(self, app, width)
                     x, y, _, _ = bounds(adapter.box, app.stack)
                     self.assertEqual((24, 24), (x, y))
-            app.catalogue.widget.set_current_page(2)
+            app.catalogue.view.widget.set_current_page(2)
             self.click(app.sidebar['catalogue'])
-            host = app.catalogue.pages['tariffs']
-            scroll = host.get_first_child()
+            scroll = app.catalogue.view.pages['tariffs'].widget
             self.assertIsInstance(scroll, Gtk.ScrolledWindow)
             self.assertIsNone(scroll.get_parent().get_ancestor(Gtk.ScrolledWindow))
-            self.assertEqual([scroll], [w for w in descendants(host) if isinstance(w, Gtk.ScrolledWindow)])
+            self.assertEqual([], [w for w in descendants(scroll) if isinstance(w, Gtk.ScrolledWindow)])
         shared = self.open_shared_plans(app)
         editor = self.open(shared, 'new')
         self.assertIs(editor.window.get_transient_for(), app.win)
@@ -2696,8 +2706,8 @@ class GtkHouseholdConformanceTests(
         ))
         self.workflow.confirm_plan(preview, False)
         self.click(app.sidebar['catalogue'])
-        app.catalogue.widget.set_current_page(2)
-        tariff_page = app.catalogue.pages['tariffs']
+        app.catalogue.view.widget.set_current_page(2)
+        tariff_page = app.catalogue.view.pages['tariffs'].widget
         tariff_card = catalogue_card(tariff_page, canonical.name)
         _, history = next(catalogue_menu_items(tariff_card, 'Історія змін'))
         self.click(history)
@@ -2708,12 +2718,12 @@ class GtkHouseholdConformanceTests(
         tariffs = self.open_shared_plans(app)
         for size in sizes:
             observe(app.win, f'shared-rate-history-{size[0]}', size)
-            editor = self.open(tariffs, self.plan.plan_id)
+            editor = self.open(tariffs, (self.plan.plan_id, 'plan'))
             observe(editor.window, f'shared-rate-editor-{size[0]}',
                     (460 if size[0] == 1024 else 620, 600))
             editor.window.close()
         for action in ('Скасувати попередній перегляд', 'Лише зберегти ставки', 'Скоригувати всі показані нарахування'):
-            editor = self.open(tariffs, self.plan.plan_id)
+            editor = self.open(tariffs, (self.plan.plan_id, 'plan'))
             editor.entries['effective_date'].set_text('2026-01-01')
             for key, value in (('supply', '11'), ('drainage', '2'), ('subscription', '3')):
                 editor.entries[key].set_text(value)
@@ -2815,7 +2825,7 @@ class GtkHouseholdConformanceTests(
         settle()
         self.click(app.sidebar['catalogue'])
         catalogue = app.catalogue
-        editor = self.open_catalogue_editor(catalogue, catalogue.pages['services'], 'Додати послугу')
+        editor = self.open_catalogue_editor(catalogue, catalogue.view.pages['services'].widget, 'Додати послугу')
         settle()
         window = editor.window
         opening_width = window.get_width()
@@ -2843,9 +2853,9 @@ class GtkHouseholdConformanceTests(
         self.assertIsNone(self.workflow.context.household_id)
         self.click(app.sidebar['catalogue'])
         catalogue = app.catalogue
-        catalogue.widget.set_current_page(1)
-        providers = catalogue.pages['providers']
-        tariff_page = catalogue.pages['tariffs']
+        catalogue.view.widget.set_current_page(1)
+        providers = catalogue.view.pages['providers'].widget
+        tariff_page = catalogue.view.pages['tariffs'].widget
         create = self.open_catalogue_editor(catalogue, providers, 'Додати постачальника')
         self.submit(create, name='Neutral provider')
         provider = next(p for p in self.workflow.list_suppliers() if p.name == 'Neutral provider')
@@ -2881,7 +2891,7 @@ class GtkHouseholdConformanceTests(
         self.assertIn(replace(provider, name='Newer provider'), self.workflow.list_suppliers())
 
         self.click(app.sidebar['catalogue'])
-        catalogue.widget.set_current_page(2)
+        catalogue.view.widget.set_current_page(2)
         self.assertIn('Newer provider · Overlap service', self.rendered(tariff_page))
         self.assertEqual(1, self.rendered(tariff_page).count(shared.name))
         shared_page = self.open_shared_plans(app)
@@ -2911,7 +2921,7 @@ class GtkHouseholdConformanceTests(
         overlap.window.destroy()
         self.click(app.sidebar['catalogue'])
         self.assertFalse(list(catalogue_menu_items(tariff_page, 'Редагувати / копіювати')))
-        catalogue.widget.set_current_page(1)
+        catalogue.view.widget.set_current_page(1)
         create = self.open_catalogue_editor(catalogue, providers, 'Додати постачальника')
         self.submit(create, name='Management provider')
         self.assertIn('Management provider', self.rendered(providers))
@@ -2926,8 +2936,8 @@ class GtkHouseholdConformanceTests(
         self.store.create_utility_plan(TariffPlan('legacy-tariff', 'tariff-offer', 'Legacy tariff', (component,)))
         app = self.build_test_shell()
         self.click(app.sidebar['catalogue'])
-        app.catalogue.widget.set_current_page(1)
-        page = app.catalogue.pages['providers']
+        app.catalogue.view.widget.set_current_page(1)
+        page = app.catalogue.view.pages['providers'].widget
         card = catalogue_card(page, provider.name)
         self.assertIn('Тариф: Legacy tariff', self.rendered(card))
         self.assertFalse(self.catalogue_button(card, 'Додати тариф').get_sensitive())
@@ -2972,8 +2982,8 @@ class GtkHouseholdConformanceTests(
         )
         app = self.build_test_shell()
         self.click(app.sidebar['catalogue'])
-        app.catalogue.widget.set_current_page(1)
-        card = catalogue_card(app.catalogue.pages['providers'], provider.name)
+        app.catalogue.view.widget.set_current_page(1)
+        card = catalogue_card(app.catalogue.view.pages['providers'].widget, provider.name)
         labels = [widget.get_text() for widget in descendants(card)
                   if isinstance(widget, Gtk.Label) and widget.get_parent() is card]
         self.assertCountEqual([f'Послуга: {title}', f'Тариф: {title}'], labels)

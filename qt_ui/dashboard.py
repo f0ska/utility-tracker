@@ -46,6 +46,7 @@ from qt_ui.form_style import (
 )
 from qt_ui.layouts import CardLayout
 from qt_ui.scrolling import ScrollArea
+from qt_ui.views import QtPage
 
 
 class DashboardReader(Protocol):
@@ -90,6 +91,23 @@ class QtDashboard:
         self._selection = AmountSelection[QCheckBox](screen.selection_summary_label)
         self._root.replace_content(self._build_content(screen))
 
+    def show_guide(self, screen: DashboardScreen | None) -> QtPage:
+        """Leave only the reminders of the screen and return the page below them."""
+        content = QWidget()
+        layout = page_layout(content)
+        if screen is not None:
+            self._add_reminders(layout, screen)
+        page = QtPage(embedded=True)
+        layout.addWidget(page.widget, 1)
+        self._root.replace_content(content)
+        return page
+
+    def _add_reminders(self, layout: QVBoxLayout, screen: DashboardScreen) -> None:
+        for reminder in screen.reminders:
+            layout.addWidget(self._build_reminder(reminder))
+        for notice in screen.provider_notices:
+            layout.addWidget(self._build_provider_notice(notice, screen.context))
+
     def _build_content(self, screen: DashboardScreen) -> QWidget:
         content = QWidget()
         content.setObjectName("dashboard")
@@ -112,10 +130,7 @@ class QtDashboard:
             commands.append(details)
         layout.addLayout(HeadingRow(PageTitle(screen.title), commands))
 
-        for reminder in screen.reminders:
-            layout.addWidget(self._build_reminder(reminder))
-        for notice in screen.provider_notices:
-            layout.addWidget(self._build_provider_notice(notice, screen.context))
+        self._add_reminders(layout, screen)
 
         self._total = QFrame()
         self._total.setProperty("role", "selection-total")

@@ -349,33 +349,33 @@ class HouseholdCases(HouseholdFixture):
                       '2026-03-01', '2027-01-01', '7.8900', 'грн/місяць', 'м³'):
             with self.subTest(value=value):
                 self.assertIn(value, text)
-        self.assertRegex(text, r'2026-01-01[^\n;]*\b0\b')
+        self.assertRegex(text, r'2026-01-01\s+0\s')
         self.assertNotIn('None', text)
         self.assertGreaterEqual(text.lower().count('не задано'), 2)
         self.assertEqual([], page.dialogs)
 
     def test_plan_copy_preview_save_only_and_correct_all(self):
         tariffs = self.make_page('tariffs')
-        copied = self.open(tariffs, self.plan.plan_id)
+        copied = self.open(tariffs, (self.plan.plan_id, 'plan'))
         self.fill(copied.entries['name'], 'Private copy')
-        self.click(self.find_button(copied.box, 'Копіювати план'))
+        self.click(self.find_button(copied.window, 'Копіювати план'))
         self.assertEqual(2, len(self.workflow.list_plans()))
-        editor = self.open(tariffs, self.plan.plan_id)
+        editor = self.open(tariffs, (self.plan.plan_id, 'plan'))
         self.fill(editor.entries['effective_date'], '2026-01-01')
         for key, value in [('supply', '11'), ('drainage', '2'), ('subscription', '3')]:
             self.fill(editor.entries[key], value)
-        self.click(self.find_button(editor.box, 'Попередній перегляд'))
-        preview_text = self.rendered(editor.box)
+        self.click(self.find_button(editor.window, 'Попередній перегляд'))
+        preview_text = self.rendered(editor.window)
         self.assertIn(self.a, preview_text)
         self.assertIn(self.b, preview_text)
-        self.click(self.find_button(editor.box, 'Лише зберегти ставки'))
+        self.click(self.find_button(editor.window, 'Лише зберегти ставки'))
         self.assertEqual(Decimal('123'), self.periods.read(self.a, '2026-01').charges[0].calculated)
-        editor = self.open(tariffs, self.plan.plan_id)
+        editor = self.open(tariffs, (self.plan.plan_id, 'plan'))
         self.fill(editor.entries['effective_date'], '2026-01-01')
         for key, value in [('supply', '12'), ('drainage', '2'), ('subscription', '3')]:
             self.fill(editor.entries[key], value)
-        self.click(self.find_button(editor.box, 'Попередній перегляд'))
-        self.click(self.find_button(editor.box, 'Скоригувати всі показані нарахування'))
+        self.click(self.find_button(editor.window, 'Попередній перегляд'))
+        self.click(self.find_button(editor.window, 'Скоригувати всі показані нарахування'))
         self.assertEqual(Decimal('143'), self.periods.read(self.a, '2026-01').charges[0].calculated)
         self.assertEqual(Decimal('101'), self.periods.read(self.b, '2026-01').charges[0].calculated)
     def test_mixed_resume_controls_submit_only_dormant_stream(self):

@@ -23,12 +23,10 @@ from adapters.sqlite_households.collection import (
 )
 from application.catalogue_storage import (
     CatalogServiceCommand,
-    ProviderServiceCommand,
 )
 from application.desktop.household_contract import SharedRateEdit
 from application.household_storage import (
     HouseholdStreamInput,
-    NamedHouseholdMeterCreation,
     UtilityAgreementSetup,
 )
 from core.catalog import ChargeKind, TariffComponentDefinition, TariffRateDefinition
@@ -44,12 +42,17 @@ from core.period_workflow import UtilityPeriodInput
 from core.service_catalogue import (
     CatalogService,
     ProviderOffering,
-    ProviderService,
     ServiceType,
     TariffMeasurementRole,
     TariffPlan,
 )
 from db_migrations import _create_schema
+from tests.household_records import (
+    add_named_meter,
+    disconnect_service,
+    list_payments,
+    list_streams,
+)
 from tests.test_household_periods import reporting_day
 
 
@@ -93,8 +96,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
 
     def catalogue_meter(self, identity, catalog, channels):
         stream = MeasurementStream(identity, self.h, channels)
-        command = NamedHouseholdMeterCreation(stream, identity, catalog)
-        self.meters.commit_named_creation(self.meters.prepare_named_creation(command))
+        add_named_meter(self.meters, stream, identity, catalog)
 
     def catalogue_water_setup(self, supply=('catalogue-cold',), drainage=('catalogue-cold',), month='2026-01'):
         role = TariffMeasurementRole('water:1', 'Water', 'м³')
@@ -118,9 +120,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
 
     def catalog(self, identity):
         command = CatalogServiceCommand(CatalogService(identity, identity))
-        self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
-        membership = ProviderServiceCommand(ProviderService(self.provider, identity))
-        self.store.commit_provider_service(self.store.prepare_provider_service(membership))
+        self.store.save_catalog_service_with_providers(command, (self.provider,), ())
 
     def map_plan(self, plan, catalog):
         self.conn.execute('UPDATE utility_plan_metadata SET catalog_service_id=? WHERE plan_id=?', (catalog, plan))
@@ -188,12 +188,12 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
                          next(c for c in amended.charges if c.plan_id == 'second'))
         ledger.append_account_payment(self.account.account_id, '2026-01', Decimal('55'), '2026-02-01')
         self.assertEqual(ledger.get(self.account.account_id).periods[0].amount, Decimal('55'))
-        self.assertEqual(len(ledger.list_payments(self.account.account_id)), 1)
+        self.assertEqual(len(list_payments(ledger, self.account.account_id)), 1)
 
     def test_explicit_final_closure_empty_gap_resume_equal_and_lower(self):
         self.install()
-        disabled = self.store.disconnect_service(self.h, self.service.service_id, '2026-01', expected_revision=0)
-        self.assertTrue(all(s.episodes[0].closing is None for s in self.meters.list_streams(self.h) if s.episodes))
+        disabled = disconnect_service(self.store, self.h, self.service.service_id, '2026-01', expected_revision=0)
+        self.assertTrue(all(s.episodes[0].closing is None for s in list_streams(self.meters, self.h) if s.episodes))
         saved = self.save('2026-01', {'cold': '105', 'hot': '103'})
         self.assertEqual(self.save('2026-02').charges, ())
         expected = self.meters.prepare_resume(self.h, disabled.service_id, '2026-03')
@@ -206,7 +206,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.meters.commit_resume(expected, (('cold', self.values('105')), ('hot', self.values('3'))))
         result = self.save('2026-03', {'cold': '110', 'hot': '6'})
         self.assertEqual(result.charges[0].calculated, Decimal('38'))
-        for snapshot in self.meters.list_streams(self.h):
+        for snapshot in list_streams(self.meters, self.h):
             if snapshot.stream.stream_id == 'unused':
                 continue
             self.assertEqual([e.opening.month for e in snapshot.episodes], ['2026-01', '2026-03'])
@@ -217,10 +217,10 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
     def test_explicit_sharing_and_contiguous_resumption(self):
         other = self.agreement('water-plan', [('supply', ('cold',)), ('drainage', ('cold', 'hot'))])
         self.install()
-        disabled = self.store.disconnect_service(self.h, self.service.service_id, '2026-01', expected_revision=0)
+        disabled = disconnect_service(self.store, self.h, self.service.service_id, '2026-01', expected_revision=0)
         self.save('2026-01', {'cold': '105', 'hot': '103'})
-        self.assertTrue(all(s.episodes[0].closing is None for s in self.meters.list_streams(self.h) if s.episodes))
-        other = self.store.disconnect_service(self.h, other.service_id, '2026-01', expected_revision=0)
+        self.assertTrue(all(s.episodes[0].closing is None for s in list_streams(self.meters, self.h) if s.episodes))
+        other = disconnect_service(self.store, self.h, other.service_id, '2026-01', expected_revision=0)
         prepared = self.meters.prepare_resume(self.h, disabled.service_id, '2026-02')
         self.assertEqual(prepared.required_opening_stream_ids, ())
         self.meters.commit_resume(prepared, ())
@@ -228,18 +228,18 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         self.assertEqual(prepared.required_opening_stream_ids, ())
         self.meters.commit_resume(prepared, ())
         self.save('2026-02', {'cold': '110', 'hot': '106'})
-        self.assertEqual([len(s.episodes) for s in self.meters.list_streams(self.h) if s.episodes], [1, 1])
+        self.assertEqual([len(s.episodes) for s in list_streams(self.meters, self.h) if s.episodes], [1, 1])
 
     def test_stale_inactive_future_consumer_and_stream_revision(self):
         other = self.agreement('water-plan', [('supply', ('cold',)), ('drainage', ('cold', 'hot'))], '2026-05')
         prepared = self.meters.prepare(self.h, 'cold', 'install')
-        self.store.disconnect_service(self.h, other.service_id, '2026-06', expected_revision=0)
+        disconnect_service(self.store, self.h, other.service_id, '2026-06', expected_revision=0)
         before = self.snapshot()
         with self.assertRaises(HouseholdConflictError):
             self.meters.commit(prepared, self.values('100'))
         self.assertEqual(self.snapshot(), before)
         self.install()
-        disabled = self.store.disconnect_service(self.h, self.service.service_id, '2026-01', expected_revision=0)
+        disabled = disconnect_service(self.store, self.h, self.service.service_id, '2026-01', expected_revision=0)
         self.save('2026-01', {'cold': '105', 'hot': '103'})
         prepared = self.meters.prepare_resume(self.h, disabled.service_id, '2026-03')
         self.conn.execute("UPDATE metering_streams SET revision=revision+1 WHERE stream_id='hot'")
@@ -258,9 +258,9 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         before = self.snapshot()
         with patch.object(configuration, 'sync_service', side_effect=fail):
             with self.assertRaises(RuntimeError):
-                self.store.disconnect_service(self.h, self.service.service_id, '2026-01', expected_revision=0)
+                disconnect_service(self.store, self.h, self.service.service_id, '2026-01', expected_revision=0)
         self.assertEqual(before, self.snapshot())
-        self.store.disconnect_service(self.h, self.service.service_id, '2026-01', expected_revision=0)
+        disconnect_service(self.store, self.h, self.service.service_id, '2026-01', expected_revision=0)
         before = self.snapshot()
         real = self.periods.metering.close_dormant
         def late(*args):
@@ -301,20 +301,20 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         legacy = self.store.create_service(self.h, 'water', 'Legacy', '2026-01', self.account.account_id, legacy_plan.plan_id, bindings=(('supply', 'cold', 'main'), ('drainage', 'cold', 'main')))
         other = self.agreement('water-plan', [('supply', ('cold',)), ('drainage', ('cold', 'hot'))])
         self.install()
-        disabled = self.store.disconnect_service(self.h, self.service.service_id, '2026-01', expected_revision=0)
-        other = self.store.disconnect_service(self.h, other.service_id, '2026-01', expected_revision=0)
+        disabled = disconnect_service(self.store, self.h, self.service.service_id, '2026-01', expected_revision=0)
+        other = disconnect_service(self.store, self.h, other.service_id, '2026-01', expected_revision=0)
         self.save('2026-01', {'cold': '105', 'hot': '103'})
-        streams = {s.stream.stream_id: s for s in self.meters.list_streams(self.h)}
+        streams = {s.stream.stream_id: s for s in list_streams(self.meters, self.h)}
         self.assertIsNone(streams['cold'].episodes[0].closing)
         self.assertIsNotNone(streams['hot'].episodes[0].closing)
-        self.store.disconnect_service(self.h, legacy.service_id, '2026-01', expected_revision=0)
+        disconnect_service(self.store, self.h, legacy.service_id, '2026-01', expected_revision=0)
         prepared = self.meters.prepare_resume(self.h, disabled.service_id, '2026-03')
         self.assertEqual(prepared.required_opening_stream_ids, ('cold', 'hot'))
         self.meters.commit_resume(prepared, (('cold', self.values('1')), ('hot', self.values('1'))))
         prepared = self.meters.prepare_resume(self.h, other.service_id, '2026-03')
         self.assertEqual(prepared.required_opening_stream_ids, ())
         self.meters.commit_resume(prepared, ())
-        self.assertEqual([len(s.episodes) for s in self.meters.list_streams(self.h) if s.episodes], [2, 2])
+        self.assertEqual([len(s.episodes) for s in list_streams(self.meters, self.h) if s.episodes], [2, 2])
 
     def test_paid_selection_is_source_specific_and_saved_v1_guard_is_frozen(self):
         # Payment advances an explicit consumer's selection even without an episode.
@@ -352,11 +352,11 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         # At April the old source returns after a gap. The February source boundary,
         # rather than an activity event, determines January's final collection.
         self.source_boundary('2026-04', 'cold')
-        disabled = self.store.disconnect_service(self.h, self.service.service_id, '2026-03', expected_revision=0)
+        disabled = disconnect_service(self.store, self.h, self.service.service_id, '2026-03', expected_revision=0)
         prepared = self.meters.prepare_resume(self.h, disabled.service_id, '2026-04')
         self.assertEqual(prepared.required_opening_stream_ids, ('cold',))
         self.meters.commit_resume(prepared, (('cold', self.values('2')),))
-        snapshot = next(s for s in self.meters.list_streams(self.h) if s.stream.stream_id == 'cold')
+        snapshot = next(s for s in list_streams(self.meters, self.h) if s.stream.stream_id == 'cold')
         self.assertEqual(len(snapshot.episodes), 2)
         self.assertEqual(snapshot.episodes[1].opening.month, '2026-04')
 
@@ -413,7 +413,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
 
     def test_disk_reopen_preserves_episodes_markers_and_frozen_facts(self):
         self.install()
-        disabled = self.store.disconnect_service(self.h, self.service.service_id, '2026-01', expected_revision=0)
+        disabled = disconnect_service(self.store, self.h, self.service.service_id, '2026-01', expected_revision=0)
         saved = self.save('2026-01', {'cold': '105', 'hot': '103'})
         self.meters.commit_resume(self.meters.prepare_resume(self.h, disabled.service_id, '2026-03'), (('cold', self.values('1')), ('hot', self.values('1'))))
         with tempfile.TemporaryDirectory() as directory:
@@ -430,7 +430,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
             reopened = SQLiteHouseholds(factory)
             self.assertEqual(reopened.resolve_service(self.h, self.service.service_id, '2026-03'), self.store.resolve_service(self.h, self.service.service_id, '2026-03'))
             self.assertEqual(HouseholdPeriods(reopened).read(self.h, '2026-01'), saved)
-            snapshots = HouseholdMetering(reopened).list_streams(self.h)
+            snapshots = list_streams(HouseholdMetering(reopened), self.h)
             self.assertEqual([len(s.episodes) for s in snapshots if s.episodes], [2, 2])
             with reopened.transaction() as conn:
                 self.assertEqual(tuple(tuple(r) for r in conn.execute('SELECT stream_id,last_active_month,dormant_after_month FROM household_stream_collection ORDER BY stream_id')), (('cold', '2026-03', None), ('hot', '2026-03', None)))

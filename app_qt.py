@@ -12,6 +12,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+import db
 from adapters.onboarding_sqlite import SQLiteHouseholdInitialConfiguration
 from adapters.settings import SettingsStore
 from adapters.sqlite_backups import SQLiteBackups
@@ -45,6 +46,10 @@ from qt_storage import (
 from qt_ui.bootstrap import create_qt_application
 from qt_ui.onboarding import QtInitialConfiguration
 from qt_ui.shell import QtShell
+
+
+def _is_catalogue_only(database: Path) -> bool:
+    return db.database_origin(database) == db.CATALOGUE_DATABASE_ORIGIN
 
 
 def _start_interface() -> QApplication:
@@ -255,7 +260,7 @@ def main(arguments: list[str] | None = None) -> int:
                 desktop = build_desktop_application(
                     connection_factory(preview_path)
                 )
-                shell = QtShell(desktop.workflows)
+                shell = QtShell(desktop.workflows, catalogue_only=_is_catalogue_only(preview_path))
                 shell.show()
                 return application.exec()
         except DatabaseWriterLockError as error:
@@ -331,7 +336,7 @@ def open_local_database_application(
                 desktop = build_desktop_application(
                     connection_factory(database), clock=kyiv_clock,
                 )
-                shell = QtShell(desktop.workflows)
+                shell = QtShell(desktop.workflows, catalogue_only=_is_catalogue_only(database))
                 shell.show()
                 return application.exec()
 

@@ -200,12 +200,3 @@ def assert_provider_service_available(service: CatalogService, membership: Provi
         raise UtilityConfigurationError('Provider and service membership disagree')
     if provider.archived or service.archived or not membership.active:
         raise UtilityConfigurationError('Provider or service selection is inactive')
-
-
-def assert_offering_compatible(service_type: ServiceType, provider: Provider,
-                               offering: ProviderOffering, plan: TariffPlan) -> None:
-    if (offering.service_type_id != service_type.service_type_id
-            or offering.provider_id != provider.supplier_id or plan.offering_id != offering.offering_id):
-        raise UtilityConfigurationError('Provider, type and tariff ownership disagree')
-    if service_type.archived or provider.archived or not offering.active:
-        raise UtilityConfigurationError('Catalogue selection is inactive')

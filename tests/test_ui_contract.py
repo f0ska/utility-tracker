@@ -73,8 +73,7 @@ class RecordingShell(ShellNavigation):
         self._initialize_shell_navigation()
         for name in (
             "show_page", "apply_sidebar_state", "refresh_page",
-            "show_dashboard_prompt", "show_dashboard", "show_dashboard_guide",
-            "show_guide", "show_catalogue_category", "show_details", "_open_household_creation",
+            "show_dashboard_prompt", "show_dashboard", "show_dashboard_guide", "_render_guide", "show_details", "_open_household_creation",
             "show_readings_entry_dialog", "show_log_banner", "show_acknowledgement", *ACTIONS.values(),
         ):
             setattr(self, name, self._recorder(name))
@@ -165,7 +164,7 @@ class ShellNavigationTests(unittest.TestCase):
         self.shell._workspace_changed()
 
         self.assertEqual(["dashboard", "catalogue", "settings", "getting-started"], self.enabled())
-        guide = self.shell.named("show_dashboard_guide")[-1][1]
+        guide = self.shell.named("_render_guide")[-1][2]
         self.assertFalse(guide.has_active_households)
 
     def test_details_return_to_the_page_they_were_opened_from(self):

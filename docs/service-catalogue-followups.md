@@ -8,7 +8,7 @@ records and household assignments.
 
 - A cutoff applies to a provider or to one of its services. Its month is the first month
   without the service: a January cutoff still allows the December readings and bill.
-- «Послуги й тарифи» in GTK shows the affected households before confirmation. A cutoff
+- «Послуги й тарифи» shows the affected households before confirmation. A cutoff
   cannot affect a saved charge and cannot be created again for the same target.
 - From the cutoff month, services of that provider receive no new readings or charges.
   Saved readings and charges remain, and issued bills can still be paid.
@@ -16,7 +16,7 @@ records and household assignments.
 
 ## Household follow-up
 
-- The GTK dashboard of every affected household names the service, the provider and the
+- The dashboard of every affected household names the service, the provider and the
   cutoff month. The notice also appears before the first saved month.
 - «Змінити постачальника» and «Припинити послугу» open the form for that household and
   service with the earliest month that can still be changed. If that month differs from the
@@ -25,7 +25,7 @@ records and household assignments.
 
 ## Final readings
 
-- GTK offers the readings form of an unsaved final month from «Лічильники» and from a
+- The app offers the readings form of an unsaved final month from «Лічильники» and from a
   refused archiving. It becomes available after that calendar month ends and stays
   available when a replacement service is already active after a gap.
 - Final readings, the installation of the meter for the replacement service and archiving

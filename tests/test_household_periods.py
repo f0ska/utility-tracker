@@ -35,6 +35,7 @@ from core.metering import (
 from core.period_workflow import AmountUpdate, UtilityPeriodInput
 from core.services import PeriodUtility
 from db_migrations import _create_schema
+from tests.household_records import disconnect_service, list_payments, list_streams
 
 
 def reporting_day(month):
@@ -76,17 +77,12 @@ class HouseholdFixture(unittest.TestCase):
         return self.store.create_service(household, 'water', title, '2026-01', self.accounts[household].account_id, self.plan.plan_id, bindings=(('supply', stream, 'main'), ('drainage', stream, 'main')))
 
     def map_utility_plan(self, plan_id, provider):
-        from application.catalogue_storage import (
-            CatalogServiceCommand,
-            ProviderServiceCommand,
-        )
-        from core.service_catalogue import CatalogService, ProviderService
+        from application.catalogue_storage import CatalogServiceCommand
+        from core.service_catalogue import CatalogService
 
         catalog_id = plan_id + '-catalog'
         command = CatalogServiceCommand(CatalogService(catalog_id, catalog_id))
-        self.store.commit_catalog_service(self.store.prepare_catalog_service(command))
-        membership = ProviderServiceCommand(ProviderService(provider, catalog_id))
-        self.store.commit_provider_service(self.store.prepare_provider_service(membership))
+        self.store.save_catalog_service_with_providers(command, (provider,), ())
         self.conn.execute('UPDATE utility_plan_metadata SET catalog_service_id=? WHERE plan_id=?', (catalog_id, plan_id))
         self.conn.commit()
 
@@ -220,7 +216,7 @@ class HouseholdPeriodTests(HouseholdFixture):
 
         for service_id in (service, sibling):
             revision = self.store.resolve_service(household, service_id, month).service.revision
-            self.store.disconnect_service(household, service_id, month, expected_revision=revision)
+            disconnect_service(self.store, household, service_id, month, expected_revision=revision)
         with self.store.transaction(write=True) as conn:
             self.meters.close_dormant(conn, household, 'a', month)
         self.assertEqual((Decimal(327), Decimal(327)), tuple(c.calculated for c in amend(prepare(), '127').charges))
@@ -461,7 +457,7 @@ class HouseholdPeriodTests(HouseholdFixture):
         ))
         self.assertEqual((water_id,), tuple(charge.service_id for charge in self.periods.read(household, '2026-02').charges))
         self.assertTrue(self.store.resolve_service(household, gas_id, '2026-03').activity.active)
-        self.assertIsNone(self.meters.list_streams(household)[0].episodes[0].closing)
+        self.assertIsNone(list_streams(self.meters, household)[0].episodes[0].closing)
 
     def test_electricity_one_stream_duplicate_instances_keep_semantic_roles(self):
         from adapters.household_periods import HouseholdPeriodReader
@@ -472,7 +468,7 @@ class HouseholdPeriodTests(HouseholdFixture):
         for title in ('Electricity one', 'Electricity two'):
             self.store.create_service(household, 'electricity', title, '2026-01', account.account_id, plan.plan_id, bindings=(('night', 'one-stream', 'z'), ('day', 'one-stream', 'a')))
         self.meters.commit(self.meters.prepare(household, 'one-stream', 'install'), (ChannelValue('z', Decimal('90')), ChannelValue('a', Decimal('230')), ChannelValue('spare', Decimal('990'))))
-        snapshot, = self.meters.list_streams(household)
+        snapshot, = list_streams(self.meters, household)
         meter = physical_meter('one-stream', 'electricity', True, '2026-01', snapshot, household, '2026-01')
         assert meter is not None
         group = MeterGroup('electricity', '', (('day', 'day', 'day', 'кВт·год'),))
@@ -532,7 +528,7 @@ class HouseholdPeriodTests(HouseholdFixture):
         episode = self.install(self.a, 'a').episodes[0].episode_id
         retiring = self.services[self.a].service_id
         continuing = self.add_service(self.a, 'a', 'Continuing water').service_id
-        self.store.disconnect_service(self.a, retiring, '2026-02', expected_revision=0)
+        disconnect_service(self.store, self.a, retiring, '2026-02', expected_revision=0)
         day = date(2026, 2, 10)
         with self.store.transaction(write=True) as conn:
             retained = prepare_terminal_settlement(conn, self.a, retiring, '2026-02', day, closure_date=day)
@@ -573,8 +569,8 @@ class HouseholdPeriodTests(HouseholdFixture):
         retiring = self.services[self.a].service_id
         self.add_service(self.a, 'a', 'Continuing water')
         also_retiring = self.add_service(self.a, 'a', 'Also retiring')
-        self.store.disconnect_service(self.a, retiring, '2026-02', expected_revision=0)
-        self.store.disconnect_service(self.a, also_retiring.service_id, '2026-02', expected_revision=0)
+        disconnect_service(self.store, self.a, retiring, '2026-02', expected_revision=0)
+        disconnect_service(self.store, self.a, also_retiring.service_id, '2026-02', expected_revision=0)
         self.save_reading('a', episode, MonthlyReading('2026-02', self.values('105')), expected_revision=installed.revision)
         day = date(2026, 2, 28)
         with self.store.transaction() as conn:
@@ -603,7 +599,7 @@ class HouseholdPeriodTests(HouseholdFixture):
         installed = self.install(self.a, 'a')
         retiring = self.services[self.a].service_id
         continuing = self.add_service(self.a, 'a', 'Continuing water').service_id
-        self.store.disconnect_service(self.a, retiring, '2026-02', expected_revision=0)
+        disconnect_service(self.store, self.a, retiring, '2026-02', expected_revision=0)
         self.save_reading(
             'a', installed.episodes[0].episode_id, MonthlyReading('2026-02', self.values('110')),
             expected_revision=installed.revision,
@@ -625,7 +621,7 @@ class HouseholdPeriodTests(HouseholdFixture):
         episode = self.install(self.a, 'a').episodes[0].episode_id
         retiring = self.services[self.a].service_id
         continuing = self.add_service(self.a, 'a', 'Continuing water').service_id
-        self.store.disconnect_service(self.a, retiring, '2026-02', expected_revision=0)
+        disconnect_service(self.store, self.a, retiring, '2026-02', expected_revision=0)
         at_month_end = self.save(self.a, '2026-03', '115')
         self.assertEqual(tuple(c.service_id for c in at_month_end.charges), (continuing,))
         day = date(2026, 2, 10)
@@ -684,7 +680,7 @@ class HouseholdPeriodTests(HouseholdFixture):
     def test_late_terminal_closure_failure_rolls_back_then_closes_accounting_episode(self):
         episode = self.install(self.a, 'a').episodes[0].episode_id
         service = self.services[self.a].service_id
-        disabled = self.store.disconnect_service(self.a, service, '2026-02', expected_revision=0)
+        disabled = disconnect_service(self.store, self.a, service, '2026-02', expected_revision=0)
         day = date(2026, 2, 10)
         with self.store.transaction() as conn:
             retained = prepare_terminal_settlement(conn, self.a, service, '2026-02', day, closure_date=day)
@@ -738,7 +734,7 @@ class HouseholdPeriodTests(HouseholdFixture):
 
     def test_late_endpoint_closure_failure_rolls_back_saved_charge(self):
         opened = self.install(self.a, 'a').episodes[0]
-        disabled = self.store.disconnect_service(self.a, self.services[self.a].service_id, '2026-01', expected_revision=0)
+        disabled = disconnect_service(self.store, self.a, self.services[self.a].service_id, '2026-01', expected_revision=0)
         self.conn.execute("CREATE TEMP TRIGGER fail_close BEFORE UPDATE OF closing_month ON metering_episodes BEGIN SELECT RAISE(ABORT,'endpoint failure'); END")
         with self.assertRaisesRegex(HouseholdError, 'endpoint failure'):
             self.save(self.a, '2026-01', '110')
@@ -824,14 +820,14 @@ class HouseholdPeriodTests(HouseholdFixture):
         self.store._desktop_clock = lambda: date(2026, 2, 12)
         service = self.services[self.a]
         account = self.accounts[self.a].account_id
-        self.store.disconnect_service(self.a, service.service_id, '2026-01', expected_revision=service.revision)
+        disconnect_service(self.store, self.a, service.service_id, '2026-01', expected_revision=service.revision)
         ledger = HouseholdLedger(self.store, self.a)
         with self.assertRaisesRegex(HouseholdError, 'month after closure'):
             ledger.append_payment('2026-01', service.service_id, Decimal(1), '2026-01-31')
         with self.assertRaisesRegex(HouseholdError, 'month after closure'):
             ledger.append_account_payment(account, '2026-01', Decimal(1), '2026-01-31')
         ledger.append_payment('2026-01', service.service_id, Decimal(1), '2026-02-12')
-        self.assertEqual('2026-02', ledger.list_payments(account)[0].month)
+        self.assertEqual('2026-02', list_payments(ledger, account)[0].month)
         self.assertEqual(result, self.periods.read(self.a, '2026-01'))
 
     def test_native_saved_empty_period_remains_saved(self):

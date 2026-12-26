@@ -6,13 +6,9 @@ from decimal import Decimal
 
 from application.catalogue_storage import (
     CatalogServiceCommand,
-    CatalogServicePreparation,
     CatalogueStorage,
     ProviderAvailabilityNotice,
     ProviderCutoffPreparation,
-    ProviderServiceCommand,
-    ProviderServicePreparation,
-    UtilityCatalogueCommand,
 )
 from application.desktop.billing_workflow import (
     DesktopHouseholdBillingWorkflow,
@@ -24,7 +20,6 @@ from application.desktop.contract import GettingStartedProgress, QuickReportCard
 from application.desktop.household_contract import (
     AccountCorrectionForm,
     AccountReplacementPreview,
-    UtilityCatalogueForm,
 )
 from application.desktop.household_workflow import DesktopHouseholdWorkflow
 from application.desktop.metering_workflow import DesktopHouseholdMeteringProjection
@@ -57,7 +52,6 @@ from core.service_catalogue import (
     ProviderOffering,
     ProviderService,
     ServiceTariffPlan,
-    ServiceType,
     TariffPlan,
 )
 from core.settlement import AccountSettlement
@@ -267,12 +261,6 @@ class DesktopWorkflow:
     def list_catalog_services(self) -> tuple[CatalogService, ...]:
         return self._catalogue.list_catalog_services()
 
-    def prepare_catalog_service(self, command: CatalogServiceCommand) -> CatalogServicePreparation:
-        return self._catalogue.prepare_catalog_service(command)
-
-    def commit_catalog_service(self, expected: CatalogServicePreparation) -> CatalogService:
-        return self._catalogue.commit_catalog_service(expected)
-
     def save_catalog_service_with_providers(self, command: CatalogServiceCommand, existing_provider_ids: tuple[str, ...], new_provider_names: tuple[str, ...]) -> CatalogService:
         return self._catalogue.save_catalog_service_with_providers(command, existing_provider_ids, new_provider_names)
 
@@ -294,12 +282,6 @@ class DesktopWorkflow:
     def provider_availability_notices(self, household_id: str) -> tuple[ProviderAvailabilityNotice, ...]:
         return self._catalogue.provider_availability_notices(household_id)
 
-    def prepare_provider_service(self, command: ProviderServiceCommand) -> ProviderServicePreparation:
-        return self._catalogue.prepare_provider_service(command)
-
-    def commit_provider_service(self, expected: ProviderServicePreparation) -> ProviderService:
-        return self._catalogue.commit_provider_service(expected)
-
     def prepare_service(self, command: ServiceSetup | ServiceChange) -> ServiceConfigurationPreparation:
         self.household.validate_service_edit(command)
         if isinstance(command, ServiceChange) and command.dated_handoff is not None:
@@ -320,9 +302,6 @@ class DesktopWorkflow:
             raise HouseholdError('Кінцеві показники потрібні лише для датованої зміни постачальника')
         return self.household.storage.commit_service(expected)
 
-    def list_service_types(self) -> tuple[ServiceType, ...]:
-        return self._catalogue.list_service_types()
-
     def list_provider_offerings(self, provider_id: str | None = None, service_type_id: str | None = None) -> tuple[ProviderOffering, ...]:
         return tuple(
             offering for offering in self._catalogue.list_provider_offerings()
@@ -338,18 +317,6 @@ class DesktopWorkflow:
 
     def rename_provider(self, provider_id: str, expected_name: str, name: str) -> Supplier:
         return self._catalogue.rename_supplier(provider_id, expected_name, name)
-
-    def utility_form(self, command):
-        return self.household.utility_form(command)
-
-    def submit_utility(self, form):
-        return self.household.submit_utility(form)
-
-    def catalogue_form(self, command: UtilityCatalogueCommand) -> UtilityCatalogueForm:
-        return UtilityCatalogueForm(self._catalogue.prepare_catalogue(command))
-
-    def submit_catalogue(self, form: UtilityCatalogueForm) -> ServiceType | ProviderOffering | TariffPlan:
-        return self._catalogue.commit_catalogue(form.preparation)
 
     def enter_household_management(self):
         context = self.household.enter_household_management()

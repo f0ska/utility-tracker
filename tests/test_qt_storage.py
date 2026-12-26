@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
+import db
 from composition import build_desktop_application
 from database_safety import (
     DatabaseWriterLock,
@@ -467,11 +468,14 @@ class LocalQtEntrypointTests(unittest.TestCase):
             "app_qt._application_icon"
         ), patch("app_qt.os.path.lexists", return_value=True), patch(
             "app_qt.build_desktop_application", return_value=desktop
-        ), patch("app_qt.QtShell", return_value=shell), patch(
+        ), patch("app_qt.QtShell", return_value=shell) as window, patch(
+            "app_qt.db.database_origin", return_value=db.CATALOGUE_DATABASE_ORIGIN
+        ), patch(
             "app_qt.open_packaged_qt_database"
         ) as packaged:
             self.assertEqual(0, app_qt.main(["--local-database"]))
         writer_lock.assert_called_once_with(database)
+        window.assert_called_once_with("workflows", catalogue_only=True)
         packaged.assert_not_called()
         application.exec.assert_called_once_with()
         shell.show.assert_called_once_with()
@@ -505,7 +509,7 @@ class LocalQtEntrypointTests(unittest.TestCase):
             "app_qt._application_icon"
         ), patch("app_qt.os.path.lexists", return_value=True), patch(
             "app_qt.build_desktop_application", return_value=desktop
-        ), patch("app_qt.QtShell"):
+        ), patch("app_qt.QtShell"), patch("app_qt.db.database_origin"):
             self.assertEqual(0, app_qt.main(["--local-database"]))
         self.assertEqual(["enter", "exec", "exit"], events)
 

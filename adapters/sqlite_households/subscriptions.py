@@ -19,7 +19,6 @@ from core.households import (
     ResolvedService,
     ServiceActivity,
     ServiceAssignment,
-    next_month,
     resolve_effective,
     validate_month,
 )
@@ -190,6 +189,3 @@ class SubscriptionOperations(HouseholdTransactions):
             write_activity_boundary(conn, service, effective_month, active)
             finish_collection_change(conn, household_id, prior_collection, earliest)
             return read_service(conn, household_id, service_id)
-
-    def disconnect_service(self, household_id: str, service_id: str, final_month: str, *, expected_revision: int) -> HouseholdService:
-        return self.set_activity(household_id, service_id, next_month(final_month), False, expected_revision=expected_revision)

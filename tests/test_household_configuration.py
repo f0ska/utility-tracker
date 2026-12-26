@@ -15,6 +15,7 @@ from core.households import (
     HouseholdError,
 )
 from db_migrations import _create_schema
+from tests.household_records import disconnect_service
 
 
 class HouseholdConfigurationTests(unittest.TestCase):
@@ -149,7 +150,7 @@ class HouseholdConfigurationTests(unittest.TestCase):
         self.assertEqual(self.store.list_services(self.a)[0].revision, 0)
 
     def test_activity_final_month_and_retained_assignment(self):
-        self.store.disconnect_service(self.a, self.cold.service_id, '2026-02', expected_revision=0)
+        disconnect_service(self.store, self.a, self.cold.service_id, '2026-02', expected_revision=0)
         self.assertTrue(self.store.resolve_service(self.a, self.cold.service_id, '2026-02').activity.active)
         self.assertFalse(self.store.resolve_service(self.a, self.cold.service_id, '2026-03').activity.active)
         self.store.set_activity(self.a, self.cold.service_id, '2026-06', True, expected_revision=1)

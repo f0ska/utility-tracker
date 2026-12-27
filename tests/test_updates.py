@@ -23,6 +23,7 @@ from application.updates import (
     Version,
 )
 from composition.update_session import UpdateSession
+from presentation.updates import UpdateCommand, update_commands, update_strip_message
 from tests.update_fake import MemoryInstaller, MemoryUpdates
 
 RUNNING, NEWER = Version(1, 2, 3), Version(1, 10, 0)
@@ -136,6 +137,31 @@ class UpdateSessionTests(unittest.TestCase):
         self.assertEqual(0, self.tick(first))
         self.assertEqual(NEWER, first.status.offer)
 
+    def test_window_started_during_the_check_of_another_one_takes_over_its_result(self):
+        self.updates.latest_release = NEWER
+        self.updates.answer.clear()
+        first = UpdateSession(self.updates.services(), post=self.posted.put, copies=Path())
+        first.check_when_due()
+        second = self.start()
+        self.assertIsNone(second.status.offer)
+        self.updates.answer.set()
+        self.posted.get(timeout=10)()
+        self.updates.pass_time(hours=1)
+        self.assertEqual(0, self.tick(second))
+        self.assertEqual((NEWER, 1), (second.status.offer, len(self.updates.requests)))
+
+    def test_result_that_was_not_written_stays_known_to_its_window(self):
+        self.updates.latest_release = NEWER
+        self.updates.answer.clear()
+        session = UpdateSession(self.updates.services(), post=self.posted.put, copies=Path())
+        session.check_when_due()
+        self.updates.write_failure = PermissionError("read-only")
+        self.updates.answer.set()
+        self.posted.get(timeout=10)()
+        self.updates.pass_time(hours=1)
+        self.assertEqual(0, self.tick(session))
+        self.assertEqual(NEWER, session.status.offer)
+
     def test_builds_that_are_not_updated_send_no_request_and_keep_no_record(self):
         self.updates.record = UpdateRecord(None, NEWER)
         for packaged, version in ((False, None), (False, RUNNING), (True, None)):
@@ -203,6 +229,30 @@ class UpdateSessionTests(unittest.TestCase):
         self.updates.pass_time(hours=24)
         self.tick(session)
         self.assertEqual((Version(2, 0, 0), None), (session.status.offer, session.status.install_failure))
+
+    def test_failure_names_the_version_that_was_prepared(self):
+        """A check that is still running at the command changes the offer before the preparation."""
+        for found, commands in (
+            (Version(2, 0, 0), (UpdateCommand.INSTALL, UpdateCommand.RELEASE_PAGE)), (None, ()),
+            (NEWER, (UpdateCommand.RETRY, UpdateCommand.RELEASE_PAGE)),
+        ):
+            with self.subTest(found=found):
+                installer = MemoryInstaller()
+                installer.failure = UpdateFailure.WITHDRAWN
+                self.updates = MemoryUpdates(NEWER)
+                session = self.start(installer=installer)
+                self.updates.latest_release = found
+                self.updates.pass_time(hours=24)
+                self.updates.answer.clear()
+                session.check_when_due()
+                session.install()
+                self.updates.answer.set()
+                self.posted.get(timeout=10)()
+                self.prepare(session, installer)
+                failure = "Не вдалося підготувати версію 1.10.0. Цього випуску більше немає на GitHub."
+                offer = " Доступна версія 2.0.0." if found == Version(2, 0, 0) else ""
+                self.assertEqual(failure + offer, update_strip_message(session.status))
+                self.assertEqual(commands, update_commands(session.status))
 
     def test_closing_drops_a_running_download_and_a_prepared_version(self):
         for prepared in (False, True):

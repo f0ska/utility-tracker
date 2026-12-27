@@ -202,6 +202,8 @@ class QtSettingsTests(SettingsCases, TestCase):
         shell.activateWindow()
         QTest.mouseClick(self.find_button(shell.update_strip, "Встановити"), Qt.MouseButton.LeftButton)
         self.wait(lambda: "Перезапустити" in self.commands(shell.update_strip))
+        # Only the Windows installer can put a lost program back.
+        self.assertNotIn("Якщо після оновлення програма не відкриється", self.rendered(view.widget))
         return desktop, view, shell
 
     def press_everything(self, shell):

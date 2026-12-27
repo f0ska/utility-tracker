@@ -255,6 +255,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
             ("push", "tag", "v1.2.3", "true"), ("push", "tag", "v10.20.30", "true"),
             ("push", "branch", "v1.2.3", "false"), ("push", "tag", "v1.2.3-rc1", "false"),
             ("push", "tag", "v1.2", "false"), ("push", "tag", "v1x2x3", "false"),
+            ("push", "tag", "v0.0.1", "true"), ("push", "tag", "v01.2.3", "false"),
             ("pull_request", "branch", "7/merge", "false"), ("pull_request", "tag", "v1.2.3", "false"),
         ):
             with self.subTest(event=event, kind=kind, name=name), tempfile.TemporaryDirectory() as directory:
@@ -310,6 +311,10 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         for name in ("APPIMAGETOOL", "APPIMAGE_RUNTIME", "LINUX_PYTHON"):
             self.assertIn(f'download "${name}_URL" "${name}_SHA256"', build_section)
             self.assertRegex(pins, rf"(?m)^{name}_URL=https://\S+\n{name}_SHA256=[0-9a-f]{{64}}$")
+        requirements = (ROOT / "qt_delivery/build-requirements.txt").read_text(encoding="utf-8")
+        version = re.search(r"(?m)^VPK_VERSION=(\S+)\nVPK_URL=https://\S+\nVPK_SHA256=[0-9a-f]{64}$", pins)
+        assert version is not None
+        self.assertIn(f"\nvelopack=={version[1]} ; sys_platform == 'win32' ", requirements)
         self.assertRegex(pins, r"(?m)^WINDOWS_PYTHON_URL=https://\S+\nWINDOWS_PYTHON_SHA256=[0-9a-f]{64}$")
         self.assertEqual(3, workflow.count("--require-hashes -r qt_delivery/build-requirements.txt"))
         self.assertEqual(2, workflow.count("-m qt_delivery.verify_notices"))
@@ -368,14 +373,17 @@ case "$*" in
   "api repos/{owner}/{repo}/commits/refs/tags/v1.2.3 --jq .sha")
     printf '%s\\n' "$TAG_COMMIT"; exit "$TAG_STATUS" ;;
   "release create "*)
-    for file in "${@: -2}"; do [ -f "$file" ] || exit 1; done
+    for file in "${@: -5}"; do [ -f "$file" ] || exit 1; done
     touch "$CREATED"; exit "$CREATE_STATUS" ;;
   *) exit 64 ;;
 esac
 """
-        windows = "release-artifacts/utilitytracker-windows/UtilityTracker-windows-portable.zip"
-        linux = "release-artifacts/utilitytracker-linux/UtilityTracker-x86_64.AppImage"
-        create = f"release create v1.2.3 --draft --verify-tag --generate-notes {windows} {linux}"
+        files = [f"release-artifacts/utilitytracker-{name}" for name in (
+            "windows/UtilityTracker-Setup.exe", "windows/UtilityTracker-windows-portable.zip",
+            "windows/UtilityTrackerApp-1.2.3-full.nupkg", "windows/releases.win.json",
+            "linux/UtilityTracker-x86_64.AppImage",
+        )]
+        create = f"release create v1.2.3 --draft --verify-tag --generate-notes {' '.join(files)}"
         remedy = "delete the draft and re-run this job"
         for name, changes, message, created in (
             ("no release", {}, "", True),
@@ -386,15 +394,15 @@ esac
             ("listing fails after a page", {"LIST_STATUS": "1"}, "could not be listed", False),
             ("moved tag", {"TAG_COMMIT": "b" * 40}, "b" * 40, False),
             ("failed tag request", {"TAG_STATUS": "1"}, "could not be read", False),
-            ("missing file", {"MISSING": linux}, "not completed", False),
+            *((f"without {Path(file).name}", {"MISSING": file}, f"{Path(file).name} was not built", False) for file in files),
             ("failed upload", {"CREATE_STATUS": "1"}, remedy, True),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "gh").write_text(stub, encoding="utf-8")
                 (root / "gh").chmod(0o755)
-                for file in {windows, linux} - {changes.get("MISSING")}:
-                    (root / file).parent.mkdir(parents=True)
+                for file in set(files) - {changes.get("MISSING")}:
+                    (root / file).parent.mkdir(parents=True, exist_ok=True)
                     (root / file).touch()
                 completed = subprocess.run(
                     ["bash", "-e", "-c", script], cwd=root, text=True, capture_output=True,
@@ -412,7 +420,7 @@ esac
                     call for call in (root / "calls").read_text(encoding="utf-8").splitlines()
                     if not call.startswith("api ")
                 ]
-                self.assertEqual([create] if created or name == "missing file" else [], changing)
+                self.assertEqual([create] if created else [], changing)
 
     def test_all_production_python_sources_do_not_import_the_gtk_entrypoint(self):
         """Static imports are covered; dynamic imports remain a runtime boundary."""

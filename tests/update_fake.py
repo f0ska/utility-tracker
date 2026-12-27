@@ -73,7 +73,7 @@ class MemoryInstaller:
         if self.failure is not None:
             raise UpdateError(self.failure)
 
-    def apply(self, arguments, *, replaced):
+    def apply(self, arguments, *, replaced) -> None:
         raise AssertionError("Only the process runner applies an update")
 
     def discard(self):

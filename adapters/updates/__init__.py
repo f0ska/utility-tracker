@@ -25,6 +25,12 @@ def _installer(releases: ReleaseReader) -> UpdateInstaller | None:
         image = running_appimage()
         if image is not None and is_replaceable(image.path):
             return AppImageInstaller(image, releases)
+    elif sys.platform == "win32" and is_packaged():
+        from .windows import WindowsInstaller, running_installation
+
+        root = running_installation()
+        if root is not None:
+            return WindowsInstaller(root, releases)
     return None
 
 
@@ -32,12 +38,16 @@ def build_update_services() -> UpdateServices:
     """Describe the running build without touching the network or the record."""
     releases = GitHubReleases()
     version = package_version()
+    installer = _installer(releases)
     return UpdateServices(
-        build=Build(is_packaged(), None if version is None else parse_version(version)),
+        build=Build(
+            is_packaged(), None if version is None else parse_version(version),
+            installed=sys.platform == "win32" and installer is not None,
+        ),
         releases=releases,
         records=UpdateRecordFile(Path(user_state_dir()) / "updates.json"),
         clock=lambda: datetime.now(UTC),
-        installer=_installer(releases),
+        installer=installer,
     )
 
 

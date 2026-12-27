@@ -24,8 +24,8 @@ from qt_packaging import QT_TRANSLATION, distribution_files
 NAME = "UtilityTracker"
 MANIFEST_NAME = "FILES.sha256"
 TRACKED_LICENSES = Path(__file__).resolve().parent / "licenses"
-# Their wheels carry no LGPL or GPL text; licenses/qt supplies it.
-_TEXTS_TRACKED = frozenset({"pyside6-essentials", "shiboken6"})
+# Their wheels carry no licence text; licenses/qt and licenses/velopack supply it.
+_TEXTS_TRACKED = frozenset({"pyside6-essentials", "shiboken6", "velopack"})
 _LICENSE_NAME = re.compile(r"licen[sc]e|copying|notice|copyright", re.IGNORECASE)
 _TRACKED_TEXT = re.compile(r"^\| `([^`/\\]+)` \|.*\| `([0-9a-f]{64})` \|$", re.MULTILINE)
 

@@ -40,6 +40,8 @@ class Build:
 
     packaged: bool
     version: Version | None
+    # Placed by the Windows installer, which can also put the program back when an update breaks it.
+    installed: bool = False
 
     @property
     def checks_updates(self) -> bool:
@@ -104,12 +106,15 @@ class UpdateRecord:
     found: Version | None = None
 
 
-def latest_record(own: UpdateRecord, stored: UpdateRecord, now: datetime) -> UpdateRecord:
+def latest_record(own: UpdateRecord, stored: UpdateRecord, now: datetime, *, own_written: bool) -> UpdateRecord:
     """Choose the last check of all running windows.
 
-    A failed write leaves the stored record behind the own one. A time that the clock has not
-    reached says nothing about the order.
+    A failed write leaves the stored record behind the own one. Otherwise the stored record of the
+    same check is the later one: its result follows its start. A time that the clock has not reached
+    says nothing about the order.
     """
+    if own_written and stored.last_check == own.last_check:
+        return stored
     latest = own
     for record in (own, stored):
         if record.last_check is None or record.last_check > now:
@@ -151,7 +156,7 @@ class UpdateStatus:
     checking: bool = False
     up_to_date: bool = False
     failure: UpdateFailure | None = None
-    # The installation of a version, which a later offer does not change.
+    # The installation of a version, which a later offer does not change; after a failure the failed one.
     stage: InstallStage | None = None
     installing: Version | None = None
     progress: int = 0
@@ -186,20 +191,24 @@ class UpdateInstaller(Protocol):
     ) -> None:
         """Download and verify a version without changing the program; progress is in percent.
 
-        Raise UpdateError on failure, which leaves no file behind.
+        The files belong to this window alone. Raise UpdateError on failure, which leaves none behind.
         """
         ...
 
     def apply(self, arguments: Sequence[str], *, replaced: Callable[[], None]) -> None:
-        """Install the prepared version and start it with the arguments.
+        """Verify the prepared version again, install it and start it with the arguments.
 
         The caller holds the launch guard and lets this process end afterwards. Call replaced as
-        soon as another process may start. Raise UpdateError on failure.
+        soon as another process may start; without that call the guard is held until the process
+        ends. Raise UpdateError on failure, after the prepared files are removed.
         """
         ...
 
     def discard(self) -> None:
-        """Remove the files of an update that was not applied, also of one still being prepared."""
+        """Remove the files of an update that was not applied, also of one still being prepared.
+
+        It raises nothing: a file that cannot be removed stays.
+        """
         ...
 
 

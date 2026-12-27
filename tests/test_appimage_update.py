@@ -38,11 +38,6 @@ class AppImageTests(unittest.TestCase):
         self.path.write_bytes(OLD)
         self.path.chmod(0o755)
 
-
-_parents = Path.parents.__get__
-
-
-class ReplaceableTests(AppImageTests):
     def groups(self, *, name="user", members=(), others=()):
         """Describe the group of the files, which on this machine may have other members."""
         info = self.path.stat()
@@ -53,6 +48,11 @@ class ReplaceableTests(AppImageTests):
             ), grp=SimpleNamespace(getgrgid=lambda _gid: SimpleNamespace(gr_name=name, gr_mem=list(members))),
         )
 
+
+_parents = Path.parents.__get__
+
+
+class ReplaceableTests(AppImageTests):
     def test_no_other_account_may_change_the_file_or_a_directory_above_it(self):
         folder = self.path.parent
         for path, mode, expected in (
@@ -159,11 +159,13 @@ class ReplacementTests(AppImageTests):
         self.assert_untouched()
 
     def test_prepared_file_takes_the_place_and_the_rights_of_the_old_one(self):
-        self.path.chmod(0o750)
         events = []
-        for extracted, options in ((False, []), (True, ["--appimage-extract-and-run"])):
-            with self.subTest(extracted=extracted):
+        for extracted, options, old_mode, mode in (
+            (False, [], 0o750, 0o750), (True, ["--appimage-extract-and-run"], 0o775, 0o755),
+        ):
+            with self.subTest(extracted=extracted), self.groups():
                 self.path.write_bytes(OLD)
+                self.path.chmod(old_mode)
                 self.installer = self.installer_of(extracted=extracted)
                 self.prepare()
                 private, = set(self.path.parent.iterdir()) - {self.path}
@@ -174,7 +176,7 @@ class ReplacementTests(AppImageTests):
                 self.assertEqual([NEW, [str(self.path), *options, "--database", "a b"]], events)
                 events.clear()
                 self.assertEqual([self.path], list(self.path.parent.iterdir()))
-                self.assertEqual(0o750, stat.S_IMODE(self.path.stat().st_mode))
+                self.assertEqual(mode, stat.S_IMODE(self.path.stat().st_mode))
                 self.installer.discard()
                 self.assertEqual(NEW, self.path.read_bytes())
         self.assertEqual(100, self.shown[-1])
@@ -183,15 +185,25 @@ class ReplacementTests(AppImageTests):
         def lose_right():
             self.path.parent.chmod(0o777)
 
+        def private():
+            path, = self.path.parent.glob(".*")
+            return path
+
         def lose_file():
-            for path in self.path.parent.glob(".*"):
-                path.unlink()
+            private().unlink()
+
+        def change_file():
+            private().write_bytes(NEW[:-1] + b"x")
+
+        def extend_file():
+            private().write_bytes(NEW + b"x")
 
         def refuse():
             self.enterContext(patch("adapters.updates.appimage.os.replace", side_effect=PermissionError))
 
         for change, reason in (
             (lose_right, UpdateFailure.NOT_REPLACEABLE), (lose_file, UpdateFailure.NOT_REPLACED),
+            (change_file, UpdateFailure.NOT_REPLACED), (extend_file, UpdateFailure.NOT_REPLACED),
             (refuse, UpdateFailure.NOT_REPLACED),
         ):
             with self.subTest(change=change.__name__), \
@@ -202,8 +214,39 @@ class ReplacementTests(AppImageTests):
                 with self.assertRaises(UpdateError) as raised:
                     self.installer.apply([], replaced=self.fail)
                 self.assertEqual(reason, raised.exception.reason)
-                self.installer.discard()
                 self.assert_untouched()
+
+    def test_window_that_ends_keeps_the_prepared_file_of_another_one(self):
+        other = self.installer_of(extracted=False)
+        other.prepare(NEWER, progress=self.shown.append, cancelled=lambda: False)
+        self.prepare()
+        other.discard()
+        with patch("adapters.updates.appimage.subprocess.Popen"):
+            self.installer.apply([], replaced=lambda: None)
+        self.assertEqual(NEW, self.path.read_bytes())
+
+    def test_applied_update_removes_what_ended_processes_left_before_another_one_starts(self):
+        left = self.path.parent / ".UtilityTracker-ended.part"
+        left.write_bytes(b"half")
+        # It cannot be removed like a file.
+        stuck = self.path.parent / ".UtilityTracker-stuck.part"
+        stuck.mkdir()
+        self.prepare()
+        self.assertTrue(left.exists())
+
+        def replaced():
+            self.assertEqual({self.path, stuck}, set(self.path.parent.iterdir()))
+
+        with patch("adapters.updates.appimage.subprocess.Popen") as start, \
+                self.assertNoLogs("utilitytracker", "WARNING"):
+            self.installer.apply([], replaced=replaced)
+        start.assert_called_once_with([str(self.path)])
+
+    def test_file_that_cannot_be_removed_does_not_stop_the_end_of_the_window(self):
+        self.prepare()
+        with patch("pathlib.Path.unlink", side_effect=PermissionError), \
+                self.assertNoLogs("utilitytracker", "WARNING"):
+            self.installer.discard()
 
     def test_new_program_that_does_not_start_is_told_apart(self):
         self.prepare()

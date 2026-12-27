@@ -81,6 +81,18 @@ class LinuxMenuTests(unittest.TestCase):
         self.assertFalse(entry.is_current())
         self.assertEqual([self.path], list(self.path.parent.iterdir()))
 
+    def test_hidden_entry_is_not_in_the_menu(self):
+        entry = LinuxMenuEntry(["/programs/UtilityTracker.AppImage"])
+        for line in ("NoDisplay=true", "Hidden=true", "NoDisplay = true"):
+            with self.subTest(line=line):
+                entry.add()
+                self.assertTrue(entry.is_current())
+                self.path.write_text(f"{self.path.read_text()}{line}\n")
+                self.assertFalse(entry.is_current())
+        entry.add()
+        self.path.write_text(f"{self.path.read_text()}NoDisplay=false\n")
+        self.assertTrue(entry.is_current())
+
     def test_failed_write_keeps_the_older_entry(self):
         LinuxMenuEntry(["/old.AppImage"]).add()
         before = self.path.read_bytes()

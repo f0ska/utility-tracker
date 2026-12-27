@@ -97,6 +97,9 @@ class PackagedProbe:
         except subprocess.TimeoutExpired as error:
             raise self.failure("did not end in time") from error
 
+    def has_ended(self) -> bool:
+        return self._process.poll() is not None
+
     def require_success(self) -> None:
         if self.wait_exit() != 0:
             raise self.failure("failed")

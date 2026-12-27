@@ -313,14 +313,33 @@ the page. «Оновлення» in «Налаштування» shows the insta
 launch from source and a package without a version number never look for updates. The
 [working database](#working-database) stays in its place during an update.
 
+Which file of a release to take:
+
+| File | For |
+| --- | --- |
+| `UtilityTracker-Setup.exe` | Windows, installed for your account with «Комуналка» on the desktop and in Start |
+| `UtilityTracker-windows-portable.zip` | Windows, unpacked and started from any folder |
+| `UtilityTracker-x86_64.AppImage` | Linux |
+
+The installed program reads the other two files of a release, `UtilityTrackerApp-<version>-full.nupkg`
+and `releases.win.json`, when it updates itself. The installer is not signed, so Windows may warn
+about an unknown publisher when you start the downloaded file.
+
 - **AppImage:** «Встановити» downloads and verifies the new version while you work. «Перезапустити»
   then copies the open database to `update-backups` in the application data directory, replaces the
   AppImage file and starts it again. Save open edits first and close other UtilityTracker windows.
   The app never removes these copies; restore one with «Відновити з файлу…».
-- **Windows package, and an AppImage that the app cannot replace:** «Завантажити» opens the
+- **Installed Windows program:** it is updated by the same two commands, with the same copy of the database.
+  Here too save open edits and close other UtilityTracker windows first. A small window shows the
+  progress while the program is replaced. If the program does not open after an update, run
+  `UtilityTracker-Setup.exe` from the release page again; your data stay.
+- **Portable Windows package, and an AppImage that the app cannot replace:** «Завантажити» opens the
   [release page](https://github.com/f0ska/utility-tracker/releases/latest), where you download the
   new package yourself. The app replaces an AppImage only when it is your own file in a directory
   you can write to, and no other account can change it or the directories above it.
+
+The installed and the portable program use the same working database. Removing the installed program
+in the Windows settings deletes the program and its shortcuts and keeps your data.
 
 In an AppImage «Меню програм» in «Налаштування» has «Додати в меню програм». It adds «Комуналка» to
 the application menu of your Linux account and replaces an entry of that name, also one that

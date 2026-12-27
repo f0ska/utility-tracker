@@ -11,6 +11,7 @@ from presentation.updates import (
     UpdateCommand,
     build_message,
     check_failure_message,
+    repair_message,
     update_commands,
     update_failure_message,
     update_message,
@@ -91,7 +92,7 @@ class UpdateSettings:
     def sync(self) -> None:
         """Show the current state; the window calls it after every change."""
         status = self._service.status
-        message = update_message(status)
+        message = ' '.join(filter(None, (update_message(status), repair_message(status))))
         if status.checking and status.stage is None:
             message = CHECKING_MESSAGE
         elif not message and status.up_to_date:

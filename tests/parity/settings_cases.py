@@ -239,12 +239,16 @@ class SettingsCases:
     def test_offered_version_is_prepared_on_command_and_a_failure_can_be_repeated(self: Any):
         updates, installer = MemoryUpdates(Version(1, 3, 0)), MemoryInstaller()
         updates.record = replace(updates.record, last_check=updates.now, found=Version(1, 3, 0))
-        desktop, _, view = self.open_settings(updates=updates.services(installer=installer))
+        services = updates.services(installer=installer)
+        services = replace(services, build=replace(services.build, installed=True))
+        desktop, _, view = self.open_settings(updates=services)
+        repair = 'Якщо після оновлення програма не відкриється'
         check = self.find_button(view.widget, 'Перевірити')
         self.assertIn(str(self.root / 'data/utilitytracker/update-backups'), self.rendered(view.widget))
         installer.failure = UpdateFailure.DAMAGED
         for command, offered in (('Встановити', {'Повторити', 'Завантажити'}), ('Повторити', {'Перезапустити'})):
             self.assertIn('Доступна версія 1.3.0.', self.rendered(view.widget))
+            self.assertNotIn(repair, self.rendered(view.widget))
             installer.answer.clear()
             self.click(self.find_button(view.widget, command))
             self.wait(lambda: 'Завантажується версія 1.3.0: 42 %' in self.rendered(view.widget))
@@ -265,6 +269,7 @@ class SettingsCases:
                 self.assertEqual(alert, self.text(desktop.settings.updates.alert))
             installer.failure = None
         self.assertIn('незбережені зміни буде втрачено', self.rendered(view.widget))
+        self.assertIn(repair, self.rendered(view.widget))
 
     def test_builds_that_are_not_updated_say_so_and_offer_no_check(self: Any):
         updates = MemoryUpdates(Version(9, 0, 0))

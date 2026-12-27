@@ -65,7 +65,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = push ] && [ "$REF_TYPE" = tag ] && printf '%s' "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if [ "$EVENT" = push ] && [ "$REF_TYPE" = tag ] && printf '%s' "$REF" | grep -Eq '^v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$'; then
             echo 'exact-version=true' >> "$GITHUB_OUTPUT"
           else
             echo 'exact-version=false' >> "$GITHUB_OUTPUT"
@@ -126,6 +126,34 @@ jobs:
           python -m qt_delivery.verify_notices \
             "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"), end="")')" \
             "$RUNNER_TEMP/portable/UtilityTracker/licenses"
+      - name: Install the pinned installer tool
+        if: matrix.platform == 'windows'
+        shell: bash
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+        run: |
+          source qt_delivery/tool-pins.env
+          cd "$RUNNER_TEMP"
+          mkdir vpk-source
+          curl --fail --location --silent --show-error "$VPK_URL" -o "vpk-source/vpk.$VPK_VERSION.nupkg"
+          printf '%s  %s\n' "$VPK_SHA256" "vpk-source/vpk.$VPK_VERSION.nupkg" | sha256sum -c -
+          # The directory with the checked file is the only source of packages.
+          printf '<configuration><packageSources><clear /><add key="checked" value="%s" /></packageSources></configuration>\n' \
+            "$(cygpath -w "$PWD/vpk-source")" > vpk-source/nuget.config
+          dotnet tool install vpk --version "$VPK_VERSION" --configfile vpk-source/nuget.config --tool-path vpk
+          cygpath -w "$PWD/vpk" >> "$GITHUB_PATH"
+      - name: Build Windows installer
+        if: matrix.platform == 'windows'
+        run: python -m qt_delivery.build_windows_installer
+      - name: Build a newer version for the installer check
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: python -m qt_delivery.build_windows_installer --newer "$RUNNER_TEMP/newer"
+      - name: Verify installation, update and removal
+        if: matrix.platform == 'windows'
+        shell: bash
+        timeout-minutes: 20
+        run: python -m qt_delivery.verify_windows_installer --newer "$RUNNER_TEMP/newer"
       - name: Build AppImage on Ubuntu 22.04 glibc baseline
         if: matrix.platform == 'linux'
         env:
@@ -196,13 +224,17 @@ jobs:
               cp /work/dist/UtilityTracker-x86_64.AppImage /tmp/writable/
               probe_update /tmp/writable/UtilityTracker-x86_64.AppImage install
             '
-      - name: Upload tested Windows portable ZIP
+      - name: Upload tested Windows portable ZIP and installer
         if: matrix.platform == 'windows'
         # actions/upload-artifact v6.0.0
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: utilitytracker-windows
-          path: dist/*-windows-portable.zip
+          path: |
+            dist/*-windows-portable.zip
+            dist/*-Setup.exe
+            dist/*-full.nupkg
+            dist/releases.win.json
           retention-days: 14
           if-no-files-found: error
           # A re-run replaces the artifact of the earlier attempt.
@@ -252,13 +284,21 @@ jobs:
           if grep -Fxq "$TAG draft" <<< "$releases"; then
             fail "A draft release already has the tag $TAG. It was not changed. Delete the draft and re-run this job."
           fi
+          files=(
+            release-artifacts/utilitytracker-windows/UtilityTracker-Setup.exe
+            release-artifacts/utilitytracker-windows/UtilityTracker-windows-portable.zip
+            "release-artifacts/utilitytracker-windows/UtilityTrackerApp-${TAG#v}-full.nupkg"
+            release-artifacts/utilitytracker-windows/releases.win.json
+            release-artifacts/utilitytracker-linux/UtilityTracker-x86_64.AppImage
+          )
+          for file in "${files[@]}"; do
+            [ -f "$file" ] || fail "The file ${file##*/} was not built, so no release was created."
+          done
           # The tag may have moved since the packages were built.
           commit=$(gh api "repos/{owner}/{repo}/commits/refs/tags/$TAG" --jq .sha) ||
             fail "The commit of the tag $TAG could not be read, so no release was created."
           if [ "$commit" != "$BUILT_COMMIT" ]; then
             fail "The tag $TAG points to $commit, but the packages were built from $BUILT_COMMIT. No release was created."
           fi
-          gh release create "$TAG" --draft --verify-tag --generate-notes \
-            release-artifacts/utilitytracker-windows/UtilityTracker-windows-portable.zip \
-            release-artifacts/utilitytracker-linux/UtilityTracker-x86_64.AppImage ||
+          gh release create "$TAG" --draft --verify-tag --generate-notes "${files[@]}" ||
             fail "The draft release was not completed. If a draft has the tag $TAG, delete the draft and re-run this job."

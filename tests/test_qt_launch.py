@@ -34,6 +34,7 @@ from qt_ui.bootstrap import create_qt_application
 from qt_ui.form_style import FormFeedback
 from qt_ui.shell import QtShell
 from tests.release_server import ReleaseServer
+from tests.update_fake import MemoryInstaller
 
 ROOT = Path(__file__).resolve().parents[1]
 INTERPRETER = sys.executable
@@ -258,6 +259,20 @@ class QtLaunchTests(LaunchTestCase):
         self.assertEqual(0, self.run_application(act))
         self.assertEqual(["closed", "backup stopped"], events)
         self.assert_unlocked(self.database)
+
+    def test_no_program_starts_between_the_start_of_an_updater_and_the_end_of_this_process(self):
+        self.create_database()
+
+        class Updater(MemoryInstaller):
+            def apply(self, arguments, *, replaced):
+                applied.append(list(arguments))
+
+        applied: list[list[str]] = []
+        self.addCleanup(lambda: app_qt._held_until_exit.pop().close())
+        self.assertEqual(0, app_qt._apply_update(Updater(), ["app_qt.py", "--database", "a b"]))
+        self.assertEqual([["--database", "a b"]], applied)
+        self.assert_unlocked(self.database)
+        self.assert_locked(backup_registry_path())
 
     def test_missing_selected_database_can_be_replaced_by_a_previous_one(self):
         self.create_database()

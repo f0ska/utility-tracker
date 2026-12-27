@@ -77,16 +77,18 @@ def notice_problems(site_packages: Path, notices: Path, *, appimage: bool) -> tu
         problems.append("missing: licence of the Python interpreter")
     if not expected:
         problems.append("no distribution is installed in the given site-packages directory")
-    # Only the AppImage has the runtime these texts belong to.
-    qt, runtime = _files(TRACKED_LICENSES / "qt"), _files(TRACKED_LICENSES / "appimage-runtime") if appimage else {}
-    problems.extend(_tracked_problems("qt", qt, notices))
-    problems.extend(_tracked_problems("appimage-runtime", runtime, notices))
-    return len(expected) + len(qt) + len(runtime), sorted(problems)
+    tracked = 0
+    # Only the AppImage has its runtime, and only the Windows package has Velopack.
+    for name, included in (("qt", True), ("appimage-runtime", appimage), ("velopack", not appimage)):
+        texts = _files(TRACKED_LICENSES / name) if included else {}
+        problems.extend(_tracked_problems(name, texts, notices))
+        tracked += len(texts)
+    return len(expected) + tracked, sorted(problems)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m qt_delivery.verify_notices", description=__doc__)
-    parser.add_argument("--appimage", action="store_true", help="the package is the AppImage, not the ZIP")
+    parser.add_argument("--appimage", action="store_true", help="the package is the AppImage, not the Windows one")
     parser.add_argument("site_packages", type=Path)
     parser.add_argument("notices", type=Path)
     arguments = parser.parse_args()

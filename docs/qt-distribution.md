@@ -51,8 +51,7 @@ leftover `PATH.part`, stays unchanged and the probe ends with an error status. T
 may have no standard streams, so its checks read only this file, the exit status and the
 database. Native Windows lock lifecycle and portable ZIP re-extraction
 persistence checks are implemented in the delivery workflow described below.
-These checks cover the portable delivery model; they do not establish acceptance
-of an installer or a successful release run.
+They do not establish a successful release run.
 
 ## Delivery implementation and CI gates
 
@@ -60,7 +59,8 @@ of an installer or a successful release run.
 package. `paths.py` owns the bundle root of a package, and the file name and location of the
 Google client, which is not tracked. The Windows delivery is a PyInstaller `onedir` layout
 archived as a portable ZIP; the Linux delivery is built inside an Ubuntu 22.04 container as
-an AppImage. `qt_delivery/package_common.py` owns what both contain: the PyInstaller
+an AppImage. `qt_delivery/build_windows_installer.py` makes the Windows installer from the same program
+directory as the ZIP. `qt_delivery/package_common.py` owns what both contain: the PyInstaller
 command, the Google client, the notices and the file manifest. The two builders own only their
 platform layout.
 Both layouts carry the light application icon, which is also the default of the desktop
@@ -123,8 +123,8 @@ nothing. The address is a constant of `adapters/updates/releases.py`; no argumen
 environment variable changes it. A package without a version and a source launch send no
 request.
 
-An AppImage that may be replaced installs the offered version on the user's commands. Every other
-package opens the release page in the browser.
+An AppImage that may be replaced and the installed Windows program install the offered version on the
+user's commands. Every other package opens the release page in the browser.
 
 - It may be replaced when it is a file of the user in a writable directory and no other account can
   change the file, its directory or a directory above. Each of them belongs to the user or root and
@@ -135,14 +135,61 @@ package opens the release page in the browser.
   counts only with the size and the SHA-256 digest that the release states, so a release asset
   without a digest cannot be installed.
 - «Перезапустити» copies the open database to `update-backups` in the application data directory
-  while the window takes no input. After the program has released its locks it replaces the file in
-  one step and starts it as a new process, with `--appimage-extract-and-run` when it ran without a
-  mount itself.
+  while the window takes no input. After the program has released its locks it compares the private
+  file with the release again, replaces the AppImage in one step and starts it as a new process, with
+  `--appimage-extract-and-run` when it ran without a mount itself. The new file has the permission bits
+  of the old one without write access for the group and others.
 - While another process has a database open nothing is copied or replaced.
-- A failure at any step leaves the old AppImage in place and removes the private file.
+- A failure up to the replacement leaves the old AppImage in place and removes the private file.
+- A new AppImage that cannot be started stays in place, and a message says so: it is the published file.
+- The private file belongs to the window that prepared it, and the end of a window removes only its own.
+  One that a killed process left (`.UtilityTracker-*.part`) stays until the next update is applied.
+
+The installed Windows program follows the same steps with files of its own, see
+[Windows installer](#windows-installer).
 
 The time and the result of the last check are in `updates.json` in the application state
 directory. An unreadable file counts as absent.
+
+### Windows installer
+
+`UtilityTracker-Setup.exe` installs for the current account, without elevation, into
+`%LOCALAPPDATA%\UtilityTrackerApp` and adds the shortcuts «Комуналка» on the desktop and in Start.
+[Velopack](https://github.com/velopack/velopack) makes the installer and applies updates; no build
+uses its network code.
+
+- `UtilityTrackerApp` is the package id. Never change it, and never make it `UtilityTracker`: the
+  installer empties its directory, and on Windows that name is the application state directory.
+- Velopack needs a version, so a build without one is packed as `0.0.1`. The program itself still
+  reports none.
+- The program counts as installed when Velopack finds the installation around it. The same files from
+  the ZIP are the portable program.
+- `qt_delivery/windows_start.py` runs before the program and before Qt. It answers the starts that the
+  installer makes after an installation, an update and before a removal. A prepared update is never
+  applied by a start.
+
+`adapters/updates/windows.py` prepares an update. It downloads `releases.win.json` and
+`UtilityTrackerApp-<version>-full.nupkg` of the shown version, both checked against the size and digest
+of the release. The feed must describe exactly this package. The package waits in `packages` under a
+private name, with the same rules as the private file of an AppImage; the files that all windows share
+are not touched.
+
+After the restart command the program checks the package again and gives it its published name in
+`packages`, and the updater inside it replaces `Update.exe`. Each is written completely under a private
+name and then moved in one step, so an interrupted update leaves a working updater. The download of
+Velopack itself does not guarantee this and is not used. Then the program starts `Update.exe`; a failure
+up to here removes the package. `Update.exe` waits for the end of the process, replaces the directory `current` and starts the new version. No other window
+opens a database before the process has ended; the updater closes one that is opened after that, while
+it works. When the updater cannot move the old directory away, it starts the old version. When it
+cannot put the new one in place, the program is not installed any more: the user runs the installer
+again and the data stay.
+
+Removal deletes the program directory and the shortcuts. The databases in `%APPDATA%\utilitytracker`
+and the state in `%LOCALAPPDATA%\utilitytracker` stay.
+
+`python -m qt_delivery.build_windows_installer` makes the installer files from `dist/UtilityTracker` and
+needs `vpk` on `PATH`. `vpk` and the Python package `velopack` always have the same version. With
+`--newer DIRECTORY` it makes only an update with the next version, for the check of the installer.
 
 ### Linux menu entry
 
@@ -152,22 +199,24 @@ entry: `applications/io.github.f0ska.utilitytracker.desktop` under `$XDG_DATA_HO
 
 - The entry starts the file in `$APPIMAGE`, with `--appimage-extract-and-run` when the program ran
   without a mount.
-- A path with `%` is started through `/bin/sh`. GLib looks for the program of an entry before it
-  reads `%%` as `%`, so it would not show the entry.
+- A path with `%` or `=` is started through `/bin/sh`. GLib looks for the program of an entry before
+  it reads `%%` as `%`, so it would not show the entry; the rules of desktop entries allow no `=` in
+  the path of the program.
 - The settings compare the entry with the command of the running program. After a move, or a start
   in the other mode, they offer the command again.
 - An installed icon stays; without one the light icon is installed.
 
 ### Notices and file manifest
 
-The notices are in `UtilityTracker/licenses` of the ZIP and in
-`usr/share/licenses/UtilityTracker` of the AppImage:
+The notices are in `UtilityTracker/licenses` of the ZIP, in `licenses` of the installed Windows
+program and in `usr/share/licenses/UtilityTracker` of the AppImage:
 
 - `distributions/<name>/`: `METADATA` and every licence file of each Python distribution in the
   build environment, build tools and vendored packages included, at its relative path. A
-  distribution without a licence text stops the build. PySide6-Essentials and shiboken6 are the
-  exception, because their wheels have no LGPL or GPL text.
-- `qt/`: the LGPL-3.0 and GPL-3.0 texts for these two.
+  distribution without a licence text stops the build. PySide6-Essentials, shiboken6 and velopack are the
+  exception, because their wheels have no text.
+- `qt/`: the LGPL-3.0 and GPL-3.0 texts for the first two.
+- `velopack/`, only in the Windows program: the MIT text of Velopack.
 - `python/`: the licence of the Python interpreter.
 - `appimage-runtime/`, only in the AppImage: the texts of the runtime that starts it and of the
   libraries linked into it.
@@ -175,27 +224,28 @@ The notices are in `UtilityTracker/licenses` of the ZIP and in
   build; the application does not read it, so Qt libraries stay replaceable. Check it in the
   program directory with `sha256sum -c`.
 
-The texts of `qt/` and `appimage-runtime/` are tracked in `qt_delivery/licenses` with their
+The texts of `qt/`, `velopack/` and `appimage-runtime/` are tracked in `qt_delivery/licenses` with their
 sources and hashes. A missing or changed text stops the build.
 
 `python -m qt_delivery.verify_notices [--appimage] SITE_PACKAGES NOTICES` searches the installed
 files and the tracked texts on its own and lists every missing, different and surplus file of
-`distributions/`, `qt/` and `appimage-runtime/`, and a missing `python/` licence. With `--appimage` the
-runtime texts are required; without it any of them is surplus. The workflow runs it against the
-unpacked final ZIP and AppImage.
+`distributions/`, `qt/`, `velopack/` and `appimage-runtime/`, and a missing `python/` licence. With
+`--appimage` the runtime texts are required and those of Velopack are surplus; without it the other way
+round. The workflow runs it against the unpacked final ZIP and AppImage and against the installed
+program.
 
-Notices of the native libraries copied from Ubuntu into the AppImage and of the libraries inside
-the Python interpreter are not collected. This is an engineering inventory; release owners must
-still complete legal and compliance review before publication, including the source offer for the
-libfuse in the AppImage runtime.
+Notices of the native libraries copied from Ubuntu into the AppImage, of the libraries inside
+the Python interpreter and of the libraries linked into the Velopack binaries are not collected.
+This is an engineering inventory; release owners must still complete legal and compliance review
+before publication, including the source offer for the libfuse in the AppImage runtime.
 
 ### Build inputs
 
 `qt_delivery/tool-pins.env` is the single source for the public delivery-tool
 pins. It fixes the Linux builder to the official `ubuntu` linux/amd64 image
-digest, the AppImage tool to release 1.9.1, the AppImage runtime, and the CPython 3.12
-builds of python-build-standalone for both platforms. CI verifies the exact
-SHA-256 of each download before using it. A versioned release URL alone is not
+digest, the AppImage tool to release 1.9.1, the AppImage runtime, the CPython 3.12
+builds of python-build-standalone for both platforms, and the installer tool `vpk`. CI verifies the
+exact SHA-256 of each download before using it. A versioned release URL alone is not
 treated as immutable. A new AppImage runtime needs its components read again and
 `qt_delivery/licenses/appimage-runtime` updated.
 
@@ -227,9 +277,27 @@ time-zone data. There `--update-probe` must say "download" for the AppImage on t
 "install" for a copy in a writable directory, both started without a mount. A mounted start needs a
 host with FUSE and is probed by hand.
 
+`python -m qt_delivery.verify_windows_installer --newer DIRECTORY` checks the installer on the Windows
+runner. It uses the real directories of the account and refuses one that has the program or its data,
+so run it only on a disposable machine. It requires:
+
+- the portable program reports "download";
+- a silent installation adds both shortcuts, the files of the manifest and the notices, and the
+  installed program reports "install" and opens the same database;
+- a preparation does not touch `Update.exe` and the package of the published name, also when a second
+  window has prepared the same version and ended;
+- with another window open the updater is not started and that window stays;
+- a package changed after its preparation is not applied;
+- both refusals leave the shared files and the private files of other processes as they were;
+- the installer of the product repairs a wrong package and a cut `Update.exe`, removes the private files
+  of ended processes, installs the newer version and starts it with the given arguments;
+- a removal deletes the program, its shortcuts and in the end the whole installation directory;
+- the database and marker files in the data and state directories are unchanged after the update and
+  after the removal.
+
 Pull requests build and test without publication. Branch pushes upload the
 tested artifacts for 14 days. Tags matching `v*` build, but only a pushed
-tag with an exact `vMAJOR.MINOR.PATCH` name is a release. The `release-gate` job decides this before
+tag with an exact `vMAJOR.MINOR.PATCH` name without leading zeros is a release. The `release-gate` job decides this before
 the builds start; a branch of that name only builds.
 
 The workflow definitions establish implemented checks, not evidence that the
@@ -238,21 +306,26 @@ latest run passed.
 ### Release
 
 A release tag prepares a draft release; the owner publishes it. The `release` job downloads the
-already tested artifacts of its run and creates the draft with exactly the ZIP and the AppImage,
-without rebuilding. It only creates: it never changes, deletes or publishes an existing release.
+already tested artifacts of its run and creates the draft without rebuilding. The draft has exactly
+`UtilityTracker-Setup.exe`, `UtilityTracker-windows-portable.zip`, `UtilityTracker-x86_64.AppImage`,
+`UtilityTrackerApp-<version>-full.nupkg` and `releases.win.json`; without one of them the job fails.
+It only creates: it never changes, deletes or publishes an existing release.
 
 Before publishing the draft:
 
 1. Check that its `release` job succeeded. Never publish the draft of a failed job: its files may
    be incomplete.
 2. Record the CI run of the tag and its artifact results.
-3. Accept both packages of the draft on clean machines, including export, clipboard, dialogs,
-   desktop integration and a real Google Drive connection.
+3. Accept the installer, the ZIP and the AppImage of the draft on clean machines, including export,
+   clipboard, dialogs, desktop integration and a real Google Drive connection. For the installer check
+   the shortcuts, the warning of Windows about the downloaded file, and a removal that keeps the data.
 4. Complete the final legal review.
 5. Immediately before publishing, check that the tag still points to the commit of the recorded
    CI run.
-6. When publishing, leave "Latest" on the release with the highest version: the packages offer
-   only that one.
+6. When publishing, mark the release with the highest version as "Latest": the packages offer only
+   that one. Check the mark on the release page afterwards.
+7. From the second release on, update the previous one through the program itself on both systems. Only
+   a published release can be updated to, so this follows the publication.
 
 When the `release` job fails:
 

@@ -1,7 +1,7 @@
 # Third-party notices for the Qt distribution
 
 The packaged application contains Python packages, the Python interpreter and Qt. The
-notices directory of the package is `licenses/` in the Windows ZIP and
+notices directory of the package is `licenses/` in the Windows program and
 `usr/share/licenses/UtilityTracker/` in the AppImage:
 
 - `distributions/`: metadata and licence files of every Python distribution installed for the
@@ -11,6 +11,8 @@ notices directory of the package is `licenses/` in the Windows ZIP and
 - `python/`: the licence of the Python interpreter.
 - `appimage-runtime/`, only in the AppImage: the texts of its runtime and of the libraries
   linked into it, with their versions and sources.
+
+- `velopack/`, only in the Windows program: the MIT text of the updater Velopack, with its source.
 
 Qt libraries and plugins are dynamically linked and remain replaceable in both packages.
 `FILES.sha256` lists the files of the program as they were built.

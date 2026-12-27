@@ -10,10 +10,10 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import mkstemp
 from threading import Lock
 
 from application.updates import (
+    ReleaseAsset,
     ReleaseReader,
     UpdateCancelled,
     UpdateError,
@@ -22,7 +22,13 @@ from application.updates import (
 )
 from paths import is_packaged
 
-from .downloads import download
+from .downloads import (
+    create_private_file,
+    download,
+    is_published,
+    remove_file,
+    remove_private_files,
+)
 
 ASSET_NAME = "UtilityTracker-x86_64.AppImage"
 EXTRACT_AND_RUN = "--appimage-extract-and-run"
@@ -106,7 +112,7 @@ class AppImageInstaller:
     def __init__(self, image: AppImage, releases: ReleaseReader):
         self._image = image
         self._releases = releases
-        self._private: Path | None = None
+        self._private: tuple[Path, ReleaseAsset] | None = None
         # The window can close, and discard the file, while another thread creates it.
         self._lock = Lock()
 
@@ -117,7 +123,7 @@ class AppImageInstaller:
         if not is_replaceable(self._image.path):
             raise UpdateError(UpdateFailure.NOT_REPLACEABLE)
         try:
-            with os.fdopen(self._create(cancelled), "wb") as target:
+            with os.fdopen(self._create(asset, cancelled), "wb") as target:
                 download(asset, target, progress=progress, cancelled=cancelled)
                 target.flush()
                 os.fsync(target.fileno())
@@ -128,26 +134,26 @@ class AppImageInstaller:
             self.discard()
             raise
 
-    def _create(self, cancelled: Callable[[], bool]) -> int:
+    def _create(self, asset: ReleaseAsset, cancelled: Callable[[], bool]) -> int:
         with self._lock:
             if cancelled():
                 raise UpdateCancelled
-            descriptor, name = mkstemp(prefix=".UtilityTracker-", suffix=".part", dir=self._image.path.parent)
-            self._private = Path(name)
+            descriptor, private = create_private_file(self._image.path.parent)
+            self._private = private, asset
             return descriptor
 
     def apply(self, arguments: Sequence[str], *, replaced: Callable[[], None]) -> None:
-        path, private = self._image.path, self._private
-        if not is_replaceable(path):
-            raise UpdateError(UpdateFailure.NOT_REPLACEABLE)
-        if private is None:
-            raise UpdateError(UpdateFailure.NOT_REPLACED)
         try:
-            private.chmod(stat.S_IMODE(path.stat().st_mode))
-            os.replace(private, path)
+            self._replace()
         except OSError as error:
+            self.discard()
             raise UpdateError(UpdateFailure.NOT_REPLACED) from error
+        except BaseException:
+            self.discard()
+            raise
         self._private = None
+        # The caller has excluded every other process with an update of its own until this call.
+        remove_private_files(self._image.path.parent)
         replaced()
         try:
             # A new process: it inherits no descriptor of the mount, which goes away with this one.
@@ -155,8 +161,19 @@ class AppImageInstaller:
         except OSError as error:
             raise UpdateError(UpdateFailure.NOT_STARTED) from error
 
+    def _replace(self) -> None:
+        path = self._image.path
+        if self._private is None or not is_published(*self._private):
+            raise UpdateError(UpdateFailure.NOT_REPLACED)
+        if not is_replaceable(path):
+            raise UpdateError(UpdateFailure.NOT_REPLACEABLE)
+        private, _asset = self._private
+        # The group of the new file can be another one than that of the old file.
+        private.chmod(stat.S_IMODE(path.stat().st_mode) & ~(stat.S_IWGRP | stat.S_IWOTH))
+        os.replace(private, path)
+
     def discard(self) -> None:
         with self._lock:
             private, self._private = self._private, None
             if private is not None:
-                private.unlink(missing_ok=True)
+                remove_file(private[0])

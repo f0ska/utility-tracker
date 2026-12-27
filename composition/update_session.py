@@ -55,6 +55,7 @@ class UpdateSession:
         self._handed_over = False
         build = services.build
         self._record = services.records.read() if build.checks_updates else UpdateRecord()
+        self._record_written = True
         self.status = UpdateStatus(
             build, offer=offered_version(build, self._record.found), installable=services.installer is not None,
         )
@@ -94,16 +95,20 @@ class UpdateSession:
 
     def _read_record(self) -> None:
         """Take over a later check of another window."""
-        latest = latest_record(self._record, self._services.records.read(), self._services.clock())
+        latest = latest_record(
+            self._record, self._services.records.read(), self._services.clock(), own_written=self._record_written,
+        )
         if latest != self._record:
-            self._record = latest
+            self._record, self._record_written = latest, True
             self._update(offer=offered_version(self.status.build, latest.found))
 
     def _write_record(self, record: UpdateRecord) -> None:
         self._record = record
         try:
             self._services.records.write(record)
+            self._record_written = True
         except OSError as error:
+            self._record_written = False
             LOGGER.info("The last check for a newer version was not recorded: %s", error)
 
     def _start_check(self) -> None:
@@ -160,7 +165,7 @@ class UpdateSession:
             self._update(stage=InstallStage.PREPARED)
         else:
             LOGGER.info("The new version was not prepared: %s", failure.value)
-            self._update(stage=None, installing=None, install_failure=failure)
+            self._update(stage=None, install_failure=failure)
 
     def restart(self) -> None:
         """Copy the database while the windows take no input, then restart into the prepared version."""

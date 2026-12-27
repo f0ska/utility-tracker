@@ -74,6 +74,7 @@ class PackageContentTests(unittest.TestCase):
         })
         self.install("PySide6_Essentials", {"PySide6/__init__.py": "", "../../bin/tool": ""})
         self.collect()
+        package_common.copy_tracked_licenses("velopack", self.notices)
         self.assertEqual({
             "current/current-1.dist-info/METADATA",
             "current/current-1.dist-info/licenses/deep/AUTHORS",
@@ -92,7 +93,7 @@ class PackageContentTests(unittest.TestCase):
             self.assertEqual(
                 (ROOT / "qt_delivery/licenses/qt" / name).read_bytes(), (self.notices / "qt" / name).read_bytes(),
             )
-        self.assertEqual((14, []), notice_problems(self.site_packages, self.notices, appimage=False))
+        self.assertEqual((16, []), notice_problems(self.site_packages, self.notices, appimage=False))
 
     def test_file_check_names_every_difference(self):
         self.install("sample", {"sample/LICENSE": "terms", "sample/NOTICE": "notice", "sample/COPYING": "terms"})
@@ -119,8 +120,9 @@ class PackageContentTests(unittest.TestCase):
             "missing: sample/COPYING", "missing: sample/LICENSE",
             "surplus: qt/deep/EXTRA", "surplus: sample/sample/EXTRA", "surplus: sample/sample/OTHER",
         ]
-        self.assertEqual((7, sorted([
+        self.assertEqual((9, sorted([
             *problems, "surplus: appimage-runtime/PROVENANCE.md", "surplus: appimage-runtime/musl-COPYRIGHT.txt",
+            "missing: velopack/LICENSE.txt", "missing: velopack/PROVENANCE.md",
         ])), notice_problems(self.site_packages, self.notices, appimage=False))
         self.assertEqual((17, sorted([*problems, *(f"missing: appimage-runtime/{name}" for name in (
             "libfuse-LGPL2.txt", "libfuse-LICENSE.txt", "mimalloc-LICENSE.txt", "squashfuse-LICENSE.txt",
@@ -147,7 +149,7 @@ class PackageContentTests(unittest.TestCase):
             self.collect()
 
     def test_tracked_licence_texts_must_match_their_index(self):
-        for name in ("qt", "appimage-runtime"):
+        for name in ("qt", "appimage-runtime", "velopack"):
             package_common.copy_tracked_licenses(name, self.notices)
         tracked = self.root / "licenses"
         for change in (Path.unlink, lambda path: path.write_text("changed")):
@@ -220,6 +222,10 @@ class PackageContentTests(unittest.TestCase):
                     start = command.index("--windowed")
                     self.assertEqual(platform_options, command[start:start + 3])
                     del command[start:start + 3]
+                    # Velopack answers the installer before the program imports Qt.
+                    start = command.index("--runtime-hook")
+                    self.assertEqual(ROOT / "qt_delivery/windows_start.py", Path(command[start + 1]))
+                    del command[start:start + 2]
                 contents.append([option.replace(str(root), "") for option in command])
                 if module is build_windows:
                     unpacked = self.root / "unpacked"
@@ -237,7 +243,7 @@ class PackageContentTests(unittest.TestCase):
                 self.assertEqual(module is build_windows, any("libqgtk3" in name for name in files))
                 appimage = module is build_linux_layout
                 self.assertEqual(
-                    (15 if appimage else 5, []), notice_problems(self.site_packages, notices, appimage=appimage),
+                    (15 if appimage else 7, []), notice_problems(self.site_packages, notices, appimage=appimage),
                 )
                 notice_sets.append({path.name for path in notices.iterdir()})
         self.assertEqual(contents[0], contents[1])
@@ -249,7 +255,9 @@ class PackageContentTests(unittest.TestCase):
             f"/THIRD_PARTY_NOTICES.md{separator}.",
         ):
             self.assertIn(option, contents[0])
-        self.assertEqual({"appimage-runtime"}, notice_sets[1] - notice_sets[0])
+        self.assertEqual(({"velopack"}, {"appimage-runtime"}), (
+            notice_sets[0] - notice_sets[1], notice_sets[1] - notice_sets[0],
+        ))
 
     def test_package_without_the_ukrainian_texts_of_qt_stops_the_build(self):
         for module in (build_windows, build_linux_layout):

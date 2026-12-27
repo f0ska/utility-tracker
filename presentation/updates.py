@@ -65,6 +65,16 @@ def update_message(status: UpdateStatus) -> str:
     return "" if status.offer is None else f"Доступна версія {status.offer}."
 
 
+def repair_message(status: UpdateStatus) -> str:
+    """Say what to do when the installed program is lost in the update; empty for the other packages."""
+    if not status.build.installed or status.stage not in (InstallStage.PREPARED, InstallStage.COPYING):
+        return ""
+    return (
+        f"Якщо після оновлення програма не відкриється, завантажте інсталятор зі сторінки {RELEASE_PAGE} "
+        "і запустіть його ще раз. Ваші дані збережуться."
+    )
+
+
 def update_failure_message(status: UpdateStatus) -> str:
     """Say why the last command of the installation failed; empty when it did not."""
     if status.install_failure is None:
@@ -72,7 +82,7 @@ def update_failure_message(status: UpdateStatus) -> str:
     reason = _FAILURES[status.install_failure]
     if status.stage is not None:
         return reason
-    return f"Не вдалося підготувати версію {status.offer}. {reason}"
+    return f"Не вдалося підготувати версію {status.installing}. {reason}"
 
 
 def update_commands(status: UpdateStatus) -> tuple[UpdateCommand, ...]:
@@ -86,13 +96,15 @@ def update_commands(status: UpdateStatus) -> tuple[UpdateCommand, ...]:
     if not status.installable:
         return (UpdateCommand.RELEASE_PAGE,)
     if status.install_failure is not None:
-        return (UpdateCommand.RETRY, UpdateCommand.RELEASE_PAGE)
+        # The offer can have changed since the failed command.
+        repeated = status.offer == status.installing
+        return (UpdateCommand.RETRY if repeated else UpdateCommand.INSTALL, UpdateCommand.RELEASE_PAGE)
     return (UpdateCommand.INSTALL,)
 
 
 def update_strip_message(status: UpdateStatus) -> str:
     failure = update_failure_message(status)
-    if failure and status.stage is None:
+    if failure and status.stage is None and status.offer == status.installing:
         return failure
     return " ".join(filter(None, (failure, update_message(status))))
 

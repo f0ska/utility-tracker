@@ -14,6 +14,7 @@ from paths import (
     linux_data_home,
 )
 
+_HIDDEN = re.compile(r"(NoDisplay|Hidden)\s*=\s*(true|1)\s*")
 _STRING_ESCAPES = str.maketrans({"\\": r"\\", "\n": r"\n", "\t": r"\t", "\r": r"\r"})
 
 
@@ -36,8 +37,9 @@ def install_light_icon() -> None:
 
 def _exec_value(command: Sequence[str]) -> str:
     """Write a command by the rules of desktop entries: quoted arguments inside an escaped string."""
-    if "%" in command[0]:
+    if "%" in command[0] or "=" in command[0]:
         # GLib looks for the program before it reads %% as %, and drops an entry whose program it misses.
+        # The rules allow no = in the path of the program.
         command = ["/bin/sh", "-c", 'exec "$0" "$@"', *command]
     quoted = ('"' + re.sub(r'(["`$\\])', r"\\\1", argument) + '"' for argument in command)
     return " ".join(quoted).replace("%", "%%").translate(_STRING_ESCAPES)
@@ -52,12 +54,12 @@ class LinuxMenuEntry:
         self._exec = f"Exec={_exec_value(command)}"
 
     def is_current(self) -> bool:
-        """Whether the menu already starts this command."""
+        """Whether the menu already shows an entry that starts this command."""
         try:
             lines = self._path.read_text(encoding="utf-8").split("\n")
         except (OSError, ValueError):
             return False
-        return self._exec in lines
+        return self._exec in lines and not any(map(_HIDDEN.fullmatch, lines))
 
     def add(self) -> None:
         """Write the entry over any other of the same name; raise OSError on failure."""

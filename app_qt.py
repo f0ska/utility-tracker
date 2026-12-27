@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
@@ -30,6 +31,8 @@ from qt_packaging import resource_path
 from qt_ui.bootstrap import create_qt_application
 
 LOGGER = logging.getLogger(APP_LOGGER_NAME)
+# What the end of the process releases.
+_held_until_exit: list[ExitStack] = []
 
 
 def _uses_source_linux_icon() -> bool:
@@ -251,8 +254,11 @@ def _apply_update(installer: UpdateInstaller, argv: list[str]) -> int:
     """
     _start_apart()
     try:
-        with SQLiteBackups().sole_process() as guard:
+        with ExitStack() as held:
+            guard = held.enter_context(SQLiteBackups().sole_process())
             installer.apply(argv[1:], replaced=guard.release)
+            # Unless the installer has released the guard, no other process may start before this one ends.
+            _held_until_exit.append(held.pop_all())
         return 0
     except OtherProcessError:
         reason = UpdateFailure.OTHER_WINDOWS

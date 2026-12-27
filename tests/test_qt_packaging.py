@@ -400,7 +400,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         script = textwrap.dedent(job.split("run: |\n", 1)[1])
         # Like the real gh: the second page only with --paginate, and a failing page after the earlier ones.
         stub = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$CALLS"
+printf '%s\\n' "${*//$'\\n'/ }" >> "$CALLS"
 case "$*" in
   "api "*"/releases?"*)
     printf '%s' "$FIRST_PAGE"
@@ -418,9 +418,14 @@ esac
             "windows/UtilityTrackerApp-1.2.3-full.nupkg", "windows/releases.win.json",
             "linux/UtilityTracker-x86_64.AppImage", "linux/UtilityTracker-appimage-runtime-sources.tar.gz",
         )]
-        notes = re.search(r"^notes='([^'\n]*UtilityTracker-appimage-runtime-sources[^'\n]*)'$", script, re.MULTILINE)
-        assert notes is not None
-        create = f"release create v1.2.3 --draft --verify-tag --generate-notes --notes {notes[1]} {' '.join(files)}"
+        download = "https://github.com/owner/app/releases/download/v1.2.3/"
+        # The packages with their platform, then the sources that the LGPL notice names.
+        links = [(platform, label, download + name) for platform, label, name in (
+            ("Windows", "інсталятор", "UtilityTracker-Setup.exe"),
+            ("Windows без встановлення", "ZIP-архів", "UtilityTracker-windows-portable.zip"),
+            ("Linux", "AppImage", "UtilityTracker-x86_64.AppImage"),
+            ("", "UtilityTracker-appimage-runtime-sources.tar.gz", "UtilityTracker-appimage-runtime-sources.tar.gz"),
+        )]
         remedy = "delete the draft and re-run this job"
         for name, changes, message, created in (
             ("no release", {}, "", True),
@@ -446,6 +451,7 @@ esac
                     env=os.environ | {
                         "PATH": f"{root}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
                         "CREATED": str(root / "created"), "TAG": "v1.2.3", "BUILT_COMMIT": "a" * 40,
+                        "GH_REPO": "owner/app",
                         "FIRST_PAGE": "v1.2.2 published\nv1.2.30 draft\n", "SECOND_PAGE": "v1.0.0 published\n",
                         "LIST_STATUS": "0", "TAG_COMMIT": "a" * 40, "TAG_STATUS": "0", "CREATE_STATUS": "0",
                     } | changes,
@@ -457,7 +463,11 @@ esac
                     call for call in (root / "calls").read_text(encoding="utf-8").splitlines()
                     if not call.startswith("api ")
                 ]
-                self.assertEqual([create] if created else [], changing)
+                self.assertEqual(int(created), len(changing))
+                for call in changing:
+                    self.assertTrue(call.startswith("release create v1.2.3 --draft --verify-tag --generate-notes --notes "))
+                    self.assertTrue(call.endswith(" " + " ".join(files)))
+                    self.assertEqual(links, re.findall(r"(?:\*\*([^*]+):\*\* )?\[([^]]*)\]\(([^)]*)\)", call))
 
     def test_all_production_python_sources_do_not_import_the_gtk_entrypoint(self):
         """Static imports are covered; dynamic imports remain a runtime boundary."""

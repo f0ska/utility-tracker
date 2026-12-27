@@ -308,7 +308,18 @@ jobs:
             release-artifacts/utilitytracker-linux/UtilityTracker-x86_64.AppImage
             release-artifacts/utilitytracker-linux/UtilityTracker-appimage-runtime-sources.tar.gz
           )
-          notes='The packages contain libraries under the LGPL. Their notices, in `licenses` of the Windows program and `usr/share/licenses/UtilityTracker` of the AppImage, link the sources. The sources of the AppImage runtime with its libfuse are in `UtilityTracker-appimage-runtime-sources.tar.gz` below.'
+          download="https://github.com/$GH_REPO/releases/download/$TAG"
+          notes="## Завантажити
+
+          - **Windows:** [інсталятор]($download/UtilityTracker-Setup.exe). Додає ярлики на робочий стіл і в меню «Пуск», нові версії встановлює з самої програми.
+          - **Windows без встановлення:** [ZIP-архів]($download/UtilityTracker-windows-portable.zip). Розпакуйте в будь-яку папку й запустіть UtilityTracker.exe.
+          - **Linux:** [AppImage]($download/UtilityTracker-x86_64.AppImage). Дозвольте виконання файлу в його властивостях і запустіть.
+
+          Інсталятор не підписано, тому Windows може попередити про невідомого видавця.
+
+          Інші файли внизу сторінки завантажувати не потрібно: вони для оновлення програми та для розробників.
+
+          <sub>The packages contain libraries under the LGPL. Their notices, in <code>licenses</code> of the Windows program and <code>usr/share/licenses/UtilityTracker</code> of the AppImage, link the sources. The sources of the AppImage runtime with its libfuse are in [UtilityTracker-appimage-runtime-sources.tar.gz]($download/UtilityTracker-appimage-runtime-sources.tar.gz).</sub>"
           for file in "${files[@]}"; do
             [ -f "$file" ] || fail "The file ${file##*/} was not built, so no release was created."
           done

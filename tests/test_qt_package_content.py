@@ -2,7 +2,9 @@
 import io
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -55,6 +57,11 @@ class PackageContentTests(unittest.TestCase):
     def collect(self) -> None:
         package_common.copy_notices(self.notices, self.installed(), self.interpreter)
 
+    @staticmethod
+    def tracked(*groups: str) -> list[str]:
+        root = ROOT / "qt_delivery/licenses"
+        return [path.relative_to(root).as_posix() for group in groups for path in (root / group).iterdir()]
+
     def collected(self) -> set[str]:
         root = self.notices / "distributions"
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
@@ -93,7 +100,8 @@ class PackageContentTests(unittest.TestCase):
             self.assertEqual(
                 (ROOT / "qt_delivery/licenses/qt" / name).read_bytes(), (self.notices / "qt" / name).read_bytes(),
             )
-        self.assertEqual((16, []), notice_problems(self.site_packages, self.notices, appimage=False))
+        count = 11 + len(self.tracked("qt", "python-libraries", "pyinstaller", "velopack"))
+        self.assertEqual((count, []), notice_problems(self.site_packages, self.notices, appimage=False))
 
     def test_file_check_names_every_difference(self):
         self.install("sample", {"sample/LICENSE": "terms", "sample/NOTICE": "notice", "sample/COPYING": "terms"})
@@ -120,14 +128,26 @@ class PackageContentTests(unittest.TestCase):
             "missing: sample/COPYING", "missing: sample/LICENSE",
             "surplus: qt/deep/EXTRA", "surplus: sample/sample/EXTRA", "surplus: sample/sample/OTHER",
         ]
-        self.assertEqual((9, sorted([
+        common = 4 + len(self.tracked("qt", "python-libraries", "pyinstaller"))
+        velopack = self.tracked("velopack")
+        self.assertEqual((common + len(velopack), sorted([
             *problems, "surplus: appimage-runtime/PROVENANCE.md", "surplus: appimage-runtime/musl-COPYRIGHT.txt",
-            "missing: velopack/LICENSE.txt", "missing: velopack/PROVENANCE.md",
+            *(f"missing: {name}" for name in velopack),
         ])), notice_problems(self.site_packages, self.notices, appimage=False))
-        self.assertEqual((17, sorted([*problems, *(f"missing: appimage-runtime/{name}" for name in (
-            "libfuse-LGPL2.txt", "libfuse-LICENSE.txt", "mimalloc-LICENSE.txt", "squashfuse-LICENSE.txt",
-            "type2-runtime-LICENSE.txt", "type2-runtime-header.txt", "zlib-LICENSE.txt", "zstd-LICENSE.txt",
-        ))])), notice_problems(self.site_packages, self.notices, appimage=True))
+        linux = self.tracked("appimage-runtime", "cryptography", "cffi")
+        missing = [f"missing: {name}" for name in linux if not (self.notices / name).exists()]
+        for listing, problem in (
+            (None, "missing: list of the Ubuntu packages"), ("", "missing: list of the Ubuntu packages"),
+            ("| `libsample1` | 1 | `libsample.so.1` | source |\n", "missing: system/libsample1/copyright"),
+        ):
+            with self.subTest(listing=listing):
+                if listing is not None:
+                    (self.notices / "system").mkdir(exist_ok=True)
+                    (self.notices / "system/PACKAGES.md").write_text(listing)
+                self.assertEqual(
+                    (common + len(linux), sorted([*problems, *missing, problem])),
+                    notice_problems(self.site_packages, self.notices, appimage=True),
+                )
 
     def test_incomplete_notices_stop_the_build(self):
         cases = (
@@ -147,10 +167,23 @@ class PackageContentTests(unittest.TestCase):
         self.interpreter.unlink()
         with self.assertRaisesRegex(RuntimeError, "interpreter"):
             self.collect()
+        self.interpreter.write_text("interpreter terms")
+        self.site_packages = self.root / "linux"
+        self.install("complete", {"complete/LICENSE": "terms"})
+        for owners, copyright_file, expected in (
+            ((), True, "libxcb-cursor.so.0"), (("libxcb-cursor0", "other"), True, "libxcb-cursor.so.0"),
+            (("libxcb-cursor0",), False, "no copyright file: libxcb-cursor0"),
+        ):
+            with self.subTest(owners=owners, copyright_file=copyright_file), self.assertRaisesRegex(RuntimeError, expected):
+                self.build(build_linux_layout, owners=owners, copyright_file=copyright_file)
 
     def test_tracked_licence_texts_must_match_their_index(self):
-        for name in ("qt", "appimage-runtime", "velopack"):
-            package_common.copy_tracked_licenses(name, self.notices)
+        pins = {
+            "qt": ["pyside6-essentials", "shiboken6"], "velopack": ["velopack", "VPK_SHA256"],
+            "python-libraries": ["LINUX_PYTHON_SHA256", "WINDOWS_PYTHON_SHA256"], "pyinstaller": ["pyinstaller"],
+            "cryptography": ["cryptography"], "cffi": ["cffi"], "appimage-runtime": ["APPIMAGE_RUNTIME_SHA256"],
+        }
+        self.assertEqual(set(pins), {path.name for path in (ROOT / "qt_delivery/licenses").iterdir()})
         tracked = self.root / "licenses"
         for change in (Path.unlink, lambda path: path.write_text("changed")):
             shutil.copytree(ROOT / "qt_delivery/licenses", tracked, dirs_exist_ok=True)
@@ -160,19 +193,55 @@ class PackageContentTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "libfuse-LGPL2.txt"),
             ):
                 package_common.copy_tracked_licenses("appimage-runtime", self.notices)
+        shutil.copytree(ROOT / "qt_delivery/licenses", tracked, dirs_exist_ok=True)
+        for name, names in pins.items():
+            package_common.copy_tracked_licenses(name, self.notices)
+            index = tracked / name / "PROVENANCE.md"
+            original = index.read_text(encoding="utf-8")
+            for pin in names:
+                line = re.search(rf"^Read from: `{pin}=.*`\n", original, re.MULTILINE)
+                assert line is not None
+                for changed in ("", line[0].replace("`\n", "0`\n")):
+                    index.write_text(original.replace(line[0], changed), encoding="utf-8")
+                    with (
+                        self.subTest(pin=pin, changed=changed), patch.object(package_common, "TRACKED_LICENSES", tracked),
+                        self.assertRaisesRegex(RuntimeError, rf"{name} were not read for the current .*{pin}"),
+                    ):
+                        package_common.copy_tracked_licenses(name, self.notices)
+            index.write_text(original, encoding="utf-8")
 
     def build(
         self, module, freeze=lambda _command: None, translation: str = "qtbase_uk.qm",
+        owners: tuple[str, ...] = ("libxcb-cursor0",), copyright_file: bool = True,
     ) -> tuple[Path, list[str]]:
-        """Run a builder in a copy of the tracked material, with PyInstaller and ELF tools replaced."""
+        """Run a builder in a copy of the tracked material, with PyInstaller, dpkg and ELF tools replaced."""
         root = Path(tempfile.mkdtemp(dir=self.root))
         for name in RESOURCES:
             source = ROOT / name
             shutil.copytree(source, root / name) if source.is_dir() else shutil.copy2(source, root / name)
+        (self.site_packages / "PySide6").mkdir(parents=True, exist_ok=True)
+        (self.site_packages / "PySide6/libQt6Gui.so.6").touch()
+        share = root / "share"
+        (share / "common-licenses").mkdir(parents=True)
+        (share / "common-licenses/GPL-3").write_text("GPL terms")
+        (share / "common-licenses/GPL").symlink_to("GPL-3")
+        (share / "doc/base").mkdir(parents=True)
+        if copyright_file:
+            (share / "doc/base/copyright").write_text("cursor terms")
+        # A package may use the documentation of another one.
+        (share / "doc/libxcb-cursor0").symlink_to("base")
         commands = []
         qt = "_internal/PySide6/Qt"
 
         def run(command, **_options):
+            if command[0] == "dpkg-query":
+                if "--search" in command:
+                    self.assertEqual("*/libxcb-cursor.so.0", command[-1])
+                    found = "".join(f"{owner}:amd64: /usr/lib/libxcb-cursor.so.0\n" for owner in owners)
+                else:
+                    self.assertEqual("libxcb-cursor0", command[-1])
+                    found = "0.1.1-4ubuntu1 xcb-util-cursor 0.1.1-4ubuntu1"
+                return subprocess.CompletedProcess(command, 0 if found else 1, stdout=found)
             commands.append(command)
             if command[2] == "PyInstaller":
                 freeze(command)
@@ -184,16 +253,20 @@ class PackageContentTests(unittest.TestCase):
                 ):
                     (program / path).parent.mkdir(parents=True, exist_ok=True)
                     (program / path).write_text(path)
+                (program / "UtilityTracker").write_bytes(b"\x7fELF start program")
             else:
                 self.assertEqual([sys.executable, "-m", "qt_delivery.bundle_linux_dependencies"], command)
                 library = root / "AppDir/usr/bin/UtilityTracker" / qt / "lib/libQt6Gui.so.6"
-                library.write_text("patched")
-                library.with_name("libxcb-cursor.so.0").write_text("bundled")
+                library.write_bytes(b"\x7fELF patched")
+                library.with_name("libxcb-cursor.so.0").write_bytes(b"\x7fELF bundled")
+            return None
 
         with (
             patch.object(module, "ROOT", root), patch("subprocess.run", side_effect=run),
             patch.object(package_common, "distributions", self.installed),
             patch.object(package_common, "_interpreter_license", return_value=self.interpreter),
+            patch.object(build_linux_layout, "TRACKED_ORIGINS", (self.site_packages,)),
+            patch.object(build_linux_layout, "UBUNTU_SHARE", share),
         ):
             module.main()
         return root, commands[0]
@@ -242,9 +315,21 @@ class PackageContentTests(unittest.TestCase):
                 files = self.assert_manifest(program, notices)
                 self.assertEqual(module is build_windows, any("libqgtk3" in name for name in files))
                 appimage = module is build_linux_layout
-                self.assertEqual(
-                    (15 if appimage else 7, []), notice_problems(self.site_packages, notices, appimage=appimage),
-                )
+                groups = ("appimage-runtime", "cryptography", "cffi") if appimage else ("velopack",)
+                count = 2 + len(self.tracked("qt", "python-libraries", "pyinstaller", *groups))
+                self.assertEqual((count, []), notice_problems(self.site_packages, notices, appimage=appimage))
+                if appimage:
+                    system = notices / "system"
+                    self.assertEqual({
+                        "PACKAGES.md", "common-licenses/GPL", "common-licenses/GPL-3", "libxcb-cursor0/copyright",
+                    }, {path.relative_to(system).as_posix() for path in system.rglob("*") if path.is_file()})
+                    self.assertEqual("cursor terms", (system / "libxcb-cursor0/copyright").read_text())
+                    self.assertEqual("GPL terms", (system / "common-licenses/GPL").read_text())
+                    self.assertIn(
+                        "| `libxcb-cursor0` | 0.1.1-4ubuntu1 | `libxcb-cursor.so.0` | "
+                        "https://launchpad.net/ubuntu/+source/xcb-util-cursor/0.1.1-4ubuntu1 |\n",
+                        (system / "PACKAGES.md").read_text(encoding="utf-8"),
+                    )
                 notice_sets.append({path.name for path in notices.iterdir()})
         self.assertEqual(contents[0], contents[1])
         separator = os.pathsep
@@ -255,7 +340,7 @@ class PackageContentTests(unittest.TestCase):
             f"/THIRD_PARTY_NOTICES.md{separator}.",
         ):
             self.assertIn(option, contents[0])
-        self.assertEqual(({"velopack"}, {"appimage-runtime"}), (
+        self.assertEqual(({"velopack"}, {"appimage-runtime", "cryptography", "cffi", "system"}), (
             notice_sets[0] - notice_sets[1], notice_sets[1] - notice_sets[0],
         ))
 

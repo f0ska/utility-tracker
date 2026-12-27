@@ -28,6 +28,17 @@ TRACKED_LICENSES = Path(__file__).resolve().parent / "licenses"
 _TEXTS_TRACKED = frozenset({"pyside6-essentials", "shiboken6", "velopack"})
 _LICENSE_NAME = re.compile(r"licen[sc]e|copying|notice|copyright", re.IGNORECASE)
 _TRACKED_TEXT = re.compile(r"^\| `([^`/\\]+)` \|.*\| `([0-9a-f]{64})` \|$", re.MULTILINE)
+_READ_FROM = re.compile(r"^Read from: `([^`]+)`$", re.MULTILINE)
+# What each group of tracked texts was read for: a package of build-requirements.txt or a key of tool-pins.env.
+_TRACKED_PINS = {
+    "qt": {"pyside6-essentials", "shiboken6"},
+    "python-libraries": {"LINUX_PYTHON_SHA256", "WINDOWS_PYTHON_SHA256"},
+    "pyinstaller": {"pyinstaller"},
+    "cryptography": {"cryptography"},
+    "cffi": {"cffi"},
+    "velopack": {"velopack", "VPK_SHA256"},
+    "appimage-runtime": {"APPIMAGE_RUNTIME_SHA256"},
+}
 
 
 def require_delivery_material(root: Path) -> None:
@@ -162,11 +173,23 @@ def _interpreter_license() -> Path:
     return root / "LICENSE.txt"
 
 
+def _current_pins() -> set[str]:
+    """Return every NAME==VERSION and KEY=VALUE that the packages are built from."""
+    directory = Path(__file__).resolve().parent
+    requirements = (directory / "build-requirements.txt").read_text(encoding="utf-8")
+    tools = (directory / "tool-pins.env").read_text(encoding="utf-8")
+    return {*re.findall(r"^\S+==\S+", requirements, re.MULTILINE), *re.findall(r"^\w+=.+$", tools, re.MULTILINE)}
+
+
 def copy_tracked_licenses(name: str, destination: Path) -> None:
-    """Copy the licence texts under licenses/NAME after checking them against their index."""
+    """Copy the licence texts under licenses/NAME after checking them against their index and the current pins."""
     source = TRACKED_LICENSES / name
     index = source / "PROVENANCE.md"
-    expected = dict(_TRACKED_TEXT.findall(index.read_text(encoding="utf-8")))
+    content = index.read_text(encoding="utf-8")
+    read_from = set(_READ_FROM.findall(content))
+    if {pin.partition("=")[0] for pin in read_from} != _TRACKED_PINS[name] or not read_from <= _current_pins():
+        raise RuntimeError(f"Licence texts of {name} were not read for the current {', '.join(sorted(_TRACKED_PINS[name]))}")
+    expected = dict(_TRACKED_TEXT.findall(content))
     found = {
         path.name: sha256(path.read_bytes()).hexdigest() for path in source.iterdir() if path != index
     }
@@ -191,7 +214,8 @@ def copy_notices(
     if not license_text.is_file():
         raise RuntimeError("The Python interpreter has no LICENSE.txt")
     _copy(license_text, destination / "python" / license_text.name)
-    copy_tracked_licenses("qt", destination)
+    for name in ("qt", "python-libraries", "pyinstaller"):
+        copy_tracked_licenses(name, destination)
 
 
 def write_file_manifest(program: Path, notices: Path) -> None:

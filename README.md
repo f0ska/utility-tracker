@@ -320,6 +320,7 @@ Which file of a release to take:
 | `UtilityTracker-Setup.exe` | Windows, installed for your account with «Комуналка» on the desktop and in Start |
 | `UtilityTracker-windows-portable.zip` | Windows, unpacked and started from any folder |
 | `UtilityTracker-x86_64.AppImage` | Linux |
+| `UtilityTracker-appimage-runtime-sources.tar.gz` | Source code of the AppImage runtime, not needed to use the program |
 
 The installed program reads the other two files of a release, `UtilityTrackerApp-<version>-full.nupkg`
 and `releases.win.json`, when it updates itself. The installer is not signed, so Windows may warn

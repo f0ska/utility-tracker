@@ -1,12 +1,14 @@
 """Compare the notices of a finished package with their sources.
 
-These are the site-packages directory it was built from and the texts tracked in licenses.
+These are the site-packages directory it was built from and the texts tracked in licenses. The
+notices of the Ubuntu packages exist only in the build container: their list must have a text for each.
 This check walks the files itself. It shares no code with the collector in
 package_common and does not read RECORD, so that a file the collector misses is found here.
 """
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from email.parser import BytesParser
 from pathlib import Path
@@ -56,6 +58,15 @@ def _tracked_problems(name: str, expected: dict[str, Path], notices: Path) -> li
     ]
 
 
+def _system_problems(notices: Path) -> list[str]:
+    listing = notices / "system" / "PACKAGES.md"
+    packages = re.findall(r"^\| `([^`]+)` \|", listing.read_text(encoding="utf-8"), re.MULTILINE) if listing.is_file() else []
+    texts = [listing.with_name(package) / "copyright" for package in packages]
+    if not texts:
+        return ["missing: list of the Ubuntu packages"]
+    return [f"missing: system/{text.parent.name}/copyright" for text in texts if not text.is_file() or not text.stat().st_size]
+
+
 def notice_problems(site_packages: Path, notices: Path, *, appimage: bool) -> tuple[int, list[str]]:
     """Return the number of expected files and every difference between them and the notices."""
     expected, absent = expected_files(site_packages)
@@ -78,11 +89,18 @@ def notice_problems(site_packages: Path, notices: Path, *, appimage: bool) -> tu
     if not expected:
         problems.append("no distribution is installed in the given site-packages directory")
     tracked = 0
-    # Only the AppImage has its runtime, and only the Windows package has Velopack.
-    for name, included in (("qt", True), ("appimage-runtime", appimage), ("velopack", not appimage)):
+    # Only the AppImage has its runtime and the Linux wheels, and only the Windows package has Velopack.
+    for name, included in (
+        ("qt", True), ("python-libraries", True), ("pyinstaller", True), ("appimage-runtime", appimage),
+        ("cryptography", appimage), ("cffi", appimage), ("velopack", not appimage),
+    ):
         texts = _files(TRACKED_LICENSES / name) if included else {}
         problems.extend(_tracked_problems(name, texts, notices))
         tracked += len(texts)
+    if appimage:
+        problems.extend(_system_problems(notices))
+    elif (notices / "system").exists():
+        problems.append("surplus: system")
     return len(expected) + tracked, sorted(problems)
 
 

@@ -3,9 +3,11 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
@@ -260,7 +262,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(event=event, kind=kind, name=name), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "output"
-                subprocess.run(["bash", "-eo", "pipefail", "-c", script], check=True, env=os.environ | {
+                subprocess.run(["bash", "-e", "-c", script], check=True, env=os.environ | {
                     "EVENT": event, "REF_TYPE": kind, "REF": name, "GITHUB_OUTPUT": str(output),
                 })
                 self.assertEqual(f"exact-version={expected}\n", output.read_text(encoding="utf-8"))
@@ -354,6 +356,39 @@ class QtPackagingWorkflowTests(unittest.TestCase):
         for reference in action_refs:
             self.assertRegex(reference, r"^[0-9a-f]{40}$")
 
+    def test_runtime_source_archive_has_every_pinned_source(self):
+        workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
+        step = workflow.split("- name: Collect the sources of the AppImage runtime\n", 1)[1].split("\n      - name:", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        pins = (ROOT / "qt_delivery/tool-pins.env").read_text(encoding="utf-8")
+        urls = re.findall(r"^(\w+)_SOURCE_URL=(.+)$", pins, re.MULTILINE)
+        self.assertLessEqual({"LIBFUSE", "TYPE2_RUNTIME"}, {name for name, _url in urls})
+        # The stub writes the requested address, so the pins below are the hashes of the addresses.
+        stub = "#!/usr/bin/env bash\nprintf '%s' \"${@: -3:1}\" > \"${@: -1}\"\n"
+        for changed in (None, "LIBFUSE"):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "qt_delivery").mkdir()
+                (root / "qt_delivery/tool-pins.env").write_text("".join(
+                    f"{name}_SOURCE_URL={url}\n"
+                    f"{name}_SOURCE_SHA256={sha256(b'other' if name == changed else url.encode()).hexdigest()}\n"
+                    for name, url in urls
+                ), encoding="utf-8")
+                (root / "curl").write_text(stub, encoding="utf-8")
+                (root / "curl").chmod(0o755)
+                completed = subprocess.run(
+                    ["bash", "-e", "-c", script], cwd=root, text=True, capture_output=True,
+                    env=os.environ | {"PATH": f"{root}:{os.environ['PATH']}", "RUNNER_TEMP": str(root / "temp")},
+                )
+                archive = root / "dist/UtilityTracker-appimage-runtime-sources.tar.gz"
+                self.assertEqual(changed is None, completed.returncode == 0, completed.stderr)
+                self.assertEqual(changed is None, archive.exists())
+                if changed is None:
+                    with tarfile.open(archive) as sources:
+                        files = [sources.extractfile(member) for member in sources if member.isfile()]
+                        contents = sorted(file.read().decode() for file in files if file is not None)
+                    self.assertEqual(sorted(url for _name, url in urls), contents)
+
     def test_release_job_only_creates_a_complete_draft_of_the_built_commit(self):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
         job = workflow.split("\n  release:", 1)[1]
@@ -373,7 +408,7 @@ case "$*" in
   "api repos/{owner}/{repo}/commits/refs/tags/v1.2.3 --jq .sha")
     printf '%s\\n' "$TAG_COMMIT"; exit "$TAG_STATUS" ;;
   "release create "*)
-    for file in "${@: -5}"; do [ -f "$file" ] || exit 1; done
+    for file in "${@: -6}"; do [ -f "$file" ] || exit 1; done
     touch "$CREATED"; exit "$CREATE_STATUS" ;;
   *) exit 64 ;;
 esac
@@ -381,9 +416,11 @@ esac
         files = [f"release-artifacts/utilitytracker-{name}" for name in (
             "windows/UtilityTracker-Setup.exe", "windows/UtilityTracker-windows-portable.zip",
             "windows/UtilityTrackerApp-1.2.3-full.nupkg", "windows/releases.win.json",
-            "linux/UtilityTracker-x86_64.AppImage",
+            "linux/UtilityTracker-x86_64.AppImage", "linux/UtilityTracker-appimage-runtime-sources.tar.gz",
         )]
-        create = f"release create v1.2.3 --draft --verify-tag --generate-notes {' '.join(files)}"
+        notes = re.search(r"^notes='([^'\n]*UtilityTracker-appimage-runtime-sources[^'\n]*)'$", script, re.MULTILINE)
+        assert notes is not None
+        create = f"release create v1.2.3 --draft --verify-tag --generate-notes --notes {notes[1]} {' '.join(files)}"
         remedy = "delete the draft and re-run this job"
         for name, changes, message, created in (
             ("no release", {}, "", True),

@@ -1,5 +1,7 @@
 # AppImage runtime licence texts
 
+Read from: `APPIMAGE_RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d`
+
 The AppImage starts with the runtime `runtime-x86_64` of type2-runtime 20251108,
 https://github.com/AppImage/type2-runtime/releases/tag/20251108. The components are
 `src/runtime/runtime.c` and the libraries it links statically (`src/runtime/Makefile`).
@@ -17,9 +19,7 @@ Another runtime needs its components and versions read again.
 | `zlib-LICENSE.txt` | zlib 1.3.1 | Zlib | https://github.com/madler/zlib/blob/v1.3.1/LICENSE | `845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243` |
 | `mimalloc-LICENSE.txt` | mimalloc 2.1.7 | MIT | https://github.com/microsoft/mimalloc/blob/v2.1.7/LICENSE | `19c99805e7a44a34b297a75d1edea9985e300066dfc024d5c99d4236d4573b5d` |
 
-The source of libfuse is
-https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz. The runtime
-builds it with the patch
-https://github.com/AppImage/type2-runtime/blob/20251108/patches/libfuse/mount.c.diff.
-The build scripts of the runtime and its libraries are in `scripts/` and `src/runtime/` of
-https://github.com/AppImage/type2-runtime/tree/20251108.
+libfuse is LGPL-2.1 and linked statically. The source of the runtime with its patch
+`patches/libfuse/mount.c.diff` and its build scripts, of libfuse and of the other libraries is in
+`UtilityTracker-appimage-runtime-sources.tar.gz` on the release page of the same version,
+https://github.com/f0ska/utility-tracker/releases. With it the runtime can be built again with a changed libfuse.

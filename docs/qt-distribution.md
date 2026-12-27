@@ -9,8 +9,9 @@ packaged build:
 
 - review the tracked MIT project license together with the intended
   distribution and bundled dependency obligations;
-- include the applicable PySide6, Shiboken6 and Qt copyright and license
-  notices;
+- include the copyright and license notices of
+  [every component](#notices-and-file-manifest) and say where the source of the LGPL and GPL ones is;
+- keep the source archives that the notices link available as long as the packages are offered;
 - preserve dynamic linking and the user's practical ability to replace or
   relink the LGPL-covered libraries;
 - do not add terms that forbid reverse engineering for debugging modifications
@@ -215,29 +216,39 @@ program and in `usr/share/licenses/UtilityTracker` of the AppImage:
   build environment, build tools and vendored packages included, at its relative path. A
   distribution without a licence text stops the build. PySide6-Essentials, shiboken6 and velopack are the
   exception, because their wheels have no text.
-- `qt/`: the LGPL-3.0 and GPL-3.0 texts for the first two.
-- `velopack/`, only in the Windows program: the MIT text of Velopack.
+- `qt/`: the LGPL-3.0 and GPL-3.0 texts for the first two and Qt, and the texts of the components inside
+  the Qt libraries, with links to the source archives.
 - `python/`: the licence of the Python interpreter.
+- `python-libraries/`: the texts of the libraries of the interpreter build.
+- `pyinstaller/`: the text of the library in the start program.
+- `velopack/`, only in the Windows program: the texts of Velopack and of the libraries linked into its
+  module and its executables.
 - `appimage-runtime/`, only in the AppImage: the texts of the runtime that starts it and of the
   libraries linked into it.
+- `cryptography/` and `cffi/`, only in the AppImage: the texts of the libraries linked into these packages.
+- `system/`, only in the AppImage: the `copyright` file of each Ubuntu package whose libraries are
+  bundled, the common licence texts, and `PACKAGES.md` with versions and links to the sources.
 - `FILES.sha256`: the path and SHA-256 of every file in the program directory. It describes the
   build; the application does not read it, so Qt libraries stay replaceable. Check it in the
   program directory with `sha256sum -c`.
 
-The texts of `qt/`, `velopack/` and `appimage-runtime/` are tracked in `qt_delivery/licenses` with their
-sources and hashes. A missing or changed text stops the build.
+All groups except `distributions/`, `python/` and `system/` are tracked in `qt_delivery/licenses`. The index
+`PROVENANCE.md` of a group has the components, sources and hashes. Its `Read from` lines name the pins of
+`tool-pins.env` and `build-requirements.txt` that the group was read for. A missing or changed text or
+another pin stops the build.
+
+The Linux build collects `system/` from its container. A library that comes neither from the Python
+environment nor from exactly one Ubuntu package with a `copyright` file stops the build.
 
 `python -m qt_delivery.verify_notices [--appimage] SITE_PACKAGES NOTICES` searches the installed
 files and the tracked texts on its own and lists every missing, different and surplus file of
-`distributions/`, `qt/`, `velopack/` and `appimage-runtime/`, and a missing `python/` licence. With
-`--appimage` the runtime texts are required and those of Velopack are surplus; without it the other way
-round. The workflow runs it against the unpacked final ZIP and AppImage and against the installed
+`distributions/` and of the tracked groups, and a missing `python/` licence. With `--appimage` the groups of
+the AppImage are required, with a text for each package of `system/PACKAGES.md`, and `velopack/` is
+surplus; without it the other way round. The workflow runs it against the unpacked final ZIP and AppImage and against the installed
 program.
 
-Notices of the native libraries copied from Ubuntu into the AppImage, of the libraries inside
-the Python interpreter and of the libraries linked into the Velopack binaries are not collected.
 This is an engineering inventory; release owners must still complete legal and compliance review
-before publication, including the source offer for the libfuse in the AppImage runtime.
+before publication.
 
 ### Build inputs
 
@@ -246,8 +257,11 @@ pins. It fixes the Linux builder to the official `ubuntu` linux/amd64 image
 digest, the AppImage tool to release 1.9.1, the AppImage runtime, the CPython 3.12
 builds of python-build-standalone for both platforms, and the installer tool `vpk`. CI verifies the
 exact SHA-256 of each download before using it. A versioned release URL alone is not
-treated as immutable. A new AppImage runtime needs its components read again and
-`qt_delivery/licenses/appimage-runtime` updated.
+treated as immutable.
+
+After a change of a pin that an index of `qt_delivery/licenses` names, read its components again as the
+index describes, update the texts and then the `Read from` line. A new AppImage runtime also needs the
+`*_SOURCE_URL` pins of its sources.
 
 `qt_delivery/build-requirements.txt` locks the Python packages of both builds with versions and
 hashes. The test job installs it too. [README](../README.md#packaged-builds) has the command that
@@ -308,8 +322,11 @@ latest run passed.
 A release tag prepares a draft release; the owner publishes it. The `release` job downloads the
 already tested artifacts of its run and creates the draft without rebuilding. The draft has exactly
 `UtilityTracker-Setup.exe`, `UtilityTracker-windows-portable.zip`, `UtilityTracker-x86_64.AppImage`,
-`UtilityTrackerApp-<version>-full.nupkg` and `releases.win.json`; without one of them the job fails.
-It only creates: it never changes, deletes or publishes an existing release.
+`UtilityTrackerApp-<version>-full.nupkg`, `releases.win.json` and
+`UtilityTracker-appimage-runtime-sources.tar.gz`; without one of them the job fails. The last file has the
+sources of the AppImage runtime and of the libraries linked into it. libfuse among them is under LGPL-2.1,
+so keep the file on the release page as long as the AppImage of that release.
+The job only creates: it never changes, deletes or publishes an existing release.
 
 Before publishing the draft:
 

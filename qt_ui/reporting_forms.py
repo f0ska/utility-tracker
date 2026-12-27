@@ -1,6 +1,7 @@
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from application.desktop.contract import (
@@ -53,6 +54,13 @@ class QtQuickReport(QWidget):
             cards.addWidget(card)
         cards.addStretch(1)
         layout.addWidget(ScrollArea(content), 1)
+        self._first_copy = content.findChild(QPushButton)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        # Otherwise the window gives the focus to the first value.
+        if not event.spontaneous() and self._first_copy is not None:
+            self._first_copy.setFocus()
 
     def _item(self, item: QuickReportItem) -> QWidget:
         holder = QWidget()

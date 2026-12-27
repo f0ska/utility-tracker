@@ -54,6 +54,7 @@ class GtkQuickReport:
         self._screen = screen
         self._on_copy = on_copy
         self._root = _modal_box(15)
+        self._first_copy: Gtk.Button | None = None
 
         title = Gtk.Label(label=screen.title, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         title.add_css_class("dashboard-section-title")
@@ -75,10 +76,17 @@ class GtkQuickReport:
 
             for item in report_card.items:
                 self._append_item(card, item.label, item.text)
+        self._root.connect("notify::root", self._focus_first_copy)
 
     @property
     def widget(self):
         return self._root
+
+    def _focus_first_copy(self, *_args):
+        # Otherwise the window gives the focus to the first value and selects its text.
+        window = self._root.get_root()
+        if window is not None and self._first_copy is not None:
+            window.set_focus(self._first_copy)
 
     def _append_item(self, card, label_text: str, display_text: str):
         item = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -96,7 +104,9 @@ class GtkQuickReport:
 
         value = Gtk.Label(label=display_text, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         value.set_hexpand(True)
-        value.set_halign(Gtk.Align.START)
+        # Any other alignment would make GTK break the value to the height of the button.
+        value.set_halign(Gtk.Align.FILL)
+        value.set_xalign(0)
         value.set_selectable(True)
         row.append(value)
 
@@ -108,6 +118,8 @@ class GtkQuickReport:
             lambda button: self._copy(button, display_text),
         )
         row.append(copy)
+        if self._first_copy is None:
+            self._first_copy = copy
         card.append(item)
 
     def _copy(self, button, text: str):

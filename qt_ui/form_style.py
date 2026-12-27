@@ -28,7 +28,6 @@ PAGE_MARGIN = 24
 SECTION_SPACING = 24
 MODAL_MARGIN = 20
 MODAL_CONTENT_WIDTH = 760
-MODAL_TIGHTENING_WIDTH = 560
 
 
 class PageTitle(TextLabel):
@@ -341,7 +340,7 @@ class _ModalContent(QWidget):
 
     def __init__(self, body: QWidget):
         super().__init__()
-        ClampLayout(self, maximum=MODAL_CONTENT_WIDTH, threshold=MODAL_TIGHTENING_WIDTH).addWidget(body)
+        ClampLayout(self, maximum=MODAL_CONTENT_WIDTH).addWidget(body)
 
 
 class _SpacedHolder(QWidget):

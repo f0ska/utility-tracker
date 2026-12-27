@@ -624,6 +624,7 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
                         settle()
                         self.assertLessEqual(editor.window.get_width(), shell.get_width() - 48)
                         self.assertLessEqual(editor.window.get_width(), 760)
+                        self.assertEqual(editor.window.get_width() - 40, editor.page.body.get_width())
                         self.assertLessEqual(editor.window.get_height(), shell.get_height() - 48)
                         layout = message.get_layout()
                         self.assertEqual(reason, layout.get_text())

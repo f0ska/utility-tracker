@@ -95,7 +95,9 @@ class FormArea(Protocol):
     def add_table(
         self, headers: Sequence[str], rows: Iterable[Sequence[str]], *,
         numeric_columns: Sequence[int] = (), expanding_columns: Sequence[int] = (),
-    ) -> None: ...
+    ) -> None:
+        """Add a table. Without headings the first column names the rows."""
+        ...
 
     def add_section(self, title: str | None = None, *, rhythm: AreaRhythm = 'fields') -> 'FormArea':
         """Add a nested area; without a title it marks content that is replaced or hidden later.

@@ -408,7 +408,9 @@ class HouseholdScreenCases:
         self.assertEqual(Decimal('-123'), workflow.account_settlement(account_id).balance)
         self.assertEqual('payment', account.filters['operation'].get_selected_key())
         self.assertNotIn(('payment', fact.fact_id, 'reverse'), account.controls)
-        self.assertIn('Повторний платіж', self.rendered(self.open(account, ('payment', fact.fact_id, 'details')).window))
+        details = self.rendered(self.open(account, ('payment', fact.fact_id, 'details')).window)
+        for text in ('Операція', 'Оплата', 'Розрахунковий період', '2026-01', 'Причина скасування', 'Повторний платіж'):
+            self.assertIn(text, details.splitlines())
         adjustment = self.open(account, 'adjustment')
         self.choose(adjustment.choices['direction'], BalanceAdjustmentKind.CREDIT.value)
         self.submit(adjustment, amount='10', month='2026-01', reason='Перерахунок')

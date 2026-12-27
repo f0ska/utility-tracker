@@ -45,6 +45,7 @@ class QtReportingFormsConformanceTests(unittest.TestCase):
             if button.property("copyPayload") is not None
         ]
         self.assertEqual(3, len(copies))
+        self.assertIs(copies[0], report.focusWidget())
         copies[1].click()
         self.assertEqual(["1000000002"], copied)
         self.assertEqual("Скопійовано", copies[1].text())

@@ -1,6 +1,5 @@
 """Height-for-width layouts that arrange Qt widgets the way the GTK screens do."""
 from collections.abc import Sequence
-from math import ceil
 
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtWidgets import QLabel, QLayout, QLayoutItem, QWidget
@@ -75,35 +74,20 @@ def item_height(item: QLayoutItem, width: int) -> int:
 
 
 class ClampLayout(MeasuredLayout):
-    """One centred item that grows slower above a threshold and stops at a maximum, as in `Adw.Clamp`."""
+    """One centred item that fills the width up to a maximum."""
 
-    _EASING = 3
-
-    def __init__(self, parent: QWidget, *, maximum: int, threshold: int):
+    def __init__(self, parent: QWidget, *, maximum: int):
         super().__init__(parent)
-        self._maximum, self._threshold = maximum, threshold
+        self._maximum = maximum
 
     def widths(self) -> tuple[int, int]:
         items = self.shown()
         minimum = max((item.minimumSize().width() for item in items), default=0)
         natural = max((item.sizeHint().width() for item in items), default=0)
-        lower = max(self._threshold, minimum)
-        if lower < natural < self._maximum:
-            # The width at which the item gets its natural width.
-            reserve = self._maximum - lower
-            natural = lower + ceil(self._EASING * reserve * (1 - (1 - (natural - lower) / reserve) ** (1 / 3)))
         return minimum, max(minimum, min(self._maximum, natural))
 
-    def _clamped(self, width: int) -> int:
-        lower = max(self._threshold, self.widths()[0])
-        reserve = max(0, self._maximum - lower)
-        if width <= lower or reserve == 0:
-            return min(width, lower)
-        progress = min(1.0, (width - lower) / (self._EASING * reserve))
-        return lower + int(reserve * (1 - (1 - progress) ** 3))
-
     def place(self, width: int) -> tuple[list[Placement], int]:
-        inner = self._clamped(width)
+        inner = min(width, max(self._maximum, self.widths()[0]))
         placements = [(item, QRect((width - inner) // 2, 0, inner, item_height(item, inner))) for item in self.shown()]
         return placements, max((box.height() for _, box in placements), default=0)
 

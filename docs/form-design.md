@@ -15,8 +15,8 @@ GTK app and the catalogue differ, Qt follows the GTK app.
   only label. Explain locked values and preserve accessible control names.
 - Group related fields into ordered semantic sections. Full-page content fills the
   available width with 24 px outer margins and 24 px section spacing. Modal forms
-  use 20 px outer margins and the same rhythm. Their content is centered at a
-  maximum of 760 px with a tightening threshold of 560 px.
+  use 20 px outer margins and the same rhythm. Their content fills the window up to
+  760 px and is centered in a wider one.
 - A field row owns its caption, control and optional hint, with 8 px internal gaps
   and 16 px between rows. A section stack adds no second gap at that boundary.
 - Existing cards contain substantive sections, records or summaries and retain

@@ -178,17 +178,13 @@ class HouseholdAccountScreen:
 
     def operation_details(self, row: HistoryFactRow) -> Editor:
         editor = self._editor('Деталі операції')
-        lines = [f'{row.kind_label} · {row.fact.effective_month} · {row.amount_display}']
-        if day := _fact_date(row):
-            lines.append(f'Дата операції: {day}')
-        if row.explanation:
-            lines.append(row.explanation)
-        if row.fact.reason:
-            lines.append(f'Причина: {row.fact.reason}')
-        if reversal := row.fact.reversal:
-            lines.append(f'Причина скасування: {reversal.reason}')
-        for line in lines:
-            editor.body.add_text(line)
+        reversal = row.fact.reversal
+        details = (
+            ('Операція', row.kind_label), ('Розрахунковий період', row.fact.effective_month),
+            ('Сума', row.amount_display), ('Дата операції', _fact_date(row)), ('Пояснення', row.explanation),
+            ('Причина', row.fact.reason), ('Причина скасування', reversal.reason if reversal else None),
+        )
+        editor.body.add_table((), [(name, value) for name, value in details if value], expanding_columns=(1,))
         return editor
 
     def reverse(self, context: HouseholdContext, row: HistoryFactRow) -> Editor:

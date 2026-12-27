@@ -240,9 +240,16 @@ def _text_table(
     headers: Sequence[str], rows: Iterable[Sequence[str]], *,
     numeric_columns: Sequence[int], expanding_columns: Sequence[int],
 ) -> QWidget:
-    return table(len(headers), [
-        cell for index, row in enumerate((headers, *rows))
-        for cell in _table_cells(row, header=index == 0, numeric_columns=numeric_columns)
+    if headers:
+        cells = [
+            cell for index, row in enumerate((headers, *rows))
+            for cell in _table_cells(row, header=index == 0, numeric_columns=numeric_columns)
+        ]
+        return table(len(headers), cells, expanding=expanding_columns)
+    records = list(rows)
+    return table(len(records[0]), [
+        table_cell(value, header=column == 0, numeric=column in numeric_columns)
+        for row in records for column, value in enumerate(row)
     ], expanding=expanding_columns)
 
 

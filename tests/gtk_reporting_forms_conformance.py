@@ -61,8 +61,20 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
             pass
 
     def test_quick_report_renders_all_cards_and_plain_text(self):
+        from gi.repository import Gdk
+
+        from gtk_ui.dialogs import ModalWindow
+        from gtk_ui.styles import install_application_styles
+        from tests.gtk_form_style_conformance import settle
+
+        # The height of the styled button decides how GTK breaks the value beside it.
+        install_application_styles(Gdk.Display.get_default())
         report = GtkQuickReport(quick_report_screen(), lambda _text: None)
-        self.present(report.widget)
+        dialog = ModalWindow("Звіт", self.window)
+        self.addCleanup(dialog.destroy)
+        dialog.add_view(report)
+        dialog.present()
+        settle()
 
         text = [label.get_text() for label in labels(report.widget)]
         self.assertTrue({
@@ -75,7 +87,11 @@ class GtkReportingFormsConformanceTests(unittest.TestCase):
             "1000000002",
             "1836",
         }.issubset(text))
-        self.assertEqual(3, len(buttons(report.widget, "Копіювати")))
+        copies = buttons(report.widget, "Копіювати")
+        self.assertEqual(3, len(copies))
+        self.assertIs(copies[0], dialog.get_focus())
+        values = [label for label in labels(report.widget) if label.get_selectable()]
+        self.assertEqual([1, 1, 1], [value.get_layout().get_line_count() for value in values])
 
     def test_quick_report_copy_preserves_payload_and_updates_button(self):
         copied = []

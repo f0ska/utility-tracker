@@ -43,7 +43,7 @@ class FormPage:
         self.widget.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.widget.set_vexpand(True)
         if modal:
-            clamp = Adw.Clamp(maximum_size=760, tightening_threshold=560)
+            clamp = Adw.Clamp(maximum_size=760, tightening_threshold=760)
             clamp.set_child(self.body)
             content = Gtk.Box()
             content.set_layout_manager(_ModalFormLayout())
@@ -369,7 +369,7 @@ def padded(box, margin=20):
 def details_table(headers, rows, *, numeric_columns=(), expanding_columns=()):
     grid = Gtk.Grid()
     grid.add_css_class('details-grid')
-    for row_index, row in enumerate((headers, *rows)):
+    for row_index, row in enumerate((headers, *rows) if headers else rows):
         for column, value in enumerate(row):
             if isinstance(value, Gtk.Widget):
                 grid.attach(value, column, row_index, 1, 1)
@@ -379,7 +379,8 @@ def details_table(headers, rows, *, numeric_columns=(), expanding_columns=()):
             cell.set_hexpand(column in expanding_columns)
             cell.set_halign(Gtk.Align.FILL)
             cell.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            cell.add_css_class('details-grid-header' if row_index == 0 else 'details-grid-cell')
+            is_heading = row_index == 0 if headers else column == 0
+            cell.add_css_class('details-grid-header' if is_heading else 'details-grid-cell')
             grid.attach(cell, column, row_index, 1, 1)
     return grid
 

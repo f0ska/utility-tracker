@@ -63,6 +63,7 @@ def rebuild(conn, *, failure_injector=None):
         MIGRATION_FAMILIES,
         OPTIONAL_TARGET_FAMILIES,
         PROVIDER_AVAILABILITY_FAMILIES,
+        REPORTING_CALENDAR_FAMILIES,
         SOURCE_FAMILIES,
         TARGET_FAMILIES,
         UTILITY_CONFIGURATION_FAMILIES,
@@ -93,11 +94,13 @@ def rebuild(conn, *, failure_injector=None):
             raise MigrationError('Invalid provider availability extension') from error
     source = set(SOURCE_FAMILIES) - {'household_schema_versions', 'household_write_scope'}
     archive = {db_households.HOUSEHOLD_ARCHIVE_TABLE} & names
-    if names != source | derived | archive:
+    reporting = set(REPORTING_CALENDAR_FAMILIES) & names
+    derived.difference_update(reporting)
+    if names != source | derived | archive | reporting:
         raise MigrationError('Unsupported table population for rebuild')
     tables = tuple(TableInventory(name, (), 0, '', read_schema(conn, name)) for name in names)
     supported = dict(select_supported_schema(tables))
-    for name in source | archive:
+    for name in source | archive | reporting:
         if not schema_equal(read_schema(conn, name), supported[name]):
             raise MigrationError('Unsupported source schema: ' + name)
     if versions == (2,):
@@ -106,7 +109,7 @@ def rebuild(conn, *, failure_injector=None):
                 raise MigrationError('Unsupported derived schema: ' + name)
     if conn.execute('SELECT 1 FROM household_write_scope').fetchone() or conn.execute('SELECT 1 FROM metering_write_scope').fetchone():
         raise MigrationError('Active write scope prevents rebuild')
-    preserve = (source - set(METADATA_FAMILIES)) | archive
+    preserve = (source - set(METADATA_FAMILIES)) | archive | reporting
     before = {name: read_rows(conn, name)[1] for name in preserve}
     try:
         conn.execute('BEGIN IMMEDIATE')
@@ -132,6 +135,7 @@ def rebuild(conn, *, failure_injector=None):
         conn.execute(db_households.MANUAL_METER_BINDING_SCHEMA)
         for schema in db_households._TERMINAL_SCHEMAS.values():
             conn.execute(schema)
+        db_households.initialize_reporting_calendar(conn, reporting)
         db_households._guards(conn)
         conn.execute('INSERT INTO household_schema_versions VALUES (2)')
         db_household_migration.initialize(conn)

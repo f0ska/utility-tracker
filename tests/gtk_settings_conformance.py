@@ -44,6 +44,9 @@ class GtkSettingsTests(SettingsCases, GtkHouseholdControls):
         self.drain()
         return app
 
+    def catalogue(self, app):
+        return app.catalogue
+
     def switch_to_settings(self, app):
         self.click(app.sidebar["settings"])
 

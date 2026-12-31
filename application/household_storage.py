@@ -142,6 +142,17 @@ class HouseholdPeriodEditor:
     stream_revisions: tuple[tuple[str, int], ...] = ()
     unavailable_reason: str | None = None
     tariff_reading_roles: tuple[tuple[str, tuple[TariffMeasurementRole, ...]], ...] = ()
+    open_month: str | None = None
+    service_dates: tuple[tuple[str, date], ...] = ()
+    stream_dates: tuple[tuple[str, date], ...] = ()
+    eligible_services: tuple[str, ...] = ()
+    eligible_streams: tuple[str, ...] = ()
+    pending_readings: tuple[tuple[str, MissingEndpoint], ...] = ()
+    partial: bool = False
+    saved_period_revision: int | None = None
+    installation_blockers: tuple[str, ...] = ()
+    opening_date: date | None = None
+    opening_arrived: bool = False
 
 
 @dataclass(frozen=True)
@@ -179,6 +190,7 @@ class HouseholdPeriodSnapshot:
     month: str
     revision: int
     charges: tuple[HouseholdChargeSnapshot, ...]
+    partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -220,7 +232,7 @@ class HouseholdPeriodStorage(Protocol):
     ) -> None: ...
     def editor(self, household_id: str, month: str) -> HouseholdPeriodEditor: ...
 
-    def reading_editor(self, household_id: str, month: str, *, amend: bool) -> HouseholdPeriodEditor: ...
+    def reading_editor(self, household_id: str, month: str | None, *, amend: bool) -> HouseholdPeriodEditor: ...
     def save(self, expected: HouseholdPeriodEditor, inputs: tuple[UtilityPeriodInput, ...], readings: tuple[HouseholdStreamInput, ...] = ()) -> HouseholdPeriodSnapshot: ...
     def amend(self, expected: HouseholdPeriodEditor, readings: tuple[HouseholdStreamInput, ...]) -> HouseholdPeriodSnapshot: ...
     def read(self, household_id: str, month: str) -> HouseholdPeriodSnapshot: ...

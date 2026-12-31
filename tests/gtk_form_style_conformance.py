@@ -603,6 +603,53 @@ class GtkFormStyleConformanceTests(unittest.TestCase):
             finally:
                 window.destroy()
 
+    def test_partial_readings_modal_opens_at_visible_form_height(self):
+        from unittest.mock import Mock, patch
+
+        from application.desktop.contract import (
+            DecimalField,
+            PeriodForm,
+            PeriodFormMode,
+            UtilityFieldGroup,
+        )
+        from gtk_ui.actions import GtkEntryForms
+        from gtk_ui.dialogs import ModalWindow
+        from presentation.entry_forms import (
+            NEW_READINGS_CAPTION,
+            SAVED_READINGS_CAPTION,
+        )
+        from tests.gtk_form_standardization_conformance import descendants
+
+        saved = PeriodForm('2026-12', PeriodFormMode.AMEND, ())
+        pending = PeriodForm('2026-12', PeriodFormMode.CREATE, (
+            UtilityFieldGroup('water', 'Вода', (
+                DecimalField('water', 'Показник', 'м³', None, False, True),
+            ), True),
+        ))
+        workflows = Mock()
+        workflows.period_form.side_effect = (saved, pending)
+        flows = GtkEntryForms(
+            parent=lambda: None, effects=Mock(), workflows=lambda: workflows,
+            refresh=Mock(), validate_context=Mock(), show_error=Mock(),
+        )
+        window = ModalWindow('Зареєструвати показники')
+        self.addCleanup(window.destroy)
+        with patch.object(flows, 'form_window', return_value=window):
+            flows.open_readings()
+        settle()
+        scroll = next(node for node in descendants(window)
+                      if isinstance(node, Gtk.ScrolledWindow) and node.get_mapped())
+        viewport = scroll.get_child()
+        natural_height = viewport.measure(Gtk.Orientation.VERTICAL, viewport.get_width())[1]
+        self.assertAlmostEqual(natural_height, scroll.get_height(), delta=2)
+
+        for caption in (SAVED_READINGS_CAPTION, NEW_READINGS_CAPTION, SAVED_READINGS_CAPTION):
+            button = next(node for node in descendants(window)
+                          if isinstance(node, Gtk.Button) and node.get_label() == caption)
+            self.assertTrue(button.get_mapped())
+            button.emit('clicked')
+            settle()
+
     def test_retained_editor_wraps_complete_reason_within_parent(self):
         import os
         import subprocess

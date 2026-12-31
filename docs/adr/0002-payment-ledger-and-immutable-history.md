@@ -6,14 +6,14 @@ Accepted
 
 Charges, payments and skips are recorded as separate facts; settlement status,
 debt and overpayment are derived per `account_key`, applying available money to
-the oldest charge first. Historical readings are immutable, except that readings of the
-previous calendar month can be corrected under the
+the oldest charge first. Ordinary readings can be corrected while their reporting
+month is open, subject to the
 [period rules](../household-integration-spec.md#periods-and-readings).
-Tariff corrections may recalculate the exact immediately previous
-calendar-month charge regardless of payment, overpayment, or adjustment facts;
-older, current and future snapshots are never rewritten. Tariff corrections
-never rewrite ledger facts, although the derived settlement can change when a
-corrected charge is projected.
+Tariff corrections can recalculate a charge only in the immediately previous
+calendar month and only while that month is open for the affected household,
+regardless of payment, overpayment or adjustment facts. Ledger facts remain
+immutable during a tariff correction. The corrected charge can change derived
+settlement.
 We chose a ledger over mutable `paid/status` fields because overpayment
 must carry a real amount into later periods, whereas a skip only suppresses the
 obligation/reminder and must never create or consume money.

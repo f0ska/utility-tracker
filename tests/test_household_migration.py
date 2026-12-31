@@ -159,6 +159,16 @@ class MigrationTests(MigrationFixture):
         before = preserved()
         historical = periods.read(self.household, '2026-06')
         gas_settlement = HouseholdLedger(self.store, self.household).get('account-gas')
+        # Empty future fallback belongs to the explicitly designated household.
+        self.store._desktop_clock = lambda: reporting_day('2026-10')
+        empty = periods.editor('empty', '2026-10')
+        self.assertIsNone(empty.period_revision)
+        self.assertEqual(1, periods.save(empty, ()).revision)
+        account = self.store.create_account('empty', 'new')
+        plan = self.store.create_plan('garbage', 'new', None, {})
+        create_preset_service(self.store, 'empty', 'garbage', 'later', '2026-10', account.account_id, plan.plan_id)
+        with self.assertRaises(HouseholdError):
+            periods.save(periods.editor('empty', '2026-10'), ())
         for month in ('2026-11', '2026-12'):
             self.store._desktop_clock = lambda: reporting_day(month)
             editor = periods.editor(self.household, month)
@@ -171,30 +181,25 @@ class MigrationTests(MigrationFixture):
             with self.assertRaises(HouseholdError):
                 periods.save(editor, (UtilityPeriodInput('foreign'),))
             self.assertEqual(before, preserved())
+            with self.assertRaisesRegex(HouseholdError, 'quantity plan'):
+                periods.save(editor, inputs)
+            self.assertEqual(0, periods.read(self.household, month).revision)
+            supported_inputs = tuple(period_input for period_input in inputs if not period_input.quantities)
             def fail_charge(conn, *_args):
                 self.assertEqual(1, conn.execute('SELECT revision FROM household_periods WHERE household_id=? AND month=?', (self.household, month)).fetchone()[0])
                 raise RuntimeError('injected')
             with patch.object(periods, '_save_charge', side_effect=fail_charge):
                 with self.assertRaisesRegex(RuntimeError, 'injected'):
-                    periods.save(editor, inputs)
+                    periods.save(editor, supported_inputs)
             self.assertEqual(0, periods.read(self.household, month).revision)
             self.assertEqual(editor, periods.editor(self.household, month))
-            with self.assertRaisesRegex(HouseholdError, 'quantity plan'):
-                periods.save(editor, inputs)
-            self.assertEqual(0, periods.read(self.household, month).revision)
+            saved = periods.save(editor, supported_inputs)
+            self.assertEqual(1, saved.revision)
+            self.assertTrue(saved.partial)
+            self.assertEqual({'service-garbage'}, {charge.service_id for charge in saved.charges})
             self.assertEqual(before, preserved())
             self.assertEqual(historical, periods.read(self.household, '2026-06'))
             self.assertEqual(gas_settlement, HouseholdLedger(self.store, self.household).get('account-gas'))
-        # Empty future fallback belongs to the explicitly designated household.
-        empty = periods.editor('empty', '2026-10')
-        self.assertIsNone(empty.period_revision)
-        self.store._desktop_clock = lambda: reporting_day(empty.month)
-        self.assertEqual(1, periods.save(empty, ()).revision)
-        account = self.store.create_account('empty', 'new')
-        plan = self.store.create_plan('garbage', 'new', None, {})
-        create_preset_service(self.store, 'empty', 'garbage', 'later', '2026-10', account.account_id, plan.plan_id)
-        with self.assertRaises(HouseholdError):
-            periods.save(periods.editor('empty', '2026-10'), ())
         for household, month in (('empty', '2026-05'), (self.household, '2026-06')):
             with self.assertRaisesRegex(HouseholdError, 'cutover'):
                 periods.editor(household, month)

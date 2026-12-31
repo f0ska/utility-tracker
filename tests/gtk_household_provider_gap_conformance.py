@@ -331,12 +331,23 @@ class GtkHouseholdProviderGapTests(GtkHouseholdControls):
         self.assertIn('Окремий облік: потрібні показники за 2026-03', dashboard)
         with self.subTest(surface='dashboard'):
             self.assertNotIn('Вода: потрібні показники', dashboard)
-        with self.subTest(surface='ordinary form'), patch.object(app, 'show_error_dialog') as error:
+        with self.subTest(surface='ordinary form'):
             with patch('gtk_ui.actions.GtkPeriodForm', wraps=GtkPeriodForm) as ordinary_form:
                 self.click(app.btn_readings)
-            self.assertEqual(0, ordinary_form.call_count)
-            self.assertIn('2026-01', error.call_args.args[1])
-            self.assertIn('«Лічильники»', error.call_args.args[1])
+            ordinary_form.assert_called_once()
+            form = ordinary_form.call_args.args[0]
+            self.assertEqual('2026-03', form.period)
+            groups = {group.title: group for group in form.groups}
+            blocked = groups['Вода']
+            self.assertFalse(any(field.editable for field in blocked.fields))
+            self.assertTrue(any(field.editable for field in groups['Окремий облік'].fields))
+            hint = next(field.lock_reason for field in blocked.fields if field.lock_reason)
+            self.assertIn('2026-01', hint)
+            self.assertIn('«Лічильники»', hint)
+            dialog, = (window for window in getattr(Gtk.Window, 'list_toplevels')()
+                       if window.get_visible() and window.get_transient_for() == app.win)
+            self.assertIn(hint, self.rendered(dialog))
+            dialog.destroy()
         self.assertEqual(before, persisted())
         app.refresh_meters()
         page = app.meters.view

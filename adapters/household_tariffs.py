@@ -110,7 +110,13 @@ class HouseholdTariffs:
               AND NOT EXISTS (SELECT 1 FROM household_archive_status a WHERE a.household_id=c.household_id)
             ORDER BY household_id,service_id
         ''', (proposed.plan_id, previous))
+        openings = {}
         for row in candidates:
+            household = row['household_id']
+            if household not in openings:
+                openings[household] = self.households.reporting_month_in(conn, household).month
+            if openings[household] != previous:
+                continue
             calculation, _ = self._calculation(conn, row, proposed)
             old = tuple((r['component_key'], None if r['quantity'] is None else Decimal(r['quantity']), Decimal(r['rate']), Decimal(r['amount']), r['interval_start'], r['interval_end']) for r in conn.execute('SELECT * FROM household_charge_lines WHERE household_id=? AND month=? AND service_id=? ORDER BY line_index', (row['household_id'], row['month'], row['service_id'])))
             new = tuple((line.name, line.consumption, line.rate, line.amount, line.interval_start, line.interval_end) for line in calculation.lines)
@@ -119,7 +125,7 @@ class HouseholdTariffs:
         return tuple(result)
 
     def preview(self, context: HouseholdContext, plan_id: str, expected_revision: int, edits: tuple[SharedRateEdit, ...]):
-        with self.households.transaction() as conn:
+        with self.households.transaction(write=True) as conn:
             if context.household_id is not None and not conn.execute('SELECT 1 FROM metering_households WHERE household_id=?', (context.household_id,)).fetchone():
                 raise HouseholdError('Unknown household')
             plan = read_plan(conn, plan_id)
@@ -167,4 +173,9 @@ class HouseholdTariffs:
                         conn.execute('UPDATE household_charge_provenance SET payload=? WHERE household_id=? AND month=? AND service_id=?', (json.dumps(payload, sort_keys=True, separators=(',', ':')), *identity))
             if self._month() != preview.trusted_month:
                 raise HouseholdConflictError('Trusted month changed during correction')
+            if correct_all and any(
+                self.households.reporting_month_in(conn, household).month != month
+                for household, month in sorted({(household, month) for household, month, _ in preview.eligible})
+            ):
+                raise HouseholdConflictError('Reporting month closed during correction')
         return self.households.get_plan(plan.plan_id)

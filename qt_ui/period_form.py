@@ -34,8 +34,8 @@ class QtPeriodForm(FormPage):
         self._on_submit = on_submit
         self._entries: dict[str, QLineEdit] = {}
         entry_row(self.add_section(), PERIOD_CAPTION, form.period, editable=False).setObjectName("period")
-        if form.unavailable_reason:
-            self.add_section(description=form.unavailable_reason)
+        if hint := form.unavailable_reason or form.entry_hint:
+            self.add_section(description=hint)
         lock_hints = shown_lock_hints(form)
         for group in form.groups:
             section = self.add_section(group.title, group.reading_status)
@@ -64,5 +64,5 @@ class QtPeriodForm(FormPage):
 
     def _submit(self) -> None:
         self._on_submit(self._form.submission({
-            key: entry.text() for key, entry in self._entries.items()
+            key: entry.text() for key, entry in self._entries.items() if entry.isEnabled()
         }))

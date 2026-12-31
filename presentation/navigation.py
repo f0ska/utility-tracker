@@ -176,6 +176,7 @@ class ShellNavigation:
         self.guide_page = guide
         self.settings = None if settings is None else SettingsScreen(
             settings[1], settings[0], is_shown=lambda: self.active_tab == SETTINGS,
+            on_reporting_changed=self._household_changed,
         )
         self._updates = None if settings is None else settings[1].updates
 

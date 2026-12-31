@@ -62,7 +62,7 @@ def validate_period_form(form: PeriodForm) -> None:
 def period_can_be_saved(form: PeriodForm) -> bool:
     return (
         not _belongs_to_household(form)
-        or form.mode is PeriodFormMode.CREATE
+        or form.can_save_without_values
         or any(group.can_edit for group in form.groups)
     )
 
@@ -186,8 +186,9 @@ class EntryFormFlows:
             new = self._period_view(
                 window, create_form, (SAVED_READINGS_CAPTION, lambda: window.show_view(saved)),
             )
-            window.add_view(saved, visible=False)
+            # Modal opening geometry uses the first form view.
             window.add_view(new)
+            window.add_view(saved, visible=False)
         window.present()
 
     def _period_view(

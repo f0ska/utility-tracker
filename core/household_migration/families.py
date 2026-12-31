@@ -10,7 +10,11 @@ CLOSED_ACCOUNT_MONTH_TABLE = 'household_closed_account_months'
 PARTIAL_PERIOD_TABLE = 'household_partial_periods'
 RESOURCE_STOP_TABLE = 'household_resource_stops'
 PROVIDER_HANDOFF_TABLE = 'household_provider_handoffs'
+REPORTING_CALENDAR_FAMILIES = (
+    'household_reporting_default', 'household_reporting_overrides', 'household_reporting_openings',
+)
 OPTIONAL_TARGET_FAMILIES = (
+    *REPORTING_CALENDAR_FAMILIES,
     DISPLACED_ACCOUNT_TABLE, 'utility_catalogue_meters', *METER_INSTALLATION_FAMILIES, TERMINAL_SETTLEMENT_TABLE, PARTIAL_PERIOD_TABLE,
     RESOURCE_STOP_TABLE, PROVIDER_HANDOFF_TABLE, CLOSED_ACCOUNT_MONTH_TABLE,
 )

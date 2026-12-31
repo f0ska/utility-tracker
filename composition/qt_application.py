@@ -130,6 +130,7 @@ class QtDesktop:
             settings=SettingsServices(
                 theme=self._theme, apply_theme=apply_theme, backups=self.backup_session,
                 restart=self._restart_with, updates=self.update_session, menu=self.launch.menu,
+                reporting=desktop.workflows,
             ),
         )
         self._show(shell)

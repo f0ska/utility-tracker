@@ -15,6 +15,7 @@ from adapters.household_periods import HouseholdPeriodReader, HouseholdPeriods
 from adapters.sqlite_households import SQLiteHouseholds
 from application.household_storage import HouseholdChargeSnapshot
 from core.catalog import ChargeKind
+from core.configuration_validation import HouseholdError
 from core.households import (
     HouseholdService,
     ResolvedService,
@@ -79,17 +80,19 @@ class MonthlyAmountTests(unittest.TestCase):
         self.assertEqual((history_charge.catalog_service_id, history_charge.catalog_service_title, history_charge.service_type_id), ('c', 'Catalogue title', None))
         self.today = date(2026, 3, 15)
         editor = self.periods.editor('h','2026-02')
-        with self.assertRaises(PeriodCalculationError):
-            self.periods.save(editor, (UtilityPeriodInput('s'),))
-        self.assertEqual(self.conn.execute("SELECT count(*) FROM household_periods WHERE month='2026-02'").fetchone()[0], 0)
+        for missing in (None, AmountUpdate(None)):
+            with self.subTest(missing=missing):
+                with self.assertRaisesRegex(HouseholdError, 'No eligible readings or charges'):
+                    self.periods.save(editor, (UtilityPeriodInput('s', billed=missing),))
+                self.assertEqual(self.conn.execute("SELECT count(*) FROM household_periods WHERE month='2026-02'").fetchone()[0], 0)
         charge = self.periods.save(editor, (UtilityPeriodInput('s', billed=AmountUpdate(Decimal('42.50'))),)).charges[0]
         self.assertEqual(charge.billed, Decimal('42.50'))
 
     def test_invalid_amounts_roll_back_month(self):
-        for amount in (None, Decimal('-1'), Decimal('NaN'), Decimal('Infinity')):
+        for amount in (Decimal('-1'), Decimal('NaN'), Decimal('Infinity')):
             with self.subTest(amount=amount):
                 editor = self.periods.editor('h','2026-01')
-                with self.assertRaises(PeriodCalculationError):
+                with self.assertRaisesRegex(PeriodCalculationError, 'finite and non-negative'):
                     self.periods.save(editor, (UtilityPeriodInput('s', billed=AmountUpdate(amount)),))
                 self.assertEqual(self.conn.execute('SELECT count(*) FROM household_periods').fetchone()[0], 0)
 

@@ -212,7 +212,7 @@ class UtilityTrackerApp(Gtk.Application):
         services = SettingsServices(
             theme=self._appearance, apply_theme=lambda mode: apply_theme(display, mode),
             backups=self.backup_session, restart=self.launch.restart_with,
-            updates=self.update_session, menu=self.launch.menu,
+            updates=self.update_session, menu=self.launch.menu, reporting=self.workflows,
         )
         build_shell(self._shell, services, catalogue_only=self.launch.catalogue_only)
         self._shell._start_shell_navigation()

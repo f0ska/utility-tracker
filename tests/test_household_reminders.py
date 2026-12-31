@@ -1,5 +1,6 @@
 """Completed-month collection prompts explain endpoints without altering history."""
 from datetime import datetime
+from unittest.mock import patch
 
 from adapters.household_periods import HouseholdPeriodReader
 from core.metering import MeasurementChannel, MeasurementStream, MonthlyReading
@@ -71,7 +72,9 @@ def multi_stream_fixture(case):
 
 class HouseholdReminderTests(HouseholdFixture):
     def reminders(self, month='2026-03'):
-        return HouseholdPeriodReader(self.periods, self.a).get_reminders(datetime.fromisoformat(month + '-21'))
+        today = datetime.fromisoformat(month + '-21')
+        with patch.object(self.store, '_desktop_clock', lambda: today):
+            return HouseholdPeriodReader(self.periods, self.a).get_reminders(today)
 
     def assert_explanation(self, reminders, *months, titles=('Water',)):
         self.assertEqual(1, len(reminders))
@@ -86,6 +89,7 @@ class HouseholdReminderTests(HouseholdFixture):
 
     def test_multi_stream_consumer_associations_and_read_only(self):
         expected = multi_stream_fixture(self)
+        self.reminders('2026-04')
         before = tuple(self.conn.iterdump())
         for _ in range(2):
             reminders = self.reminders('2026-04')
@@ -139,10 +143,15 @@ class HouseholdReminderTests(HouseholdFixture):
         self.assertEqual((), self.reminders())
         self.assertEqual((), HouseholdPeriodReader(self.periods, self.a).list_periods())
 
-    def test_month_boundaries_request_only_the_previous_month_without_writes(self):
+    def test_month_boundaries_request_only_the_open_month_and_retain_it(self):
         self.install(self.a, 'a')
         reader = HouseholdPeriodReader(self.periods, self.a)
-        before = tuple(self.conn.iterdump())
+
+        def business_records():
+            return tuple(line for line in self.conn.iterdump()
+                         if not line.startswith('INSERT INTO "household_reporting_openings"'))
+
+        before = business_records()
         for today, due_month, preceding_month in (
             ('2026-10-27', '2026-09', '2026-08'),
             ('2026-10-31', '2026-09', '2026-08'),
@@ -150,8 +159,14 @@ class HouseholdReminderTests(HouseholdFixture):
             ('2027-01-01', '2026-12', '2026-11'),
         ):
             with self.subTest(today=today):
-                reminders = reader.get_reminders(datetime.fromisoformat(today))
+                now = datetime.fromisoformat(today)
+                with patch.object(self.store, '_desktop_clock', lambda: now):
+                    reminders = reader.get_reminders(now)
                 self.assert_explanation(reminders, due_month)
                 self.assertNotIn(preceding_month, reminders[0].message)
                 self.assertNotIn(today[:7], reminders[0].message)
-                self.assertEqual(before, tuple(self.conn.iterdump()))
+                retained_month, = self.conn.execute(
+                    'SELECT month FROM household_reporting_openings WHERE household_id=?', (self.a,),
+                ).fetchone()
+                self.assertEqual(due_month, retained_month)
+                self.assertEqual(before, business_records())

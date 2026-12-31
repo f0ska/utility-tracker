@@ -129,8 +129,11 @@ class HouseholdSchemaTests(unittest.TestCase):
 
     def test_restart_is_empty_idempotent_and_preserves_legacy(self):
         db_households.initialize(self.conn)
-        for (name,) in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'household_%' AND name<>'household_schema_versions'"):
+        for (name,) in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'household_%' AND name NOT IN ('household_schema_versions','household_reporting_default')"):
             self.assertEqual(self.conn.execute(f'SELECT count(*) FROM {name}').fetchone()[0], 0, name)
+        self.assertEqual(self.conn.execute(
+            'SELECT days,revision FROM household_reporting_default WHERE singleton=1',
+        ).fetchall(), [(0, 0)])
         after = tuple(line for line in self.conn.iterdump() if 'household_' not in line and not any('\"' + name + '\"' in line for name in db_utility_configuration.TABLES) and not line.startswith(('CREATE TRIGGER household_', 'CREATE INDEX household_')))
         # Independently compare every original table's row payload, including legacy money.
         self.assertEqual([line for line in self.before if line.startswith('INSERT INTO')], [line for line in after if line.startswith('INSERT INTO')])

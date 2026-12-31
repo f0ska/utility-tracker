@@ -14,6 +14,29 @@ A small native GTK 4 and Qt desktop app for tracking household utility readings,
 - Application log with a lightweight in-app warning banner
 - Daily check for a newer version in the Windows and Linux packages
 
+## Submitting monthly readings
+
+Use Settings to choose when monthly entry opens. The default is zero days
+from the first day of the following month in Kyiv. A negative offset opens
+entry earlier, and a positive offset opens it later. For example, −1 allows
+December entry on December 31. Each provider can inherit the global offset or
+use its own value, including an explicit zero. A service uses the offset of the
+company receiving its readings when a separate submission account is configured.
+Otherwise, it uses the service provider's offset.
+
+The earliest opening date among active services opens the next reporting month
+and closes the previous one. Other services become available on their own dates.
+A shared meter can be entered from the earliest date of the services using it.
+Changing an offset can move a field's availability date. The last opened month
+remains in effect until a later month opens.
+
+Submit the available values and return to the open month to fill the remaining
+fields. A blank leaves the field as it was, and zero is a submitted value.
+The dashboard shows progress for the open month. Each service is charged as
+soon as it has all required inputs, including every zone of its meters. If the
+month closes while a service is still incomplete, that service's next complete
+calculation uses its last applicable billing baseline.
+
 ## Requirements
 
 - Python 3

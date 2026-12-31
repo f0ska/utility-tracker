@@ -23,6 +23,7 @@ from application.desktop.contract import (
     PaymentForm,
     PeriodForm,
     QuickReportScreen,
+    ReportingOffsetForm,
     SubmitBalanceAdjustment,
     SubmitBilled,
     SubmitExport,
@@ -143,7 +144,12 @@ class _SharedPlanCopyAndCancelWorkflows(Protocol):
     def copy_plan(self, form: SharedPlanForm, name: str) -> HouseholdPlan: ...
 
 
-class _CatalogueOperations(Protocol):
+class DesktopReportingSettingsWorkflows(Protocol):
+    def reporting_offset_form(self, provider_id: str | None = None) -> ReportingOffsetForm: ...
+    def submit_reporting_offset(self, form: ReportingOffsetForm, text: str | None) -> ReportingOffsetForm: ...
+
+
+class _CatalogueOperations(DesktopReportingSettingsWorkflows, Protocol):
     def list_suppliers(self) -> tuple[Supplier, ...]: ...
     def create_provider(self, name: str) -> Supplier: ...
     def list_provider_offerings(self, provider_id: str | None = None, service_type_id: str | None = None) -> tuple[ProviderOffering, ...]: ...

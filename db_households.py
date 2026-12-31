@@ -1,5 +1,6 @@
 """Additive, empty household workspace schema; never adopts legacy facts."""
 import sqlite3
+from collections.abc import Container
 
 from core.household_migration.families import (
     CLOSED_ACCOUNT_MONTH_TABLE,
@@ -8,6 +9,7 @@ from core.household_migration.families import (
     METER_INSTALLATION_FAMILIES,
     PARTIAL_PERIOD_TABLE,
     PROVIDER_HANDOFF_TABLE,
+    REPORTING_CALENDAR_FAMILIES,
     RESOURCE_STOP_TABLE,
     TERMINAL_SETTLEMENT_TABLE,
 )
@@ -23,6 +25,32 @@ _REVISION = 'revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0)'
 _SERVICE = 'FOREIGN KEY(household_id,service_id) REFERENCES household_services(household_id,service_id)'
 _ACCOUNT = 'FOREIGN KEY(household_id,account_id) REFERENCES household_accounts(household_id,account_id)'
 _CHARGE = 'FOREIGN KEY(household_id,month,service_id) REFERENCES household_charges(household_id,month,service_id)'
+_REPORTING_SCHEMAS = dict(zip(REPORTING_CALENDAR_FAMILIES, (
+    f'''CREATE TABLE household_reporting_default (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        days INTEGER NOT NULL CHECK(typeof(days)='integer'), {_REVISION})''',
+    f'''CREATE TABLE household_reporting_overrides (
+        provider_id TEXT PRIMARY KEY NOT NULL REFERENCES metering_suppliers(supplier_id) ON DELETE CASCADE,
+        days INTEGER CHECK(typeof(days) IN ('null','integer')), {_REVISION})''',
+    f'''CREATE TABLE household_reporting_openings (
+        household_id TEXT PRIMARY KEY NOT NULL REFERENCES metering_households(household_id) ON DELETE CASCADE,
+        {_month('month')})''',
+), strict=True))
+
+
+def initialize_reporting_calendar(connection: sqlite3.Connection, tables: Container[str]) -> None:
+    for table, schema in _REPORTING_SCHEMAS.items():
+        if table not in tables:
+            connection.execute(schema)
+            continue
+        actual = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE name=? AND type='table'", (table,),
+        ).fetchone()[0]
+        if actual != schema or connection.execute(f'PRAGMA foreign_key_check({table})').fetchone():
+            raise HouseholdError('Incompatible reporting calendar schema or data: ' + table)
+    connection.execute('INSERT OR IGNORE INTO household_reporting_default VALUES (1,0,0)')
+
+
 _TERMINAL_SCHEMAS = {
     CLOSED_ACCOUNT_MONTH_TABLE: f'''CREATE TABLE {CLOSED_ACCOUNT_MONTH_TABLE} (
         household_id TEXT NOT NULL, account_id TEXT NOT NULL, {_month('month')},
@@ -255,6 +283,7 @@ def initialize(connection: sqlite3.Connection) -> None:
                 ).fetchone()[0]
                 if actual != schema or connection.execute(f'PRAGMA foreign_key_check({table})').fetchone():
                     raise HouseholdError('Incompatible terminal settlement schema or data: ' + table)
+        initialize_reporting_calendar(connection, tables)
         from db_household_migration import initialize as initialize_migration
         initialize_migration(connection)
         from db_utility_configuration import initialize as initialize_configuration

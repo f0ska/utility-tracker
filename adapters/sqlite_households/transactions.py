@@ -21,10 +21,10 @@ class HouseholdTransactions:
         with self.connection_factory() as conn:
             db_households.initialize(conn)
 
-    def _before_write(self, conn: sqlite3.Connection) -> None:
+    def _before_write(self, conn: sqlite3.Connection) -> object:
         pass
 
-    def _before_commit(self, conn: sqlite3.Connection) -> None:
+    def _before_commit(self, conn: sqlite3.Connection, write_state: object) -> None:
         pass
 
     @contextmanager
@@ -34,11 +34,10 @@ class HouseholdTransactions:
             conn.execute('PRAGMA foreign_keys=ON')
             try:
                 conn.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
-                if write:
-                    self._before_write(conn)
+                write_state = self._before_write(conn) if write else None
                 yield conn
                 if write:
-                    self._before_commit(conn)
+                    self._before_commit(conn, write_state)
                 conn.commit()
             except sqlite3.IntegrityError as error:
                 conn.rollback()

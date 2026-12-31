@@ -1,15 +1,47 @@
+import re
 
+from application.desktop.contract import (
+    ConflictError,
+    FieldProblem,
+    ReportingOffsetForm,
+    ValidationError,
+)
 from application.desktop.household_contract import SharedPlanForm
-from core.households import HouseholdConflictError
+from core.households import HouseholdConflictError, HouseholdError
 
 
 class DesktopHouseholdSettingsWorkflow:
-    """Shared-plan previews retain initiating context and show every consumer."""
+    """Revision-aware reporting settings and retained shared-plan previews."""
     def __init__(self, selection, storage, tariffs):
         self.selection = selection
         self.storage = storage
         self.tariffs = tariffs
         self._previews = {}
+
+    def reporting_offset_form(self, provider_id: str | None = None) -> ReportingOffsetForm:
+        offset = self.storage.reporting_offset(provider_id)
+        return ReportingOffsetForm(provider_id, offset.days, offset.revision)
+
+    def submit_reporting_offset(self, form: ReportingOffsetForm, text: str | None) -> ReportingOffsetForm:
+        try:
+            days = None
+            if text is not None or form.provider_id is None:
+                raw = '' if text is None else text.strip()
+                if re.fullmatch(r'[+-]?[0-9]+', raw) is None:
+                    raise ValueError
+                days = int(raw)
+        except ValueError:
+            message = 'Вкажіть цілу кількість днів.'
+            raise ValidationError(message, (FieldProblem('reporting_offset', message),)) from None
+
+        try:
+            updated = self.storage.save_reporting_offset(days, form.revision, provider_id=form.provider_id)
+        except HouseholdConflictError as error:
+            raise ConflictError(str(error)) from error
+        except HouseholdError as error:
+            message = str(error)
+            raise ValidationError(message, (FieldProblem('reporting_offset', message),)) from error
+        return ReportingOffsetForm(form.provider_id, updated.days, updated.revision)
 
     def invalidate_confirmations(self):
         for token in self._previews:

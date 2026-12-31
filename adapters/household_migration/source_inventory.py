@@ -17,6 +17,7 @@ from core.household_migration.families import (
     MIGRATION_FAMILIES,
     OPTIONAL_TARGET_FAMILIES,
     PROVIDER_AVAILABILITY_FAMILIES,
+    REPORTING_CALENDAR_FAMILIES,
     SOURCE_FAMILIES,
     TARGET_FAMILIES,
     UTILITY_CONFIGURATION_FAMILIES,
@@ -229,7 +230,7 @@ def inventory(conn: sqlite3.Connection) -> SourceInventory:
     normalized = dict(conn.execute('SELECT key,value FROM normalized_state'))
     versions = [r[0] for r in conn.execute('SELECT version FROM schema_migrations')]
     nonempty = {r["household_id"] for r in rowsets.get(DISPLACED_ACCOUNT_TABLE, ())} | {r['household_id'] for name in TARGET_FAMILIES if name not in ('household_workspace_state', 'household_plans', 'household_plan_components', 'household_plan_rates') for r in rowsets[name] if 'household_id' in r}
-    nonempty.update(r["household_id"] for name in OPTIONAL_TARGET_FAMILIES for r in rowsets.get(name, ()))
+    nonempty.update(r["household_id"] for name in set(OPTIONAL_TARGET_FAMILIES) - set(REPORTING_CALENDAR_FAMILIES) for r in rowsets.get(name, ()))
     nonempty.update(_configuration_occupancy(rowsets))
     return SourceInventory(digest, tuple(tables), accepted_schema, max(versions, default=0), normalized.get('authoritative') == '1', schema_version(conn, 'metering_schema_versions'), schema_version(conn, 'household_schema_versions'), tuple(services), channels, tuple(sorted(account_keys)), tuple(snapshots), tuple(identities), (), tuple(sorted(nonempty)), tuple(provenance_errors), endpoints, tuple(lines), real,
                            tuple(r['household_id'] for r in rowsets.get(HOUSEHOLD_ARCHIVE_TABLE, ())), cutoffs)

@@ -59,7 +59,7 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
     values = staticmethod(fixtures.UtilityConfigurationPeriodTests.values)
     install = fixtures.UtilityConfigurationPeriodTests.install
     save = fixtures.UtilityConfigurationPeriodTests.save
-    save_period = fixtures.UtilityConfigurationPeriodTests.save_period
+    open_period = fixtures.UtilityConfigurationPeriodTests.open_period
 
     def rows(self):
         return {r[0]: tuple(tuple(v) for v in self.conn.execute('SELECT * FROM "' + r[0] + '" ORDER BY rowid'))
@@ -131,11 +131,11 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
     def test_sum_missing_target_endpoint_rolls_back_other_endpoint_even_when_billed(self):
         self.meters.commit(self.meters.prepare(self.h, 'cold', 'install'), self.values('100'))
         self.meters.commit(self.meters.prepare(self.h, 'hot', 'install'), self.values('100'))
-        editor = self.periods.editor(self.h, '2026-02')
+        editor = self.open_period('2026-02')
         episode = self.conn.execute("SELECT episode_id FROM metering_episodes WHERE stream_id='cold'").fetchone()[0]
         before = self.rows()
-        with self.assertRaisesRegex(HouseholdError, 'endpoints required'):
-            self.save_period(editor, (UtilityPeriodInput(self.service.service_id, billed=AmountUpdate(Decimal('42'))),),
+        with self.assertRaisesRegex(HouseholdError, 'requires complete meter readings'):
+            self.periods.save(editor, (UtilityPeriodInput(self.service.service_id, billed=AmountUpdate(Decimal('42'))),),
                               (HouseholdStreamInput('cold', episode, self.values('105')),))
         self.assertEqual(before, self.rows())
 
@@ -162,8 +162,8 @@ class UtilityConfigurationWorkflowTests(unittest.TestCase):
                 self.assertEqual(opening, cold_episode.opening.month)
                 self.assertEqual(closing, cold_episode.closing.month if cold_episode.closing else None)
                 hot_episode, = hot.episodes
-                editor = self.periods.editor(self.h, '2026-02')
-                saved = self.save_period(
+                editor = self.open_period('2026-02')
+                saved = self.periods.save(
                     editor, (UtilityPeriodInput(service.service_id), UtilityPeriodInput(hot_service.service_id)), (
                         HouseholdStreamInput('catalogue-hot', hot_episode.episode_id, values('110'), '2026-02'),
                     ),

@@ -143,6 +143,10 @@ class PeriodCalculationError(ValueError):
 RateInterval: TypeAlias = tuple[date, date, Decimal]
 
 
+class UnavailablePricingError(PeriodCalculationError):
+    pass
+
+
 class IncompleteMeterReadingsError(PeriodCalculationError):
     pass
 
@@ -306,9 +310,9 @@ def _rate_intervals(
     )
     applicable = [(when, value) for when, value in normalized if when <= start.isoformat()]
     if not applicable:
-        raise PeriodCalculationError(f"No tariff for component {component_key} in {period}")
+        raise UnavailablePricingError(f"No tariff for component {component_key} in {period}")
     if applicable[-1][1] is None:
-        raise PeriodCalculationError(f"Tariff is unavailable for component {component_key} in {period}")
+        raise UnavailablePricingError(f"Tariff is unavailable for component {component_key} in {period}")
     initial_rate = applicable[-1][1]
     assert initial_rate is not None
     points: list[tuple[date, Decimal]] = [(start, initial_rate)]
@@ -316,7 +320,7 @@ def _rate_intervals(
         changed = date.fromisoformat(when)
         if start < changed < end:
             if value is None:
-                raise PeriodCalculationError(f"Tariff is unavailable for component {component_key} in {period}")
+                raise UnavailablePricingError(f"Tariff is unavailable for component {component_key} in {period}")
             if value == points[-1][1]:
                 continue
             points.append((changed, value))

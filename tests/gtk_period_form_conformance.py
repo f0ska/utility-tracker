@@ -153,7 +153,6 @@ class GtkPeriodFormConformanceTests(unittest.TestCase):
         self.assertIs(PeriodFormMode.AMEND, command.mode)
         self.assertEqual({
             "electricity.reading.night": "5311,5",
-            "electricity.reading.day": "10450",
             "gas_dist.quantity.distribution": "70.66",
         }, dict(command.values))
 

@@ -6,7 +6,6 @@ from decimal import Decimal
 from typing import cast
 from zoneinfo import ZoneInfo
 
-from application.desktop.contract import ValidationError
 from application.desktop.household_contract import (
     AccountCorrectionForm,
     AccountReplacementPreview,
@@ -17,7 +16,6 @@ from application.desktop.household_contract import (
     HouseholdResumeForm,
     HouseholdTerminalForm,
 )
-from application.desktop.support import previous_period
 from application.household_storage import (
     AccountCorrectionState,
     HouseholdMeterStorage,
@@ -165,13 +163,11 @@ class DesktopHouseholdWorkflow:
             raise HouseholdConflictError('Стан оселі змінився. Відкрийте форму знову')
         self.periods.commit_terminal(form.preparation, readings)
 
-    def month_form(self, month: str, *, amend: bool = False) -> HouseholdMonthForm:
+    def month_form(self, month: str | None, *, amend: bool = False) -> HouseholdMonthForm:
         household = self.require_context(self.context)
         if self.periods is None:
             raise HouseholdError('Household period storage is unavailable')
         editor = self.periods.reading_editor(household, month, amend=amend)
-        if editor.period_revision is None and editor.unavailable_reason is None and month != previous_period(self._clock()):
-            raise ValidationError('Показники можна подавати лише за попередній календарний місяць')
         return HouseholdMonthForm(self.context, editor, amend)
 
     def submit_month(self, form: HouseholdMonthForm, inputs: tuple[UtilityPeriodInput, ...], readings: tuple[HouseholdStreamInput, ...] = ()) -> HouseholdPeriodSnapshot:
@@ -180,8 +176,6 @@ class DesktopHouseholdWorkflow:
             raise HouseholdError('Foreign period editor')
         if self.periods is None:
             raise HouseholdError('Household period storage is unavailable')
-        if form.editor.month != previous_period(self._clock()):
-            raise ValidationError('Показники можна подавати лише за попередній календарний місяць')
         return self.periods.save(form.editor, inputs, readings)
 
 

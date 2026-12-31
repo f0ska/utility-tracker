@@ -334,8 +334,9 @@ class QtHouseholdConformanceTests(
             'a', installed.episodes[0].episode_id, MonthlyReading('2026-02', self.values('120')),
             expected_revision=installed.revision,
         )
-        terminal = self.periods.prepare_terminal(self.a, retiring, date(2026, 2, 28), resource_stop=False)
-        self.periods.commit_terminal(terminal, ())
+        with self.reporting_clock('2026-02'):
+            terminal = self.periods.prepare_terminal(self.a, retiring, date(2026, 2, 28), resource_stop=False)
+            self.periods.commit_terminal(terminal, ())
         HouseholdLedger(self.store, self.a).update_billed('2026-02', retiring, Decimal(0))
         self.now = datetime(2026, 3, 21)
         shell, _, _ = self.shell()

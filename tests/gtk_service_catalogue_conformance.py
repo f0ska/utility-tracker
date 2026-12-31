@@ -46,7 +46,7 @@ class CatalogueWorkflowContractTests(TestCase):
             'create_plan', 'copy_plan', 'cancel_plan', 'create_provider',
             'list_catalog_services', 'list_provider_services', 'list_service_tariff_plans',
             'list_plans', 'list_provider_cutoffs', 'list_utility_plans', 'rename_provider',
-            'prepare_provider_cutoff', 'commit_provider_cutoff',
+            'prepare_provider_cutoff', 'commit_provider_cutoff', 'reporting_offset_form', 'submit_reporting_offset',
             'save_catalog_service_with_providers', 'create_service_tariff_plan',
         }
         contract = get_type_hints(CatalogueScreen.__init__)['workflows']

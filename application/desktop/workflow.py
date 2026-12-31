@@ -16,7 +16,11 @@ from application.desktop.billing_workflow import (
     _household_financial_call,
 )
 from application.desktop.contract import *  # Re-export the established desktop API.
-from application.desktop.contract import GettingStartedProgress, QuickReportCard
+from application.desktop.contract import (
+    GettingStartedProgress,
+    QuickReportCard,
+    ReportingOffsetForm,
+)
 from application.desktop.household_contract import (
     AccountCorrectionForm,
     AccountReplacementPreview,
@@ -79,7 +83,7 @@ class DesktopWorkflow:
         self._clock = clock
         self._export_builder = export_builder
         self._quick_report_builder = quick_report_builder
-        self._period = DesktopHouseholdPeriodWorkflow(household, clock)
+        self._period = DesktopHouseholdPeriodWorkflow(household)
 
     @property
     def context(self):
@@ -183,7 +187,8 @@ class DesktopWorkflow:
                 self._clock().strftime('%Y-%m'), message, (), (), False, False,
                 None, 'one_per_service', 'Обрано до оплати', self.context,
             )
-        screen = self._read_workflow().dashboard()
+        editor = self.household.month_form(None).editor
+        screen = self._read_workflow().dashboard(editor)
         if screen.context is not None and screen.context.household_id is not None:
             screen = replace(screen, provider_notices=self.provider_availability_notices(screen.context.household_id))
         return screen
@@ -266,6 +271,12 @@ class DesktopWorkflow:
 
     def list_provider_services(self, provider_id: str | None = None, catalog_service_id: str | None = None) -> tuple[ProviderService, ...]:
         return self._catalogue.list_provider_services(provider_id, catalog_service_id)
+
+    def reporting_offset_form(self, provider_id: str | None = None) -> ReportingOffsetForm:
+        return self.household_settings.reporting_offset_form(provider_id)
+
+    def submit_reporting_offset(self, form: ReportingOffsetForm, text: str | None) -> ReportingOffsetForm:
+        return self.household_settings.submit_reporting_offset(form, text)
 
     def list_provider_cutoffs(self) -> tuple[ProviderCutoff, ...]:
         return self._catalogue.list_provider_cutoffs()

@@ -42,8 +42,8 @@ class GtkPeriodForm:
         self._root = self._page.body
         period_group = self._page.add_section()
         entry_row(period_group, PERIOD_CAPTION, form.period, editable=False)
-        if form.unavailable_reason:
-            self._page.add_section(description=form.unavailable_reason)
+        if hint := form.unavailable_reason or form.entry_hint:
+            self._page.add_section(description=hint)
         for group in form.groups:
             self._group = self._page.add_section(group.title, group.reading_status or None)
             for field in group.fields:
@@ -85,5 +85,5 @@ class GtkPeriodForm:
     def _submit(self, _button):
         self._on_submit(self._form.submission({
             key: entry.get_text()
-            for key, entry in self._entries.items()
+            for key, entry in self._entries.items() if entry.get_sensitive()
         }))

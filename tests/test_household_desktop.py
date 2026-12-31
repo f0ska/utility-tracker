@@ -102,7 +102,9 @@ def history_fixture(case, workflow):
 
 class HouseholdDesktopTests(HouseholdFixture):
     def period_fixture_form(self, workflow, month):
-        with patch.object(workflow.household, '_clock', lambda: reporting_day(month)):
+        def clock():
+            return reporting_day(month)
+        with patch.object(workflow.household, '_clock', clock), patch.object(workflow._catalogue, '_desktop_clock', clock):
             return workflow.period_form(month)
 
     def submit_period_fixture(self, workflow, command):
@@ -807,6 +809,30 @@ class HouseholdDesktopTests(HouseholdFixture):
         charge, = self.periods.read(household, '2026-01').charges
         self.assertEqual((service.service_id, Decimal(20)), (charge.service_id, charge.calculated))
 
+    def test_dashboard_reports_ordinary_completion_after_only_terminal_settlement(self):
+        now = [datetime(2026, 1, 21)]
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
+        provider = self.catalogue_service_fixture(workflow, 'metered')
+        home, _, service, stream = self.connect_catalogue_service(
+            workflow, provider, 'metered', '2026-01', 'Terminal only',
+        )
+        assert stream is not None
+        workflow.submit_meter(workflow.meter_form(stream, 'install'), self.values('100'))
+        cutoff = ProviderCutoff(provider, None, '2026-02')
+        workflow.commit_provider_cutoff(workflow.prepare_provider_cutoff(cutoff))
+        now[0] = datetime(2026, 2, 21)
+        terminal = workflow.terminal_form(service, date(2026, 1, 31), resource_stop=False)
+        (source, endpoint), = terminal.preparation.endpoints
+        workflow.submit_terminal(terminal, (HouseholdStreamInput(source, endpoint.episode_id, self.values('110')),))
+
+        editor = self.periods.editor(home, '2026-01')
+        self.assertTrue(editor.partial)
+        self.assertEqual(((), ()), (editor.services, editor.pending_readings))
+        self.assertIn(
+            'Для звичайного подання всі дані вже внесено.',
+            [reminder.message for reminder in workflow.dashboard().reminders],
+        )
+
     def test_retrospective_cutoff_accepts_absent_meter_for_another_service(self):
         self.retrospective_cutoff(True)
 
@@ -893,9 +919,9 @@ class HouseholdDesktopTests(HouseholdFixture):
         original = meter.load_stream(stream)
         episode, = original.episodes
         values = self.values('120')
-        before = tuple(conn.iterdump())
         periods = HouseholdPeriods(self.store)
         june = periods.editor(home, '2026-06')
+        before = tuple(conn.iterdump())
         with self.assertRaisesRegex(HouseholdError, '2026-03'):
             periods.save(june, (UtilityPeriodInput(service),), (
                 HouseholdStreamInput(stream, episode.episode_id, self.values('130'), '2026-06'),
@@ -1228,8 +1254,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             workflow.commit_service(prepared, readings=submission)
         charge, = self.periods.read(home, '2026-02').charges
         self.assertEqual((retiring, Decimal('50'), old_account), (charge.service_id, charge.lines[0].quantity, charge.account_id))
-        with self.assertRaises(ValidationError):
-            workflow.period_form('2026-02')
+        self.assertTrue(workflow.period_form('2026-02').unavailable_reason)
         now[0] = date(2026, 3, 1)
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now[0])
         form = workflow.period_form('2026-02')
@@ -1385,6 +1410,111 @@ class HouseholdDesktopTests(HouseholdFixture):
         workflow.select_household(other_home)
         self.assertEqual(old, workflow.resolve_service(other_service, '2026-02').assignment.provider_id)
         self.assertEqual(-Decimal('2'), workflow.account_settlement(other_account).balance)
+
+    def test_early_readings_continue_through_partial_entry_and_rollover(self):
+        now = datetime(2026, 1, 31)
+        self.store._desktop_clock = lambda: now
+        home = self.store.create_household('Early household').household_id
+        water_provider = self.store.create_supplier('Water provider').supplier_id
+        external = self.store.create_supplier_account(home, water_provider, 'water')
+        water_account = self.store.create_account(home, 'Water', external.supplier_account_id)
+        water_rates = {key: (TariffRateDefinition('2026-01-01', Decimal(1)),)
+                       for key in ('supply', 'drainage', 'subscription')}
+        water_plan = self.store.create_plan('water', 'Water', water_provider, water_rates)
+        create_stream(self.meters, MeasurementStream('water', home, (MeasurementChannel('main', 'main', 'м³'),)))
+        create_preset_service(self.store, home, 'water', 'Water', '2026-01', water_account.account_id,
+                              water_plan.plan_id, bindings=(('supply', 'water', 'main'), ('drainage', 'water', 'main')))
+        self.install(home, 'water')
+        provider = self.store.create_supplier('Electricity provider').supplier_id
+        external = self.store.create_supplier_account(home, provider, 'electricity')
+        account = self.store.create_account(home, 'Electricity', external.supplier_account_id)
+        rates = {zone: (TariffRateDefinition('2026-01-01', Decimal(1)),) for zone in ('day', 'night')}
+        plan = self.store.create_plan('electricity', 'Electricity', provider, rates)
+        stream = 'electricity'
+        zones = tuple(MeasurementChannel(zone, zone, 'кВт·год') for zone in rates)
+        create_stream(self.meters, MeasurementStream(stream, home, zones))
+        electricity = create_preset_service(
+            self.store, home, 'electricity', 'Electricity', '2026-01', account.account_id,
+            plan.plan_id, bindings=tuple((zone, stream, zone) for zone in rates),
+        )
+        self.meters.commit(self.meters.prepare(home, stream, 'install'), tuple(
+            ChannelValue(zone, Decimal(0)) for zone in rates
+        ))
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now)
+        workflow.select_household(home)
+        offset = workflow.reporting_offset_form(provider)
+        workflow.submit_reporting_offset(offset, '-1')
+
+        def fields(form):
+            return {field.key: field for group in form.groups for field in group.fields}
+
+        day, night = (f'stream.electricity.2026-01.{zone}' for zone in ('day', 'night'))
+        water = 'stream.water.2026-01.main'
+        start = workflow.period_form()
+        self.assertEqual('2026-01', start.period)
+        self.assertEqual('Доступно з 01.02.2026', fields(start)[water].lock_reason)
+        self.assertTrue(fields(start)[day].editable)
+        dashboard = workflow.dashboard()
+        self.assertFalse(dashboard.cards)
+        self.assertIn('2026', dashboard.reminders[0].title)
+        self.assertIn('Показників залишилося подати: 3.', dashboard.reminders[0].message)
+        with self.assertRaises(ValidationError):
+            workflow.submit_period(start.submission({water: '110'}))
+        self.assertEqual(
+            'Частину даних місяця збережено',
+            workflow.submit_period(start.submission({day: '0', night: '', water: ''})).notice,
+        )
+        self.assertIn(
+            'Збережено нарахувань: 0. Послуг очікують на завершення: 2. Показників залишилося подати: 2.',
+            workflow.dashboard().reminders[0].message,
+        )
+        with self.assertRaises(ConflictError):
+            workflow.submit_period(start.submission({night: '5'}))
+
+        workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now)
+        append = workflow.period_form()
+        self.assertNotIn(day, fields(append))
+        amendment = workflow.period_form(amend=True)
+        saved, = fields(amendment).values()
+        self.assertEqual(Decimal(0), saved.initial)
+        self.assertTrue(saved.editable)
+        workflow.submit_period(amendment.submission({saved.key: '1'}))
+        append = workflow.period_form()
+        offset = workflow.reporting_offset_form(provider)
+        workflow.submit_reporting_offset(offset, None)
+        with self.assertRaises(ConflictError):
+            workflow.submit_period(append.submission({night: '0'}))
+        locked = workflow.period_form()
+        self.assertEqual('2026-01', locked.period)
+        self.assertFalse(fields(locked)[night].editable)
+        self.assertIn(
+            '. Подання даних доступне з 01.02.2026.', workflow.dashboard().reminders[0].message,
+        )
+        offset = workflow.reporting_offset_form(provider)
+        workflow.submit_reporting_offset(offset, '-1')
+        append = workflow.period_form()
+        workflow.submit_period(append.submission({night: '0'}))
+        dashboard = workflow.dashboard()
+        self.assertEqual('2026-01', dashboard.period)
+        self.assertEqual([electricity.service_id], [card.service_key for card in dashboard.cards])
+        self.assertIn('Послуг очікують на завершення: 1', dashboard.reminders[0].message)
+
+        now = datetime(2026, 2, 1)
+        append = workflow.period_form()
+        self.assertTrue(fields(append)[water].editable)
+        self.assertEqual(
+            'Місяць збережено повністю',
+            workflow.submit_period(append.submission({water: '110'})).notice,
+        )
+        self.assertIn('збережено повністю', workflow.dashboard().reminders[0].message)
+        now = datetime(2026, 2, 28)
+        closed = workflow.period_form('2026-01', amend=True)
+        self.assertTrue(fields(closed))
+        self.assertFalse(any(field.editable for field in fields(closed).values()))
+        self.assertIn('закритий', closed.unavailable_reason or '')
+        dashboard = workflow.dashboard()
+        self.assertEqual('2026-01', dashboard.period)
+        self.assertIn('Лютий', dashboard.reminders[0].title)
 
     def test_catalogue_metered_periods_share_tariff_with_independent_sources_and_accounts(self):
         workflow = self.build()
@@ -1598,7 +1728,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         group, = form.groups
         field, = group.fields
         self.assertEqual(service, group.service_key)
-        self.assertEqual((None, True, True), (field.initial, field.required, field.editable))
+        self.assertEqual((None, False, True), (field.initial, field.required, field.editable))
         before = self.facts()
         for values in ({}, {field.key: '-1'}, {field.key: 'NaN'}, {field.key: 'Infinity'}):
             with self.subTest(values=values):
@@ -1606,6 +1736,10 @@ class HouseholdDesktopTests(HouseholdFixture):
                     self.submit_period_fixture(workflow, form.submission(values))
                 self.assertEqual(before, self.facts())
         self.submit_period_fixture(workflow, form.submission({field.key: '41,25'}))
+        self.assertIn(
+            'Дані місяця збережено повністю.',
+            [reminder.message for reminder in workflow.dashboard().reminders],
+        )
         following = self.period_fixture_form(workflow, '2026-02')
         next_field, = following.groups[0].fields
         self.assertIsNone(next_field.initial)
@@ -1942,7 +2076,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         account = self.store.create_account(household, 'Waste account')
         plan = self.store.create_plan('garbage', 'Waste rate', rates={'monthly': (TariffRateDefinition('2026-01-01', Decimal('47.06')),)})
         service = create_preset_service(self.store, household, 'garbage', 'Waste', '2026-02', account.account_id, plan.plan_id)
-        self.save_period(self.periods.editor(household, '2026-02'), (UtilityPeriodInput(service.service_id),))
+        self.save_period(self.period_editor(household, '2026-02'), (UtilityPeriodInput(service.service_id),))
         workflow = self.build()
         workflow.select_household(household)
         card = workflow.dashboard().cards[0]
@@ -2114,6 +2248,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         now = datetime(2026, 4, 20)
         workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: now)
         workflow.select_household(self.a)
+        workflow.dashboard()
         before = tuple(self.conn.iterdump())
         for day, payment in ((20, 'Наближається термін оплати (до 20 числа)!'), (21, 'Термін оплати минув (до 20 числа)!')):
             now = datetime(2026, 4, day)
@@ -2140,8 +2275,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertIn('2026-12', missing[0].message)
         self.assertIn('Water', missing[0].message)
         self.assertIn('Hot water', missing[0].message)
-        for month in range(1, 13):
-            self.save(self.a, f'2026-{month:02d}', str(100 + 10 * month))
+        self.save(self.a, '2026-12', '220')
         before = self.facts()
         self.assertFalse(any(r.title == 'Потрібні показники' for r in workflow.dashboard().reminders))
         self.assertEqual(before, self.facts())
@@ -2565,6 +2699,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         expected = set("""list_provider_offerings list_utility_plans create_provider rename_provider validate_context select_household financial_form submit_financial history_reversal_form execute_action account_settlement balance_adjustment_form submit_balance_adjustment period_form submit_period billed_form submit_billed payment_form submit_payment dashboard history details quick_report export_form build_export metering_screen list_households create_household list_suppliers create_supplier list_supplier_accounts create_supplier_account list_accounts create_account list_plans create_plan list_services service_histories resolve_service assignment_form submit_assignment activity_form disconnection_form submit_activity resume_form submit_resume meter_form submit_meter plan_form preview_plan confirm_plan cancel_plan copy_plan""".split())
         expected.update("""list_catalog_services list_provider_services prepare_service commit_service create_service_tariff_plan list_service_tariff_plans""".split())
         expected.update(('terminal_form', 'submit_terminal'))
+        expected.update(('reporting_offset_form', 'submit_reporting_offset'))
         expected.update(('save_catalog_service_with_providers', 'getting_started'))
         expected.update(('displaced_account_ids', 'account_correction_form', 'submit_account_correction',
                          'preview_account_replacement', 'confirm_account_replacement'))

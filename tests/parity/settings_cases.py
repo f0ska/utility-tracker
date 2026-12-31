@@ -157,6 +157,59 @@ class SettingsCases:
         self.idle(desktop)
         self.assertTrue(self.control_enabled(save))
 
+    def test_reporting_schedule_retains_invalid_and_stale_edits_and_persists(self: Any):
+        _, _, view = self.open_settings()
+        offset = view.entries['reporting_offset']
+        save = self.find_button(view.widget, 'Зберегти зміщення')
+        self.assertEqual('0', view.text('reporting_offset'))
+        self.fill(offset, '-1.5')
+        self.click(save)
+        self.assertIn('Вкажіть цілу кількість днів.', self.rendered(view.widget))
+        self.assertEqual('-1.5', view.text('reporting_offset'))
+
+        concurrent = build_desktop_application(database=self.selection.path).workflows
+        concurrent.submit_reporting_offset(concurrent.reporting_offset_form(), '+2')
+        self.fill(offset, '-3')
+        self.click(save)
+        self.assertIn('Налаштування змінилися.', self.rendered(view.widget))
+        self.assertEqual('-3', view.text('reporting_offset'))
+        self.assertEqual(2, concurrent.reporting_offset_form().days)
+
+        _, _, reopened = self.open_settings()
+        self.assertEqual('2', reopened.text('reporting_offset'))
+        self.fill(reopened.entries['reporting_offset'], '-3')
+        self.click(self.find_button(reopened.widget, 'Зберегти зміщення'))
+        self.assertIn('Зміщення збережено.', self.rendered(reopened.widget))
+        _, _, persisted = self.open_settings()
+        self.assertEqual('-3', persisted.text('reporting_offset'))
+
+    def test_provider_schedule_can_override_with_zero_and_return_to_inheritance(self: Any):
+        workflows = build_desktop_application(database=self.selection.path).workflows
+        provider = workflows.create_provider('Первинний постачальник')
+        workflows.submit_reporting_offset(workflows.reporting_offset_form(), '-2')
+        desktop, _, _ = self.open_settings()
+        catalogue = self.catalogue(desktop)
+        editor = catalogue.edit_reporting_offset(provider)
+        editor.present()
+        self.assertEqual('inherit', editor.key('reporting_schedule'))
+        self.assertFalse(self.control_enabled(editor.entries['reporting_offset']))
+        self.choose(editor.choices['reporting_schedule'], 'override')
+        self.click(editor.save)
+        self.assertIn('Вкажіть цілу кількість днів.', self.rendered(editor.window))
+        self.fill(editor.entries['reporting_offset'], '0')
+        self.click(editor.save)
+        self.assertEqual(0, workflows.reporting_offset_form(provider.supplier_id).days)
+
+        renamed = workflows.rename_provider(provider.supplier_id, provider.name, 'Нова назва')
+        reopened = catalogue.edit_reporting_offset(renamed)
+        reopened.present()
+        self.assertEqual('override', reopened.key('reporting_schedule'))
+        self.assertEqual('0', reopened.text('reporting_offset'))
+        self.choose(reopened.choices['reporting_schedule'], 'inherit')
+        self.click(reopened.save)
+        self.assertIsNone(workflows.reporting_offset_form(provider.supplier_id).days)
+        self.assertEqual(-2, workflows.reporting_offset_form().days)
+
     def test_theme_applies_at_once_and_returns_after_a_failed_save(self: Any):
         self.stored.save_theme('light')
         _, _, view = self.open_settings()

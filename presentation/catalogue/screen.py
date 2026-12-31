@@ -17,6 +17,7 @@ from presentation.views import Card, CardArea, Editor, Filter, PageTabs
 from .providers import (
     new_provider_editor,
     provider_cutoff_editor,
+    provider_reporting_offset_editor,
     rename_provider_editor,
 )
 from .rates import UNSET, currency, price_text, rate_at, rate_text, shared_rate_rows
@@ -161,6 +162,8 @@ class CatalogueScreen:
             card = page.add_card(self._provider_names[provider_id], compact=True, long_menu=True)
             card.add_menu_command((provider_id, 'rename'), 'Редагувати назву',
                                   lambda record=provider: self.rename_provider(record))
+            card.add_menu_command((provider_id, 'reporting_offset'), 'Дата відкриття подання показників',
+                                  lambda record=provider: self.edit_reporting_offset(record))
             card.add_menu_command((provider_id, 'service'), 'Додати послугу',
                                   lambda key=provider_id: self.edit_service(locked_provider_id=key))
             card.add_menu_command((provider_id, 'tariff'), 'Додати тариф',
@@ -238,6 +241,11 @@ class CatalogueScreen:
     def rename_provider(self, provider: Supplier) -> Editor:
         return rename_provider_editor(
             self.workflows, lambda title: self._providers.new_editor(title, self.refresh), provider,
+        )
+
+    def edit_reporting_offset(self, provider: Supplier) -> Editor:
+        return provider_reporting_offset_editor(
+            self.workflows, lambda title: self._providers.new_editor(title, self._changed), provider,
         )
 
     def end_availability(

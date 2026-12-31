@@ -12,11 +12,10 @@ from application.desktop.contract import (
     UtilityFieldGroup,
     ValidationError,
 )
-from application.desktop.support import parse_decimal, previous_period
+from application.desktop.support import parse_decimal
 from core.metering import MeteringError
 from core.period_workflow import (
     AmountUpdate,
-    NamedValue,
     PeriodCalculationError,
     UtilityPeriodInput,
 )
@@ -24,9 +23,8 @@ from core.period_workflow import (
 
 class DesktopHouseholdPeriodWorkflow:
     """Desktop fields retain the complete scoped editor, including stream state."""
-    def __init__(self, selection, clock):
+    def __init__(self, selection):
         self.selection = selection
-        self.clock = clock
 
     def _domain_operation(self, operation, argument):
         from core.households import HouseholdConflictError, HouseholdError
@@ -52,16 +50,27 @@ class DesktopHouseholdPeriodWorkflow:
 
     def _period_form(self, period, installation_labels, amend):
 
-        from core.metering import calculate_monthly_consumption
-
-        retained = self.selection.month_form(period or previous_period(self.clock()), amend=amend)
+        retained = self.selection.month_form(period, amend=amend)
         editor = retained.editor
         if editor.period_revision is not None or editor.unavailable_reason:
             return self._saved_form(retained, installation_labels)
-        if editor.terminal_blockers:
-            months = ', '.join(sorted({month for _, month in editor.terminal_blockers}))
-            raise ValidationError(f'Спочатку подайте кінцеві показники за {months} у розділі «Лічильники».')
         from core.service_presets import BUILT_IN_PRESETS
+
+        terminals = dict(editor.terminal_blockers)
+        installations = set(editor.installation_blockers)
+        stream_dates = dict(editor.stream_dates)
+        service_dates = dict(editor.service_dates)
+        pending = {}
+        for stream, endpoint in editor.pending_readings:
+            pending.setdefault((stream, endpoint.channel_id), {})[endpoint.kind] = endpoint
+
+        def stream_lock(stream):
+            if stream in terminals:
+                return f'Спочатку подайте кінцеві показники за {terminals[stream]} у розділі «Лічильники».'
+            if stream in installations:
+                return 'Спочатку підтвердьте встановлення або початкові показники в розділі «Лічильники».'
+            if stream not in editor.eligible_streams:
+                return self._opens_on(stream_dates.get(stream))
 
         snapshots = {s.stream.stream_id: s for s in editor.streams}
         zone_labels = {}
@@ -119,6 +128,7 @@ class DesktopHouseholdPeriodWorkflow:
         quantities = {q.service_id: {v.key: v.value for v in q.values} for q in editor.quantity_values}
         titles = {s.service.service_id: s.service.title for s in editor.services}
         groups = []
+        can_save_without_values = not editor.services and editor.opening_arrived
         for service in editor.services:
             service_id = service.service.service_id
             preset = preset_for(service)
@@ -167,16 +177,21 @@ class DesktopHouseholdPeriodWorkflow:
                 if not catalogue and counts[label] > 1:
                     numbers[label] = numbers.get(label, 0) + 1
                     label = f'{label} {numbers[label]}'
-                consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, editor.month, allow_reporting_gaps=True)
-                missing = next((endpoint for endpoint in consumption.missing_endpoints
-                                if endpoint.channel_id == channel.channel_id), None)
-                if missing is None:
+                stream = snapshot.stream.stream_id
+                missing = pending.get((stream, channel.channel_id), {})
+                endpoint = missing.get('current_month') or missing.get('previous_month')
+                if endpoint is None:
                     continue
-                zone = zone_labels.get(missing.episode_id, {}).get(channel.channel_id) or label
+                lock = stream_lock(stream)
+                if 'previous_month' in missing and lock is None:
+                    lock = 'Бракує початкового показника. Перевірте дані в розділі «Лічильники».'
+                zone = zone_labels.get(endpoint.episode_id, {}).get(channel.channel_id) or label
                 if (catalogue or installation_labels) and len(stream_numbers) > 1:
-                    name = meter_names.get(missing.episode_id, 'Лічильник')
-                    zone = f'{name} №{stream_numbers[snapshot.stream.stream_id]} · {zone}'
-                fields.append(DecimalField(f'stream.{snapshot.stream.stream_id}.{missing.month}.{channel.channel_id}', zone, unit, None, True, editor.period_revision is None))
+                    name = meter_names.get(endpoint.episode_id, 'Лічильник')
+                    zone = f'{name} №{stream_numbers[stream]} · {zone}'
+                fields.append(DecimalField(
+                    self._pending_field_key(stream, endpoint), zone, unit, None, False, lock is None, lock,
+                ))
             if installation_labels:
                 caption_counts = Counter((field.label, field.unit) for field in fields)
                 reserved = set(caption_counts)
@@ -189,20 +204,48 @@ class DesktopHouseholdPeriodWorkflow:
                     label = f'{field.label} №{number}'
                     reserved.add((label, field.unit))
                     fields[index] = replace(field, label=label)
-            fields.extend(DecimalField(f'{service_id}.quantity.{c.key}', c.title, c.unit, quantities[service_id].get(c.key), True, editor.period_revision is None) for c in components(service) if c.kind.value == 'quantity')
-            if service.assignment.billing_method == 'monthly_amount' and editor.period_revision is None:
-                fields.append(DecimalField(f'{service_id}.billed', 'Сума від постачальника', 'грн', None, True, True))
+            fields.extend(
+                DecimalField(f'{service_id}.quantity.{c.key}', c.title, c.unit,
+                             quantities[service_id].get(c.key), False, False,
+                             'Значення з налаштувань послуги')
+                for c in components(service) if c.kind.value == 'quantity'
+            )
+            required_streams = {binding.stream_id for binding in service.bindings}
+            blocked = required_streams & (terminals.keys() | installations)
+            if service.assignment.billing_method == 'monthly_amount':
+                lock = next((stream_lock(stream) for stream in sorted(blocked)), None)
+                if lock is None and service_id not in editor.eligible_services:
+                    lock = self._opens_on(service_dates.get(service_id))
+                fields.append(DecimalField(
+                    f'{service_id}.billed', 'Сума від постачальника', 'грн', None, False, lock is None, lock,
+                ))
+            elif not blocked and not any(stream in required_streams for stream, _ in pending):
+                can_save_without_values |= service_id in editor.eligible_services
             others = list(dict.fromkeys(other for stream_id in ordered[service_id]
                                         for other in consumers[stream_id] if other != service_id))
             hint = 'Спільне джерело: ' + ', '.join(titles[other] for other in others) if others else None
             if fields:
-                groups.append(UtilityFieldGroup(service_id, service.service.title, tuple(fields), editor.period_revision is None, hint))
-        return PeriodForm(editor.month, PeriodFormMode.CREATE if editor.period_revision is None else PeriodFormMode.AMEND, tuple(groups), (retained,), retained.context)
+                groups.append(UtilityFieldGroup(service_id, service.service.title, tuple(fields),
+                                                any(field.editable for field in fields), hint))
+        return PeriodForm(
+            editor.month, PeriodFormMode.CREATE, tuple(groups), (retained,), retained.context,
+            unavailable_reason=self._opens_on(editor.opening_date) if not editor.opening_arrived else None,
+            can_save_without_values=can_save_without_values,
+            entry_hint='Заповніть доступні поля. Порожні поля можна доповнити пізніше.',
+        )
+
+    @staticmethod
+    def _opens_on(day):
+        return f'Доступно з {day:%d.%m.%Y}' if day is not None else 'Подання показника недоступне'
+
+    @staticmethod
+    def _pending_field_key(stream, endpoint):
+        return f'stream.{stream}.{endpoint.month}.{endpoint.channel_id}'
 
     def _saved_form(self, retained, installation_labels):
         editor = retained.editor
-        reporting_month = editor.month == previous_period(self.clock())
-        reason = None if reporting_month else 'Виправлення доступне лише за попередній календарний місяць'
+        reason = 'Місяць закритий для виправлення показників' if editor.month != editor.open_month else None
+        stream_dates = dict(editor.stream_dates)
         labels = {}
         meter_names = {}
         if installation_labels:
@@ -219,20 +262,25 @@ class DesktopHouseholdPeriodWorkflow:
                     ))
                     labels.update((episode, zones) for episode in installation.episode_ids)
         fields = {}
-        titles = {charge.service_id: charge.title for charge in editor.saved_charges}
+        titles: dict[str | None, str] = {charge.service_id: charge.title for charge in editor.saved_charges}
+        titles[None] = 'Показники без нарахування'
         shared_services = {}
         stream_numbers = {}
         for reading in editor.saved_readings:
-            numbers = stream_numbers.setdefault(reading.service_ids[0], {})
+            numbers = stream_numbers.setdefault((reading.service_ids or (None,))[0], {})
             numbers.setdefault(reading.stream_id, len(numbers) + 1)
         for reading in editor.saved_readings:
             lock = reason or reading.lock_reason
+            if lock == 'Показник ще недоступний для подання':
+                lock = self._opens_on(stream_dates.get(reading.stream_id))
             editable = retained.amend and lock is None
-            label = reading.label
+            label: str = reading.label
+            if not reading.service_ids:
+                label = {'night': 'Ніч', 'day': 'День', 'main': 'Основний'}.get(label) or label
             name = meter_names.get(reading.episode_id)
             if not reading.tariff_caption:
                 label = labels.get(reading.episode_id, {}).get(reading.channel_id) or label
-            service_id, *others = reading.service_ids
+            service_id, *others = reading.service_ids or (None,)
             numbers = stream_numbers[service_id]
             if (reading.tariff_caption or installation_labels) and len(numbers) > 1:
                 label = f'{name or "Лічильник"} №{numbers[reading.stream_id]} · {label}'
@@ -248,17 +296,17 @@ class DesktopHouseholdPeriodWorkflow:
                 reading.value, False, editable, lock,
             ))
         groups = tuple(
-            UtilityFieldGroup(charge.service_id, charge.title, tuple(fields[charge.service_id]),
-                              any(field.editable for field in fields[charge.service_id]),
+            UtilityFieldGroup(service_id or 'pending', titles[service_id], tuple(group_fields),
+                              any(field.editable for field in group_fields),
                               reading_status=(
-                                  'Спільні показники: ' + ', '.join(shared_services[charge.service_id].values())
-                                  if charge.service_id in shared_services else None
+                                  'Спільні показники: ' + ', '.join(shared_services[service_id].values())
+                                  if service_id in shared_services else None
                               ))
-            for charge in editor.saved_charges if charge.service_id in fields
+            for service_id, group_fields in fields.items()
         )
         return PeriodForm(
             editor.month, PeriodFormMode.AMEND, groups, (retained,), retained.context,
-            unavailable_reason=editor.unavailable_reason,
+            unavailable_reason=editor.unavailable_reason or reason,
         )
 
     @staticmethod
@@ -283,9 +331,9 @@ class DesktopHouseholdPeriodWorkflow:
             if key not in raw_values:
                 continue
             value = parse_decimal(raw_values[key], key, names[key])
-            if value == reading.value:
+            if value is None or value == reading.value:
                 continue
-            if value is None or not fields[key].editable:
+            if not fields[key].editable:
                 raise ValidationError('Показник не можна змінити', (FieldProblem(key, 'Недоступне або порожнє значення'),))
             changes.setdefault((reading.stream_id, reading.episode_id), []).append(ChannelValue(reading.channel_id, value))
         self.selection.amend_month(retained, tuple(
@@ -300,7 +348,7 @@ class DesktopHouseholdPeriodWorkflow:
     def _submit_period(self, command):
         from application.household_storage import HouseholdStreamInput
         from core.households import HouseholdError
-        from core.metering import ChannelValue, calculate_monthly_consumption
+        from core.metering import ChannelValue
 
         self.selection.require_context(command.context)
         if not command.expected_metering_context or len(command.expected_metering_context) != 1:
@@ -318,33 +366,35 @@ class DesktopHouseholdPeriodWorkflow:
         if set(command.values) - fields.keys():
             raise ValidationError('Невідомі поля місяця')
         values = {}
-        for key, field in fields.items():
-            value = parse_decimal(command.values.get(key, ''), key, names[key])
-            if field.required and value is None:
-                raise ValidationError('Заповніть усі обов’язкові поля', (FieldProblem(key, 'Обов’язкове поле'),))
-            values[key] = value
-        endpoints = []
-        for snapshot in retained.editor.streams:
-            stream = snapshot.stream.stream_id
-            consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, retained.editor.month, allow_reporting_gaps=True)
-            submitted = {}
-            for missing in consumption.missing_endpoints:
-                endpoint = (missing.month, missing.episode_id)
-                key = f'stream.{stream}.{missing.month}.{missing.channel_id}'
-                submitted.setdefault(endpoint, {})[missing.channel_id] = ChannelValue(missing.channel_id, values[key])
-            endpoints.extend(
-                HouseholdStreamInput(stream, episode_id, tuple(missing_values.values()), month)
-                for (month, episode_id), missing_values in sorted(submitted.items())
-            )
-        inputs = []
-        for service in retained.editor.services:
-            service_id = service.service.service_id
-            if service.assignment.billing_method == 'monthly_amount':
-                inputs.append(UtilityPeriodInput(service_id, billed=AmountUpdate(values[f'{service_id}.billed'])))
+        for key, raw in command.values.items():
+            if not raw.strip():
                 continue
-            components = service.plan.components if service.plan else ()
-            quantities = tuple(NamedValue(c.key, values[f'{service_id}.quantity.{c.key}'])
-                               for c in components if c.kind.value == 'quantity')
-            inputs.append(UtilityPeriodInput(service_id, quantities=quantities))
-        self.selection.submit_month(retained, tuple(inputs), tuple(endpoints))
-        return MutationResult('Місяць збережено', frozenset({RefreshTarget.DASHBOARD, RefreshTarget.HISTORY, RefreshTarget.DETAILS}))
+            if not fields[key].editable:
+                message = 'Поле недоступне для подання'
+                raise ValidationError(message, (FieldProblem(key, message),))
+            values[key] = parse_decimal(raw, key, names[key])
+
+        submitted = {}
+        for stream, endpoint in retained.editor.pending_readings:
+            key = self._pending_field_key(stream, endpoint)
+            if endpoint.kind == 'current_month' and key in values:
+                submitted.setdefault((stream, endpoint.episode_id), []).append(
+                    ChannelValue(endpoint.channel_id, values[key]),
+                )
+        endpoints = tuple(
+            HouseholdStreamInput(stream, episode_id, tuple(readings), fresh.period)
+            for (stream, episode_id), readings in submitted.items()
+        )
+        inputs = tuple(
+            UtilityPeriodInput(service.service.service_id, billed=AmountUpdate(values[key]))
+            for service in retained.editor.services
+            if (key := f'{service.service.service_id}.billed') in values
+        )
+        if not endpoints and not inputs and not fresh.can_save_without_values:
+            raise ValidationError('Введіть хоча б один доступний показник або суму')
+        saved = self.selection.submit_month(retained, inputs, endpoints)
+        notice = 'Частину даних місяця збережено' if saved.partial else 'Місяць збережено повністю'
+        return MutationResult(notice, frozenset({
+            RefreshTarget.DASHBOARD, RefreshTarget.HISTORY, RefreshTarget.DETAILS,
+            RefreshTarget.ACCOUNTS, RefreshTarget.METERS,
+        }))

@@ -51,6 +51,13 @@ class MigrationV3Tests(MigrationFixture):
         self.conn.rollback()
 
     def test_rebuild_rolls_back_failure_and_preserves_source(self):
+        provider, = self.conn.execute(
+            'SELECT supplier_id FROM metering_supplier_accounts WHERE supplier_account_id=?',
+            (self.supplier_account,),
+        ).fetchone()
+        offset = self.store.save_reporting_offset(-2, 0)
+        override = self.store.save_reporting_offset(0, 0, provider_id=provider)
+        opening = self.store.reporting_month(self.household).month
         before = tuple(self.conn.iterdump())
         def fail(phase):
             if phase == 'after_drop':
@@ -68,6 +75,11 @@ class MigrationV3Tests(MigrationFixture):
             tables = {table.name: table.count for table in snapshot.tables}
             self.assertEqual(tables['household_terminal_settlements'], 0)
             self.assertEqual(tables['household_partial_periods'], 0)
+            self.assertEqual(offset, self.store.reporting_offset())
+            self.assertEqual(override, self.store.reporting_offset(provider))
+            self.assertEqual(opening, self.conn.execute(
+                'SELECT month FROM household_reporting_openings WHERE household_id=?', (self.household,),
+            ).fetchone()[0])
 
     def v3_manifest(self):
         data = self.raw

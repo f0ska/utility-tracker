@@ -43,7 +43,6 @@ from adapters.sqlite_households.records import (
     read_service,
     require_household_status,
 )
-from adapters.sqlite_households.reporting_month import require_reporting_month
 from adapters.sqlite_households.resolution import (
     read_quantity_defaults,
     resolve_subscription,
@@ -69,9 +68,11 @@ from application.household_storage import (
 from core.billing import MONEY_QUANTUM
 from core.catalog import ChargeKind, MeterChannelDefinition, UtilityDefinition
 from core.households import (
+    HouseholdComponentBinding,
     HouseholdConflictError,
     HouseholdError,
     HouseholdService,
+    MeterCapability,
     ResolvedService,
     aggregate_measurement,
     next_month,
@@ -88,6 +89,7 @@ from core.period_workflow import (
     BilledUpdate,
     ChargeLineSnapshot,
     NamedValue,
+    UnavailablePricingError,
     UtilityPeriodInput,
     calculate_utility_period,
     split_component_amounts,
@@ -352,7 +354,7 @@ class HouseholdPeriods:
             if supplied:
                 raise HouseholdError('A saved interval already has frozen readings')
         else:
-            snapshots, observations = self._terminal_snapshots(conn, actual, supplied, actual.closure_date)
+            resolved, snapshots, observations = self._terminal_snapshots(conn, actual, supplied, actual.closure_date)
             consumptions = {
                 key: calculate_monthly_consumption(
                     snapshot.stream, snapshot.episodes, month, allow_reporting_gaps=True,
@@ -374,7 +376,7 @@ class HouseholdPeriods:
                 )
             with charge_write_scope(conn, 'period_save', ((household, month, identity),)):
                 self._save_charge(
-                    conn, actual.service, month, UtilityPeriodInput(identity), snapshots, consumptions,
+                    conn, resolved, month, UtilityPeriodInput(identity), snapshots, consumptions,
                     terminal_date=actual.closure_date, agreement_interval=actual.agreement_interval,
                 )
         conn.execute('INSERT INTO household_terminal_settlements VALUES (?,?,?,?,?)', (
@@ -407,21 +409,20 @@ class HouseholdPeriods:
             raise HouseholdConflictError('Terminal settlement date is no longer eligible')
         return self._read(conn, household, month)
 
-    @staticmethod
     def _terminal_snapshots(
-        conn: sqlite3.Connection, actual: TerminalSettlement,
+        self, conn: sqlite3.Connection, actual: TerminalSettlement,
         supplied: dict[tuple[str, str, str], ChannelValue], closure_date: date,
     ):
         month = actual.month
         day = closure_date.isoformat()
         household = actual.service.service.household_id
-        snapshots = {}
+        resolved, snapshots = self._billing_snapshots(conn, actual.service, month, {
+            source.billing_snapshot.stream.stream_id: source.billing_snapshot for source in actual.sources
+        })
         observations = []
         for source in actual.sources:
-            snapshot = HouseholdPeriods._with_terminal_baselines(
-                conn, actual.service, source.billing_snapshot, month,
-            )
-            stream = snapshot.stream.stream_id
+            stream = source.billing_snapshot.stream.stream_id
+            snapshot = snapshots[stream]
             dated = {(episode, value.channel_id): (value, kind) for episode, value, kind in source.dated_values}
             episodes = []
             for episode in snapshot.episodes:
@@ -467,7 +468,7 @@ class HouseholdPeriods:
             snapshots[stream] = replace(snapshot, episodes=tuple(episodes))
         if supplied:
             raise HouseholdError('Unexpected terminal endpoint identity')
-        return snapshots, observations
+        return resolved, snapshots, observations
 
     @staticmethod
     def _successor_interval(conn, service: ResolvedService, month: str) -> tuple[date, date] | None:
@@ -555,6 +556,7 @@ class HouseholdPeriods:
     @staticmethod
     def _with_terminal_baselines(
         conn: sqlite3.Connection, service: ResolvedService, snapshot, month: str,
+        billed: dict[str, str], skipped: dict[str, set[str]],
     ):
         overlays = {}
         for observed_month, raw in conn.execute(
@@ -569,12 +571,19 @@ class HouseholdPeriods:
                     ] = ChannelValue(observation['channel_id'], Decimal(observation['value']))
         episodes = []
         for episode in snapshot.episodes:
-            by_month = {r.month: {v.channel_id: v for v in r.values} for r in episode.readings}
+            by_month = {
+                reading.month: {
+                    value.channel_id: value for value in reading.values
+                    if reading.month <= billed.get(episode.episode_id, '')
+                    or value.channel_id not in skipped.get(reading.month, ())
+                }
+                for reading in episode.readings
+            }
             for observed_month, values in overlays.get(episode.episode_id, {}).items():
                 if episode.closing is None or observed_month < episode.closing.month:
                     by_month[observed_month] = by_month.get(observed_month, {}) | values
             episodes.append(replace(episode, readings=tuple(
-                MonthlyReading(key, tuple(values.values())) for key, values in sorted(by_month.items())
+                MonthlyReading(key, tuple(values.values())) for key, values in sorted(by_month.items()) if values
             )))
         return HouseholdPeriods._with_handoff_baseline(conn, service, replace(snapshot, episodes=tuple(episodes)), month)
 
@@ -584,7 +593,93 @@ class HouseholdPeriods:
             raise HouseholdError('Unknown household')
         return period_services(conn, household_id, month)
 
-    def _editor(self, conn: sqlite3.Connection, household_id: str, month: str) -> HouseholdPeriodEditor:
+    def _installation_required(self, conn, snapshot, month, services):
+        stream = snapshot.stream.stream_id
+        episodes = period_episodes(snapshot, month)
+        if not episodes:
+            return (requires_legacy_installation(stream, services)
+                    or requires_resumption_opening(conn, snapshot, month, services))
+        if month == '0001-01' or episodes[0].opening.month == month:
+            return False
+        previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).isoformat()[:7]
+        return (not self.metering.collecting(conn, snapshot.stream.household_id, stream, previous)
+                and not first_installation_binding(conn, snapshot, month))
+
+    @staticmethod
+    def _billing_baselines(conn, service, month) -> tuple[dict[str, str], dict[str, dict[str, set[str]]]]:
+        # A physical observation can be a billing baseline for one consumer and
+        # still be unbilled for another consumer of the same meter.
+        household, identity = service.service.household_id, service.service.service_id
+        history = tuple(conn.execute(
+            'SELECT c.month,p.payload FROM household_charges c JOIN household_charge_provenance p '
+            'USING(household_id,month,service_id) WHERE c.household_id=? AND c.service_id=? '
+            'AND c.month<? AND c.calculated IS NOT NULL ORDER BY c.month',
+            (household, identity, month),
+        ))
+        billed = {}
+        for billed_month, raw in history:
+            payload = json.loads(raw)
+            for snapshot in payload.get('streams', ()):
+                for episode in snapshot['episodes']:
+                    if any(reading['month'] == billed_month for reading in episode['readings']) or (
+                        episode['closing'] is not None and episode['closing']['month'] == billed_month
+                    ):
+                        billed[episode['episode_id']] = billed_month
+        skipped = {}
+        for (partial_month,) in conn.execute(
+            'SELECT month FROM household_partial_periods WHERE household_id=? AND month<?',
+            (household, month),
+        ):
+            if service_collecting(conn, household, identity, partial_month):
+                prior = resolve_subscription(conn, household, identity, partial_month)
+                for binding in prior.bindings:
+                    skipped.setdefault(binding.stream_id, {}).setdefault(partial_month, set()).add(binding.channel_id)
+        return billed, skipped
+
+    def _billing_snapshots(self, conn, service, month, snapshots):
+        household, identity = service.service.household_id, service.service.service_id
+        billed, skipped = self._billing_baselines(conn, service, month)
+        sources = {binding.stream_id for binding in service.bindings}
+        carried = {}
+        for episode_id, removal, raw in conn.execute(
+            'SELECT episode_id,removed_month,final_consumers FROM household_meter_installations '
+            'WHERE household_id=? AND removed_month<? AND final_consumers IS NOT NULL',
+            (household, month),
+        ):
+            if billed.get(episode_id, '') >= removal:
+                continue
+            for consumer, component, stream, channel, unit in json.loads(raw):
+                if consumer != identity or stream in sources or not any(
+                    binding.component_key == component for binding in service.bindings
+                ):
+                    continue
+                carried.setdefault(component, {})[stream, channel] = MeterCapability(stream, channel, unit)
+                if stream in snapshots:
+                    continue
+                snapshot = replacement_snapshot(conn, self.metering.owned(conn, household, stream), removal)
+                episode = next(e for e in snapshot.episodes if e.episode_id == episode_id)
+                # Allocate the unbilled final delta to this charge. The
+                # installation and its physical observation keep their dates.
+                snapshots[stream] = replace(snapshot, episodes=(
+                    replace(episode, closing=MeterBoundary(month, 0)),
+                ))
+        if carried:
+            bindings = tuple(
+                HouseholdComponentBinding(household, identity, component, stream, channel)
+                for component, terms in carried.items() for stream, channel in terms
+            )
+            measured = service.measurement_bindings
+            if measured is not None:
+                measured = tuple(replace(
+                    binding, sources=(*binding.sources, *carried.get(binding.component_key, {}).values()),
+                    operation='SUM',
+                ) if binding.component_key in carried else binding for binding in measured)
+            service = replace(service, bindings=(*service.bindings, *bindings), measurement_bindings=measured)
+        for stream, snapshot in snapshots.items():
+            snapshots[stream] = self._with_terminal_baselines(conn, service, snapshot, month, billed, skipped.get(stream, {}))
+        return service, snapshots
+
+    def _editor(self, conn: sqlite3.Connection, household_id: str, month: str, reporting) -> HouseholdPeriodEditor:
         validate_month(month)
         from db_household_migration import assert_cutover, is_imported_placeholder
         assert_cutover(conn, household_id, month)
@@ -594,6 +689,7 @@ class HouseholdPeriods:
         ).fetchone() is not None
         row = conn.execute('SELECT revision FROM household_periods WHERE household_id=? AND month=?', (household_id, month)).fetchone()
         unsaved = partial or row is None or is_imported_placeholder(conn, household_id, month)
+        charges = () if row is None else self._read(conn, household_id, month).charges
         settled = {r[0] for r in conn.execute(
             'SELECT service_id FROM household_terminal_settlements WHERE household_id=? AND month=?',
             (household_id, month),
@@ -604,7 +700,8 @@ class HouseholdPeriods:
             if target_month == month for service, _, _, _ in json.loads(scope)['services']
         }
         if unsaved:
-            services = tuple(s for s in services if s.service.service_id not in settled | scheduled)
+            charged = {charge.service_id for charge in charges}
+            services = tuple(s for s in services if s.service.service_id not in settled | scheduled | charged)
         pending_by_stream = {}
         if unsaved:
             today = terminal_today(self.households._desktop_clock)
@@ -656,52 +753,81 @@ class HouseholdPeriods:
                 for service, sources in json.loads(scope)['sources'] if service in active
                 for stream, _ in sources
             }))
-        return HouseholdPeriodEditor(
-            household_id, month, services, streams, None if unsaved or row is None else row[0], tuple(quantities), blockers,
+        installation_blockers = tuple(
+            snapshot.stream.stream_id for snapshot in streams
+            if unsaved and self._installation_required(conn, snapshot, month, services)
+        )
+        pending = tuple(
+            (snapshot.stream.stream_id, endpoint)
+            for snapshot in streams
+            for endpoint in calculate_monthly_consumption(
+                snapshot.stream, snapshot.episodes, month, allow_reporting_gaps=True,
+            ).missing_endpoints
+        ) if unsaved else ()
+        revision = None if row is None else row[0]
+        return self._with_reporting(HouseholdPeriodEditor(
+            household_id, month, services, streams, None if unsaved else revision, tuple(quantities), blockers,
+            saved_charges=charges, partial=partial, saved_period_revision=revision,
+            pending_readings=pending, installation_blockers=installation_blockers,
             tariff_reading_roles=tuple(
                 (service.service.service_id, _tariff_reading_roles(conn, service.plan.plan_id))
                 for service in services if service.effective_catalog_service_id is not None and service.plan is not None
             ),
+        ), reporting)
+
+    @staticmethod
+    def _with_reporting(editor, reporting):
+        is_open = editor.month == reporting.month
+        return replace(
+            editor, open_month=reporting.month,
+            opening_date=reporting.opening_date,
+            opening_arrived=is_open and reporting.today >= reporting.opening_date,
+            service_dates=tuple(sorted(reporting.service_dates.items())) if is_open else (),
+            stream_dates=tuple(sorted(reporting.stream_dates.items())) if is_open else (),
+            eligible_services=tuple(sorted(key for key in reporting.service_dates if reporting.service_eligible(key))) if is_open else (),
+            eligible_streams=tuple(sorted(key for key in reporting.stream_dates if reporting.stream_eligible(key))) if is_open else (),
         )
 
     def editor(self, household_id: str, month: str) -> HouseholdPeriodEditor:
-        with self.households.transaction() as conn:
-            return self._editor(conn, household_id, month)
+        with self.households.transaction(write=True) as conn:
+            reporting = self.households.reporting_month_in(conn, household_id)
+            return self._editor(conn, household_id, month, reporting)
 
-    def reading_editor(self, household_id: str, month: str, *, amend: bool) -> HouseholdPeriodEditor:
+    def reading_editor(self, household_id: str, month: str | None, *, amend: bool) -> HouseholdPeriodEditor:
+        with self.households.transaction(write=True) as conn:
+            reporting = self.households.reporting_month_in(conn, household_id)
+            return self._reading_editor(conn, household_id, reporting.month if month is None else month, amend, reporting)
+
+    def _reading_editor(self, conn, household_id, month, amend, reporting):
         from db_household_migration import (
             household_cutover_month,
             is_imported_placeholder,
         )
 
         validate_month(month)
-        with self.households.transaction() as conn:
-            require_household_status(conn, household_id, archived=False)
-            period = conn.execute(
-                'SELECT revision FROM household_periods WHERE household_id=? AND month=?',
-                (household_id, month),
-            ).fetchone()
-            cutoff = household_cutover_month(conn, household_id)
-            historical = cutoff is not None and month < cutoff
-            if period is not None and not is_imported_placeholder(conn, household_id, month):
-                partial = conn.execute(
-                    'SELECT 1 FROM household_partial_periods WHERE household_id=? AND month=?',
-                    (household_id, month),
-                ).fetchone()
-                if historical or not partial:
-                    return self._saved_editor(conn, household_id, month, historical=historical)
-                if amend:
-                    saved = self._saved_editor(conn, household_id, month, historical=False)
-                    if any(reading.observation_kind == 'ordinary' for reading in saved.saved_readings):
-                        return saved
-            if historical:
-                return HouseholdPeriodEditor(
-                    household_id, month, (), (), None, (),
-                    unavailable_reason='За цей місяць немає підтверджених збережених показників',
-                )
-            return self._editor(conn, household_id, month)
+        period = conn.execute(
+            'SELECT revision FROM household_periods WHERE household_id=? AND month=?',
+            (household_id, month),
+        ).fetchone()
+        cutoff = household_cutover_month(conn, household_id)
+        historical = cutoff is not None and month < cutoff
+        is_open = month == reporting.month and not historical
+        if period is not None and not is_imported_placeholder(conn, household_id, month):
+            saved = self._read(conn, household_id, month)
+            if not is_open or not saved.partial or amend:
+                editor = self._saved_editor(conn, household_id, month, historical=historical, reporting=reporting)
+                if not is_open or not saved.partial or editor.saved_readings:
+                    return editor
+        if not is_open:
+            reason = ('За цей місяць немає підтверджених збережених показників' if historical else
+                      'Місяць закритий для подання показників' if month < reporting.month else
+                      'Місяць для подання показників ще не відкрився')
+            return self._with_reporting(
+                HouseholdPeriodEditor(household_id, month, (), (), None, (), unavailable_reason=reason), reporting,
+            )
+        return self._editor(conn, household_id, month, reporting)
 
-    def _saved_editor(self, conn, household, month, *, historical):
+    def _saved_editor(self, conn, household, month, *, historical, reporting):
         snapshot = self._read(conn, household, month)
         terminals = {
             service: json.loads(data) for service, data in conn.execute(
@@ -711,6 +837,7 @@ class HouseholdPeriods:
         }
         streams = {}
         reading_groups = {}
+        pending_blockers = set()
         charges = _saved_charge_order(snapshot.charges)
         for charge in charges:
             for kind, reading in self._charge_readings(conn, charge, terminals.get(charge.service_id), streams):
@@ -724,6 +851,25 @@ class HouseholdPeriods:
                         ),
                     )
                 reading_groups[identity] = reading
+        if snapshot.partial and not historical:
+            pending = self._editor(conn, household, month, reporting)
+            pending_blockers = dict(pending.terminal_blockers).keys() | set(pending.installation_blockers)
+            for state in pending.streams:
+                stream = state.stream.stream_id
+                self._reading_stream(conn, household, stream, streams)
+                for episode in period_episodes(state, month):
+                    for reading in episode.readings:
+                        if reading.month != month:
+                            continue
+                        for value in reading.values:
+                            key = stream, episode.episode_id, value.channel_id, 'ordinary'
+                            if key in reading_groups:
+                                continue
+                            channel = next(c for c in state.stream.channels if c.channel_id == value.channel_id)
+                            reading_groups[key] = HouseholdSavedReading(
+                                stream, episode.episode_id, value.channel_id, channel.role, channel.unit,
+                                value.value, (), 'ordinary',
+                            )
         saved_accounts = {charge.service_id: charge.account_id for charge in snapshot.charges}
         unbilled = ()
         if not historical and reading_groups:
@@ -737,6 +883,20 @@ class HouseholdPeriods:
         readings = []
         for reading in reading_groups.values():
             reason = reading.lock_reason
+            if reason is None and month != reporting.month:
+                reason = 'Місяць закритий для виправлення показників'
+            if (reason is None and reading.episode_id is not None
+                    and not reporting.stream_eligible(reading.stream_id)
+                    and (reporting.service_dates or reporting.today < reporting.opening_date)):
+                reason = 'Показник ще недоступний для подання'
+            if reason is None and snapshot.partial and not reading.service_ids and reading.episode_id is not None:
+                if reading.stream_id in pending_blockers:
+                    reason = 'Спочатку підтвердьте кінцеві або початкові показники лічильника'
+                else:
+                    try:
+                        assert_monthly_endpoint_mutable(conn, streams[reading.stream_id], reading.episode_id, month, ())
+                    except HouseholdError as error:
+                        reason = str(error)
             dependent_accounts = {service: saved_accounts[service] for service in reading.service_ids}
             dependent_accounts.update(
                 (service.service.service_id, service.assignment.account_id) for service in unbilled
@@ -757,12 +917,12 @@ class HouseholdPeriods:
         if not readings:
             unavailable = ('За цей місяць немає підтверджених збережених показників' if historical else
                            'За цей місяць немає збережених показників для виправлення')
-        return HouseholdPeriodEditor(
+        return self._with_reporting(HouseholdPeriodEditor(
             household, month, (), (), snapshot.revision, (),
             saved_readings=tuple(readings), saved_charges=charges,
             stream_revisions=tuple(sorted((stream, state.revision) for stream, state in streams.items() if state)),
-            unavailable_reason=unavailable,
-        )
+            unavailable_reason=unavailable, partial=snapshot.partial, saved_period_revision=snapshot.revision,
+        ), reporting)
 
     def _reading_stream(self, conn, household, stream, streams):
         if stream not in streams:
@@ -940,7 +1100,8 @@ class HouseholdPeriods:
                                  components=resolved.plan.components, preset_key=preset.key, preset_version=preset.version, household_id=service.household_id)
 
     def definitions(self, household_id: str, month: str) -> tuple[UtilityDefinition, ...]:
-        return tuple(self.definition(s) for s in self.editor(household_id, month).services)
+        with self.households.transaction() as conn:
+            return tuple(self.definition(s) for s in self._resolved(conn, household_id, month))
 
     @staticmethod
     def _account_text(conn: sqlite3.Connection, supplier_account: str | None) -> str | None:
@@ -957,12 +1118,13 @@ class HouseholdPeriods:
 
         household, month = expected.household_id, expected.month
         with self.households.transaction(write=True) as conn:
-            require_reporting_month(self.households._desktop_clock, month)
-            require_household_status(conn, household, archived=False)
+            reporting = self._require_open(conn, household, month)
             if expected.period_revision is None or is_imported_placeholder(conn, household, month):
                 raise HouseholdError('No saved readings to amend')
             cutover = household_cutover_month(conn, household)
-            fresh = self._saved_editor(conn, household, month, historical=cutover is not None and month < cutover)
+            fresh = self._saved_editor(
+                conn, household, month, historical=cutover is not None and month < cutover, reporting=reporting,
+            )
             if expected != fresh:
                 raise HouseholdConflictError('Saved readings or dependencies changed')
             eligible = {(r.stream_id, r.episode_id or '', r.channel_id): r for r in fresh.saved_readings
@@ -989,17 +1151,30 @@ class HouseholdPeriods:
                     if any(charge.service_id in r.service_ids for r in changed)
                 )
                 self._amend_streams(conn, household, month, changed)
-                with charge_write_scope(conn, 'correction', tuple(
-                    (household, month, charge.service_id) for charge in affected
-                )):
-                    for charge in affected:
-                        self._amend_charge(conn, charge, {
-                            r: value for r, value in changed.items() if charge.service_id in r.service_ids
-                        })
+                if affected:
+                    with charge_write_scope(conn, 'correction', tuple(
+                        (household, month, charge.service_id) for charge in affected
+                    )):
+                        for charge in affected:
+                            self._amend_charge(conn, charge, {
+                                r: value for r, value in changed.items() if charge.service_id in r.service_ids
+                            })
                 conn.execute('UPDATE household_periods SET revision=revision+1 WHERE household_id=? AND month=?',
                              (household, month))
-            require_reporting_month(self.households._desktop_clock, month)
+            self._revalidate_reporting(conn, household, month, fresh)
             return self._read(conn, household, month)
+
+    def _require_open(self, conn, household, month):
+        reporting = self.households.reporting_month_in(conn, household)
+        if reporting.month != month:
+            raise HouseholdError('Місяць недоступний для подання або виправлення показників')
+        return reporting
+
+    def _revalidate_reporting(self, conn, household, month, expected):
+        reporting = self._require_open(conn, household, month)
+        after = self._with_reporting(expected, reporting)
+        if after != expected:
+            raise HouseholdConflictError('Доступність показників змінилася')
 
     def _amend_streams(self, conn, household, month, changed):
         streams = {}
@@ -1130,42 +1305,53 @@ class HouseholdPeriods:
         return quantities
 
     def save(self, expected: HouseholdPeriodEditor, inputs: tuple[UtilityPeriodInput, ...], readings: tuple[HouseholdStreamInput, ...] = ()) -> HouseholdPeriodSnapshot:
+        household, month = expected.household_id, expected.month
         with self.households.transaction(write=True) as conn:
-            require_reporting_month(self.households._desktop_clock, expected.month)
-            require_household_status(conn, expected.household_id, archived=False)
-            fresh = self._editor(conn, expected.household_id, expected.month)
+            reporting = self._require_open(conn, household, month)
+            fresh = self._editor(conn, household, month, reporting)
             if fresh != expected:
                 raise HouseholdConflictError('Month configuration or readings changed')
             if expected.period_revision is not None:
                 raise HouseholdError('Month is already saved; snapshots are immutable')
-            if fresh.terminal_blockers:
-                months = ', '.join(sorted({month for _, month in fresh.terminal_blockers}))
-                raise HouseholdError(f'Complete prior final readings for {months} before continuing collection')
-            household, month = expected.household_id, expected.month
-            if len({i.service_key for i in inputs}) != len(inputs) or {i.service_key for i in inputs} != {s.service.service_id for s in fresh.services}:
-                raise HouseholdError('Inputs must cover exactly the active service instances')
-            if len({(r.stream_id, r.month or month) for r in readings}) != len(readings):
+            by_service = {i.service_key: i for i in inputs}
+            if len(by_service) != len(inputs) or by_service.keys() - {s.service.service_id for s in fresh.services}:
+                raise HouseholdError('Duplicate or inactive service input')
+            unsupported = {
+                service.service.service_id for service in fresh.services if self._requires_quantity_plan_replacement(service)
+            }
+            if unsupported & by_service.keys():
+                raise HouseholdError('Service configuration requires replacement of the quantity plan')
+            for period_input in inputs:
+                if period_input.readings or period_input.quantities:
+                    raise HouseholdError('Use explicit stream endpoints')
+                if period_input.billed is not None and period_input.billed.value is not None:
+                    billed = period_input.billed.value
+                    if not isinstance(billed, Decimal):
+                        raise HouseholdError('Invalid supplier amount')
+                    BilledUpdate(period_input.service_key, billed).validate()
+                    if period_input.service_key not in fresh.eligible_services:
+                        raise HouseholdError('Supplier amount is not yet eligible')
+            if len({(r.stream_id, r.episode_id) for r in readings}) != len(readings):
                 raise HouseholdError('Duplicate stream endpoint')
             streams = {
                 s.stream.stream_id: self.metering.owned(conn, household, s.stream.stream_id)
                 for s in fresh.streams
             }
-            for snapshot in streams.values():
-                self.metering.record_installations(conn, snapshot)
             if {r.stream_id for r in readings} - streams.keys():
                 raise HouseholdError('Inactive or foreign stream endpoint')
-            participating = {
-                stream_id: episodes[0] for stream_id, snapshot in streams.items()
-                if (episodes := period_episodes(snapshot, month))
-            }
-            previous = (date.fromisoformat(month + '-01') - timedelta(days=1)).isoformat()[:7] if month != '0001-01' else None
+            terminal_blocked = dict(fresh.terminal_blockers)
+            blocked = terminal_blocked.keys() | set(fresh.installation_blockers)
+            if any(r.month not in (None, month) for r in readings):
+                raise HouseholdError('Only target-month endpoints are accepted')
+            changed = False
+            correction_editor = None
             for endpoint in readings:
                 snapshot = streams[endpoint.stream_id]
-                if endpoint.stream_id not in participating:
-                    raise HouseholdError('Inactive stream endpoint')
+                if endpoint.stream_id in terminal_blocked:
+                    raise HouseholdError(f'Complete prior final readings for {terminal_blocked[endpoint.stream_id]}')
+                if endpoint.stream_id not in fresh.eligible_streams or endpoint.stream_id in blocked:
+                    raise HouseholdError('Stream endpoint is not currently eligible')
                 reading_month = endpoint.month or month
-                if reading_month != month:
-                    raise HouseholdError('Only target-month endpoints are accepted')
                 terminal = terminal_month_before_write(conn, snapshot, reading_month, endpoint.episode_id)
                 if terminal is not None:
                     raise HouseholdError(f'Complete final readings for {terminal} before continuing collection')
@@ -1181,65 +1367,100 @@ class HouseholdPeriods:
                 saved = {value.channel_id: value for value in existing}
                 supplied = {value.channel_id: value for value in endpoint.values}
                 channels = {channel.channel_id for channel in snapshot.stream.channels}
+                if (not supplied or len(supplied) != len(endpoint.values) or supplied.keys() - channels
+                        or any(not isinstance(value.value, Decimal) or not value.value.is_finite() or value.value < 0
+                               for value in supplied.values())):
+                    raise HouseholdError('Invalid endpoint values')
+                if any(key in saved and supplied[key] != saved[key] for key in supplied):
+                    if correction_editor is None:
+                        correction_editor = self._saved_editor(conn, household, month, historical=False, reporting=reporting)
+                    editable = {
+                        r.channel_id for r in correction_editor.saved_readings
+                        if (r.stream_id, r.episode_id) == (endpoint.stream_id, endpoint.episode_id)
+                        and r.observation_kind == 'ordinary' and r.lock_reason is None and not r.service_ids
+                    }
+                    if any(key in saved and supplied[key] != saved[key] and key not in editable for key in supplied):
+                        raise HouseholdError('Invalid or locked saved reading')
                 values = tuple((saved | supplied).values())
                 assert_monthly_endpoint_mutable(conn, snapshot, endpoint.episode_id, reading_month, values)
-                if (len(supplied) != len(endpoint.values) or not channels - saved.keys()
-                        or supplied.keys() - channels
-                        or any(supplied[key] != value for key, value in saved.items() if key in supplied)
-                        or (saved.keys() | supplied.keys()) != channels):
-                    raise HouseholdError('Supply missing endpoint values and preserve saved readings')
-                SQLiteMetering._save_monthly_reading(conn, endpoint.stream_id, endpoint.episode_id, MonthlyReading(reading_month, values), snapshot.revision)
-            snapshots = {key: self.metering.owned(conn, household, key) for key in streams}
-            consumptions = {}
-            billing_snapshots = {}
-            for stream_id, snapshot in snapshots.items():
-                billing_snapshot = replacement_snapshot(conn, snapshot, month)
-                opened = participating.get(stream_id)
-                if opened is None and billing_snapshot == snapshot:
-                    if requires_legacy_installation(stream_id, fresh.services):
-                        raise HouseholdError('Stream requires a confirmed installation or resumption opening')
-                    if requires_resumption_opening(conn, snapshot, month, fresh.services):
-                        raise HouseholdError('Stream requires a confirmed resumption opening')
-                elif opened is not None:
-                    terminal = terminal_month_before_write(conn, snapshot, month, opened.episode_id)
-                    if terminal is not None:
-                        raise HouseholdError(f'Complete final readings for {terminal} before continuing collection')
-                    if (previous is not None and opened.opening.month < month
-                            and not self.metering.collecting(conn, household, stream_id, previous)
-                            and not first_installation_binding(conn, snapshot, month)):
-                        raise HouseholdError('Inactive gap requires a fresh opening episode')
-                billing_snapshots[stream_id] = billing_snapshot
-                consumptions[stream_id] = calculate_monthly_consumption(snapshot.stream, billing_snapshot.episodes, month, allow_reporting_gaps=True)
+                if saved | supplied != saved:
+                    self.metering.record_installations(conn, snapshot)
+                    streams[endpoint.stream_id] = SQLiteMetering._save_monthly_reading(
+                        conn, endpoint.stream_id, endpoint.episode_id, MonthlyReading(month, values), snapshot.revision,
+                    )
+                    changed = True
+            ready = []
+            for service in fresh.services:
+                identity = service.service.service_id
+                if identity in unsupported:
+                    continue
+                period_input = by_service.get(identity, UtilityPeriodInput(identity))
+                required = {binding.stream_id for binding in service.bindings}
+                if blocked & required:
+                    if period_input.billed is not None and period_input.billed.value is not None:
+                        raise HouseholdError('Supplier amount requires available meter readings')
+                    continue
+                if service.assignment.billing_method == 'monthly_amount':
+                    if period_input.billed is None or period_input.billed.value is None:
+                        continue
+                service, snapshots = self._billing_snapshots(conn, service, month, {
+                    key: replacement_snapshot(conn, streams[key], month) for key in required
+                })
+                consumptions = {
+                    stream: calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month, allow_reporting_gaps=True)
+                    for stream, snapshot in snapshots.items()
+                }
+                if any(c.missing_endpoints for c in consumptions.values()):
+                    if period_input.billed is not None and period_input.billed.value is not None:
+                        raise HouseholdError('Supplier amount requires complete meter readings')
+                    continue
+                installed = {stream for stream in required if period_episodes(snapshots[stream], month)}
+                components = service.plan.components if service.plan else ()
+                required_components = {c.key for c in components if c.kind == ChargeKind.METERED}
+                if installed and (installed != required or required_components - {b.component_key for b in service.bindings}):
+                    if period_input.billed is not None and period_input.billed.value is not None:
+                        raise HouseholdError('Supplier amount requires all meter sources')
+                    continue
+                if not installed.intersection(fresh.eligible_streams) and identity not in fresh.eligible_services:
+                    continue
+                ready.append((service, period_input, snapshots, consumptions))
             from db_household_migration import is_imported_placeholder
-            partial = conn.execute(
-                'DELETE FROM household_partial_periods WHERE household_id=? AND month=?', (household, month),
-            ).rowcount
-            if partial or is_imported_placeholder(conn, household, month):
+            if fresh.saved_period_revision is not None or is_imported_placeholder(conn, household, month):
                 conn.execute('UPDATE household_periods SET revision=revision+1 WHERE household_id=? AND month=?', (household, month))
             else:
                 conn.execute('INSERT INTO household_periods(household_id,month) VALUES (?,?)', (household, month))
-            identities = tuple((household, month, s.service.service_id) for s in fresh.services)
-            if identities:
-                with charge_write_scope(conn, 'period_save', identities):
-                    by_service = {i.service_key: i for i in inputs}
-                    for service in fresh.services:
-                        service_snapshots = {
-                            stream: self._with_terminal_baselines(conn, service, billing_snapshots[stream], month)
-                            for stream in {binding.stream_id for binding in service.bindings}
-                        }
-                        service_consumptions = {
-                            stream: consumptions[stream] if snapshot == billing_snapshots[stream] else
-                            calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month, allow_reporting_gaps=True)
-                            for stream, snapshot in service_snapshots.items()
-                        }
-                        self._save_charge(
-                            conn, service, month, by_service[service.service.service_id], service_snapshots,
-                            service_consumptions,
-                        )
+            identities = set()
+            finished = set()
+            for service, period_input, snapshots, consumptions in ready:
+                identity = (household, month, service.service.service_id)
+                with charge_write_scope(conn, 'period_save', (identity,)):
+                    try:
+                        self._save_charge(conn, service, month, period_input, snapshots, consumptions)
+                    except UnavailablePricingError:
+                        if identity[2] in by_service:
+                            raise
+                        continue
+                identities.add(identity)
+                finished.update(binding.stream_id for binding in service.bindings)
+            if not changed and not identities and (fresh.services or reporting.today < reporting.opening_date):
+                if terminal_blocked:
+                    months = ', '.join(sorted(set(terminal_blocked.values())))
+                    raise HouseholdError(f'Complete prior final readings for {months} before continuing collection')
+                if fresh.installation_blockers:
+                    raise HouseholdError('Stream requires a confirmed installation or resumption opening')
+                raise HouseholdError('No eligible readings or charges to save')
+            if len(identities) < len(fresh.services):
+                conn.execute('INSERT OR IGNORE INTO household_partial_periods VALUES (?,?)', (household, month))
+            else:
+                conn.execute('DELETE FROM household_partial_periods WHERE household_id=? AND month=?', (household, month))
             # Endpoint closure is transactionally part of the final active save.
-            for stream_id in participating:
+            unfinished = {binding.stream_id for service in fresh.services
+                          if (household, month, service.service.service_id) not in identities for binding in service.bindings}
+            for stream_id in sorted((finished - unfinished) & streams.keys()):
+                if not period_episodes(streams[stream_id], month):
+                    continue
                 if not self.metering.collecting(conn, household, stream_id, next_month(month)):
-                    episodes = snapshots[stream_id].episodes
+                    episodes = streams[stream_id].episodes
                     if (episodes and episodes[-1].opening.month > month
                             and any(e.closing is not None and e.closing.month == month for e in episodes)):
                         continue
@@ -1247,8 +1468,14 @@ class HouseholdPeriods:
                 else:
                     conn.execute('INSERT INTO household_stream_collection(stream_id,household_id,last_active_month) VALUES (?,?,?) ON CONFLICT(stream_id) DO UPDATE SET last_active_month=max(last_active_month,excluded.last_active_month),dormant_after_month=NULL,revision=revision+1', (stream_id, household, month))
             result = self._read(conn, household, month)
-            require_reporting_month(self.households._desktop_clock, month)
+            self._revalidate_reporting(conn, household, month, fresh)
         return result
+
+    @staticmethod
+    def _requires_quantity_plan_replacement(service: ResolvedService) -> bool:
+        return service.assignment.billing_method == 'legacy_quantity' or (
+            service.plan is not None and any(component.kind == ChargeKind.QUANTITY for component in service.plan.components)
+        )
 
     def _save_charge(
         self, conn, resolved, month, period_input, snapshots, consumptions, *, terminal_date=None, agreement_interval=None,
@@ -1261,7 +1488,7 @@ class HouseholdPeriods:
         catalog_id = resolved.effective_catalog_service_id
         if catalog_id is None and method == 'monthly_amount' and resolved.plan is None:
             catalog_id = service.catalog_service_id
-        if method == 'legacy_quantity' or (resolved.plan and any(c.kind == ChargeKind.QUANTITY for c in resolved.plan.components)):
+        if self._requires_quantity_plan_replacement(resolved):
             raise HouseholdError('Service configuration requires replacement of the quantity plan')
         if method == 'monthly_amount':
             validate_monthly_amount(period_input)
@@ -1270,7 +1497,6 @@ class HouseholdPeriods:
         if len({q.key for q in period_input.quantities}) != len(period_input.quantities):
             raise HouseholdError('Duplicate quantity')
         metered = []
-        complete = True
         quantities = {}
         for binding in resolved.bindings:
             consumption = consumptions[binding.stream_id]
@@ -1280,7 +1506,11 @@ class HouseholdPeriods:
         if resolved.measurement_bindings is not None:
             metered = [NamedValue(b.component_key, aggregate_measurement(b, quantities)) for b in resolved.measurement_bindings]
         else:
-            metered = [NamedValue(b.component_key, quantities[b.stream_id, b.channel_id]) for b in resolved.bindings]
+            grouped = {}
+            for binding in resolved.bindings:
+                grouped.setdefault(binding.component_key, []).append(quantities[binding.stream_id, binding.channel_id])
+            metered = [NamedValue(key, None if None in values else sum(values, Decimal(0)))
+                       for key, values in grouped.items()]
         expected_metered = {component.key for component in resolved.plan.components
                             if component.kind == ChargeKind.METERED} if resolved.plan else set()
         complete = expected_metered == {q.key for q in metered} and all(q.value is not None for q in metered)
@@ -1355,7 +1585,11 @@ class HouseholdPeriods:
             if provenance is None:
                 raise HouseholdError('Missing saved provenance')
             charges.append(HouseholdChargeSnapshot(household_id, month, row['service_id'], row['account_id'], row['plan_id'], row['title'], row['preset_key'], row['payment_account_text'], row['submission_account_text'], None if row['calculated'] is None else Decimal(row['calculated']), None if row['billed'] is None else Decimal(row['billed']), row['obligation_basis'], row['revision'], lines, inputs, str(provenance[0]), row['catalog_service_id']))
-        return HouseholdPeriodSnapshot(household_id, month, period[0], tuple(charges))
+        partial = conn.execute(
+            'SELECT 1 FROM household_partial_periods WHERE household_id=? AND month=?',
+            (household_id, month),
+        ).fetchone() is not None
+        return HouseholdPeriodSnapshot(household_id, month, period[0], tuple(charges), partial)
 
     def read(self, household_id: str, month: str) -> HouseholdPeriodSnapshot:
         with self.households.transaction() as conn:
@@ -1363,7 +1597,12 @@ class HouseholdPeriods:
 
     def list_periods(self, household_id: str) -> tuple[str, ...]:
         with self.households.transaction() as conn:
-            return tuple(str(r[0]) for r in conn.execute('SELECT month FROM household_periods WHERE household_id=? ORDER BY month DESC', (household_id,)))
+            return tuple(str(r[0]) for r in conn.execute(
+                'SELECT month FROM household_periods p WHERE household_id=? AND ('
+                'NOT EXISTS (SELECT 1 FROM household_partial_periods q WHERE q.household_id=p.household_id AND q.month=p.month) '
+                'OR EXISTS (SELECT 1 FROM household_charges c WHERE c.household_id=p.household_id AND c.month=p.month)) '
+                'ORDER BY month DESC', (household_id,),
+            ))
 
 
 class HouseholdPeriodReader:
@@ -1532,31 +1771,20 @@ class HouseholdPeriodReader:
         return tuple(project(u) for u in details.utilities)
 
     def get_reminders(self, now) -> tuple[Reminder, ...]:
-        month = (now.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
-        from db_household_migration import household_cutover_month
-        with self.periods.households.transaction() as conn:
-            cutover = household_cutover_month(conn, self.household_id)
-            if cutover is not None and month < cutover:
-                return ()
-            editor = self.periods._editor(conn, self.household_id, month)
-        reminders = []
-        if editor.period_revision is None:
-            missing_by_stream = {}
-            blocked_streams = dict(editor.terminal_blockers)
-            for snapshot in editor.streams:
-                if snapshot.stream.stream_id in blocked_streams:
-                    continue
-                consumption = calculate_monthly_consumption(snapshot.stream, snapshot.episodes, month, allow_reporting_gaps=True)
-                missing_by_stream[snapshot.stream.stream_id] = {
-                    endpoint.month for endpoint in consumption.missing_endpoints
-                }
-            clauses = []
-            for resolved in editor.services:
-                months = set()
-                for stream_id in {binding.stream_id for binding in resolved.bindings}:
-                    months.update(missing_by_stream.get(stream_id, ()))
-                if months:
-                    clauses.append(f"{resolved.service.title}: потрібні показники за {', '.join(sorted(months))}")
-            if clauses:
-                reminders.append(Reminder(ReminderKind.READINGS_MISSING, 'Потрібні показники', '\n'.join(clauses)))
-        return tuple(reminders)
+        editor = self.periods.reading_editor(self.household_id, None, amend=False)
+        if editor.period_revision is not None or editor.unavailable_reason:
+            return ()
+        blocked = dict(editor.terminal_blockers).keys() | set(editor.installation_blockers)
+        outstanding = {stream for stream, _ in editor.pending_readings
+                       if stream in editor.eligible_streams and stream not in blocked}
+        clauses = []
+        for service in editor.services:
+            streams = {binding.stream_id for binding in service.bindings}
+            if streams & outstanding:
+                clauses.append(f'{service.service.title}: потрібні показники за {editor.month}')
+            if (service.assignment.billing_method == 'monthly_amount'
+                    and service.service.service_id in editor.eligible_services):
+                clauses.append(f'{service.service.title}: потрібна сума постачальника за {editor.month}')
+        if not clauses:
+            return ()
+        return (Reminder(ReminderKind.READINGS_MISSING, 'Потрібні показники', '\n'.join(clauses)),)

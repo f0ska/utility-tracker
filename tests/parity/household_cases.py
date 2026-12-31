@@ -41,6 +41,7 @@ class HouseholdWorkspaceFixture(HouseholdFixture):
         self.save(self.a, '2026-01', '110')
         self.save(self.b, '2026-01', '107')
         self.now = datetime(2026, 2, 21)
+        self.store._desktop_clock = lambda: self.now
         self.workflow = build_desktop_workflow(self.store.connection_factory, clock=lambda: self.now)
         self.workflow.select_household(self.a)
         assert self.workflow.context is not None
@@ -102,7 +103,10 @@ class HouseholdCases(HouseholdWorkspaceFixture):
         self.assertEqual('', self.rendered(editor.error))
 
     def native_facts(self):
-        tables = [r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name != 'household_workspace_state' ORDER BY name")]
+        tables = [r[0] for r in self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT IN ('household_workspace_state', 'household_reporting_openings') ORDER BY name"
+        )]
         return {t: tuple(tuple(r) for r in self.conn.execute(f'SELECT * FROM {t} ORDER BY rowid')) for t in tables}
 
     def restart_role_workflow(self, household):
@@ -255,7 +259,7 @@ class HouseholdCases(HouseholdWorkspaceFixture):
 
     def exercise_native_period_recovery(self, dialog, errors, refreshed):
         before = self.native_facts()
-        for invalid in ('', 'bad', '90'):
+        for invalid in ('bad', '90'):
             for key, entry in dialog._entries.items():
                 self.fill(entry, invalid if '.c.' in key else '120')
             self.click(dialog._save)

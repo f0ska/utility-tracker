@@ -111,6 +111,8 @@ class PeriodForm:
     context: HouseholdContext | None = None
 
     unavailable_reason: str | None = None
+    can_save_without_values: bool = False
+    entry_hint: str | None = None
 
     def submission(self, values: Mapping[str, str]) -> SubmitPeriod:
         return SubmitPeriod(
@@ -424,6 +426,13 @@ class ExportArtifact:
 
 class SaveableWorkbook(Protocol):
     def save(self, filename) -> None: ...
+
+
+@dataclass(frozen=True)
+class ReportingOffsetForm:
+    provider_id: str | None
+    days: int | None
+    revision: int
 
 
 @dataclass(frozen=True)

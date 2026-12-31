@@ -110,7 +110,7 @@ class HouseholdMeteringTests(HouseholdFixture):
             with closing(sqlite3.connect(path)) as conn:
                 yield conn
 
-        return SQLiteHouseholds(connection)
+        return SQLiteHouseholds(connection, desktop_clock=self.store._desktop_clock)
 
     def _legacy_upgrade_on_disk(self) -> HouseholdMetering:
         return HouseholdMetering(self._reopen_on_disk(legacy=True))
@@ -417,7 +417,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         binding = self.store.resolve_service(self.a, service.service_id, next_month).measurement_bindings
         self.assertEqual({'hot': {c}, 'extra': {c}, 'cold': {b}},
                          {item.component_key: set(item.sources) for item in binding or ()})
-        editor = self.periods.editor(self.a, replacement_month)
+        editor = self.period_editor(self.a, replacement_month)
         readings = tuple(HouseholdStreamInput(
             snapshot.stream.stream_id, snapshot.episodes[-1].episode_id,
             (ChannelValue(snapshot.stream.channels[0].channel_id,
@@ -427,6 +427,59 @@ class HouseholdMeteringTests(HouseholdFixture):
                                                 for item in editor.services), readings)
         charge = next(item for item in period.charges if item.service_id == service.service_id)
         self.assertEqual(35 if replacement_month == '2026-02' else 31, charge.calculated)
+
+    def test_skipped_replacement_month_keeps_displaced_meter_consumption(self):
+        for terminal in (False, True):
+            with self.subTest(terminal=terminal):
+                self._check_skipped_replacement_month(terminal)
+
+    def _check_skipped_replacement_month(self, terminal: bool):
+        clock = [date(2026, 2, 5)]
+        self.store._desktop_clock = lambda: clock[0]
+        with patch.object(self, 'a', self.store.create_household(f'Skipped replacement ({terminal})').household_id):
+            home = self.a
+            self.accounts[home] = self.store.create_account(home, 'Water account')
+            stream = f'skipped-replacement-old-{terminal}'
+            create_stream(self.meters, MeasurementStream(stream, home, (MeasurementChannel('main', 'main', 'м³'),)))
+            service = self.add_service(home, stream)
+            self.install(home, stream)
+            self.save(home, '2026-01', '110')
+            old, = self.meters.meter_installations(home)
+            self.meters.remove_meter_installation(home, old, '2026-02', (Decimal(115),), None)
+            fresh = self.add_unlinked_water_meter(
+                '2026-02', MeterMetadata(f'Replacement ({terminal})', 'serial', ('',), clock[0]), Decimal(10),
+            )
+            form = self.meters.meter_binding_form(HouseholdContext('household', home, 1), service.service_id, '2026-02')
+            source = MeterCapability(fresh.snapshot.stream.stream_id, 'main', 'м³')
+            self.meters.submit_meter_bindings(form, tuple(
+                replace(binding, effective_month='2026-02', sources=(source,)) for binding in form.bindings
+            ))
+            clock[0] = date(2026, 4, 1)
+            reading = HouseholdStreamInput(source.stream_id, fresh.episode_ids[0], self.values('17'))
+            if terminal:
+                settlement = self.periods.prepare_terminal(
+                    home, service.service_id, date(2026, 3, 31), resource_stop=True,
+                )
+                self.periods.commit_terminal(settlement, (reading,))
+                result = self.periods.read(home, '2026-03')
+            else:
+                march = self.periods.reading_editor(home, None, amend=False)
+                result = self.periods.save(march, (), (reading,))
+            self.assertEqual(Decimal(147), result.charges[0].calculated)
+            self.assertEqual(('2026-03', '2026-01'), self.periods.list_periods(home))
+            details = HouseholdPeriodReader(self.periods, home).get_utility_details('2026-03', service.service_id)
+            assert details is not None
+            self.assertCountEqual(((Decimal(110), Decimal(115)), (Decimal(10), Decimal(17))),
+                                  tuple((reading.previous, reading.value) for reading in details.readings))
+
+            if terminal:
+                return
+            clock[0] = date(2026, 5, 1)
+            april = self.periods.reading_editor(home, None, amend=False)
+            result = self.periods.save(april, (), (
+                HouseholdStreamInput(source.stream_id, fresh.episode_ids[0], self.values('18')),
+            ))
+            self.assertEqual(Decimal(15), result.charges[0].calculated)
 
     def test_physical_replacement_adds_both_meter_deltas_and_expires_old_source(self):
         old_snapshot = self.install(self.a, 'a')
@@ -457,7 +510,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.assertTrue(actual.actionable)
         self.assertCountEqual([source.snapshot.stream.stream_id for source in actual.sources],
                               [old_snapshot.stream.stream_id, new_source.stream_id])
-        editor = self.periods.editor(self.a, '2026-02')
+        editor = self.period_editor(self.a, '2026-02')
         result = self.save_period(editor, (UtilityPeriodInput(service.service_id),), (
             HouseholdStreamInput(new_source.stream_id, fresh.episode_ids[0], self.values('17')),
         ))
@@ -521,7 +574,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         old = next(i for i in self.meters.meter_installations(self.a)
                    if i.installation_id == old.installation_id)
         archived = self.meters.remove_meter_installation(self.a, old, '2026-02', (Decimal(115),), None)
-        editor = self.periods.editor(self.a, '2026-02')
+        editor = self.period_editor(self.a, '2026-02')
         result = self.save_period(editor, (UtilityPeriodInput(service.service_id),), (
             HouseholdStreamInput(new_source.stream_id, fresh.episode_ids[0], self.values('17')),
         ))
@@ -580,7 +633,7 @@ class HouseholdMeteringTests(HouseholdFixture):
             replace(binding, effective_month='2026-02', sources=(MeterCapability(stream, 'main', 'м³'),))
             for binding in form.bindings
         ))
-        editor = self.periods.editor(self.a, '2026-02')
+        editor = self.period_editor(self.a, '2026-02')
         inputs = (UtilityPeriodInput(service.service_id),)
         episode = initial.episode_ids[0]
         current = HouseholdStreamInput(stream, episode, self.values('17'))
@@ -599,7 +652,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         old = next(item for item in self.meters.meter_installations(self.a)
                    if item.installation_id == initial.installation_id)
         self.meters.remove_meter_installation(self.a, old, '2026-03', (Decimal(22),), None)
-        march = self.save_period(self.periods.editor(self.a, '2026-03'), inputs, (
+        march = self.save_period(self.period_editor(self.a, '2026-03'), inputs, (
             HouseholdStreamInput(replacement_stream, replacement.episode_ids[0], self.values('17')),
         ))
         self.assertEqual(Decimal(147), march.charges[0].calculated)
@@ -749,7 +802,7 @@ class HouseholdMeteringTests(HouseholdFixture):
         )
         february = self.save(self.a, '2026-02')
         self.assertEqual(Decimal('123'), february.charges[0].calculated)
-        with self.assertRaisesRegex(HouseholdError, 'Saved measurement months are immutable'):
+        with self.assertRaisesRegex(HouseholdError, 'Місяць недоступний'):
             self.save(self.a, '2026-01', '111')
         with self.assertRaisesRegex(HouseholdError, 'Saved measurement months are immutable'):
             self.meters.prepare(self.a, 'a', 'remove')
@@ -832,8 +885,8 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.store._desktop_clock = lambda: date(2026, 4, 12)
         before_commit = self.store._before_commit
 
-        def reject_after_validation(conn):
-            before_commit(conn)
+        def reject_after_validation(conn, write_state):
+            before_commit(conn, write_state)
             raise HouseholdError('Test rollback')
 
         with patch.object(self.store, '_before_commit', reject_after_validation):
@@ -879,8 +932,8 @@ class HouseholdMeteringTests(HouseholdFixture):
         self.meters.commit(self.meters.prepare(self.a, 'a', 'remove'), self.values('110'))
         disabled = self.disconnect()
         scheduled = self.store.set_activity(self.a, disabled.service_id, '2026-03', True, expected_revision=disabled.revision)
-        with self.assertRaisesRegex(HouseholdError, 'confirmed resumption opening'):
-            self.save(self.a, '2026-04')
+        with self.assertRaisesRegex(HouseholdError, 'resumption opening'):
+            self.save(self.a, '2026-03')
         self.meters.resume(self.a, scheduled.service_id, '2026-03', (('a', self.values('2')),), expected_revision=scheduled.revision)
         self.assertEqual(self.save(self.a, '2026-03', '7').charges[0].calculated, Decimal('63'))
 

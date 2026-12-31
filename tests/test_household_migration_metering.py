@@ -243,7 +243,8 @@ class MigrationMeteringTests(MigrationFixture):
         # The new physical baseline makes consumption 20 readable; the legacy
         # financial correction still has no prior saved cumulative endpoint.
         self.assertEqual(Decimal(20),MeterStore(self.factory).calculate_monthly_consumption('stream-water','2026-06').channels[0].quantity)
-        tariffs=HouseholdTariffs(self.store,lambda:date(2026,7,15))
+        self.store._desktop_clock = lambda: date(2026, 7, 15)
+        tariffs=HouseholdTariffs(self.store,self.store._desktop_clock)
         context=HouseholdContext('household',self.household,1)
         proposed=tariffs.preview(context,'plan-water',0,(SharedRateEdit('supply','2026-06-01',Decimal(20)),))
         tariffs.confirm(context,proposed.token,True)
@@ -256,6 +257,7 @@ class MigrationMeteringTests(MigrationFixture):
         self.assertEqual(prepared.source_digest,apply(self.conn,manifest,prepared).source_digest)
 
     def test_continuation_cutover_and_foreign_stream_rejection(self):
+        self.store._desktop_clock = lambda: date(2026, 9, 15)
         self.history('manual')
         self.history('manual',service='electricity')
         # Keep original gaps; add only actual saved endpoints at the boundary.

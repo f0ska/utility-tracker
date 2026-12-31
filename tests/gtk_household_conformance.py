@@ -906,14 +906,15 @@ class GtkHouseholdConformanceTests(
         forms = []
         from gtk_ui.period_form import GtkPeriodForm
 
-        def capture(*args):
-            form = GtkPeriodForm(*args)
+        def capture(*args, **kwargs):
+            form = GtkPeriodForm(*args, **kwargs)
             forms.append(form)
             return form
 
         with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture):
             app.show_readings_entry_dialog()
-        form, = forms
+        saved, form = forms
+        self.assertIn('Нові показники', self.rendered(saved.widget))
         self.addCleanup(form.widget.get_root().destroy)
         self.assertNotIn('Дата зміни', self.rendered(form.widget))
         entries = [entry for entry in descendants(form.widget) if isinstance(entry, Gtk.Entry) and entry.get_sensitive()]
@@ -1121,6 +1122,8 @@ class GtkHouseholdConformanceTests(
         personal = self.workflow.create_supplier_account(self.workflow.context, supplier, 'Replacement')
         changed_account = self.workflow.create_account(self.workflow.context, 'Replacement', personal.supplier_account_id)
         self.assertNotEqual(account.account_id, changed_account.account_id)
+        self.now = datetime(2026, 3, 21)
+        self.save(self.a, '2026-02', '115')
         self.now = datetime(2026, 4, 21)
         assignment = self.workflow.assignment_form(service, '2026-03')
         self.workflow.submit_assignment(replace(assignment, submission_supplier_account_id=account.supplier_account_id))
@@ -1139,11 +1142,10 @@ class GtkHouseholdConformanceTests(
         ):
             with self.subTest(route=route):
                 field = 'closure_date' if route == 'cease' else 'month'
-                if route == 'cease':
-                    self.save(self.a, '2026-02', '115')
                 if route == 'resume':
-                    self.now = datetime(2026, 6, 21)
+                    self.now = datetime(2026, 5, 21)
                     self.save(self.a, '2026-04')
+                    self.now = datetime(2026, 6, 21)
                     blocked = self.open(page, (service, route))
                     self.fill(blocked.entries['month'], '2026-04')
                     self.click(blocked.save)
@@ -1909,8 +1911,9 @@ class GtkHouseholdConformanceTests(
             'a', installed.episodes[0].episode_id, MonthlyReading('2026-02', self.values('120')),
             expected_revision=installed.revision,
         )
-        terminal = self.periods.prepare_terminal(self.a, retiring, date(2026, 2, 28), resource_stop=False)
-        self.periods.commit_terminal(terminal, ())
+        with self.reporting_clock('2026-02'):
+            terminal = self.periods.prepare_terminal(self.a, retiring, date(2026, 2, 28), resource_stop=False)
+            self.periods.commit_terminal(terminal, ())
         HouseholdLedger(self.store, self.a).update_billed('2026-02', retiring, Decimal(0))
         self.now = datetime(2026, 3, 21)
         app = self.build_test_shell()
@@ -1943,8 +1946,8 @@ class GtkHouseholdConformanceTests(
         self.addCleanup(app.win.destroy)
         app.build_ui()
         forms = []
-        def capture(*args):
-            form = GtkPeriodForm(*args)
+        def capture(*args, **kwargs):
+            form = GtkPeriodForm(*args, **kwargs)
             forms.append(form)
             return form
         with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture), patch.object(app, 'show_error_dialog') as errors, patch.object(app, '_apply_refreshes', wraps=app._apply_refreshes) as refreshed:
@@ -2011,7 +2014,7 @@ class GtkHouseholdConformanceTests(
             dialog, entries, save = open_dialog('2026-06', width=680)
             self.assertFalse(any(entry.get_sensitive() for entry in entries))
             self.assertFalse(save.get_sensitive())
-            self.assertIn('Виправлення доступне лише за попередній календарний місяць',
+            self.assertIn('Місяць закритий для виправлення показників',
                           self.rendered(dialog))
             dialog.destroy()
 
@@ -2077,8 +2080,8 @@ class GtkHouseholdConformanceTests(
         household = next(h.household_id for h in self.workflow.list_households() if h.name == 'Empty')
         self.choose(app.household_selector.view.selector, household)
         forms = []
-        def capture(*args):
-            form = GtkPeriodForm(*args)
+        def capture(*args, **kwargs):
+            form = GtkPeriodForm(*args, **kwargs)
             forms.append(form)
             return form
         with patch('gtk_ui.actions.GtkPeriodForm', side_effect=capture):

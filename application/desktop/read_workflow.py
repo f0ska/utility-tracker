@@ -33,7 +33,7 @@ from application.desktop.contract import (
     UtilityDetailsTab,
     ValidationError,
 )
-from application.household_storage import HouseholdPeriodDetails
+from application.household_storage import HouseholdPeriodDetails, HouseholdPeriodEditor
 from constants import UKR_MONTHS
 from core.households import HouseholdContext
 from core.period_workflow import CalculationDetailsStatus
@@ -55,7 +55,7 @@ class DesktopReadWorkflow:
         self._clock = clock
         self.context = context
 
-    def dashboard(self):
+    def dashboard(self, editor: HouseholdPeriodEditor | None = None):
         now = self._clock()
         current_period = now.strftime("%Y-%m")
         periods = self._period_reader.list_periods()
@@ -85,6 +85,28 @@ class DesktopReadWorkflow:
             )
             for item in reminder_items
         )
+        if editor is not None and editor.month == editor.open_month:
+            progress = None
+            if editor.period_revision is not None and not editor.partial:
+                progress = 'Дані місяця збережено повністю.'
+            elif (
+                editor.unavailable_reason is None
+                and editor.saved_charges
+                and not editor.services
+                and not editor.pending_readings
+            ):
+                progress = 'Для звичайного подання всі дані вже внесено.'
+            elif editor.unavailable_reason is None:
+                pending_readings = len(set(editor.pending_readings))
+                progress = (f'Збережено нарахувань: {len(editor.saved_charges)}. '
+                            f'Послуг очікують на завершення: {len(editor.services)}. '
+                            f'Показників залишилося подати: {pending_readings}.')
+                if not editor.opening_arrived and editor.opening_date is not None:
+                    progress += f' Подання даних доступне з {editor.opening_date:%d.%m.%Y}.'
+            if progress is not None:
+                reminders = (DashboardReminder(
+                    f'Подання показників за {_period_name(editor.month)}', progress, ReminderTone.INFO,
+                ), *reminders)
         snapshot = self._account_ledger.history_snapshot()
         classified = {(charge.month, charge.service_id): charge for charge in snapshot.charges}
         account_settlements = {account.account_id: account.settlement for account in snapshot.accounts}

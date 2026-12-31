@@ -81,18 +81,37 @@ Related rules live elsewhere:
 
 ## Periods and readings
 
-- Ordinary entry and correction of readings are possible only for the previous
-  calendar month by the Kyiv clock. Each month is saved once.
-- Saving writes the endpoints, one charge for each active service, lines, inputs,
-  revisions and provenance in one transaction. A source shared by several services is
-  entered once. An empty month is allowed when no service is active.
-- Skipped months stay absent. The form asks only for readings of the target month.
-  The whole difference from the last applicable reading is charged to that month at
-  its rates, and Details shows the baseline used.
-- Services on a legacy quantity plan block saving until their billing method is
-  replaced.
-- A month created by dated final readings remains open for one ordinary save of the
-  other services.
+- The opening date for a reporting month is the first day of the following month
+  in Kyiv plus a signed whole-day offset. An active service uses the company on
+  its effective reading submission account, or the service provider when no
+  separate submission account is configured. It uses that company's override
+  when set, including explicit zero, and otherwise inherits the database-wide
+  offset, which defaults to zero.
+- The earliest service opening date opens the household month. A household month
+  with no active services uses the database-wide offset. A later opening closes
+  prior months permanently. The latest opening is retained across restart and
+  schedule changes, even when no readings or charges have been saved.
+- Ordinary entry and correction are limited to the open month, to fields whose
+  opening dates have arrived, and to existing reading and lifecycle eligibility.
+  A shared meter uses the earliest opening date among the active services that
+  consume it. An offset change can affect field availability within the open
+  month. Closed ordinary forms are read-only.
+- A save merges supplied readings and amounts, including zero, with saved values.
+  A shared source is entered once and its channels can be submitted separately.
+  The transaction charges each newly ready service once, using all its required
+  sources, channels and monthly amounts. Empty months without active services
+  and services eligible for a save without fields can still be saved.
+- The dashboard shows progress for the open month, including before the first
+  charge, and prompts only for actionable missing inputs. Completion reflects
+  whether the required inputs are present. Opening and closure follow the
+  schedule independently of completion.
+- The form asks for target-month readings. A closed incomplete service retains
+  its saved readings without a charge. Its next complete calculation uses the
+  prior applicable billing baseline for that service, including when another
+  service already used a shared reading. Details shows the baseline used.
+- Legacy quantity plans require a supported billing method for ordinary entry.
+- Dated final readings can coexist with partial ordinary entry. Other services can
+  use ordinary entry subject to the open-month and field rules.
 - A correction updates only the calculations of that month. It is refused when any
   charge that uses the reading:
   - has a provider amount, including zero;
@@ -102,6 +121,7 @@ Related rules live elsewhere:
   - is a later saved charge.
 - A calculated amount, credit, adjustment, skip or reversed payment does not block a
   correction.
+- Provider bill updates and account operations follow their own eligibility rules.
 
 ## Activity and assignments
 
@@ -168,8 +188,9 @@ Examples:
 - The user can save the rates only, or also correct all listed charges. There is no
   partial selection. To change one household only, copy the tariff first. A copy has
   no assignments or financial facts.
-- Only charges of the previous calendar month can be corrected, whatever their payment
-  state. Monthly amounts, legacy quantity charges and archived households are excluded.
+- Charges qualify for correction only in the previous calendar month while that
+  month is open for the affected household, whatever their payment state. Monthly
+  amounts, legacy quantity charges and archived households are excluded.
 - The confirmation is single use and bound to the context, month, plan and complete
   list of affected charges. Any change of these is a conflict without partial writes.
 - A correction uses the saved quantities and frozen identities. It changes calculated
@@ -212,7 +233,9 @@ Examples:
 
 ## Business records of the desktops
 
-Opening, filling, previewing or cancelling a form writes nothing. These actions do:
+Business records are written on the explicit actions below. Preparing an ordinary
+reading form or observing dashboard progress can also advance the household's
+retained reporting month. That observation persists only opening metadata.
 
 | Entity | Explicit write trigger | Persistence boundary |
 | --- | --- | --- |
@@ -222,7 +245,8 @@ Opening, filling, previewing or cancelling a form writes nothing. These actions 
 | Personal account and payment account | Save each account independently, or confirm the payment-account replacement that atomically inserts its selected new account records. | `presentation/households/account_directory.py`, `presentation/households/accounts.py`, `presentation/households/service_changes.py`, `adapters/sqlite_households/accounts.py`, `adapters/sqlite_households/payment_accounts.py` |
 | Connection, lifecycle and assignment | Submit the catalogue connection or provider change, or confirm the retained lifecycle or assignment form. Connection and provider changes recheck physical meter eligibility and persist assignment and binding facts together. Confirming a due dated handoff commits its retiring charge with the provider change. | `presentation/households/service_connection.py`, `presentation/households/service_changes.py`, `adapters/household_periods.py`, `adapters/sqlite_households/subscription_configuration.py`, `adapters/sqlite_households/subscriptions.py` |
 | Meter and readings | Explicit installation submits the stream, owned installation, episode and opening together. Rebinding, removal, resumption and due opening readings use separate submissions. A child installation save persists even when its parent connection is later cancelled. Final readings use an exact dated settlement form from Services, Meters or archive management. | `presentation/households/terminal.py`, `presentation/households/meters.py`, `presentation/households/service_changes.py`, `adapters/household_metering.py`, `adapters/sqlite_metering.py` |
-| Period, readings and charge | Save an unsaved reporting month, correct eligible saved readings in the reporting month, or submit the provider’s billed amount for an eligible charge. | `presentation/entry_forms.py`, `adapters/household_periods.py`, `adapters/household_ledger.py` |
+| Reporting offsets | Save the database-wide offset in Settings or submit the provider override or inheritance choice. The same transaction retains any openings reached under the old or new schedule. | `presentation/settings/screen.py`, `presentation/catalogue/providers.py`, `adapters/sqlite_households/reporting_month.py` |
+| Period, readings and charge | Submit available ordinary inputs for the open month, correct eligible saved readings there, or submit the provider’s billed amount for an eligible charge. | `presentation/entry_forms.py`, `adapters/household_periods.py`, `adapters/household_ledger.py` |
 | Ledger facts | Submit the selected payment, adjustment, reversal, skip or skip cancellation. | `presentation/entry_forms.py`, `presentation/navigation.py`, `presentation/households/accounts.py`, `adapters/household_ledger.py` |
 
 An installation saved from a connection form remains when that form is later cancelled.
@@ -239,15 +263,15 @@ An installation saved from a connection form remains when that form is later can
 <!-- METHOD ACCOUNTING START -->
 | Method | Household disposition | Read/write owner | Native destination | Evidence |
 | --- | --- | --- | --- | --- |
-| `dashboard` | Scoped read | application/desktop/read_workflow.py; adapters/household_periods.py | Dashboard/History/Details/Quick report/Excel | tests/test_household_completeness.py:DestinationFalsifierTests |
+| `dashboard` | Scoped read with retained reporting opening metadata when observing progress | application/desktop/read_workflow.py; adapters/household_periods.py; adapters/sqlite_households/reporting_month.py | Dashboard/History/Details/Quick report/Excel | tests/test_household_completeness.py:DestinationFalsifierTests |
 | `getting_started` | Scoped and shared read with compatible distinct installation coverage for each active metered service | application/desktop/workflow.py; adapters/household_metering.py; application/desktop/read_workflow.py | Dashboard and on-demand guide | tests/test_household_desktop.py:test_guide_requires_compatible_installed_meter; tests/gtk_household_first_run_conformance.py:GtkHouseholdFirstRunTests.test_first_household_from_empty_database_to_readings_and_payment |
 | `history` | Scoped read | application/desktop/read_workflow.py; adapters/household_periods.py | Dashboard/History/Details/Quick report/Excel | tests/test_household_completeness.py:DestinationFalsifierTests |
 | `details` | Scoped read | application/desktop/read_workflow.py; adapters/household_periods.py | Dashboard/History/Details/Quick report/Excel | tests/test_household_completeness.py:DestinationFalsifierTests |
 | `quick_report` | Scoped read | application/desktop/read_workflow.py; adapters/household_periods.py | Dashboard/History/Details/Quick report/Excel | tests/test_household_completeness.py:DestinationFalsifierTests |
 | `export_form` | Scoped read | application/desktop/read_workflow.py; adapters/household_periods.py | Dashboard/History/Details/Quick report/Excel | tests/test_household_completeness.py:DestinationFalsifierTests |
 | `build_export` | Scoped read | application/desktop/read_workflow.py; adapters/household_periods.py | Dashboard/History/Details/Quick report/Excel | tests/test_household_completeness.py:DestinationFalsifierTests |
-| `period_form` | Scoped month editor/save | application/desktop/period_workflow.py; adapters/household_periods.py | Period | tests/test_household_periods.py; native test_initial_absence_provider_bill_payment_and_stale_financial_forms; native test_native_imported_reading_correction |
-| `submit_period` | Scoped month creation or correction under retained operation and reading authority | application/desktop/period_workflow.py; adapters/household_periods.py | Period | tests/test_household_periods.py:test_saved_reading_amendment_rolls_back_and_tracks_accounting_closure; tests/test_household_migration_metering.py:test_default_reporting_month_prepares_imported_readings_without_live_activity |
+| `period_form` | Scoped month editor with retained opening metadata for ordinary entry | application/desktop/period_workflow.py; adapters/household_periods.py; adapters/sqlite_households/reporting_month.py | Period | tests/test_household_periods.py; native test_initial_absence_provider_bill_payment_and_stale_financial_forms; native test_native_imported_reading_correction |
+| `submit_period` | Scoped partial or complete entry and correction under retained operation and reading authority | application/desktop/period_workflow.py; adapters/household_periods.py | Period | tests/test_household_periods.py:test_saved_reading_amendment_rolls_back_and_tracks_accounting_closure; tests/test_household_migration_metering.py:test_default_reporting_month_prepares_imported_readings_without_live_activity |
 | `account_settlement` | Scoped frozen-account financial workflow | application/desktop/billing_workflow.py; adapters/household_ledger.py | Accounts/Dashboard/Details | tests/test_household_desktop.py; native test_account_assignment_old_account_payment_adjustment_reversals |
 | `balance_adjustment_form` | Scoped frozen-account financial workflow | application/desktop/billing_workflow.py; adapters/household_ledger.py | Accounts/Dashboard/Details | tests/test_household_desktop.py; native test_account_assignment_old_account_payment_adjustment_reversals |
 | `submit_balance_adjustment` | Scoped frozen-account financial workflow | application/desktop/billing_workflow.py; adapters/household_ledger.py | Accounts/Dashboard/Details | tests/test_household_desktop.py; native test_account_assignment_old_account_payment_adjustment_reversals |
@@ -295,6 +319,8 @@ An installation saved from a connection form remains when that form is later can
 | `submit_resume` | Owned stream and lifecycle; trusted month, exact required openings and complete freshness | application/desktop/household_workflow.py; adapters/household_metering.py; adapters/sqlite_households/collection.py | Services/Metering | tests/test_household_metering.py; native lifecycle and mixed-resume scenarios; tests/test_household_desktop.py:test_gained_stream_needs_usable_episode_or_ordinary_installation |
 | `meter_form` | Owned stream and lifecycle; trusted month, exact required openings and complete freshness | application/desktop/household_workflow.py; adapters/household_metering.py; adapters/sqlite_households/collection.py | Services/Metering | tests/test_household_metering.py; native lifecycle and mixed-resume scenarios; tests/test_household_desktop.py:test_meter_preparation_after_former_consumer_switches_to_monthly_amount |
 | `submit_meter` | Owned stream and lifecycle; trusted month, exact required openings and complete freshness | application/desktop/household_workflow.py; adapters/household_metering.py; adapters/sqlite_households/collection.py | Services/Metering | tests/test_household_metering.py; native lifecycle and mixed-resume scenarios; tests/test_household_desktop.py:test_meter_preparation_after_former_consumer_switches_to_monthly_amount |
+| `reporting_offset_form` | Database default or provider override with retained setting state | application/desktop/settings_workflow.py; adapters/sqlite_households/reporting_month.py | Settings/Providers | tests/parity/settings_cases.py:test_reporting_schedule_retains_invalid_and_stale_edits_and_persists |
+| `submit_reporting_offset` | Database default or provider override save with retained opening transitions | application/desktop/settings_workflow.py; adapters/sqlite_households/reporting_month.py | Settings/Providers | tests/parity/settings_cases.py:test_reporting_schedule_retains_invalid_and_stale_edits_and_persists |
 | `plan_form` | Shared complete preview; explicit all-or-nothing correction; per-instance defaults | application/desktop/settings_workflow.py; adapters/household_tariffs.py | Tariffs/Services | tests/test_household_tariffs.py; native test_plan_copy_preview_save_only_and_correct_all |
 | `preview_plan` | Shared complete preview; explicit all-or-nothing correction; per-instance defaults | application/desktop/settings_workflow.py; adapters/household_tariffs.py | Tariffs/Services | tests/test_household_tariffs.py; native test_plan_copy_preview_save_only_and_correct_all |
 | `confirm_plan` | Shared complete preview; explicit all-or-nothing correction; per-instance defaults | application/desktop/settings_workflow.py; adapters/household_tariffs.py | Tariffs/Services | tests/test_household_tariffs.py; native test_plan_copy_preview_save_only_and_correct_all |
@@ -398,7 +424,7 @@ updates them in the same change.
 | `adapters/sqlite_households/payment_accounts.py` | integrated | Validates, retains and commits account-only service assignment changes | adapters/sqlite_households/payment_accounts.py:1; tests/test_household_desktop.py:test_preset_payment_account_replacement_retains_each_displaced_identity |
 | `adapters/sqlite_households/plans.py` | integrated | Shared legacy and canonical tariff plan persistence | adapters/sqlite_households/plans.py:1; tests/test_household_configuration.py; tests/test_service_model.py |
 | `adapters/sqlite_households/records.py` | integrated | Household and subscription status, revision and effective history queries | adapters/sqlite_households/records.py:1; tests/test_household_configuration.py |
-| `adapters/sqlite_households/reporting_month.py` | integrated | Reporting horizon from the injected desktop clock | adapters/sqlite_households/reporting_month.py:1; tests/test_household_desktop.py |
+| `adapters/sqlite_households/reporting_month.py` | integrated | Effective opening dates and durable reporting month from the injected desktop clock | adapters/sqlite_households/reporting_month.py:1; tests/test_household_desktop.py |
 | `adapters/sqlite_households/resolution.py` | integrated | Month-effective subscription, measurement and billing resolution | adapters/sqlite_households/resolution.py:1; tests/test_household_configuration.py; tests/test_utility_configuration_periods.py |
 | `adapters/sqlite_households/saved_state.py` | integrated | Saved-period checks and exact caller-owned charge write scope | adapters/sqlite_households/saved_state.py:1; tests/test_household_periods.py; tests/test_household_tariffs.py |
 | `adapters/sqlite_households/stream_ownership.py` | integrated | Ownership of reviewed imported streams and rejection of other legacy activated streams | adapters/sqlite_households/stream_ownership.py:1; tests/test_household_migration_metering.py |
@@ -690,7 +716,7 @@ updates them in the same change.
 | `global-sql:73f64b21b6f0c459909e` | integrated | Offline legacy-source SQL accounts for retained source facts before explicit household identity translation | adapters/household_migration/source_periods.py:26 (period_population); tests/test_household_migration.py |
 | `global-sql:167b5d40363d408e30a4` | integrated | Offline legacy-source SQL accounts for retained source facts before explicit household identity translation | adapters/household_migration/preparation.py:72 (_proposed_target_counts); tests/test_household_migration.py |
 | `household-fallback:3ca9fc46d05dc1d3047c` | integrated | The selected household and month remain eligible for ordinary entry while absent, an exact imported placeholder, or explicitly partial after terminal billing | adapters/household_periods.py:263 (HouseholdPeriods._editor); tests/test_household_periods.py; tests/test_household_migration.py |
-| `household-fallback:3befbbb3349883634d77` | integrated | The ordinary save advances the existing revision for an exact imported placeholder or a partial period for the selected household and month | adapters/household_periods.py:421 (HouseholdPeriods.save); tests/test_household_periods.py; tests/test_household_migration.py |
+| `household-fallback:ecb8aa6facbe5c57214a` | integrated | The ordinary save advances the existing revision for an exact imported placeholder or a partial period for the selected household and month | adapters/household_periods.py (HouseholdPeriods.save); tests/test_household_periods.py; tests/test_household_migration.py |
 | `preset-instance:82f7d96a1b995d30ac14` | integrated | Explicit source service/component identity lookup accounts for legacy facts and maps them to declared household identities | adapters/household_migration/source_periods.py:22 (period_population); tests/test_household_migration.py |
 | `preset-instance:dbfdafc4dd74331af155` | integrated | Explicit source service/component identity lookup accounts for legacy facts and maps them to declared household identities | adapters/household_migration/source_periods.py:22 (period_population); tests/test_household_migration.py |
 | `current-selection-callback:a6c1c6d32f694a33536d` | integrated | the closure validates its retained context before exact active fact lookup; current selection cannot retarget the command | application/desktop/billing_workflow.py:306 history_reversal_form.operation; tests/test_household_ledger.py; tests/test_household_desktop.py |

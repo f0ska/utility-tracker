@@ -44,7 +44,7 @@ class HouseholdTariffTests(HouseholdFixture):
         with self.assertRaises(HouseholdConflictError):
             self.workflow.confirm_plan(preview)
 
-    def test_correct_all_uses_saved_quantities_and_frozen_accounts(self):
+    def test_correct_all_excludes_closed_household_months(self):
         ledger = HouseholdLedger(self.store, self.a)
         ledger.append_payment('2026-01', self.services[self.a].service_id, Decimal(123), '2026-02-10')
         ledger.append_adjustment(self.accounts[self.a].account_id, '2026-01', Decimal(2), 'Correction')
@@ -55,15 +55,11 @@ class HouseholdTariffTests(HouseholdFixture):
         before_current = self.periods.read(self.a, '2026-02')
         preserved = {t: self.snapshot(t) for t in ('payments', 'adjustments', 'payment_reversals', 'adjustment_reversals', 'charge_inputs')}
         preview = self.preview()
+        self.assertEqual(((self.b, '2026-01', self.services[self.b].service_id),), preview.eligible)
         self.workflow.confirm_plan(preview, True)
         after = self.periods.read(self.a, '2026-01').charges[0]
-        self.assertEqual(after.calculated, Decimal(223))
+        self.assertEqual(after, before_a)
         self.assertEqual(self.periods.read(self.b, '2026-01').charges[0].calculated, Decimal(157))
-        self.assertEqual(after.account_id, before_a.account_id)
-        old_provenance, new_provenance = json.loads(before_a.provenance), json.loads(after.provenance)
-        old_provenance.pop('corrections')
-        self.assertEqual(new_provenance.pop('corrections'), [{'plan_revision': 1, 'trusted_month': '2026-02'}])
-        self.assertEqual(new_provenance, old_provenance)
         self.assertEqual(self.periods.read(self.a, '2026-02'), before_current)
         self.assertEqual({t: self.snapshot(t) for t in preserved}, preserved)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM household_write_scope').fetchone()[0], 0)

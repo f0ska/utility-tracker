@@ -78,7 +78,8 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         @contextmanager
         def factory():
             yield self.conn
-        self.store = SQLiteHouseholds(factory)
+        self.today = reporting_day('2026-01')
+        self.store = SQLiteHouseholds(factory, desktop_clock=lambda: self.today)
         self.periods = HouseholdPeriods(self.store)
         self.meters = HouseholdMetering(self.store, lambda: date(2026, 2, 15))
         self.h = self.store.create_household('Home').household_id
@@ -146,14 +147,14 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         for stream in ('cold', 'hot'):
             self.meters.commit(self.meters.prepare(self.h, stream, 'install'), self.values('100'))
 
-    def save_period(self, editor, inputs, readings=()):
-        with patch.object(self.periods.households, '_desktop_clock', lambda: reporting_day(editor.month)):
-            return self.periods.save(editor, inputs, readings)
+    def open_period(self, month):
+        self.today = reporting_day(month)
+        return self.periods.editor(self.h, month)
 
     def save(self, month, values=None):
-        editor = self.periods.editor(self.h, month)
+        editor = self.open_period(month)
         readings = tuple(HouseholdStreamInput(s.stream.stream_id, next(e.episode_id for e in s.episodes if e.closing is None), self.values(values[s.stream.stream_id])) for s in editor.streams) if values else ()
-        return self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
+        return self.periods.save(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
 
     def snapshot(self):
         return tuple(self.conn.iterdump())
@@ -188,8 +189,7 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
         editor = self.periods.reading_editor(self.h, '2026-01', amend=True)
         hot = next(reading for reading in editor.saved_readings if reading.stream_id == 'hot')
         assert hot.episode_id is not None
-        with patch.object(self.store, '_desktop_clock', lambda: date(2026, 2, 15)):
-            amended = self.periods.amend(editor, (HouseholdStreamInput('hot', hot.episode_id, self.values('104')),))
+        amended = self.periods.amend(editor, (HouseholdStreamInput('hot', hot.episode_id, self.values('104')),))
         self.assertEqual({'water-plan': Decimal(50), 'second': Decimal(5)},
                          {charge.plan_id: charge.calculated for charge in amended.charges})
         self.assertEqual(next(c for c in corrected.charges if c.plan_id == 'second'),
@@ -386,10 +386,10 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
             identities[count] = agreement.service_id
             self.meters.commit(self.meters.prepare(self.h, f'zone-{count}', 'install'),
                                tuple(ChannelValue(channel.channel_id, Decimal(100)) for channel in channels))
-        editor = self.periods.editor(self.h, '2026-01')
+        editor = self.open_period('2026-01')
         readings = tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, tuple(ChannelValue(str(zone), Decimal(100 + 2 * zone)) for zone in range(1, i + 1))) for i in (1, 2, 3) for s in editor.streams if s.stream.stream_id == f'zone-{i}')
         readings += tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, self.values('100')) for s in editor.streams if s.stream.stream_id in ('cold', 'hot'))
-        saved = self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
+        saved = self.periods.save(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
         amounts = {c.service_id: c.calculated for c in saved.charges}
         self.assertEqual([amounts[identities[i]] for i in (1, 2, 3)], [Decimal('2'), Decimal('10'), Decimal('28')])
         create_service_type(self.store, ServiceType('gas-type', 'Gas', 'volume'))
@@ -402,10 +402,10 @@ class UtilityConfigurationPeriodTests(unittest.TestCase):
             create_offered_plan(self.store, TariffPlan(key, 'gas-offer', key, (component,)))
             self.map_plan(key, 'gas-catalog')
             create_offered_service(self.store, OfferedService(self.h, 'gas-type', 'gas-offer', key, account.account_id, '2026-02', key, ()))
-        editor = self.periods.editor(self.h, '2026-02')
+        editor = self.open_period('2026-02')
         readings = tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, tuple(ChannelValue(channel.channel_id, Decimal(110)) for channel in s.stream.channels)) for s in editor.streams if s.stream.stream_id.startswith('zone-'))
         readings += tuple(HouseholdStreamInput(s.stream.stream_id, s.episodes[0].episode_id, self.values('100')) for s in editor.streams if s.stream.stream_id in ('cold', 'hot'))
-        saved = self.save_period(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
+        saved = self.periods.save(editor, tuple(UtilityPeriodInput(s.service.service_id) for s in editor.services), readings)
         gas = {c.plan_id: (c.account_id, c.calculated) for c in saved.charges if c.plan_id in ('consumption', 'distribution')}
         self.assertEqual(gas, {'consumption': (self.account.account_id, Decimal('7')), 'distribution': (second.account_id, Decimal('3'))})
         ledger = HouseholdLedger(self.store, self.h)

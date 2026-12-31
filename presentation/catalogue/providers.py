@@ -1,11 +1,15 @@
-"""Forms of a provider: its name and the end of its work or of one of its services."""
+"""Provider forms for names, reporting offsets and availability cutoffs."""
 from collections.abc import Callable
 
 from application.catalogue_storage import ProviderCutoffPreparation
-from application.desktop.interfaces import DesktopCatalogueScreenWorkflows
+from application.desktop.interfaces import (
+    DesktopCatalogueScreenWorkflows,
+    DesktopReportingSettingsWorkflows,
+)
 from core.households import HouseholdConflictError, validate_month
 from core.metering_records import Supplier
 from core.service_catalogue import ProviderCutoff
+from presentation.settings.screen import REPORTING_OFFSET_HINT
 from presentation.views import Editor, FormArea
 
 from .feedback import catalogue_call, save_action
@@ -38,6 +42,41 @@ def rename_provider_editor(workflows: DesktopCatalogueScreenWorkflows, new_edito
         conflict='Дані постачальника змінилися. Закрийте й відкрийте форму знову.',
         refused='Вкажіть назву постачальника.',
     ))
+    return editor
+
+
+def provider_reporting_offset_editor(
+    workflows: DesktopReportingSettingsWorkflows, new_editor: NewEditor, provider: Supplier,
+) -> Editor:
+    form = workflows.reporting_offset_form(provider.supplier_id)
+    editor = new_editor('Дата відкриття подання показників')
+    editor.body.add_text(provider.name)
+    editor.choice(
+        'reporting_schedule', 'Зміщення постачальника',
+        [('inherit', 'Використовувати загальне налаштування'), ('override', 'Власне зміщення')],
+        'inherit' if form.days is None else 'override',
+        hint=(
+            'Зміщення діє для послуг, показання яких приймає ця компанія, '
+            'і для її послуг без окремого рахунку подання.'
+        ),
+    )
+    editor.entry(
+        'reporting_offset', 'Власне зміщення (дні)', '' if form.days is None else form.days,
+        field_key='reporting_offset', hint=REPORTING_OFFSET_HINT,
+    )
+
+    def inherited() -> bool:
+        return editor.selected('reporting_schedule') == 'inherit'
+
+    def update_field() -> None:
+        editor.set_enabled('reporting_offset', not inherited())
+
+    editor.watch('reporting_schedule', update_field)
+    update_field()
+    editor.action(
+        'Зберегти зміщення',
+        lambda: workflows.submit_reporting_offset(form, None if inherited() else editor.text('reporting_offset')),
+    )
     return editor
 
 

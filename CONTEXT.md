@@ -58,15 +58,24 @@ See [the service model](docs/service-model.md).
 рахунком іншої послуги. Для газу показники приймає оператор розподілу, тоді як
 оплату за спожитий газ отримує постачальник.
 
+**Відкритий звітний місяць**:
+
+The latest reporting month opened for ordinary entry in a household. A later
+opening closes the preceding month permanently. An open month can be incomplete
+or complete, and individual fields can have later opening dates. A service's
+offset comes from the company of its reading submission account when configured,
+or from the service provider otherwise.
+
 **Введення за період**:
 
-The complete set of editable meter readings submitted for a period, with the
-monthly provider amounts that services without a tariff require.
+The readings and required monthly provider amounts submitted for a reporting
+month. Entry can be partial. A service is ready for charging once all of its
+required inputs are available.
 
 **Група лічильника**:
 
-All active channels of one utility meter for a period. A meter group is either
-entirely populated or entirely empty.
+All active channels of one utility meter for a period. Channels can be entered
+separately. A service using the meter needs the whole group for calculation.
 
 **Нарахування**:
 

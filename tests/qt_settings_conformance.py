@@ -77,6 +77,9 @@ class QtSettingsTests(SettingsCases, TestCase):
         self.app.processEvents()
         return ShownDesktop(desktop)
 
+    def catalogue(self, desktop):
+        return self.window(desktop).catalogue
+
     def switch_to_settings(self, desktop):
         desktop.desktop.window.switch_tab("settings")
 

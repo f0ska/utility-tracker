@@ -14,6 +14,33 @@ A small native GTK 4 and Qt desktop app for tracking household utility readings,
 - Application log with a lightweight in-app warning banner
 - Daily check for a newer version in the Windows and Linux packages
 
+## Installation
+
+Download a package from the [latest release](https://github.com/f0ska/utility-tracker/releases/latest).
+
+| File | For |
+| --- | --- |
+| `UtilityTracker-Setup.exe` | Windows, installed for your account with «Комуналка» on the desktop and in Start |
+| `UtilityTracker-windows-portable.zip` | Windows, unpacked and started from any folder |
+| `UtilityTracker-x86_64.AppImage` | Linux |
+
+On Linux, allow the AppImage to run as a program in its file properties, then
+open it. On Windows, run the installer or unpack the portable archive before
+starting the app. Windows may warn about the unsigned installer.
+
+## Getting started
+
+On first launch the app starts with an empty catalogue.
+
+1. Create a household for your home or select an existing one.
+2. In «Послуги й тарифи», add your providers and services. Set up tariffs for metered and fixed charges.
+3. In «Послуги оселі», connect each service to its account. For a metered service, select a meter and record its starting readings.
+4. Open «Показники» to submit readings or monthly amounts from your suppliers. The dashboard shows the charges you can review and pay.
+
+The app remembers your selected household. Reports and Excel exports cover
+only that household. See the [glossary](docs/glossary.md) for the difference
+between a charge, the amount due and a payment.
+
 ## Submitting monthly readings
 
 Use Settings to choose when monthly entry opens. The default is zero days
@@ -32,121 +59,61 @@ remains in effect until a later month opens.
 
 Submit the available values and return to the open month to fill the remaining
 fields. A blank leaves the field as it was, and zero is a submitted value.
-The dashboard shows progress for the open month. Each service is charged as
-soon as it has all required inputs, including every zone of its meters. If the
-month closes while a service is still incomplete, that service's next complete
-calculation uses its last applicable billing baseline.
+The dashboard shows progress for the open month.
 
-## Requirements
+- **Metered services** require readings for every zone of each meter.
+- **Fixed charges** use the recurring amount in the tariff.
+- **Monthly supplier amounts** need no tariff. Enter the amount for that month, including zero if applicable.
 
-- Python 3
-- GTK 4 / PyGObject and libadwaita >= 1.2 (`Adw` GI namespace)
-- openpyxl
-- keyring, which keeps the Google Drive authorization in the system password
-  storage (Secret Service, such as GNOME Keyring, or Windows Credential Manager)
+For metered and fixed charges, the tariff must cover the billing interval.
+If a rate is missing, your readings stay saved. Correct the tariff and save
+again while the month is open.
 
-Install Python dependencies:
+If you miss a month, the next calculation includes consumption since the last
+applicable reading for that service. If you miss the first month after installing
+a meter, the app uses the opening reading you recorded at installation.
 
-```bash
-pip install -r requirements.txt
-```
+## Updates
 
-On Linux, GTK/PyGObject is usually installed through the system package manager.
-The GTK conformance suite needs GTK 4.10 or later. It also requires Xvfb, a D-Bus session, `xwininfo` from
-`x11-utils` to identify windows and ImageMagick with Pillow to inspect rendered
-windows during native UI checks. The remaining packages supply the icons, the font
-and the desktop commands it uses.
+The Windows and Linux packages check GitHub daily for updates. A banner appears when a newer version is available. «Оновлення» in «Налаштування» shows the installed version and checks at once. A
+launch from source and a package without a version number never look for updates. The
+[working database](#working-database) stays in its place during an update.
 
-```bash
-sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 \
-  xvfb dbus-daemon x11-utils libgtk-4-bin librsvg2-common adwaita-icon-theme \
-  fonts-ubuntu imagemagick python3-pil libglib2.0-bin
-```
+The installed Windows app handles `UtilityTrackerApp-<version>-full.nupkg` and
+`releases.win.json` automatically during updates. The `UtilityTracker-appimage-runtime-sources.tar.gz` archive contains source code for the Linux runtime. You can skip it during installation.
 
-For development tools:
+- **AppImage:** «Встановити» downloads and verifies the new version while you work. «Перезапустити»
+  then copies the open database to `update-backups` in the application data directory, replaces the
+  AppImage file and starts it again. Save open edits first and close other UtilityTracker windows.
+  The app never removes these copies; restore one with «Відновити з файлу…».
+- **Installed Windows program:** it is updated by the same two commands, with the same copy of the database.
+  Here too save open edits and close other UtilityTracker windows first. A small window shows the
+  progress while the program is replaced. If the program does not open after an update, run
+  `UtilityTracker-Setup.exe` from the release page again; your data stay.
+- **Portable Windows package, and an AppImage that the app cannot replace:** «Завантажити» opens the
+  [release page](https://github.com/f0ska/utility-tracker/releases/latest), where you download the
+  new package yourself. The app replaces an AppImage only when it is your own file in a directory
+  you can write to, and no other account can change it or the directories above it.
 
-```bash
-pip install -r requirements-dev.txt
-```
+The installed and the portable program use the same working database. Removing the installed program
+in the Windows settings deletes the program and its shortcuts and keeps your data.
 
-Run the test suite and static type checker:
+In an AppImage «Меню програм» in «Налаштування» has «Додати в меню програм». It adds «Комуналка» to
+the application menu of your Linux account and replaces an entry of that name, also one that
+[install_desktop_entry.sh](docs/development.md#install-desktop-shortcut) made. The icon you have installed stays. After
+moving the AppImage add it again.
 
-```bash
-python -m unittest discover -s tests
-dbus-run-session -- xvfb-run -a env GTK_A11Y=test G_DEBUG=fatal-warnings PYTHONWARNINGS=error,ignore:::gi.overrides,ignore::DeprecationWarning:gi.events python -m unittest discover -s tests -p 'gtk_*_conformance.py' -q
-QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -p 'qt_*_conformance.py' -q
-basedpyright
-ruff check .
-lint-imports --no-cache
-```
+## Working database
 
-The type-checking scope covers framework-neutral code, the Qt desktop and tests.
-Most GTK modules are excluded because PyGObject typing is not configured;
-`pyproject.toml` lists the GTK modules that are checked.
-The basedpyright check has no diagnostic baseline, so every diagnostic fails
-the check. The repository remains in `standard` mode while strict checking is
-enabled for the already-clean core modules listed in `pyproject.toml`.
-The application owns the typed desktop capability contracts in
-`application.desktop.interfaces` and the ready-to-render screen models.
-`composition` wires the concrete desktop workflow to the SQLite adapters and
-injects the shared quick-report formatter from `presentation`. GTK and Qt
-independently consume the shared presentation and application contracts.
-`presentation.navigation` owns the routes, their availability and the refresh order
-of both main windows, `presentation.entry_forms` the entry forms, quick report and
-export they open, and `presentation.palette` their colours. `presentation.households`,
-`presentation.catalogue`, `presentation.getting_started` and `presentation.settings` hold the
-household, catalogue, guide and settings screens both desktops show, and
-`presentation.startup` what they show when the database does not open. All are built from the
-elements of `presentation.views`.
-Native adapters own widgets, clipboard and file chooser actions.
-Their export effects share the atomic file writer in `export_delivery.py`.
-GTK's keyed and string dropdowns live together in `gtk_ui.controls`.
-
-`core.service_catalogue` owns shared providers, services and tariffs. Household
-policy consumes the catalogue and owns service assignments, billing-method
-selection and measurement binding. The desktop facade uses the separate
-`application.catalogue_storage` capability for global catalogue operations,
-with context validation for supplier creation from a household account form.
-
-Ruff checks Python correctness and import organization. Import Linter checks
-package layers, adapter independence and catalogue ownership, and retains the
-narrow metering, household and catalogue reader contracts. It also keeps household,
-catalogue and backup rules out of `gtk_ui` and `qt_ui`; they may import only the types that
-the screen models carry. The architecture
-tests also check standalone modules, package initializers, imports used only
-for type checking and explicit import cycles. Each launcher loads its own
-toolkit, and the shared builders and the launch and backup session stay toolkit-free.
-Migration, recovery and delivery have separate entry paths.
-The GTK conformance suite is a separate required gate because GTK widgets need
-a virtual display and must not be silently skipped. The suite uses GTK's test
-accessibility backend. Native GTK and GLib warnings and critical messages fail
-the run. Python starts with warnings treated as errors in both the test runner
-and its child processes. Only warnings that PyGObject raises about its own modules
-`gi.overrides` and `gi.events` are ignored.
-The Qt conformance suite is a separate required gate too. It needs PySide6 from
-`requirements-qt.txt` and no display.
-
-Both desktops follow the [form design and shared look](docs/form-design.md).
-
-## Run
-
-```bash
-python3 app_gtk.py
-python3 app_qt.py
-```
-
-Both desktops open the same [working database](#working-database), settings, backups and
-Google Drive connection. Close a running GTK or Qt window before opening the same database
-in the other one: the second window only says that the database is already open. The
-[Qt desktop](#qt) has its own dependencies.
-
-### Working database
+Close the app before opening the same database in another window.
 
 The working database is `utilitytracker/utility_tracker.db` under
 `$XDG_DATA_HOME` (default `~/.local/share`) on Linux and under `%APPDATA%` on
 Windows. After a restore or a switch, ordinary launches open the selected
 database instead. If the data directory cannot be created or written,
 the app shows an error and does not create a database anywhere else.
+
+### Moving a database from an older source installation
 
 Earlier versions also looked for the database in the project directory and in
 `utilitytracker` under the system temp directory. The app no longer opens a
@@ -170,25 +137,13 @@ the command reports files in both locations, decide which one you need:
 - to use the old file, move the file in the new location elsewhere and run the
   command. Do the same after an interrupted relocation.
 
-### Demo workspace
+Packaged builds use the same working database as a launch from source. They do not search
+these old locations. A database that an
+earlier packaged build kept in `utilitytracker-qt` under `$XDG_DATA_HOME` (default
+`~/.local/share`), or under `%LOCALAPPDATA%` on Windows, is never opened or changed: the app
+logs a warning that names it. Open its data with «Відновити з файлу…» in «Налаштування».
 
-Open the app on a fictional household with several months of readings, bills and
-payments:
-
-```bash
-python3 demo_workspace.py
-python3 demo_workspace.py --qt
-python3 demo_workspace.py --recreate
-```
-
-The demo needs Linux. GTK opens by default, also while the ordinary app is running.
-The demo keeps its database, settings, backups and log in `utilitytracker-demo` under the system
-temp directory, so it never uses your working database. The next launch reopens
-the same demo, including a database restored in it. `--recreate` deletes the
-demo and creates a new one. It is refused while the demo is open. The system may
-clear the demo after a reboot.
-
-### Backups and recovery
+## Backups and recovery
 
 Open «Налаштування» to create a backup or restore from a local file, even
 before selecting a household. A backup is a single SQLite file. Choose a new
@@ -210,6 +165,8 @@ allows switching back or deleting an inactive database. When a selected
 database fails to open, the startup recovery screen offers retained databases
 that you can select for a return.
 
+### Opening a separate copy from source
+
 Launch `python3 app_gtk.py --database /absolute/path/database.sqlite3`, or
 `python3 app_qt.py --database /absolute/path/database.sqlite3`,
 to explicitly open a standalone database. It has its own history and monthly
@@ -219,6 +176,8 @@ the selected database of the default workspace.
 
 To try something without touching your data, create a copy with «Створити копію…» in
 «Налаштування» and open that copy with `--database`.
+
+### Settings and history
 
 The app stores the theme and per-workspace backup preferences in
 `utilitytracker/settings.json` under `$XDG_CONFIG_HOME` (default `~/.config`)
@@ -252,12 +211,6 @@ The Windows and Linux packages include the Google client of the app and need no 
 Drive. They ignore a `google-client.json` in your configuration folder. A package built
 without the client works without Drive.
 
-When run from source, the app needs the OAuth client file of a Google Cloud
-desktop app with the Drive API enabled. Save it as `google-client.json` in
-`utilitytracker` under `$XDG_CONFIG_HOME` (default `~/.config`). Do not commit
-it. A new installation from source needs the same client file before it can
-connect, otherwise it may not see the copies made earlier.
-
 The backup table is one list of the monthly copies on this computer and the
 copies on Drive. «Де зберігається» shows where each copy is:
 
@@ -282,9 +235,9 @@ You can also download a copy from Drive in the browser and open it with
 «Відключити» revokes the access for the whole Google account, so other computers
 with this account must connect again. The copies stay on Drive.
 
-### Legacy accounting
+### Legacy accounting after migration
 
-To continue legacy accounting after household migration, stop applications using
+To continue legacy accounting after [household migration](docs/household-migration.md), stop applications using
 the migrated database and create a separate restored database:
 
 ```bash
@@ -295,117 +248,9 @@ Open the restored database in your separately kept old application. Keep both da
 Household changes made after migration remain in the original
 and must be entered separately into household accounting later.
 
-### Qt
+## More information
 
-The Qt desktop has a separate dependency set.
-
-On Linux Mint/Ubuntu, install the native XCB cursor dependency used by Qt:
-
-```bash
-sudo apt install libxcb-cursor0
-```
-
-Install the dependencies and start it:
-
-```bash
-pip install -r requirements-qt.txt
-python3 app_qt.py
-```
-
-Packaged builds use the same working database as a launch from source. They do not search
-the old locations described in [Working database](#working-database). A database that an
-earlier packaged build kept in `utilitytracker-qt` under `$XDG_DATA_HOME` (default
-`~/.local/share`), or under `%LOCALAPPDATA%` on Windows, is never opened or changed: the app
-logs a warning that names it. Open its data with «Відновити з файлу…» in «Налаштування».
-
-For a new working database both desktops open the catalogue and let you create a
-household. This creates no period, charge, payment or opening balance.
-
-Both desktops restore the saved household when it is active. Otherwise they ask you
-to select or create one before accounting is available. Reports and Excel files
-contain only the selected household. See the
-[household accounting rules](docs/household-integration-spec.md) and the
-[meter accounting rules](docs/meter-replacement-spec.md).
-
-Ideas without a decision are listed in [product ideas](docs/product-ideas.md).
-
-### Packaged builds
-
-A package of a release looks once a day for a newer one on GitHub and offers it in a strip above
-the page. «Оновлення» in «Налаштування» shows the installed version and checks at once. A
-launch from source and a package without a version number never look for updates. The
-[working database](#working-database) stays in its place during an update.
-
-Which file of a release to take:
-
-| File | For |
-| --- | --- |
-| `UtilityTracker-Setup.exe` | Windows, installed for your account with «Комуналка» on the desktop and in Start |
-| `UtilityTracker-windows-portable.zip` | Windows, unpacked and started from any folder |
-| `UtilityTracker-x86_64.AppImage` | Linux |
-| `UtilityTracker-appimage-runtime-sources.tar.gz` | Source code of the AppImage runtime, not needed to use the program |
-
-The installed program reads the other two files of a release, `UtilityTrackerApp-<version>-full.nupkg`
-and `releases.win.json`, when it updates itself. The installer is not signed, so Windows may warn
-about an unknown publisher when you start the downloaded file.
-
-- **AppImage:** «Встановити» downloads and verifies the new version while you work. «Перезапустити»
-  then copies the open database to `update-backups` in the application data directory, replaces the
-  AppImage file and starts it again. Save open edits first and close other UtilityTracker windows.
-  The app never removes these copies; restore one with «Відновити з файлу…».
-- **Installed Windows program:** it is updated by the same two commands, with the same copy of the database.
-  Here too save open edits and close other UtilityTracker windows first. A small window shows the
-  progress while the program is replaced. If the program does not open after an update, run
-  `UtilityTracker-Setup.exe` from the release page again; your data stay.
-- **Portable Windows package, and an AppImage that the app cannot replace:** «Завантажити» opens the
-  [release page](https://github.com/f0ska/utility-tracker/releases/latest), where you download the
-  new package yourself. The app replaces an AppImage only when it is your own file in a directory
-  you can write to, and no other account can change it or the directories above it.
-
-The installed and the portable program use the same working database. Removing the installed program
-in the Windows settings deletes the program and its shortcuts and keeps your data.
-
-In an AppImage «Меню програм» in «Налаштування» has «Додати в меню програм». It adds «Комуналка» to
-the application menu of your Linux account and replaces an entry of that name, also one that
-[install_desktop_entry.sh](#install-desktop-shortcut) made. The icon you have installed stays. After
-moving the AppImage add it again.
-
-The Windows and Linux packages are built with the Python packages of
-`qt_delivery/build-requirements.txt`, one lock file with versions and hashes for both
-platforms. After changing `requirements.txt`, `requirements-qt.txt` or
-`qt_delivery/build-requirements.in`, generate it again with [uv](https://docs.astral.sh/uv/)
-in the repository root:
-
-```bash
-uv pip compile --universal --python-version 3.12 --generate-hashes \
-  qt_delivery/build-requirements.in -o qt_delivery/build-requirements.txt
-```
-
-uv keeps the locked versions that still fit; add `--upgrade` to take newer ones. Notices of new
-packages are collected by the build. A local build includes Google Drive only when the environment
-variable `GOOGLE_OAUTH_CLIENT` holds the content of the client file, and has a version only when
-`RELEASE_TAG` holds its release tag, such as `v1.2.3`. See the
-[distribution checklist](docs/qt-distribution.md).
-
-## Install Desktop Shortcut
-
-```bash
-./install_desktop_entry.sh
-./install_desktop_entry.sh qt
-./install_desktop_entry.sh --icon dark
-./install_desktop_entry.sh qt --icon auto
-```
-
-The default (or explicit `gtk`) installs GTK. `qt` installs Qt from source.
-
-The installer defaults to the light icon. Use `--icon light` or `--icon dark`
-to choose it explicitly. With `--icon auto`, the installer reads the current
-desktop preference from the XDG Desktop Settings portal and uses light if no
-preference is available. The selected icon stays in place until you rerun the
-installer.
-
-Local databases, spreadsheets, caches, and logs are intentionally ignored by git.
-
-Keep `assets/icons/gtk` with the GTK launcher. Qt distributions include their
-sidebar icons from `assets/icons/lucide`, control icons from `assets/icons/adwaita` and
-the two logos automatically.
+- [Privacy policy](PRIVACY.md)
+- [Running from source and contributing](docs/development.md)
+- [Product ideas](docs/product-ideas.md)
+- [Third-party notices](THIRD_PARTY_NOTICES.md)

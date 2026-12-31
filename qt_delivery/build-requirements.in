@@ -1,4 +1,4 @@
-# Input of build-requirements.txt; README "Packaged builds" has the command that generates it.
+# See docs/development.md#packaged-builds for the command that generates build-requirements.txt.
 -r ../requirements-qt.txt
 pyinstaller==6.22.3
 velopack==1.2.161 ; sys_platform == "win32"

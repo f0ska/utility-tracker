@@ -264,7 +264,7 @@ index describes, update the texts and then the `Read from` line. A new AppImage 
 `*_SOURCE_URL` pins of its sources.
 
 `qt_delivery/build-requirements.txt` locks the Python packages of both builds with versions and
-hashes. The test job installs it too. [README](../README.md#packaged-builds) has the command that
+hashes. The test job installs it too. [Development](development.md#packaged-builds) has the command that
 generates it.
 
 ### Checks

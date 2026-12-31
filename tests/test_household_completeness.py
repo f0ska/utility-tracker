@@ -14,6 +14,7 @@ from composition import build_desktop_workflow
 from tests.test_household_periods import HouseholdFixture
 
 ROOT = Path(__file__).resolve().parents[1]
+COVERAGE = ROOT / 'docs/verification/household-coverage.md'
 
 
 RUNTIME_DIRECTORIES = ('core', 'adapters', 'application', 'composition', 'presentation', 'gtk_ui', 'qt_ui')
@@ -105,7 +106,7 @@ def validate_accounting(actual, rows):
 
 class PrimaryAccountingTests(unittest.TestCase):
     def test_runtime_files_have_exact_dispositions_for_each_native_population(self):
-        spec = (ROOT / 'docs/household-integration-spec.md').read_text()
+        spec = COVERAGE.read_text(encoding='utf-8')
         rows = accounting_rows(spec, 'RUNTIME ACCOUNTING')
         paths = runtime_paths()
         validate_accounting(paths, rows)
@@ -135,7 +136,7 @@ class PrimaryAccountingTests(unittest.TestCase):
             self.assertEqual(expected, set(runtime_paths(root)))
 
     def test_first_party_root_import_destinations_are_documented(self):
-        rows = accounting_rows((ROOT / 'docs/household-integration-spec.md').read_text(), 'RUNTIME ACCOUNTING')
+        rows = accounting_rows(COVERAGE.read_text(encoding='utf-8'), 'RUNTIME ACCOUNTING')
         documented = {row[0] for row in rows}
         root_modules = {p.stem: p.name for p in ROOT.glob('*.py')}
         edges = set()
@@ -151,7 +152,7 @@ class PrimaryAccountingTests(unittest.TestCase):
         self.assertIn(('db_households.py', 'db_utility_configuration.py'), edges)
 
     def test_every_scanned_residual_has_one_explicit_disposition(self):
-        spec = (ROOT / 'docs/household-integration-spec.md').read_text()
+        spec = COVERAGE.read_text(encoding='utf-8')
         candidates = [row for path in runtime_paths() for row in residual_candidates(path, (ROOT / path).read_text())]
         ids = [row[0] for row in candidates]
         self.assertEqual(len(ids), len(set(ids)))
@@ -188,7 +189,7 @@ class PrimaryAccountingTests(unittest.TestCase):
         self.assertEqual([], residual_candidates('synthetic.py', 'callback = lambda retained=context: dispatch(retained)'))
 
     def test_every_native_citation_resolves_in_its_own_toolkit(self):
-        spec = (ROOT / 'docs/household-integration-spec.md').read_text()
+        spec = COVERAGE.read_text(encoding='utf-8')
         table = spec.split('<!-- DESTINATION EVIDENCE START -->')[1].split('<!-- DESTINATION EVIDENCE END -->')[0]
         for toolkit, native in (('GTK', 'gtk'), ('Qt', 'qt')):
             primary = ROOT / 'tests' / f'{native}_household_conformance.py'
@@ -218,14 +219,14 @@ class PrimaryAccountingTests(unittest.TestCase):
             tree = ast.parse((ROOT / path).read_text())
             for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
                 methods.update(n.name for n in cls.body if isinstance(n, ast.FunctionDef) and not n.name.startswith('_') and n.name != 'context')
-        spec = (ROOT / 'docs/household-integration-spec.md').read_text()
+        spec = COVERAGE.read_text(encoding='utf-8')
         table = spec.split('<!-- METHOD ACCOUNTING START -->')[1].split('<!-- METHOD ACCOUNTING END -->')[0]
         rows = [line.split('|')[1].strip(' `') for line in table.splitlines() if line.startswith('| `')]
         self.assertEqual(len(rows), len(set(rows)))
         self.assertEqual(methods, set(rows))
 
     def test_every_native_destination_has_both_toolkit_output_evidence(self):
-        spec = (ROOT / 'docs/household-integration-spec.md').read_text()
+        spec = COVERAGE.read_text(encoding='utf-8')
         table = spec.split('<!-- DESTINATION EVIDENCE START -->')[1].split('<!-- DESTINATION EVIDENCE END -->')[0]
         rows = [tuple(part.strip() for part in line.split('|')[1:3]) for line in table.splitlines() if line.startswith('| GTK |') or line.startswith('| Qt |')]
         destinations = {'Onboarding', 'Workspace', 'Services', 'Accounts', 'Tariffs', 'Metering', 'Period', 'Dashboard', 'Reminders', 'History', 'Details', 'Quick report', 'Clipboard', 'Excel'}
@@ -233,7 +234,7 @@ class PrimaryAccountingTests(unittest.TestCase):
         self.assertEqual(28, len(rows))
 
     def test_r1_native_evidence_covers_every_repair_for_both_toolkits(self):
-        spec = (ROOT / 'docs/household-integration-spec.md').read_text()
+        spec = COVERAGE.read_text(encoding='utf-8')
         table = spec.split('<!-- DESTINATION EVIDENCE START -->')[1].split('<!-- DESTINATION EVIDENCE END -->')[0]
         for toolkit, native in (('GTK', 'gtk'), ('Qt', 'qt')):
             rows = {parts[2].strip(): line for line in table.splitlines() if line.startswith('| ' + toolkit + ' |') for parts in [line.split('|')]}

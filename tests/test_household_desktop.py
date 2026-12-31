@@ -829,7 +829,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertTrue(editor.partial)
         self.assertEqual(((), ()), (editor.services, editor.pending_readings))
         self.assertIn(
-            'Для звичайного подання всі дані вже внесено.',
+            'Усі показники подано. Нарахування виконано.',
             [reminder.message for reminder in workflow.dashboard().reminders],
         )
 
@@ -1411,6 +1411,24 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertEqual(old, workflow.resolve_service(other_service, '2026-02').assignment.provider_id)
         self.assertEqual(-Decimal('2'), workflow.account_settlement(other_account).balance)
 
+    def test_reading_progress_wording(self):
+        from application.desktop.read_workflow import _reading_progress
+
+        self.install(self.a, 'a')
+        for stream in ('cold', 'hot'):
+            create_stream(self.meters, MeasurementStream(stream, self.a, (MeasurementChannel('main', 'main', 'м³'),)))
+            self.add_service(self.a, stream, stream)
+            self.add_service(self.a, stream, f'Shared {stream}')
+            self.install(self.a, stream)
+        workflow = self.build()
+        workflow.select_household(self.a)
+        workflow.submit_period(workflow.period_form().submission({'stream.a.2026-01.main': '110'}))
+        self.assertEqual('Нараховано за 1 із 5 послуг. Залишилося подати 2 показники.',
+                         workflow.dashboard().reminders[0].message)
+        for count, noun in ((11, 'показників'), (14, 'показників'), (21, 'показник'), (22, 'показники')):
+            with self.subTest(count=count):
+                self.assertTrue(_reading_progress(1, 25, count).endswith(f'{count} {noun}.'))
+
     def test_early_readings_continue_through_partial_entry_and_rollover(self):
         now = datetime(2026, 1, 31)
         self.store._desktop_clock = lambda: now
@@ -1456,8 +1474,8 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertTrue(fields(start)[day].editable)
         dashboard = workflow.dashboard()
         self.assertFalse(dashboard.cards)
-        self.assertIn('2026', dashboard.reminders[0].title)
-        self.assertIn('Показників залишилося подати: 3.', dashboard.reminders[0].message)
+        self.assertEqual('Подання показників за січень 2026', dashboard.reminders[0].title)
+        self.assertIn('Залишилося подати 3 показники.', dashboard.reminders[0].message)
         with self.assertRaises(ValidationError):
             workflow.submit_period(start.submission({water: '110'}))
         self.assertEqual(
@@ -1465,7 +1483,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             workflow.submit_period(start.submission({day: '0', night: '', water: ''})).notice,
         )
         self.assertIn(
-            'Збережено нарахувань: 0. Послуг очікують на завершення: 2. Показників залишилося подати: 2.',
+            'Нараховано за 0 із 2 послуг. Залишилося подати 2 показники.',
             workflow.dashboard().reminders[0].message,
         )
         with self.assertRaises(ConflictError):
@@ -1497,7 +1515,10 @@ class HouseholdDesktopTests(HouseholdFixture):
         dashboard = workflow.dashboard()
         self.assertEqual('2026-01', dashboard.period)
         self.assertEqual([electricity.service_id], [card.service_key for card in dashboard.cards])
-        self.assertIn('Послуг очікують на завершення: 1', dashboard.reminders[0].message)
+        self.assertEqual(
+            'Нараховано за 1 із 2 послуг. Залишилося подати 1 показник.',
+            dashboard.reminders[0].message,
+        )
 
         now = datetime(2026, 2, 1)
         append = workflow.period_form()
@@ -1506,7 +1527,7 @@ class HouseholdDesktopTests(HouseholdFixture):
             'Місяць збережено повністю',
             workflow.submit_period(append.submission({water: '110'})).notice,
         )
-        self.assertIn('збережено повністю', workflow.dashboard().reminders[0].message)
+        self.assertEqual('Усі показники подано. Нарахування виконано.', workflow.dashboard().reminders[0].message)
         now = datetime(2026, 2, 28)
         closed = workflow.period_form('2026-01', amend=True)
         self.assertTrue(fields(closed))
@@ -1514,7 +1535,7 @@ class HouseholdDesktopTests(HouseholdFixture):
         self.assertIn('закритий', closed.unavailable_reason or '')
         dashboard = workflow.dashboard()
         self.assertEqual('2026-01', dashboard.period)
-        self.assertIn('Лютий', dashboard.reminders[0].title)
+        self.assertEqual('Подання показників за лютий 2026', dashboard.reminders[0].title)
 
     def test_catalogue_metered_periods_share_tariff_with_independent_sources_and_accounts(self):
         workflow = self.build()
@@ -1737,7 +1758,7 @@ class HouseholdDesktopTests(HouseholdFixture):
                 self.assertEqual(before, self.facts())
         self.submit_period_fixture(workflow, form.submission({field.key: '41,25'}))
         self.assertIn(
-            'Дані місяця збережено повністю.',
+            'Усі дані внесено.',
             [reminder.message for reminder in workflow.dashboard().reminders],
         )
         following = self.period_fixture_form(workflow, '2026-02')

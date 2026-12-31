@@ -35,6 +35,7 @@ from application.desktop.contract import (
 )
 from application.household_storage import HouseholdPeriodDetails, HouseholdPeriodEditor
 from constants import UKR_MONTHS
+from core.catalog import ChargeKind
 from core.households import HouseholdContext
 from core.period_workflow import CalculationDetailsStatus
 from core.reminders import Reminder, ReminderKind
@@ -87,25 +88,23 @@ class DesktopReadWorkflow:
         )
         if editor is not None and editor.month == editor.open_month:
             progress = None
-            if editor.period_revision is not None and not editor.partial:
-                progress = 'Дані місяця збережено повністю.'
-            elif (
-                editor.unavailable_reason is None
-                and editor.saved_charges
-                and not editor.services
-                and not editor.pending_readings
-            ):
-                progress = 'Для звичайного подання всі дані вже внесено.'
+            saved = {charge.service_id for charge in editor.saved_charges}
+            total = len(saved.union(service for service, _ in editor.service_dates))
+            charged = sum(c.calculated is not None or c.billed is not None for c in editor.saved_charges)
+            pending_readings = len(set(editor.pending_readings))
+            if total == len(saved) and not pending_readings and (saved or editor.period_revision is not None):
+                progress = 'Усі дані внесено.'
+                if charged == total and any(
+                    line.kind is ChargeKind.METERED for charge in editor.saved_charges for line in charge.lines
+                ):
+                    progress = 'Усі показники подано. Нарахування виконано.'
             elif editor.unavailable_reason is None:
-                pending_readings = len(set(editor.pending_readings))
-                progress = (f'Збережено нарахувань: {len(editor.saved_charges)}. '
-                            f'Послуг очікують на завершення: {len(editor.services)}. '
-                            f'Показників залишилося подати: {pending_readings}.')
+                progress = _reading_progress(charged, total, pending_readings)
                 if not editor.opening_arrived and editor.opening_date is not None:
                     progress += f' Подання даних доступне з {editor.opening_date:%d.%m.%Y}.'
             if progress is not None:
                 reminders = (DashboardReminder(
-                    f'Подання показників за {_period_name(editor.month)}', progress, ReminderTone.INFO,
+                    f'Подання показників за {_period_name(editor.month).lower()}', progress, ReminderTone.INFO,
                 ), *reminders)
         snapshot = self._account_ledger.history_snapshot()
         classified = {(charge.month, charge.service_id): charge for charge in snapshot.charges}
@@ -331,6 +330,22 @@ class DesktopReadWorkflow:
 def _file_name_part(text: str) -> str:
     """The text without white space and what Windows or Linux refuses in a file name."""
     return re.sub(r'[\s<>:"/\\|?*\x00-\x1f]+', "_", text)[:80].strip("_.")
+
+
+def _reading_progress(charged: int, total: int, pending: int) -> str:
+    if not total:
+        return 'Немає активних послуг.'
+    service = 'послуги' if total % 10 == 1 and total % 100 != 11 else 'послуг'
+    message = f'Нараховано за {charged} із {total} {service}.'
+    if not pending:
+        return message
+    noun = 'показників'
+    if not 11 <= pending % 100 <= 14:
+        if pending % 10 == 1:
+            noun = 'показник'
+        elif 2 <= pending % 10 <= 4:
+            noun = 'показники'
+    return f'{message} Залишилося подати {pending} {noun}.'
 
 
 def _period_name(period):

@@ -292,7 +292,7 @@ class DestinationFalsifierTests(HouseholdFixture):
         self.assertEqual({'Water', 'Hot water'}, {c.title for c in dashboard.cards})
         self.assertEqual({'123.00 грн'}, {a.display for c in dashboard.cards for a in c.amounts if a.key == 'calculated'})
         self.assertEqual(2, len(dashboard.reminders))
-        self.assertEqual('Дані місяця збережено повністю.', dashboard.reminders[0].message)
+        self.assertEqual('Усі показники подано. Нарахування виконано.', dashboard.reminders[0].message)
         self.assertFalse(any('потрібні показники за' in r.message for r in dashboard.reminders))
         self.assertEqual('У вас є неоплачені комунальні послуги за попередні періоди.', dashboard.reminders[1].message)
         self.assertEqual('0.00 грн', workflow.history().periods[0].paid_total_display)

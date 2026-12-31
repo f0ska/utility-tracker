@@ -389,7 +389,7 @@ class QtPackagingWorkflowTests(unittest.TestCase):
                         contents = sorted(file.read().decode() for file in files if file is not None)
                     self.assertEqual(sorted(url for _name, url in urls), contents)
 
-    def test_release_job_only_creates_a_complete_draft_of_the_built_commit(self):
+    def test_release_job_only_publishes_complete_packages_of_the_built_commit(self):
         workflow = (ROOT / ".github/workflows/qt-delivery.yml").read_text(encoding="utf-8")
         job = workflow.split("\n  release:", 1)[1]
         for line in (
@@ -406,10 +406,12 @@ case "$*" in
     printf '%s' "$FIRST_PAGE"
     [[ " $* " != *" --paginate "* ]] || { printf '%s' "$SECOND_PAGE"; exit "$LIST_STATUS"; } ;;
   "api repos/{owner}/{repo}/commits/refs/tags/v1.2.3 --jq .sha")
+    if [ -f "$CREATED" ]; then TAG_COMMIT="${AFTER_UPLOAD:-$TAG_COMMIT}"; fi
     printf '%s\\n' "$TAG_COMMIT"; exit "$TAG_STATUS" ;;
   "release create "*)
     for file in "${@: -6}"; do [ -f "$file" ] || exit 1; done
     touch "$CREATED"; exit "$CREATE_STATUS" ;;
+  "release edit "*) exit "$EDIT_STATUS" ;;
   *) exit 64 ;;
 esac
 """
@@ -429,6 +431,11 @@ esac
         remedy = "delete the draft and re-run this job"
         for name, changes, message, created in (
             ("no release", {}, "", True),
+            ("invalid tags", {"SECOND_PAGE": "v09.0.0 published\nv1000000000.0.0 published\n"}, "", True),
+            ("older patch", {"SECOND_PAGE": "v1.2.10 published\n"}, "", True),
+            ("prerelease", {"FIRST_PAGE": "v1.2.3 prerelease\n"}, "published release already", False),
+            ("moved during upload", {"AFTER_UPLOAD": "c" * 40}, "c" * 40, True),
+            ("publication failed", {"EDIT_STATUS": "1"}, "confirm publication", True),
             ("draft", {"FIRST_PAGE": "v1.2.3 draft\n"}, remedy, False),
             ("published", {"FIRST_PAGE": "v1.2.3 published\n"}, "published release already has the tag", False),
             ("draft on a later page", {"SECOND_PAGE": "v1.2.3 draft\n"}, remedy, False),
@@ -454,17 +461,23 @@ esac
                         "GH_REPO": "owner/app",
                         "FIRST_PAGE": "v1.2.2 published\nv1.2.30 draft\n", "SECOND_PAGE": "v1.0.0 published\n",
                         "LIST_STATUS": "0", "TAG_COMMIT": "a" * 40, "TAG_STATUS": "0", "CREATE_STATUS": "0",
+                        "EDIT_STATUS": "0", "AFTER_UPLOAD": "",
                     } | changes,
                 )
-                self.assertEqual(name == "no release", completed.returncode == 0, completed.stderr)
+                self.assertEqual(name in ("no release", "invalid tags", "older patch"), completed.returncode == 0, completed.stderr)
                 self.assertIn(message.lower(), completed.stdout.lower())
                 self.assertEqual(created, (root / "created").exists())
                 changing = [
                     call for call in (root / "calls").read_text(encoding="utf-8").splitlines()
                     if not call.startswith("api ")
                 ]
-                self.assertEqual(int(created), len(changing))
-                for call in changing:
+                publish = created and name not in ("failed upload", "moved during upload")
+                self.assertEqual(int(created) + int(publish), len(changing))
+                if publish:
+                    latest = "false" if name == "older patch" else "true"
+                    self.assertEqual(f"release edit v1.2.3 --draft=false --latest={latest}", changing[1])
+                if created:
+                    call = changing[0]
                     self.assertTrue(call.startswith("release create v1.2.3 --draft --verify-tag --generate-notes --notes "))
                     self.assertTrue(call.endswith(" " + " ".join(files)))
                     self.assertEqual(links, re.findall(r"(?:\*\*([^*]+):\*\* )?\[([^]]*)\]\(([^)]*)\)", call))

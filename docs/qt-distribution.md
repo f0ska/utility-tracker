@@ -319,38 +319,42 @@ latest run passed.
 
 ### Release
 
-A release tag prepares a draft release; the owner publishes it. The `release` job downloads the
-already tested artifacts of its run and creates the draft without rebuilding. The draft has exactly
+Pushing a release tag triggers automatic publication once quality checks and both builds pass.
+Release jobs run one at a time. Each job uploads its tested artifacts to a new draft without
+rebuilding. It checks the tag against the built commit before upload and again immediately
+before publishing the draft automatically. Only the highest stable version gets the "Latest" mark.
+
+The six required files are
 `UtilityTracker-Setup.exe`, `UtilityTracker-windows-portable.zip`, `UtilityTracker-x86_64.AppImage`,
 `UtilityTrackerApp-<version>-full.nupkg`, `releases.win.json` and
 `UtilityTracker-appimage-runtime-sources.tar.gz`; without one of them the job fails. The last file has the
 sources of the AppImage runtime and of the libraries linked into it. libfuse among them is under LGPL-2.1,
 so keep the file on the release page as long as the AppImage of that release.
-The job only creates: it never changes, deletes or publishes an existing release.
+The job leaves releases and drafts that existed before it started unchanged.
 
-Before publishing the draft:
+#### Before pushing the tag
 
-1. Check that its `release` job succeeded. Never publish the draft of a failed job: its files may
-   be incomplete.
-2. Record the CI run of the tag and its artifact results.
-3. Accept the installer, the ZIP and the AppImage of the draft on clean machines, including export,
+1. Test the installer, ZIP and AppImage from the candidate commit on clean machines, including export,
    clipboard, dialogs, desktop integration and a real Google Drive connection. For the installer check
    the shortcuts, the warning of Windows about the downloaded file, and a removal that keeps the data.
-4. Complete the final legal review.
-5. Immediately before publishing, check that the tag still points to the commit of the recorded
-   CI run.
-6. When publishing, mark the release with the highest version as "Latest": the packages offer only
-   that one. Check the mark on the release page afterwards.
-7. From the second release on, update the previous one through the program itself on both systems. Only
-   a published release can be updated to, so this follows the publication.
+2. Complete the final legal review.
 
-When the `release` job fails:
+#### After publication
+
+1. Record the successful tag run and its artifact results.
+2. Verify that the highest version is marked "Latest" on GitHub. The packages offer only that version.
+3. From the second release on, update the previous version through the program on both systems.
+
+#### Recovery
+
+Never manually publish a draft left by a failed job. Its files may be incomplete.
 
 - A draft already has the tag, or the upload failed and left an incomplete draft: delete the draft
   and re-run the job.
 - A published release already has the tag: the job leaves it unchanged. Use a new version tag.
-- The tag points to another commit than the packages: the job creates nothing. The run of the
-  moved tag prepares the draft. If that run failed because an older draft exists, delete that
+- The tag points to another commit than the packages: the job stops before publication and may leave a draft.
+  The run of the
+  moved tag handles publication. If that run failed because an older draft exists, delete that
   draft and re-run its `release` job.
 
 The `release` job alone can be repeated only while the artifacts are kept, for 14 days. After that

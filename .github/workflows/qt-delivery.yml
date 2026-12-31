@@ -268,6 +268,10 @@ jobs:
           overwrite: true
 
   release:
+    # Serialize publication so two tags cannot both supersede the same Latest release.
+    concurrency:
+      group: qt-release
+      queue: max
     if: needs.release-gate.outputs.exact-version == 'true'
     needs: [build, release-gate]
     runs-on: ubuntu-22.04
@@ -278,7 +282,7 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           path: release-artifacts
-      - name: Create a draft release with the tested packages
+      - name: Publish the tested packages as a release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -292,9 +296,9 @@ jobs:
             exit 1
           }
           releases=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' \
-            --jq '.[] | "\(.tag_name) \(if .draft then "draft" else "published" end)"') ||
+            --jq '.[] | "\(.tag_name) \(if .draft then "draft" elif .prerelease then "prerelease" else "published" end)"') ||
             fail "The releases could not be listed, so no release was created. Re-run this job."
-          if grep -Fxq "$TAG published" <<< "$releases"; then
+          if grep -Fxq -e "$TAG published" -e "$TAG prerelease" <<< "$releases"; then
             fail "A published release already has the tag $TAG. It was not changed."
           fi
           if grep -Fxq "$TAG draft" <<< "$releases"; then
@@ -323,11 +327,24 @@ jobs:
           for file in "${files[@]}"; do
             [ -f "$file" ] || fail "The file ${file##*/} was not built, so no release was created."
           done
-          # The tag may have moved since the packages were built.
-          commit=$(gh api "repos/{owner}/{repo}/commits/refs/tags/$TAG" --jq .sha) ||
-            fail "The commit of the tag $TAG could not be read, so no release was created."
-          if [ "$commit" != "$BUILT_COMMIT" ]; then
-            fail "The tag $TAG points to $commit, but the packages were built from $BUILT_COMMIT. No release was created."
-          fi
+          highest=$({
+            echo "$TAG"
+            awk '$2 == "published" {print $1}' <<< "$releases"
+          } | grep -E '^v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$' | sort -V | tail -n 1)
+          latest=false
+          if [ "$TAG" = "$highest" ]; then latest=true; fi
+
+          verify_commit() {
+            local commit
+            commit=$(gh api "repos/{owner}/{repo}/commits/refs/tags/$TAG" --jq .sha) ||
+              fail "The commit of the tag $TAG could not be read. No release was published."
+            if [ "$commit" != "$BUILT_COMMIT" ]; then
+              fail "The tag $TAG points to $commit, but the packages were built from $BUILT_COMMIT. No release was published."
+            fi
+          }
+          verify_commit
           gh release create "$TAG" --draft --verify-tag --generate-notes --notes "$notes" "${files[@]}" ||
-            fail "The draft release was not completed. If a draft has the tag $TAG, delete the draft and re-run this job."
+            fail "Upload failed. If a draft has the tag $TAG, delete the draft and re-run this job."
+          verify_commit
+          gh release edit "$TAG" --draft=false --latest="$latest" ||
+            fail "Could not confirm publication of $TAG. Check the release page before retrying."
